@@ -206,6 +206,11 @@ pub fn default_name() -> io::Result<String> {
     let mut vars: Vec<_> = std::env::vars_os().collect();
     vars.sort();
     vars.hash(&mut hasher);
+    // Versioned by release: a client of a new release computes a different
+    // name, so it starts a new core instead of joining the old one, and the
+    // old core drains when idle. Dev builds use "dev" and still differ by
+    // the binary's length and modification time above.
+    crate::stamp::this_release().map(|r| r.tag()).unwrap_or_else(|| "dev".to_owned()).hash(&mut hasher);
     Ok(format!(r"\\.\pipe\lajush-{:016x}", hasher.finish()))
 }
 
@@ -410,44 +415,64 @@ pub fn connect(name: &str, wait: Duration) -> io::Result<Connection> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader, Write};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::{Listener, connect};
 
     /// One client, in a thread of its own: lines go both ways, while the
     /// other end's reader waits; a second claim of the name fails.
+    ///
+    /// Bounded on purpose: the accept loop gives up after 10 s, and the
+    /// whole exchange runs in a thread the test waits at most 30 s for. A
+    /// pipe read has no timeout of its own, so without this a client that
+    /// never connects (or dies mid-exchange) hangs the test forever
+    /// instead of failing it.
     #[test]
     fn a_client_and_the_core_talk_both_ways() {
-        let name = format!(r"\\.\pipe\lajush-unit-{}", std::process::id());
-        let mut listener = Listener::bind(&name).unwrap();
-        assert!(Listener::bind(&name).is_err(), "the name is claimed once");
-        let client_name = name.clone();
-        let client = std::thread::spawn(move || {
-            let (reader, mut writer) = connect(&client_name, Duration::from_secs(5)).unwrap().split().unwrap();
+        let (done, wait) = std::sync::mpsc::channel::<()>();
+        let body = std::thread::spawn(move || {
+            let name = format!(r"\\.\pipe\lajush-unit-{}", std::process::id());
+            let mut listener = Listener::bind(&name).unwrap();
+            assert!(Listener::bind(&name).is_err(), "the name is claimed once");
+            let client_name = name.clone();
+            let client = std::thread::spawn(move || {
+                let (reader, mut writer) = connect(&client_name, Duration::from_secs(5)).unwrap().split().unwrap();
+                let mut reader = BufReader::new(reader);
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "hello\n");
+                writer.write_all(b"ping\n").unwrap();
+                line.clear();
+                reader.read_line(&mut line).unwrap();
+                assert_eq!(line, "got ping\n");
+            });
+            let accept_until = Instant::now() + Duration::from_secs(10);
+            let connection = loop {
+                if let Some(c) = listener.accept(Duration::from_millis(100)).unwrap() {
+                    break c;
+                }
+                if Instant::now() >= accept_until {
+                    panic!("listener.accept timed out after 10s: the client never connected");
+                }
+            };
+            let (reader, mut writer) = connection.split().unwrap();
             let mut reader = BufReader::new(reader);
+            // Written while the client's reader is already waiting.
+            writer.write_all(b"hello\n").unwrap();
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "hello\n");
-            writer.write_all(b"ping\n").unwrap();
+            writer.write_all(format!("got {line}").as_bytes()).unwrap();
+            client.join().unwrap();
+            // The client has gone: the end, not an error.
             line.clear();
-            reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "got ping\n");
+            assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+            let _ = done.send(());
         });
-        let connection = loop {
-            if let Some(c) = listener.accept(Duration::from_millis(100)).unwrap() {
-                break c;
-            }
-        };
-        let (reader, mut writer) = connection.split().unwrap();
-        let mut reader = BufReader::new(reader);
-        // Written while the client's reader is already waiting.
-        writer.write_all(b"hello\n").unwrap();
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        writer.write_all(format!("got {line}").as_bytes()).unwrap();
-        client.join().unwrap();
-        // The client has gone: the end, not an error.
-        line.clear();
-        assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+        match wait.recv_timeout(Duration::from_secs(30)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!(
+                "a_client_and_the_core_talk_both_ways timed out after 30s: the client thread never finished (accept loop, a read_line, or client.join() is stuck)"
+            ),
+            _ => body.join().unwrap(),
+        }
     }
 }

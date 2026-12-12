@@ -56,6 +56,15 @@ impl WorkerProgram {
     pub fn this_exe() -> std::io::Result<Self> {
         Ok(Self { program: crate::self_exe::path()?, args: vec!["worker".into()], envs: Vec::new() })
     }
+
+    /// The install's current version's `worker` mode, when the versioned
+    /// layout is in place, else this executable's. A long-lived server
+    /// (HTTP) calls this when a new session starts, so the session's
+    /// workers come from the version the install points at now, not from
+    /// the binary the server was started from.
+    pub fn current() -> std::io::Result<Self> {
+        Ok(Self { program: crate::self_exe::current_program()?, args: vec!["worker".into()], envs: Vec::new() })
+    }
 }
 
 /// Which of a command's output streams some bytes came on.
@@ -113,7 +122,16 @@ pub struct Session {
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
-        let current = Worker::spawn(&program, config.frame_limit).ok();
+        let current = match Worker::spawn(&program, config.frame_limit) {
+            Ok(worker) => Some(worker),
+            // A worker that never starts used to vanish in `.ok()`: the
+            // first call then silently paid for a cold start, and nothing
+            // said why.
+            Err(e) => {
+                crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
+                None
+            }
+        };
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true }
     }
 
@@ -271,7 +289,16 @@ impl Session {
     /// Starts a new current worker if there is none.
     fn replace(&mut self) {
         if self.spare && self.current.is_none() {
-            self.current = Worker::spawn(&self.program, self.config.frame_limit).ok();
+            match Worker::spawn(&self.program, self.config.frame_limit) {
+                Ok(worker) => self.current = Some(worker),
+                // A spare worker that never starts used to vanish in
+                // `.ok()`, like the first worker did before 94567878
+                // logged it: the next call then silently paid for a cold
+                // start, and nothing said why.
+                Err(e) => {
+                    crate::mcp::trace(&format!("lajush: the spare worker did not start: {e}"));
+                }
+            }
         }
     }
 

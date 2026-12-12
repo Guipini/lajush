@@ -14,6 +14,12 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const REPLY_WAIT: Duration = Duration::from_secs(20);
+/// How long one HTTP step may wait: the server answers in milliseconds
+/// when it is alive, so a wait this long means it never will. The server
+/// only closes the connection after it answers, and its wait for a
+/// session's answer is 24 h, so an unbounded read here would hang the
+/// test until CI kills the run.
+const HTTP_WAIT: Duration = Duration::from_secs(10);
 
 struct Client {
     child: Child,
@@ -1349,20 +1355,72 @@ fn a_relay_stays_when_an_update_does_not_answer() {
 }
 
 /// One HTTP exchange with `lajush mcp --http`: the status, the session id
-/// header, and the body.
-fn http(port: u16, method: &str, headers: &[(&str, &str)], body: &str) -> (u16, Option<String>, String) {
+/// header, and the body. Every wait is bounded by [`HTTP_WAIT`]: a request
+/// the server never answers fails here with `what` naming the step,
+/// instead of hanging the test. The reply is read by its `Content-Length`,
+/// not to the end of the connection: the server sends `Content-Length` on
+/// every response, and reading to the end would wait forever if a stray
+/// handle keeps the connection open (the Windows initialize timeout, runs
+/// 415/418/423). Reading by length also tells a missing reply apart from
+/// a missing close: no head means the server never answered, a short body
+/// means it answered but stopped. `stderr` is what the server has printed
+/// so far: a server that never answers may have said why on its own stderr
+/// (a panic in its session thread, say), and without it the failure shows
+/// only this side of the connection.
+fn http(
+    port: u16,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+    what: &str,
+    stderr: &Arc<Mutex<Vec<String>>>,
+) -> (u16, Option<String>, String) {
     use std::io::Read;
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    use std::net::SocketAddr;
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&address, HTTP_WAIT)
+        .unwrap_or_else(|e| panic!("http {what}: connect to {address} failed: {e}; server stderr: {:?}", stderr.lock().unwrap()));
+    stream.set_read_timeout(Some(HTTP_WAIT)).unwrap();
+    stream.set_write_timeout(Some(HTTP_WAIT)).unwrap();
     let mut request = format!("{method} /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n", body.len());
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
     request.push_str("\r\n");
     request.push_str(body);
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap();
-    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    stream
+        .write_all(request.as_bytes())
+        .unwrap_or_else(|e| panic!("http {what}: write to {address} failed: {e}; server stderr: {:?}", stderr.lock().unwrap()));
+    let mut reader = BufReader::new(stream);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap_or_else(|e| {
+            panic!(
+                "http {what}: no reply within {HTTP_WAIT:?}: the server never answered: {e}; server stderr: {:?}",
+                stderr.lock().unwrap()
+            )
+        });
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if line.is_empty() {
+            panic!("http {what}: the server closed the connection with no reply; server stderr: {:?}", stderr.lock().unwrap());
+        }
+        head.push_str(&line);
+    }
+    let length: usize =
+        head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| {
+            panic!("http {what}: the reply has no Content-Length: {head:?}; server stderr: {:?}", stderr.lock().unwrap())
+        });
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap_or_else(|e| {
+        panic!(
+            "http {what}: the reply stopped within {HTTP_WAIT:?} with a short body (head: {head:?}): {e}; server stderr: {:?}",
+            stderr.lock().unwrap()
+        )
+    });
+    let body = String::from_utf8(body).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).map(str::to_owned);
     (status, session, body.to_owned())
@@ -1378,34 +1436,71 @@ fn http_serves_a_session_and_refuses_strangers() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut lines = BufReader::new(server.stderr.take().unwrap()).lines();
-    let line = lines.next().unwrap().unwrap();
+    // The server's stderr, read on a thread of its own: the first line
+    // names the port it serves, and every line is kept, so a server that
+    // never prints its listen line fails here naming what it did print,
+    // instead of the test hanging on its first line forever.
+    let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (first_tx, first_rx) = channel();
+    {
+        let stderr_lines = stderr_lines.clone();
+        let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            let mut first = Some(first_tx);
+            for line in lines {
+                match line {
+                    Ok(line) => {
+                        if let Some(tx) = first.take() {
+                            let _ = tx.send(line.clone());
+                        }
+                        stderr_lines.lock().unwrap().push(line);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let line = first_rx.recv_timeout(HTTP_WAIT).unwrap_or_else(|_| {
+        panic!("the HTTP server printed no listen line within {HTTP_WAIT:?}; its stderr so far: {:?}", stderr_lines.lock().unwrap())
+    });
     let port: u16 = line.rsplit(':').next().unwrap().trim_end_matches("/mcp").parse().unwrap_or_else(|_| panic!("{line}"));
     let auth = ("Authorization", "Bearer t0ken");
     let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}).to_string();
 
-    assert_eq!(http(port, "POST", &[], &init).0, 401, "no token");
-    assert_eq!(http(port, "POST", &[auth, ("Origin", "http://example.com")], &init).0, 403, "a foreign origin");
-    assert_eq!(http(port, "GET", &[auth], "").0, 405, "no server-sent stream");
+    assert_eq!(http(port, "POST", &[], &init, "no token", &stderr_lines).0, 401, "no token");
+    assert_eq!(
+        http(port, "POST", &[auth, ("Origin", "http://example.com")], &init, "a foreign origin", &stderr_lines).0,
+        403,
+        "a foreign origin"
+    );
+    assert_eq!(http(port, "GET", &[auth], "", "no server-sent stream", &stderr_lines).0, 405, "no server-sent stream");
 
-    let (status, session, body) = http(port, "POST", &[auth, ("Origin", "http://localhost:3000")], &init);
+    let (status, session, body) = http(port, "POST", &[auth, ("Origin", "http://localhost:3000")], &init, "initialize", &stderr_lines);
     assert_eq!(status, 200, "{body}");
     let session = session.expect("a session id");
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["id"], 1, "{body}");
     let with = [auth, ("Mcp-Session-Id", session.as_str())];
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
-    assert_eq!(http(port, "POST", &with, &initialized).0, 202);
+    assert_eq!(http(port, "POST", &with, &initialized, "notifications/initialized", &stderr_lines).0, 202);
     let call =
         json!({"jsonrpc": "2.0", "id": "c", "method": "tools/call", "params": {"name": "run", "arguments": {"command": "echo over-http"}}})
             .to_string();
-    let (status, _, body) = http(port, "POST", &with, &call);
+    let (status, _, body) = http(port, "POST", &with, &call, "tools/call run echo over-http", &stderr_lines);
     assert_eq!(status, 200, "{body}");
     let reply: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(reply["id"], "c");
     assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("over-http"), "{body}");
 
-    assert_eq!(http(port, "DELETE", &with, "").0, 200);
-    assert_eq!(http(port, "POST", &with, &call).0, 404, "the session has ended");
+    assert_eq!(http(port, "DELETE", &with, "", "DELETE ends the session", &stderr_lines).0, 200);
+    assert_eq!(http(port, "POST", &with, &call, "POST after the session ended", &stderr_lines).0, 404, "the session has ended");
     server.kill().unwrap();
-    server.wait().unwrap();
+    let until = Instant::now() + HTTP_WAIT;
+    loop {
+        match server.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => panic!("the HTTP server did not end within {HTTP_WAIT:?} of kill"),
+            Err(e) => panic!("waiting for the HTTP server failed: {e}"),
+        }
+    }
 }

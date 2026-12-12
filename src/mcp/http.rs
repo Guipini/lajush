@@ -27,6 +27,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::{Core, ReadLine, Server};
+use crate::session::WorkerProgram;
 
 /// The most a request's headers and body may hold together.
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
@@ -36,7 +37,13 @@ const MAX_REQUEST: usize = 16 * 1024 * 1024;
 const ANSWER_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Serves MCP over HTTP at `address` until the process is stopped.
-pub(super) fn main(core: Arc<Core>, address: &str) -> u8 {
+///
+/// Every session gets a [`Core`] of its own, created when the session
+/// starts, so a session's workers come from the version the install points
+/// at now (see [`WorkerProgram::current`]) rather than from the binary
+/// this server was started from. A session that is already connected keeps
+/// its own Core until it ends; it is not moved to a new version.
+pub(super) fn main(config: super::Config, address: &str) -> u8 {
     let address: SocketAddr = match address.parse() {
         Ok(a) => a,
         Err(e) => {
@@ -65,8 +72,18 @@ pub(super) fn main(core: Arc<Core>, address: &str) -> u8 {
     };
     let bound = listener.local_addr().map_or_else(|_| address.to_string(), |a| a.to_string());
     eprintln!("lajush: serving MCP at http://{bound}/mcp");
-    let service = Arc::new(Service { core, token, sessions: Mutex::new(HashMap::new()) });
-    for stream in listener.incoming().flatten() {
+    let service = Arc::new(Service { config, token, sessions: Mutex::new(HashMap::new()) });
+    for result in listener.incoming() {
+        let stream = match result {
+            Ok(stream) => stream,
+            // A failed accept used to vanish in `.flatten()`: the
+            // connection then sat in the backlog with nothing reading it,
+            // which looks exactly like a server that never answers.
+            Err(e) => {
+                super::trace(&format!("lajush: cannot accept a connection: {e}"));
+                continue;
+            }
+        };
         let service = service.clone();
         std::thread::spawn(move || {
             let _ = service.connection(stream);
@@ -75,9 +92,10 @@ pub(super) fn main(core: Arc<Core>, address: &str) -> u8 {
     0
 }
 
-/// The sessions of one HTTP server.
+/// The sessions of one HTTP server. The settings every new session's
+/// Core is created from; each session gets a Core of its own.
 struct Service {
-    core: Arc<Core>,
+    config: super::Config,
     token: String,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
@@ -101,11 +119,23 @@ struct Request {
 impl Service {
     /// Serves the requests of one connection, kept alive between them.
     fn connection(&self, stream: TcpStream) -> io::Result<()> {
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut writer = stream;
-        while let Some(request) = read_request(&mut reader)? {
+        // One handle to the socket, for reading and writing both: a second
+        // handle from `try_clone` is inheritable on Windows, and a worker
+        // started while this connection is open (the first call starts one,
+        // or the replacement started after a call) inherits it and holds
+        // the connection open after this side has closed it, so the client
+        // never sees the close and waits until its own timeout. The socket
+        // `accept` returns is not inheritable, so one handle is enough: the
+        // reply is written, this drops, and the client sees the end. That is
+        // what runs 415, 418 and 423 showed: the failing step moved with
+        // the first worker start (initialize, the first call, initialize
+        // again) while every other test passed. The EOF probe in run #425
+        // confirmed it: the plain accepted socket gave EOF in 13.6us while
+        // the cloned reader gave 5 bytes and no EOF within 2 s.
+        let mut stream = BufReader::new(stream);
+        while let Some(request) = read_request(&mut stream)? {
             let (status, headers, body) = self.answer(&request);
-            write_response(&mut writer, status, &headers, &body)?;
+            write_response(stream.get_mut(), status, &headers, &body)?;
             if request.headers.get("connection").is_some_and(|c| c.eq_ignore_ascii_case("close")) {
                 break;
             }
@@ -147,7 +177,10 @@ impl Service {
         let (session, new_id) = match (method, session_id) {
             (Some("initialize"), _) => {
                 let id = new_id();
-                let session = Session::start(self.core.clone());
+                let session = match Session::start(self.config.clone()) {
+                    Ok(s) => s,
+                    Err(e) => return error(500, &format!("cannot start a session: {e}")),
+                };
                 self.lock().insert(id.clone(), session.clone());
                 (session, Some(id))
             }
@@ -172,6 +205,9 @@ impl Service {
         session.send(&request.body);
         match rx.recv_timeout(ANSWER_WAIT) {
             Ok(answer) => {
+                if method == Some("initialize") {
+                    super::trace(&format!("lajush: [{}ms] initialize answered", super::stamp_ms()));
+                }
                 headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
                 (200, headers, answer)
             }
@@ -188,8 +224,20 @@ impl Service {
 }
 
 impl Session {
-    /// A session whose server runs on threads of its own until it ends.
-    fn start(core: Arc<Core>) -> Arc<Self> {
+    /// A session whose server runs on threads of its own until it ends. The
+    /// Core is created here, from the settings and the version the install
+    /// points at now, so a new session's workers come from the current
+    /// version rather than from the binary this server was started from.
+    /// A session that is already connected keeps its own Core until it
+    /// ends; it is not moved to a new version. The Core starts cold: no
+    /// worker process is started here, so `initialize` is answered at once
+    /// instead of waiting on one (starting a worker can stall on Windows,
+    /// and a stalled `initialize` is answered with nothing at all); the
+    /// worker starts with the session's first call.
+    fn start(config: super::Config) -> io::Result<Arc<Self>> {
+        super::trace(&format!("lajush: [{}ms] starting a session", super::stamp_ms()));
+        let program = WorkerProgram::current()?;
+        let core = Arc::new(Core::cold(config, program));
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
@@ -209,7 +257,8 @@ impl Session {
             server.serve();
             server.join_threads();
         });
-        Arc::new(Self { input: Mutex::new(Some(tx)), waiting })
+        super::trace(&format!("lajush: [{}ms] session started", super::stamp_ms()));
+        Ok(Arc::new(Self { input: Mutex::new(Some(tx)), waiting }))
     }
 
     fn send(&self, message: &[u8]) {

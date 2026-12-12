@@ -52,19 +52,38 @@ fn private_dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
+/// The hash that names the core, from the program, the user, the environment,
+/// and the release. A different release hashes differently, so a client of a
+/// new release starts a new core instead of joining the old one, and the old
+/// core drains when idle.
+fn name_hash(
+    exe: &PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    uid: u32,
+    vars: &[(std::ffi::OsString, std::ffi::OsString)],
+    release: &str,
+) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    (exe, len, modified, uid).hash(&mut hasher);
+    vars.hash(&mut hasher);
+    release.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// The socket of the core for clients started as this one was: the same
 /// program file, the same user and the same environment, so a client's
 /// commands never run with another client's environment.
 pub fn default_name() -> io::Result<String> {
     let exe = std::env::current_exe()?;
     let meta = std::fs::metadata(&exe)?;
-    let mut hasher = std::hash::DefaultHasher::new();
-    // SAFETY: no preconditions.
-    (&exe, meta.len(), meta.modified().ok(), unsafe { libc::getuid() }).hash(&mut hasher);
     let mut vars: Vec<_> = std::env::vars_os().collect();
     vars.sort();
-    vars.hash(&mut hasher);
-    Ok(private_dir()?.join(format!("core-{:016x}.sock", hasher.finish())).to_string_lossy().into_owned())
+    // The release this binary was stamped with ("dev" for a dev build).
+    let release = crate::stamp::this_release().map(|r| r.tag()).unwrap_or_else(|| "dev".to_owned());
+    // SAFETY: no preconditions.
+    let hash = name_hash(&exe, meta.len(), meta.modified().ok(), unsafe { libc::getuid() }, &vars, &release);
+    Ok(private_dir()?.join(format!("core-{hash:016x}.sock")).to_string_lossy().into_owned())
 }
 
 /// The core's end: waits for clients at a socket.
@@ -216,5 +235,25 @@ mod tests {
         assert!(listener.accept(Duration::from_millis(50)).unwrap().is_none());
         drop(listener);
         assert!(!Path::new(&name).exists(), "the socket goes with the core");
+    }
+
+    /// The name is stable for one release, and a new release gets a new
+    /// name: the versioning that lets a new client start a new core after
+    /// an update while the old one drains.
+    #[test]
+    fn the_name_is_versioned_by_release() {
+        let exe = PathBuf::from("/usr/local/bin/lajush");
+        let vars: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![("HOME".into(), "/home/x".into())];
+        let base = name_hash(&exe, 1000, None, 1000, &vars, "v0.0.8");
+        assert_eq!(base, name_hash(&exe, 1000, None, 1000, &vars, "v0.0.8"), "same release, same name");
+        assert_ne!(base, name_hash(&exe, 1000, None, 1000, &vars, "v0.0.9"), "a new release gets a new name");
+        assert_ne!(base, name_hash(&exe, 1000, None, 1000, &vars, "v0.0.8-alpha.1"), "a new lane gets a new name");
+        assert_ne!(base, name_hash(&exe, 1000, None, 1000, &vars, "dev"), "a dev build gets a new name");
+        assert_ne!(
+            base,
+            name_hash(&PathBuf::from("/opt/lajush"), 1000, None, 1000, &vars, "v0.0.8"),
+            "a different program still gets a new name"
+        );
+        assert_eq!(default_name().unwrap(), default_name().unwrap(), "the name is stable in one process");
     }
 }

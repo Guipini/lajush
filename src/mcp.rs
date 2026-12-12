@@ -114,15 +114,8 @@ pub fn http_main(address: &str) -> u8 {
         }
     };
     crate::job::keep_std_handles_private();
-    let program = match WorkerProgram::this_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("lajush: cannot find this program: {e}");
-            return 1;
-        }
-    };
     output::sweep(&config.output_files.dir);
-    http::main(Arc::new(Core::new(config, program)), address)
+    http::main(config, address)
 }
 
 pub fn main() -> u8 {
@@ -445,6 +438,17 @@ impl Core {
         // The first session starts its worker now, so it is warm by the first call.
         let first = Session::new(config.clone(), program.clone());
         Self { cache: Cache::new(config.cache), stats: Stats::default(), config, program, idle: Mutex::new(vec![first]) }
+    }
+
+    /// A core whose first session starts its worker only when a call needs
+    /// it ([`Session::cold`]): for an HTTP session, whose `initialize` must
+    /// not wait on starting a worker process. Starting one can stall on
+    /// Windows (a new process under a job object, a cold binary), and a
+    /// stalled `initialize` is answered with nothing at all; a call that
+    /// starts the worker instead waits at most `LAJUSH_READY_MS` and gets a
+    /// proper error when the worker will not start.
+    fn cold(config: Config, program: WorkerProgram) -> Self {
+        Self { cache: Cache::new(config.cache), stats: Stats::default(), config, program, idle: Mutex::new(Vec::new()) }
     }
 
     /// A session for one command: a warm one if there is one.
@@ -846,6 +850,7 @@ impl Server {
     fn answer(&self, id: Value, method: &str, params: &Value) {
         let result = match method {
             "initialize" => {
+                trace(&format!("lajush: [{}ms] answering initialize", stamp_ms()));
                 let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
                 let version = if PROTOCOL_VERSIONS.contains(&asked) { asked } else { PROTOCOL_VERSIONS[PROTOCOL_VERSIONS.len() - 1] };
                 json!({
@@ -901,6 +906,23 @@ fn reply(id: &Value, result: Value) -> Value {
 
 fn error(id: &Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// Milliseconds since the Unix epoch, for the stderr tracing that names
+/// where a request stalls: wall-clock time, so it lines up with the CI
+/// log around it.
+pub(crate) fn stamp_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
+/// One tracing line on stderr that never panics: `eprintln!` panics when
+/// the write fails (std `print_to`, `library/std/src/io/stdio.rs`), and a
+/// client may close the server's stderr — see
+/// `a_closed_stderr_does_not_stop_the_server_cleaning_up` in tests/mcp.rs.
+/// A failed trace is dropped, never turned into a dead serving thread.
+pub(crate) fn trace(line: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{line}");
 }
 
 fn tool_result(text: &str, is_error: bool) -> Value {
