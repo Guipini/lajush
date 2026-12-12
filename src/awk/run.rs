@@ -838,6 +838,44 @@ impl<'p> Interp<'p> {
         value
     }
 
+    /// Field `n` (from 1; 0 is the record) as a number, read straight from
+    /// the record's text: a sum over a field parses without making a value
+    /// for it (F23: the value's allocation was ~10 ms of the sum workload
+    /// on the 0.0.8 release build). It is the same number `get_field`
+    /// would give: a place in the record is parsed as input, a set field
+    /// is its value's number, and a field past `NF` is 0.
+    fn field_num(&mut self, n: usize) -> R<f64> {
+        if n == 0 {
+            self.rebuild();
+            let record = &self.record;
+            return Ok(value::looks_numeric(record).unwrap_or_else(|| value::str_to_num(record)));
+        }
+        self.ensure_split()?;
+        if n > self.nf {
+            return Ok(0.0);
+        }
+        Ok(match &self.fields[n - 1] {
+            Field::At(start, end) => {
+                let (start, end) = (*start, *end);
+                let text = &self.record[start..end];
+                value::looks_numeric(text).unwrap_or_else(|| value::str_to_num(text))
+            }
+            Field::Val(v) => v.num(),
+        })
+    }
+
+    /// An expression as a number, reading a field straight from the record
+    /// instead of making a value for it first (see [`Self::field_num`]).
+    fn num(&mut self, e: &Expr) -> R<f64> {
+        match e {
+            Expr::Field(i) => {
+                let n = self.field_index(i)?;
+                self.field_num(n)
+            }
+            _ => Ok(self.eval(e)?.num()),
+        }
+    }
+
     fn rebuild(&mut self) {
         if !self.dirty {
             return;
@@ -1259,8 +1297,11 @@ impl<'p> Interp<'p> {
                 let v = match op {
                     None => self.eval(value)?,
                     Some(op) => {
-                        let old = self.get_place(&place)?.num();
-                        let rhs = self.eval(value)?.num();
+                        let old = match &place {
+                            Place::Field(n) => self.field_num(*n)?,
+                            _ => self.get_place(&place)?.num(),
+                        };
+                        let rhs = self.num(value)?;
                         Value::Num(self.arith(*op, old, rhs, true)?)
                     }
                 };
@@ -1280,8 +1321,8 @@ impl<'p> Interp<'p> {
             Expr::Neg(x) => Value::Num(-self.eval(x)?.num()),
             Expr::Plus(x) => Value::Num(self.eval(x)?.num()),
             Expr::Bin(op, x, y) => {
-                let a = self.eval(x)?.num();
-                let c = self.eval(y)?.num();
+                let a = self.num(x)?;
+                let c = self.num(y)?;
                 Value::Num(self.arith(*op, a, c, false)?)
             }
             Expr::Cmp(op, x, y) => {
@@ -1312,7 +1353,10 @@ impl<'p> Interp<'p> {
             }
             Expr::Incr { pre, delta, target } => {
                 let place = self.place(target)?;
-                let old = self.get_place(&place)?.num();
+                let old = match &place {
+                    Place::Field(n) => self.field_num(*n)?,
+                    _ => self.get_place(&place)?.num(),
+                };
                 let new = old + delta;
                 self.set_place(&place, Value::Num(new))?;
                 Value::Num(if *pre { new } else { old })
@@ -1568,14 +1612,48 @@ impl<'p> Interp<'p> {
                     if i > 0 {
                         text.push_str(&ofs);
                     }
-                    let v = self.eval(a)?;
-                    text.push_str(&self.out_text(&v));
+                    match a {
+                        Expr::Field(fi) => self.print_field(&mut text, fi)?,
+                        _ => {
+                            let v = self.eval(a)?;
+                            text.push_str(&self.out_text(&v));
+                        }
+                    }
                 }
             }
             text.push_str(&self.gstr(ORS));
         }
         let bytes = rawbytes::encode(&text);
         self.write(redirect, &bytes)
+    }
+
+    /// A field as `print` writes it, straight from the record when it
+    /// still lives there: no value is made for it (F23: the value's
+    /// allocation was ~9 ms per printed field on the print workload).
+    /// A set field is its value's text, and a field past `NF` is empty,
+    /// as `get_field` gives them.
+    fn print_field(&mut self, text: &mut String, fi: &Expr) -> R<()> {
+        let n = self.field_index(fi)?;
+        if n == 0 {
+            self.rebuild();
+            text.push_str(&self.record.clone());
+            return Ok(());
+        }
+        self.ensure_split()?;
+        if n > self.nf {
+            return Ok(());
+        }
+        match &self.fields[n - 1] {
+            Field::At(start, end) => {
+                let (start, end) = (*start, *end);
+                text.push_str(&self.record[start..end]);
+            }
+            Field::Val(v) => {
+                let t = self.out_text(v);
+                text.push_str(&t);
+            }
+        }
+        Ok(())
     }
 
     fn write(&mut self, redirect: Option<&Redirect>, bytes: &[u8]) -> R<()> {
@@ -2526,6 +2604,11 @@ fn split_spans(fields: &mut Vec<Field>, text: &str, mode: &Split, paragraph: boo
     let bytes = text.as_bytes();
     match mode {
         Split::Default => {
+            // A byte at a time: for the short fields of a field-heavy file
+            // this beats a `memchr3` per field, whose per-call setup costs
+            // more than scanning the few bytes to the next blank (measured
+            // on 200k x 13 fields, release: byte loop 10.7 ms, memchr3
+            // 37.6 ms for the scan alone; F23).
             let blank = |b: u8| matches!(b, b' ' | b'\t' | b'\n');
             let mut i = 0;
             loop {
@@ -2886,9 +2969,19 @@ mod tests {
         assert_eq!(spans("a\nb", Split::Default, true, false), Some(vec!["a", "b"]));
         assert_eq!(spans("", Split::Default, false, false), Some(vec![]));
         assert_eq!(spans(" \t ", Split::Default, false, false), Some(vec![]));
+        // Mixed blanks, leading and trailing runs, and a field at the end
+        // with no separator after it: the blank scan must not lose or
+        // merge a field at any of those places.
+        assert_eq!(spans("a  b\t\tc\n\nd ", Split::Default, false, false), Some(vec!["a", "b", "c", "d"]));
+        assert_eq!(spans(" \t a b \n", Split::Default, false, false), Some(vec!["a", "b"]));
+        assert_eq!(spans("abc", Split::Default, false, false), Some(vec!["abc"]));
+        assert_eq!(spans("a b\tc\nd", Split::Default, false, false), Some(vec!["a", "b", "c", "d"]));
         assert_eq!(spans(":a::é:", Split::Char(':'), false, false), Some(vec!["", "a", "", "é", ""]));
         assert_eq!(spans("a\tb", Split::Char('\t'), false, false), Some(vec!["a", "b"]));
         assert_eq!(spans("", Split::Char(':'), false, false), Some(vec![]));
+        assert_eq!(spans("a::b:", Split::Char(':'), false, false), Some(vec!["a", "", "b", ""]));
+        assert_eq!(spans("::", Split::Char(':'), false, false), Some(vec!["", "", ""]));
+        assert_eq!(spans("abc", Split::Char(':'), false, false), Some(vec!["abc"]));
         assert_eq!(spans("x:y", Split::Char(':'), false, true), Some(vec!["x", "y"]), "case does not matter to ':'");
         assert_eq!(spans("aéb", Split::Char('é'), false, false), None, "a character of more bytes than one");
         assert_eq!(spans("aAb", Split::Char('a'), false, true), None, "a letter, case ignored");

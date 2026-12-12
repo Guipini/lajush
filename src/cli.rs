@@ -12,16 +12,18 @@
 //! they come. Past the cap the first and last parts stay, with a line naming
 //! the file that holds all of it and a `[summary:]` of what was cut, as the
 //! MCP tool does ([`crate::output`]). Files older than a day are removed when lajush
-//! next runs. `--cap 0` runs the command in this process instead, with this
-//! process's own streams, uncut, as earlier releases did.
+//! next runs. `--cap 0` writes the command's bytes unchanged as they come,
+//! with no cap and no file: the command still runs in the worker, so it
+//! cannot end lajush or leave work running either.
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
 use crate::config::{CallTimeout, Config};
-use crate::mcp::{MIN_BATCH_SHARE, Slot, exited_zero, render_batch};
+use crate::mcp::{BatchArgs, MIN_BATCH_SHARE, Slot, check_after, exited_zero, next_slot, render_batch};
 use crate::output;
 use crate::output::{OutputFiles, Summary};
 use crate::session::{Outcome, Session, Status, Stream, WorkerProgram};
@@ -36,7 +38,7 @@ Runs a bash command line in a fresh shell and exits with its status.
                       for byte; past it the first and last parts stay, with a line
                       naming the file that holds all of it and a [summary:] of
                       what was cut (default: LAJUSH_OUTPUT_CAP, 4096).
-                      0 keeps everything and runs the command in this process
+                      0 keeps everything, uncut
   --timeout-ms <ms>   stop the command and everything it started after <ms>
                       milliseconds (default: one day)
   --file <path>       read the command line from <path> ('-': standard input),
@@ -51,7 +53,8 @@ pub const BATCH_HELP: &str = "usage: lajush run_batch [option]... [--] <command>
        lajush run_batch [option]... --file <path>
 Runs several bash command lines side by side, each in its own fresh shell,
 and prints each one's part in the order given ([n] command, output, status),
-then a [batch: ...] summary.
+then a [batch: ...] summary. At most LAJUSH_MAX_CALLS run at once (one per
+logical processor by default); the rest wait their turn.
 
   --cwd <dir>         run the commands in <dir>
   --cap <bytes>       share twice this much of output among the commands (each
@@ -59,6 +62,14 @@ then a [batch: ...] summary.
   --timeout-ms <ms>   stop each command after <ms> milliseconds (default: one day)
   --file <path>       read the commands from <path>, one per line ('-': standard
                       input); blank lines are skipped
+  --fail-fast         once a command fails (exits non-zero, times out or cannot
+                      run), do not start the ones still waiting; ones already
+                      running finish
+  --after <list>      repeatable, one list per command in turn: the numbers (as
+                      in its [n] line) of earlier commands it waits for,
+                      separated by commas (empty: none). When one of them did
+                      not exit 0, the command is not run. May name only
+                      earlier commands; fewer lists than commands is fine.
   --help              show this text
 
 The commands get no standard input. Exit status: 0 when every command exited 0,
@@ -72,6 +83,10 @@ struct Args {
     timeout: Option<CallTimeout>,
     file: Option<String>,
     commands: Vec<String>,
+    /// One `--after` list per command in turn, the 1-based numbers as
+    /// given; checked against the command count in [`run_batch`].
+    after: Vec<Vec<usize>>,
+    fail_fast: bool,
     help: bool,
 }
 
@@ -96,6 +111,10 @@ fn parse(args: &[&str]) -> Result<Args, String> {
             out.help = true;
             continue;
         }
+        if name == "--fail-fast" && inline.is_none() {
+            out.fail_fast = true;
+            continue;
+        }
         let value = match inline {
             Some(v) => v.to_owned(),
             None => {
@@ -112,6 +131,19 @@ fn parse(args: &[&str]) -> Result<Args, String> {
                 out.timeout = Some(CallTimeout::from_millis("--timeout-ms", ms).map_err(|e| e.0)?);
             }
             "--file" => out.file = Some(value),
+            "--after" => {
+                let mut waits = Vec::new();
+                if !value.trim().is_empty() {
+                    for part in value.split(',') {
+                        waits.push(
+                            part.trim()
+                                .parse()
+                                .map_err(|_| format!("--after must be command numbers separated by commas, not {value:?}"))?,
+                        );
+                    }
+                }
+                out.after.push(waits);
+            }
             _ => return Err(format!("unknown option {name}")),
         }
     }
@@ -161,6 +193,9 @@ pub fn run(args: &[&str]) -> u8 {
         let _ = writeln!(std::io::stdout(), "{RUN_HELP}");
         return 0;
     }
+    if args.fail_fast || !args.after.is_empty() {
+        return usage("--fail-fast and --after are run_batch options", RUN_HELP);
+    }
     let command = match (&args.file, args.commands.as_slice()) {
         (Some(path), []) => match read_file(path) {
             Ok(text) => text,
@@ -172,15 +207,6 @@ pub fn run(args: &[&str]) -> u8 {
         (None, [command]) => command.clone(),
         _ => return usage("give one command, or --file", RUN_HELP),
     };
-    if args.cap == Some(0) {
-        if let Some(dir) = &args.cwd
-            && let Err(e) = std::env::set_current_dir(dir)
-        {
-            eprintln!("lajush: cannot use {dir} as the working directory: {e}");
-            return 125;
-        }
-        return crate::engine::run(&command);
-    }
     let (config, mut program) = match prepare() {
         Ok(p) => p,
         Err(code) => return code,
@@ -193,9 +219,26 @@ pub fn run(args: &[&str]) -> u8 {
         program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
     }
     let mut session = Session::single(config, program);
+    let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
+    if args.cap == Some(0) {
+        // No cap: the bytes go out unchanged as they come, still from the
+        // worker, so a command that ends its shell ends the worker, not
+        // lajush, and what it left running ends with the session.
+        let mut out = std::io::stdout().lock();
+        let mut err = std::io::stderr().lock();
+        let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, None, &mut |stream, bytes| {
+            let w: &mut dyn Write = match stream {
+                Stream::Stdout => &mut out,
+                Stream::Stderr => &mut err,
+            };
+            let _ = w.write_all(bytes).and_then(|()| w.flush());
+        });
+        drop(session);
+        drop(stdin);
+        return exit_status(&status, start.elapsed().as_millis(), &mut err);
+    }
     let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
     let mut err = RawCap::new(std::io::stderr().lock(), cap, files);
-    let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, None, &mut |stream, bytes| match stream {
         Stream::Stdout => out.push(bytes),
         Stream::Stderr => err.push(bytes),
@@ -398,26 +441,43 @@ pub fn run_batch(args: &[&str]) -> u8 {
         Ok(p) => p,
         Err(code) => return code,
     };
+    let after = match check_after(args.after, commands.len()) {
+        Ok(after) => after,
+        Err(e) => return usage(&e, BATCH_HELP),
+    };
     let cap = args.cap.unwrap_or(config.output_cap).max(1);
     let share = (cap.saturating_mul(2) / commands.len()).max(MIN_BATCH_SHARE);
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
+    // The MCP batch's own scheduler: at most LAJUSH_MAX_CALLS run at once,
+    // so --fail-fast has waiting commands to skip and --after has commands
+    // to hold back. Without either flag a batch that fits in the places
+    // still starts every command at once, as before.
+    let batch = BatchArgs { commands: commands.clone(), cwd: args.cwd.clone(), timeout, fail_fast: args.fail_fast, after };
+    let count = commands.len();
+    let slots = Mutex::new(vec![Slot::Waiting; count]);
+    let changed = Condvar::new();
+    let outcomes: Mutex<Vec<Option<Outcome>>> = Mutex::new((0..count).map(|_| None).collect());
+    let cancel = AtomicBool::new(false);
     let start = Instant::now();
-    let outcomes: Mutex<Vec<Option<Outcome>>> = Mutex::new((0..commands.len()).map(|_| None).collect());
     std::thread::scope(|scope| {
-        for (i, command) in commands.iter().enumerate() {
-            let (config, program, outcomes, cwd) = (config.clone(), program.clone(), &outcomes, args.cwd.as_deref());
-            scope.spawn(move || {
-                let mut session = Session::single(config, program);
-                let outcome = session.run_capped(command, cwd, timeout, None, share);
-                drop(session);
-                outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = Some(outcome);
+        for _ in 0..count.min(config.max_calls) {
+            scope.spawn(|| {
+                while let Some(i) = next_slot(&slots, &changed, &batch, &cancel) {
+                    let (config, program, outcomes, cwd) = (config.clone(), program.clone(), &outcomes, args.cwd.as_deref());
+                    let mut session = Session::single(config, program);
+                    let outcome = session.run_capped(&commands[i], cwd, timeout, None, share);
+                    drop(session);
+                    let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
+                    outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = Some(outcome);
+                    slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = done;
+                    changed.notify_all();
+                }
             });
         }
     });
     let outcomes = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let slots: Vec<Slot> =
-        outcomes.iter().map(|o| if o.as_ref().is_some_and(|o| exited_zero(&o.status)) { Slot::Ok } else { Slot::Failed }).collect();
-    let notes: Vec<_> = (0..commands.len()).map(|_| None).collect();
+    let slots = slots.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let notes: Vec<_> = (0..count).map(|_| None).collect();
     let (text, _) = render_batch(&commands, &outcomes, &slots, &notes, start.elapsed().as_millis());
     let _ = writeln!(std::io::stdout(), "{text}");
     u8::from(slots.iter().any(|s| *s != Slot::Ok))
@@ -440,6 +500,21 @@ mod tests {
         assert!(parse(&["--nope", "true"]).unwrap_err().contains("unknown option"));
         assert!(parse(&["--timeout-ms", "0", "true"]).is_err());
         assert_eq!(parse(&["a", "--cwd", "b"]).unwrap().commands, ["a", "--cwd", "b"]);
+    }
+
+    #[test]
+    fn batch_options_parse() {
+        let a = parse(&["--fail-fast", "--after", "", "--after", "1,2", "--after=3", "echo a", "echo b", "echo c"]).unwrap();
+        assert!(a.fail_fast);
+        assert_eq!(a.after, vec![Vec::<usize>::new(), vec![1, 2], vec![3]]);
+        assert_eq!(a.commands, ["echo a", "echo b", "echo c"]);
+        assert!(parse(&["--after", "x", "true"]).unwrap_err().contains("--after"));
+        assert!(parse(&["--after", "1,,2", "true"]).unwrap_err().contains("--after"));
+        assert!(parse(&["--after", "-1", "true"]).unwrap_err().contains("--after"));
+        assert!(parse(&["--after"]).unwrap_err().contains("needs a value"));
+        assert!(parse(&["--fail-fast=true", "true"]).unwrap_err().contains("unknown option"));
+        assert!(!parse(&["true"]).unwrap().fail_fast);
+        assert!(parse(&["true"]).unwrap().after.is_empty());
     }
 
     #[test]

@@ -7,12 +7,12 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: lajush --version
        lajush hook <client>
        lajush install [--dry-run] [client...]
-       lajush mcp [--http 127.0.0.1:<port>]
+       lajush mcp [--http 127.0.0.1:<port>]    (lajush mcp --help)
        lajush run [option]... <command>        (lajush run --help)
        lajush run_batch [option]... <command>... (lajush run_batch --help)
        lajush uninstall [--dry-run] [client...]
        lajush update [--rollback]
-       lajush usage <transcript.jsonl>...";
+       lajush usage <transcript.jsonl>...      (lajush usage --help)";
 
 fn main() -> ExitCode {
     let mut argv = std::env::args_os();
@@ -87,12 +87,19 @@ fn main() -> ExitCode {
             lajush::job::keep_std_handles_private();
             ExitCode::from(lajush::cli::run(rest))
         }
-        ["run_batch", rest @ ..] => ExitCode::from(lajush::cli::run_batch(rest)),
+        ["run_batch", rest @ ..] => {
+            lajush::job::keep_std_handles_private();
+            ExitCode::from(lajush::cli::run_batch(rest))
+        }
         ["mcp"] => {
             if let Some(code) = lajush::update::at_server_start(&args) {
                 return ExitCode::from(code);
             }
             ExitCode::from(lajush::mcp::main())
+        }
+        ["mcp", "--help"] => {
+            let _ = writeln!(std::io::stdout(), "{}", lajush::mcp::MCP_HELP);
+            ExitCode::SUCCESS
         }
         ["mcp", "--http", address] => ExitCode::from(lajush::mcp::http_main(address)),
         ["hook", rest @ ..] => ExitCode::from(lajush::hook::main(rest)),

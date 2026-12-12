@@ -56,3 +56,18 @@ fn no_transcript_prints_usage() {
     assert_eq!(out.status.code(), Some(2));
     assert_eq!(String::from_utf8_lossy(&out.stderr), "usage: lajush usage <transcript.jsonl>...\n");
 }
+
+/// `usage --help` prints dedicated help — the transcript format and the
+/// report columns — and exits 0, as `run --help` does.
+#[test]
+fn help_describes_the_transcript_format_and_the_report_columns() {
+    let out = usage(&["--help"]);
+    assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+    let said = String::from_utf8_lossy(&out.stdout);
+    for needle in ["transcript", "promptId", "tool_use", "tool_result", "cache write", "calls per prompt", "result bytes", "repeated"] {
+        assert!(said.contains(needle), "{said}");
+    }
+    // More than the one-line usage it printed before.
+    assert!(said.lines().count() > 3, "{said}");
+}

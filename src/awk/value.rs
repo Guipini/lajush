@@ -158,6 +158,23 @@ pub(super) fn looks_numeric(s: &str) -> Option<f64> {
         i += 1;
     }
     let mut any = i > start;
+    // A whole string of digits (with an optional sign) is the common
+    // field: add it up directly instead of paying for the float parser
+    // (F23: the parse was most of a field's number cost). At most 18
+    // digits fit in a `u64`, and the `u64` to `f64` step rounds the exact
+    // integer the same way the parser does, so longer strings fall
+    // through to the parser below.
+    if i == b.len() && any {
+        let digits = &b[start..i];
+        if digits.len() <= 18 {
+            let mut n: u64 = 0;
+            for &d in digits {
+                n = n * 10 + u64::from(d - b'0');
+            }
+            let n = n as f64;
+            return Some(if b[0] == b'-' { -n } else { n });
+        }
+    }
     if i < b.len() && b[i] == b'.' {
         i += 1;
         let frac = i;
@@ -372,6 +389,19 @@ mod tests {
         assert_eq!(looks_numeric("1e"), None);
         assert_eq!(looks_numeric("."), None);
         assert_eq!(looks_numeric("0x11"), None);
+        // Whole digit strings add up directly (F23 fast path), with the
+        // same values the float parser gives, including the sign of -0.
+        assert_eq!(looks_numeric("007"), Some(7.0));
+        assert_eq!(looks_numeric("+42"), Some(42.0));
+        assert_eq!(looks_numeric("-42"), Some(-42.0));
+        assert!(looks_numeric("-0").unwrap().is_sign_negative());
+        assert_eq!(looks_numeric("123456789012345678"), Some(123456789012345678.0));
+        // Past 18 digits it falls back to the parser, which rounds the
+        // same way; the values agree with a straight parse.
+        assert_eq!(looks_numeric("1234567890123456789"), Some("1234567890123456789".parse().unwrap()));
+        assert_eq!(looks_numeric("999999999999999999999999999999"), Some("999999999999999999999999999999".parse().unwrap()));
+        assert_eq!(looks_numeric("12 "), Some(12.0));
+        assert_eq!(Value::input(Rc::from("123")).num(), 123.0);
     }
 
     #[test]

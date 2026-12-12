@@ -111,6 +111,8 @@ fn run_has_options_and_help() {
     assert_eq!(slow.status.code(), Some(124));
     let bad = run_with(&["run", "--nope", "true"], None);
     assert_eq!(bad.status.code(), Some(2));
+    let batch_only = run_with(&["run", "--fail-fast", "true"], None);
+    assert_eq!(batch_only.status.code(), Some(2));
     let usage = run_with(&["--help"], None);
     assert_eq!(usage.status.code(), Some(0));
     assert!(text(&usage.stdout).contains("run_batch"));
@@ -146,6 +148,64 @@ fn run_survives_its_shell_and_leaves_nothing_running() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The ids of processes running this program as `lajush sleep 61`: the
+/// bundled `sleep`'s own process, not the `lajush run` that started it
+/// (whose command is one argument, `sleep 61`).
+#[cfg(unix)]
+fn sleep_grandchildren() -> Vec<u32> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else { return found };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_str().unwrap_or("").parse::<u32>() else { continue };
+        if pid == std::process::id() {
+            continue;
+        }
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+        let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).filter(|a| !a.is_empty()).collect();
+        let is_sleep = args.len() == 3 && args[0].ends_with(b"lajush") && args[1] == b"sleep" && args[2] == b"61";
+        if is_sleep {
+            found.push(pid);
+        }
+    }
+    found
+}
+
+/// `--cap 0` runs in a worker of its own too: a command that ends its shell
+/// ends the worker, not lajush, and killing lajush leaves nothing running.
+#[test]
+fn run_cap_zero_survives_its_shell_and_leaves_nothing_running() {
+    let out = run_with(&["run", "--cap", "0", "kill -9 $$"], None);
+    assert_eq!(out.status.code(), Some(137), "{}", text(&out.stderr));
+    assert!(text(&out.stderr).contains("died"), "{}", text(&out.stderr));
+    #[cfg(unix)]
+    {
+        let mut top = lajush()
+            .args(["run", "--cap", "0", "sleep 61"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("run lajush");
+        let start = std::time::Instant::now();
+        let mut grandchild = Vec::new();
+        while start.elapsed() < std::time::Duration::from_secs(10) {
+            grandchild = sleep_grandchildren();
+            if !grandchild.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!grandchild.is_empty(), "the sleep grandchild never started");
+        top.kill().expect("kill lajush");
+        let _ = top.wait();
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(10) && !sleep_grandchildren().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(sleep_grandchildren().is_empty(), "the sleep grandchild outlived lajush: {:?}", grandchild);
+    }
+}
+
 /// A command line longer than one argument may be is read from a file.
 #[test]
 fn run_reads_a_long_command_from_a_file() {
@@ -175,6 +235,136 @@ fn run_batch_runs_its_commands_and_reports_each() {
     assert!(text(&help.stdout).contains("run_batch"));
 }
 
+/// `--fail-fast` stops starting commands still waiting after one fails:
+/// with two places, the failing command and one sleeper run, the other
+/// eight never start.
+#[test]
+fn run_batch_fail_fast_skips_waiting_commands() {
+    use std::process::Stdio;
+    let mut args = vec!["run_batch", "--fail-fast", "false"];
+    args.extend(vec!["sleep 0.2"; 9]);
+    let out = lajush()
+        .args(&args)
+        .env("LAJUSH_MAX_CALLS", "2")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(1));
+    let said = text(&out.stdout);
+    assert!(said.contains("[1] false\n[exit 1"), "{said}");
+    assert!(said.contains("[2] sleep 0.2\n[exit 0"), "{said}");
+    for n in 3..=10 {
+        assert!(said.contains(&format!("[{n}] sleep 0.2\n[not run: an earlier command failed]")), "{said}");
+    }
+    assert!(said.contains("[batch: 10 commands, 1 exited 0"), "{said}");
+}
+
+/// `--after` orders commands and skips ones waiting on a failure, as the
+/// MCP batch does.
+#[test]
+fn run_batch_after_orders_commands_and_skips_those_waiting_on_a_failure() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_after_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = run_with(
+        &[
+            "run_batch",
+            "--cwd",
+            dir.to_str().unwrap(),
+            "--after",
+            "",
+            "--after",
+            "1",
+            "--after",
+            "",
+            "--after",
+            "3",
+            "--after",
+            "",
+            "--after",
+            "4",
+            "sleep 0.3; echo a > f.txt",
+            "cat f.txt",
+            "exit 2",
+            "echo > never",
+            "echo free",
+            "echo > nor",
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("[1] sleep 0.3; echo a > f.txt\n[exit 0"), "{said}");
+    assert!(said.contains("[2] cat f.txt\na\n[exit 0"), "{said}");
+    assert!(said.contains("[3] exit 2\n[exit 2"), "{said}");
+    assert!(said.contains("[4] echo > never\n[not run: command 3 did not exit 0]"), "{said}");
+    assert!(said.contains("[5] echo free\nfree\n[exit 0"), "{said}");
+    assert!(said.contains("[6] echo > nor\n[not run: command 4 did not exit 0]"), "{said}");
+    assert!(said.contains("[batch: 6 commands, 3 exited 0"), "{said}");
+    assert!(!dir.join("never").exists() && !dir.join("nor").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("f.txt")).unwrap(), "a\n");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `--after` takes only earlier command numbers, and `--help` names the
+/// new options.
+#[test]
+fn run_batch_after_rejects_bad_dependencies_and_help_names_the_new_options() {
+    let help = run_with(&["run_batch", "--help"], None);
+    assert_eq!(help.status.code(), Some(0));
+    let said = text(&help.stdout);
+    assert!(said.contains("--fail-fast") && said.contains("--after"), "{said}");
+    // More --after entries than commands.
+    let out = run_with(&["run_batch", "--after", "", "--after", "", "--after", "", "true", "true"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("`after` has 3 entries for 2 commands"), "{}", text(&out.stderr));
+    // A command may only wait for earlier ones, never itself or a later one.
+    let out = run_with(&["run_batch", "--after", "1", "true", "true"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("`after` entry 1 may name only earlier commands (1 to 0), not 1"), "{}", text(&out.stderr));
+    let out = run_with(&["run_batch", "--after", "", "--after", "2", "true", "true"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("`after` entry 2 may name only earlier commands (1 to 1), not 2"), "{}", text(&out.stderr));
+    // Not a command number at all.
+    let out = run_with(&["run_batch", "--after", "x", "true"], None);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(text(&out.stderr).contains("--after"), "{}", text(&out.stderr));
+    // --fail-fast takes no value.
+    let out = run_with(&["run_batch", "--fail-fast=true", "true"], None);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// `run_batch` keeps the standard handles private like `run` does, so a
+/// batch child cannot inherit them (F27). The effect is Windows-only: on
+/// Unix the call is a no-op, so there is no observable Linux behavior to
+/// assert — this guards the dispatch in source instead, and CI's Windows
+/// leg is the verification path for the behavior itself.
+#[test]
+fn run_batch_arm_keeps_std_handles_private_like_run() {
+    let main = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).expect("read src/main.rs");
+    for arm in ["[\"run\", rest @ ..]", "[\"run_batch\", rest @ ..]"] {
+        let start = main.find(arm).unwrap_or_else(|| panic!("{arm} arm missing from src/main.rs"));
+        let dispatch = start + main[start..].find("ExitCode::from(lajush::cli::").expect("dispatch after the arm");
+        let body = &main[start..dispatch];
+        assert!(body.contains("keep_std_handles_private"), "{arm} arm must call keep_std_handles_private before dispatching");
+    }
+}
+
+/// `mcp --help` prints dedicated help — the --http form, the token, the
+/// loopback and Origin rules — and exits 0, as `run --help` does.
+#[test]
+fn mcp_help_names_the_http_form_the_token_and_the_loopback_rules() {
+    let help = run_with(&["mcp", "--help"], None);
+    assert_eq!(help.status.code(), Some(0), "{}", text(&help.stderr));
+    let said = text(&help.stdout);
+    for needle in ["--http", "127.0.0.1", "LAJUSH_HTTP_TOKEN", "Bearer", "loopback", "Origin", "run_batch", "Mcp-Session-Id"] {
+        assert!(said.contains(needle), "{said}");
+    }
+    // Not the general usage: it names the tools, not every subcommand.
+    assert!(!said.contains("lajush uninstall"), "{said}");
+}
+
 /// `find` and `timeout` are lajush's own on every system.
 #[test]
 fn find_and_timeout_work() {
@@ -196,18 +386,41 @@ fn bundled_commands_run_after_the_running_file_is_moved() {
     // test forking meanwhile keeps it open, so running it fails on Linux
     // with "Text file busy".
     std::fs::hard_link(env!("CARGO_BIN_EXE_lajush"), &exe).unwrap();
-    let out = Command::new(&exe)
-        .args([
-            "run",
-            "--cwd",
-            dir.to_str().unwrap(),
-            &format!("mv la{0} aside{0} && echo x > a && cp a b && cat b", std::env::consts::EXE_SUFFIX),
-        ])
-        .output()
-        .expect("run lajush");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
-    assert_eq!(out.status.code(), Some(0));
+    let script = format!("mv la{0} aside{0} && echo x > a && cp a b && cat b", std::env::consts::EXE_SUFFIX);
+    // On Windows the `mv` can fail with os error 32
+    // (ERROR_SHARING_VIOLATION) while the just-created, just-executed file
+    // is still held open by a real-time scan (Windows Defender on the CI
+    // runner): the running image itself is opened with read and delete
+    // sharing, so renaming a running program is allowed — a loaded image's
+    // file object has SharedRead and SharedDelete set, and only deletion is
+    // refused, with access denied rather than a sharing violation (CPython
+    // tracker msg260355, verified in a kernel debugging session) — so a
+    // sharing violation here means another holder, not the running program,
+    // and that holder goes away within moments. The run is therefore
+    // retried a bounded number of times, only on that error, as the probe
+    // spawn is retried on "Text file busy" (42584fe): a file that stays
+    // locked still fails, after a bounded wait, and the failure says how
+    // many attempts ran. Any other failure fails at once.
+    const ATTEMPTS: u32 = 20;
+    let mut last: Option<(u32, Option<i32>, String, String)> = None;
+    for attempt in 1..=ATTEMPTS {
+        let out = Command::new(&exe).args(["run", "--cwd", dir.to_str().unwrap(), &script]).output().expect("run lajush");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if stderr.is_empty() && stdout == "x\n" && out.status.code() == Some(0) {
+            return;
+        }
+        let transient = stderr.contains("os error 32");
+        last = Some((attempt, out.status.code(), stdout, stderr));
+        if !transient || attempt == ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let (attempt, code, stdout, stderr) = last.expect("at least one attempt ran");
+    assert_eq!(stderr, "", "after {attempt} attempts");
+    assert_eq!(stdout, "x\n");
+    assert_eq!(code, Some(0));
 }
 
 /// A bundled command whose reader goes away ends as a GNU program ends by

@@ -459,6 +459,40 @@ fn dev_files_name_the_null_device_and_shell_descriptors() {
     assert!(bad.is_empty(), "{} of 28 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// The field fast paths (F23) keep gawk's answers: a field read as a number
+/// (`field_num`), a field printed straight from the record (`print_field`),
+/// and whole digit strings added up without the float parser
+/// (`looks_numeric`). Expected answers are gawk's on the same files.
+#[test]
+fn awk_field_fast_paths_keep_gawk_answers() {
+    let d = fresh_dir("awk_fast_paths");
+    std::fs::write(
+        d.join("nums.txt"),
+        "1 2 3 4 5 6 7 8 9 10 11 12 13\n10 20 30 40 50 60 70 80 90 100 110 120 130\n-5 -4 -3 -2 -1 0 1 2 3 4 5 6 7\n1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 12.5 13.5\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("colon.txt"), "1:2:3\n10:20:30\n").unwrap();
+    std::fs::write(d.join("big.txt"), "123456789012345678 1\n1234567890123456789 1\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            ("awk '{s+=$11} END{print s}' nums.txt", "137.5\n"),
+            ("awk '{print $1,$5,$13}' nums.txt", "1 5 13\n10 50 130\n-5 -1 7\n1.5 5.5 13.5\n"),
+            ("awk '{s+=$2+$3} END{print s}' nums.txt", "54\n"),
+            ("awk '{$11++; print $11}' nums.txt", "12\n111\n6\n12.5\n"),
+            ("awk '{$11+=100; print $11}' nums.txt", "111\n210\n105\n111.5\n"),
+            ("awk '{s+=$99} END{print s}' nums.txt", "0\n"),
+            ("awk '{s+=$0} END{print s}' nums.txt", "7.5\n"),
+            ("awk '{$2=99; print $1,$2,$3}' nums.txt", "1 99 3\n10 99 30\n-5 99 -3\n1.5 99 3.5\n"),
+            ("awk -F: '{s+=$3} END{print s}' colon.txt", "33\n"),
+            ("awk -F: '{print $1,$3}' colon.txt", "1 3\n10 30\n"),
+            ("awk '{print $1}' big.txt", "123456789012345678\n1234567890123456789\n"),
+            ("awk '{s+=$1} END{print s}' big.txt", "1358024679135802368\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// A started program can read `<(…)`: it gets the path of a temporary file
 /// holding the command's whole output, removed once the program ends, as
 /// Windows programs cannot open `/dev/fd/N`; and `/dev/null` reaches it as

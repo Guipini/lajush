@@ -50,7 +50,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::stamp::Release;
+use crate::stamp::{Lane, Release};
 
 /// Where the releases are listed.
 const RELEASES: &str = "https://api.github.com/repos/UntaDotMy/lajush/releases?per_page=100";
@@ -638,6 +638,19 @@ fn rollback_now() -> u8 {
 /// `lajush update [--rollback]`: updates now, if a later release of this
 /// build's lane exists and no other process runs this program. Returns the
 /// exit status.
+/// What `lajush update` prints when this build is already the newest of
+/// its lane: `lajush v0.0.8 is the latest release` on the release lane,
+/// `lajush v0.0.1-alpha.7 is the latest alpha release` on the alpha lane.
+/// The lane name is said once: on the release lane `lane.name()` already
+/// is "release", so the template's trailing "release" would print the
+/// doubled "latest release release".
+fn latest_message(current: &Release) -> String {
+    match current.lane {
+        Lane::Release => format!("lajush {} is the latest release", current.tag()),
+        lane => format!("lajush {} is the latest {} release", current.tag(), lane.name()),
+    }
+}
+
 pub fn update_now(args: &[&str]) -> u8 {
     if args == ["--rollback"] {
         return rollback_now();
@@ -684,7 +697,7 @@ pub fn update_now(args: &[&str]) -> u8 {
     let release = match check_and_stage(&exe, &current) {
         Ok(Some(release)) => release,
         Ok(None) => {
-            let _ = writeln!(std::io::stdout(), "lajush {} is the latest {} release", current.tag(), current.lane.name());
+            let _ = writeln!(std::io::stdout(), "{}", latest_message(&current));
             return 0;
         }
         Err(e) => {
@@ -900,6 +913,13 @@ mod tests {
     fn release(tag: &str, draft: bool, files: &[&str]) -> serde_json::Value {
         let assets: Vec<_> = files.iter().map(|f| json!({"name": f, "browser_download_url": format!("https://x/{tag}/{f}")})).collect();
         json!({"tag_name": tag, "draft": draft, "assets": assets})
+    }
+
+    #[test]
+    fn the_up_to_date_message_names_the_lane_once() {
+        assert_eq!(latest_message(&tag("v0.0.8")), "lajush v0.0.8 is the latest release");
+        assert_eq!(latest_message(&tag("v0.0.1-alpha.7")), "lajush v0.0.1-alpha.7 is the latest alpha release");
+        assert_eq!(latest_message(&tag("v0.0.1-beta.2")), "lajush v0.0.1-beta.2 is the latest beta release");
     }
 
     #[test]

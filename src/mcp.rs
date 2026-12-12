@@ -63,6 +63,29 @@ in the order given (`[n] command`, output, status), then a `[batch: ...]` summar
 earlier ones it names and is skipped if one did not exit 0. At most LAJUSH_MAX_CALLS run at once (one per logical processor by \
 default); the rest wait their turn. An error only when no command exited 0.";
 
+/// `lajush mcp --help`.
+pub const MCP_HELP: &str = "usage: lajush mcp
+       lajush mcp --http 127.0.0.1:<port>
+Serves an MCP server with two tools, `run` and `run_batch`, that run bash
+command lines in fresh shells. Without --http it speaks JSON-RPC 2.0 on
+standard input and output, one message per line, until stdin ends; with
+--http it serves Streamable HTTP at /mcp instead.
+
+  --http <address>  serve HTTP at <address>, for example 127.0.0.1:8808;
+                    the address must be a loopback one
+
+The HTTP server takes only requests from this computer: an Origin other
+than localhost or a loopback address is refused, and every request needs
+`Authorization: Bearer <token>`, the token from LAJUSH_HTTP_TOKEN or, when
+that is unset, one printed on stderr at start. A session begun by
+`initialize` is named in the Mcp-Session-Id header, which every later
+message must carry; DELETE /mcp ends it. The server runs until stdin ends
+(or, over HTTP, until it is stopped).
+
+Examples:
+  lajush mcp
+  LAJUSH_HTTP_TOKEN=my-token lajush mcp --http 127.0.0.1:8808";
+
 /// Protocol versions with an `initialize` handshake that this server speaks,
 /// oldest first; a client asking for another one gets the newest.
 const PROTOCOL_VERSIONS: &[&str] = &["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
@@ -956,16 +979,18 @@ impl RunArgs {
     }
 }
 
-/// The arguments of one `run_batch` call, checked.
+/// The arguments of one `run_batch` call, checked. Shared with the
+/// `run_batch` command line ([`crate::cli`]), so both check the same way
+/// and schedule the same way.
 #[derive(Debug, PartialEq)]
-struct BatchArgs {
-    commands: Vec<String>,
-    cwd: Option<String>,
-    timeout: Option<CallTimeout>,
-    fail_fast: bool,
+pub(crate) struct BatchArgs {
+    pub(crate) commands: Vec<String>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) timeout: Option<CallTimeout>,
+    pub(crate) fail_fast: bool,
     /// For each command, the earlier ones (0-based) it waits for; may be
     /// shorter than `commands`.
-    after: Vec<Vec<usize>>,
+    pub(crate) after: Vec<Vec<usize>>,
 }
 
 impl BatchArgs {
@@ -996,7 +1021,29 @@ impl BatchArgs {
 }
 
 /// `after` checked: for each command, the earlier commands it waits for,
-/// as 0-based indexes.
+/// as 0-based indexes. The numbers in `lists` are 1-based, one list per
+/// command in turn; `lists` may be shorter than `commands`. Shared by the
+/// MCP tool and the `run_batch` command line, so both check the same way.
+pub(crate) fn check_after(lists: Vec<Vec<usize>>, count: usize) -> Result<Vec<Vec<usize>>, String> {
+    if lists.len() > count {
+        return Err(format!("`after` has {} entries for {count} commands", lists.len()));
+    }
+    let mut all = Vec::with_capacity(lists.len());
+    for (i, waits) in lists.into_iter().enumerate() {
+        let mut checked = Vec::with_capacity(waits.len());
+        for n in waits {
+            if (1..=i).contains(&n) {
+                checked.push(n - 1);
+            } else {
+                return Err(format!("`after` entry {} may name only earlier commands (1 to {i}), not {n}", i + 1));
+            }
+        }
+        all.push(checked);
+    }
+    Ok(all)
+}
+
+/// The `after` argument of a `run_batch` call, checked.
 fn after(value: Option<&Value>, count: usize) -> Result<Vec<Vec<usize>>, String> {
     let lists = match value {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -1012,13 +1059,13 @@ fn after(value: Option<&Value>, count: usize) -> Result<Vec<Vec<usize>>, String>
         let mut waits = Vec::with_capacity(numbers.len());
         for n in numbers {
             match n.as_u64().and_then(|n| usize::try_from(n).ok()) {
-                Some(n) if (1..=i).contains(&n) => waits.push(n - 1),
+                Some(n) => waits.push(n),
                 _ => return Err(format!("`after` entry {} may name only earlier commands (1 to {i}), not {n}", i + 1)),
             }
         }
         all.push(waits);
     }
-    Ok(all)
+    check_after(all, count)
 }
 
 /// Arguments of a client's own shell tool that agents send out of habit:
@@ -1101,8 +1148,9 @@ pub(crate) enum Slot {
 /// The next command of `batch` to run: the first waiting one whose `after`
 /// commands all exited 0. Commands that can no longer run are marked so on
 /// the way. Waits while those ready are still running; `None` once none is
-/// left or the batch is cancelled.
-fn next_slot(slots: &Mutex<Vec<Slot>>, changed: &Condvar, batch: &BatchArgs, cancel: &AtomicBool) -> Option<usize> {
+/// left or the batch is cancelled. Shared with the `run_batch` command
+/// line ([`crate::cli`]), so both schedule the same way.
+pub(crate) fn next_slot(slots: &Mutex<Vec<Slot>>, changed: &Condvar, batch: &BatchArgs, cancel: &AtomicBool) -> Option<usize> {
     let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
     loop {
         if cancel.load(Ordering::Acquire) {
@@ -1274,6 +1322,16 @@ mod tests {
     #[test]
     fn the_schema_maximum_is_the_timeout_limit() {
         assert_eq!(input_schema()["properties"]["timeout_ms"]["maximum"], json!(MAX_TIMEOUT.as_millis() as u64));
+    }
+
+    #[test]
+    fn after_entries_may_name_only_earlier_commands() {
+        assert_eq!(check_after(vec![vec![], vec![1], vec![1, 2]], 3).unwrap(), vec![vec![], vec![0], vec![0, 1]]);
+        assert_eq!(check_after(vec![Vec::<usize>::new()], 3).unwrap(), vec![Vec::<usize>::new()]);
+        assert!(check_after(vec![vec![], vec![], vec![]], 2).unwrap_err().contains("has 3 entries for 2 commands"));
+        assert!(check_after(vec![vec![1]], 2).unwrap_err().contains("entry 1 may name only earlier commands (1 to 0), not 1"));
+        assert!(check_after(vec![vec![], vec![2]], 2).unwrap_err().contains("entry 2 may name only earlier commands (1 to 1), not 2"));
+        assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
     #[test]

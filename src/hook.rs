@@ -3,8 +3,30 @@
 //! that client reads, and tells the agent to use lajush's tools instead.
 
 use std::io::{IsTerminal, Read, Write};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde_json::json;
+
+/// How long the hook waits for the client's payload to end before it
+/// denies anyway. The payload is never read for its content: it is only
+/// drained so the client is not left writing to a closed pipe. A client
+/// writes a few KB down a local pipe in well under this; a stdin left open
+/// must never hold the denial hostage (Findings 8/15).
+const PAYLOAD_GRACE: Duration = Duration::from_millis(200);
+
+/// Drains stdin to EOF, but only within the grace period: `true` when the
+/// payload ended on its own, `false` when the wait gave up first. The
+/// reader thread is left behind when the wait gives up; the process exits
+/// right after the denial, which ends the thread with it.
+fn drain_stdin() -> bool {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = std::io::stdin().read_to_end(&mut Vec::new());
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(PAYLOAD_GRACE).is_ok()
+}
 
 /// Why the call is denied, and what to do instead.
 pub const REASON: &str = "Shell commands go through the lajush MCP server here, not this shell tool: \
@@ -42,18 +64,18 @@ fn deny_for(client: &str) -> Option<Deny> {
 pub fn main(args: &[&str]) -> u8 {
     let [client] = args else {
         // Run by hand: say what it is instead of waiting for a payload.
+        // No stdin is read here at all: with no client id there is nothing
+        // to deny, so the process must end at once, never wait for EOF.
         if std::io::stdin().is_terminal() {
             eprintln!("usage: lajush hook <client>\nA client's guard hook: it reads the client's JSON payload on standard input.");
             return 2;
         }
-        // Said before the payload is read, so a stdin left open does not
-        // look like a hang.
         eprintln!("lajush hook: expected one client id (usage: lajush hook <client>, payload on stdin); not denying");
-        let _ = std::io::stdin().read_to_end(&mut Vec::new());
         return 0;
     };
-    // Read what the client sends, so it is never left writing to a closed pipe.
-    let _ = std::io::stdin().read_to_end(&mut Vec::new());
+    // Drain what the client sends, so it is never left writing to a closed
+    // pipe — but only within the grace period, never to EOF.
+    let _ = drain_stdin();
     let Some(deny) = deny_for(client) else {
         eprintln!("lajush hook: unknown client {client:?}; not denying");
         return 0;

@@ -52,15 +52,27 @@ const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 static KEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Makes a new file in `files.dir` to keep output in, listed for
-/// [`remove_kept_files`].
+/// [`remove_kept_files`]. A name already taken by a stale file an earlier
+/// server left behind is skipped for the next number, so a cut output still
+/// gets its file (and its `[summary:]` lines) instead of failing on the
+/// collision: pids are reused, and files younger than a day survive
+/// [`sweep`], so `<pid>-<n>` can already exist when a new server starts.
 pub(crate) fn new_kept_file(files: &OutputFiles) -> std::io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    let name = format!("{PREFIX}{}-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-    let path = files.dir.join(name);
     std::fs::create_dir_all(&files.dir)?;
-    let file = File::options().write(true).create_new(true).open(&path)?;
-    KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
-    Ok((path, file))
+    for _ in 0..1024 {
+        let name = format!("{PREFIX}{}-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let path = files.dir.join(name);
+        match File::options().write(true).create_new(true).open(&path) {
+            Ok(file) => {
+                KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
+                return Ok((path, file));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no free name for a kept output file"))
 }
 
 /// Removes this process's oldest kept files in `files.dir` while together
@@ -897,6 +909,36 @@ mod tests {
         let out = c.finish();
         let want = "[summary: 299593 lines name 2 files: src/a.rs (149797), src/b.rs (149796) (first 4194302 bytes read)]";
         assert_eq!(summary(&out), [want]);
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_output_is_still_summarised_when_its_kept_file_name_is_taken() {
+        let files = files_in("summary_collision");
+        // A stale file left by an earlier server with this pid can squat on
+        // the name the next kept file would take: learn that number, then
+        // squat on the next 512, so the cut below must skip taken names to
+        // keep its file (and its summary).
+        let (first, _) = new_kept_file(&files).unwrap();
+        let name = first.file_name().unwrap().to_string_lossy().into_owned();
+        let taken: u64 = name.rsplit('-').next().unwrap().trim_end_matches(".txt").parse().unwrap();
+        let _ = std::fs::remove_file(&first);
+        std::fs::create_dir_all(&files.dir).unwrap();
+        for n in taken + 1..=taken + 512 {
+            let _ = std::fs::write(files.dir.join(format!("lajush-output-{}-{n}.txt", std::process::id())), b"stale\n");
+        }
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            if i == 150 {
+                text.push_str("error: boom\n");
+            } else {
+                text.push_str(&format!("line {i}\n"));
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert_eq!(summary(&out), ["[summary: 1 error line]", "[line 150: error: boom]"], "{out}");
         let _ = std::fs::remove_dir_all(&files.dir);
     }
 
