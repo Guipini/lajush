@@ -24,6 +24,14 @@
 //! verdict line below, and is not a failure: `cargo test` hides a
 //! passing test's output, so the verdict lives in the commit message
 //! that landed the fix, not in this output.
+//!
+//! Run #429 lesson: the first version of this probe panicked on any
+//! peer-read error other than a timeout, and Windows answered a close
+//! with RST (10054, `ConnectionReset`) instead of a clean FIN, failing
+//! the test at `read_until_eof_or_timeout` even though the connection
+//! had closed promptly. A reset is now read as "closed", with the close
+//! kind (`Fin` / `Reset` / `Timeout`) printed in the probe line so the
+//! next run shows exactly which one happened and in which leg.
 
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -54,17 +62,41 @@ fn long_lived_child() -> Child {
     command.spawn().expect("the probe child spawns")
 }
 
-/// Reads until EOF or the read timeout, returning the bytes seen and
-/// whether EOF arrived.
-fn read_until_eof_or_timeout(peer: &mut TcpStream) -> (Vec<u8>, bool) {
+/// How the peer's read ended: a clean FIN (`Fin`), a reset (`Reset` —
+/// Windows 10054 / `ConnectionReset`, and its sibling
+/// `ConnectionAborted`: the connection is closed, just not politely),
+/// or the wait expiring with the connection still open (`Timeout`).
+///
+/// Run #429 lesson: on Windows a peer read after the remote side closes
+/// may return `ConnectionReset` instead of `Ok(0)`. The stack sends RST
+/// instead of FIN when a close happens with received data still pending
+/// (RFC 1122 / RFC 9293), and the peer then sees 10054, not EOF. A
+/// reset still proves the connection is *closed*, not held open: a
+/// held-open socket can only make the read block until the timeout. So
+/// `Fin` and `Reset` both count as "closed promptly"; only `Timeout`
+/// counts as "held open". Anything else is still a panic: it is
+/// unexplained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseKind {
+    Fin,
+    Reset,
+    Timeout,
+}
+
+/// Reads until the connection closes or the read timeout, returning the
+/// bytes seen and how the read ended.
+fn read_until_eof_or_timeout(peer: &mut TcpStream) -> (Vec<u8>, CloseKind) {
     let mut got = Vec::new();
     let mut buf = [0u8; 64];
     loop {
         match peer.read(&mut buf) {
-            Ok(0) => return (got, true),
+            Ok(0) => return (got, CloseKind::Fin),
             Ok(n) => got.extend_from_slice(&buf[..n]),
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
-                return (got, false);
+                return (got, CloseKind::Timeout);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset || e.kind() == std::io::ErrorKind::ConnectionAborted => {
+                return (got, CloseKind::Reset);
             }
             Err(e) => panic!("the peer read failed: {e}"),
         }
@@ -74,7 +106,9 @@ fn read_until_eof_or_timeout(peer: &mut TcpStream) -> (Vec<u8>, bool) {
 struct Outcome {
     bytes: usize,
     eof: bool,
+    kind: CloseKind,
     eof_after_kill: bool,
+    kind_after_kill: Option<CloseKind>,
 }
 
 /// One case: accept, spawn a child while the connection is open, write a
@@ -92,20 +126,26 @@ fn probe(name: &'static str, clone_reader: bool) -> Outcome {
     drop(reader.take());
     drop(writer);
     let start = Instant::now();
-    let (got, eof) = read_until_eof_or_timeout(&mut peer);
+    let (got, kind) = read_until_eof_or_timeout(&mut peer);
     let waited = start.elapsed();
+    // Closed promptly means FIN or RST: either way the connection is
+    // gone, not held open. Only a timeout means the child (or
+    // something else) is still holding it.
+    let eof = kind != CloseKind::Timeout;
     let mut eof_after_kill = false;
+    let mut kind_after_kill = None;
     if !eof {
         let _ = child.kill();
         let _ = child.wait();
-        let (more, eof_now) = read_until_eof_or_timeout(&mut peer);
-        eof_after_kill = eof_now && got.len() + more.len() == 5;
+        let (more, kind_now) = read_until_eof_or_timeout(&mut peer);
+        kind_after_kill = Some(kind_now);
+        eof_after_kill = kind_now != CloseKind::Timeout && got.len() + more.len() == 5;
     } else {
         let _ = child.kill();
         let _ = child.wait();
     }
-    eprintln!("EOF-PROBE {name}: bytes={} eof_within_2s={eof} waited={waited:?} eof_after_child_killed={eof_after_kill}", got.len());
-    Outcome { bytes: got.len(), eof, eof_after_kill }
+    eprintln!("EOF-PROBE {name}: bytes={} eof_within_2s={eof} eof_kind={kind:?} waited={waited:?} eof_after_child_killed={eof_after_kill} eof_kind_after_kill={kind_after_kill:?}", got.len());
+    Outcome { bytes: got.len(), eof, kind, eof_after_kill, kind_after_kill }
 }
 
 #[test]
@@ -113,10 +153,12 @@ fn a_child_started_while_a_connection_is_open_does_not_hold_the_accepted_socket_
     let plain = probe("plain_accept", false);
     let cloned = probe("cloned_reader", true);
     // The plain leg is the property the server's fix relies on: the socket
-    // `accept` returns is not inheritable, so EOF must arrive once the
-    // server side drops. `eof_after_kill` is false here by construction
-    // (it is only measured when EOF does not arrive), so it is not
-    // asserted for the plain case.
+    // `accept` returns is not inheritable, so the connection must close
+    // once the server side drops — cleanly (FIN) or by reset (RST,
+    // run #429): either way it is closed, not held. `eof_after_kill`
+    // is false here by construction (it is only measured when the
+    // connection does not close), so it is not asserted for the plain
+    // case.
     assert!(plain.eof, "EOF-PROBE: plain accept held the connection open: bytes={} eof_within_2s={}", plain.bytes, plain.eof);
     if !cloned.eof {
         // The cloned leg blocking EOF while the child lives is std
@@ -137,10 +179,13 @@ fn a_child_started_while_a_connection_is_open_does_not_hold_the_accepted_socket_
             cloned.bytes, cloned.eof, cloned.eof_after_kill
         );
         eprintln!(
-            "EOF-PROBE VERDICT: C-A CONFIRMED via the cloned reader — the peer got {} bytes but no EOF within 2 s while the child lived, and eof_after_child_killed={}; plain accept EOF: {}",
-            cloned.bytes, cloned.eof_after_kill, plain.eof
+            "EOF-PROBE VERDICT: C-A CONFIRMED via the cloned reader — the peer got {} bytes but no EOF within 2 s while the child lived, and eof_after_child_killed={} (kind_after_kill={:?}); plain accept EOF: {} (kind={:?})",
+            cloned.bytes, cloned.eof_after_kill, cloned.kind_after_kill, plain.eof, plain.kind
         );
     } else {
-        eprintln!("EOF-PROBE VERDICT: C-A DEAD — EOF arrived in both cases (plain and cloned reader)");
+        eprintln!(
+            "EOF-PROBE VERDICT: C-A DEAD — EOF arrived in both cases (plain kind={:?} and cloned kind={:?})",
+            plain.kind, cloned.kind
+        );
     }
 }
