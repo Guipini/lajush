@@ -494,6 +494,14 @@ fn holds(hay: &[u8], needle: &[u8]) -> bool {
 /// The file a line starts with, as in `src/a.rs:12:…`: a name with no
 /// spaces holding a `.` or `/`, before a `:`; a drive letter's colon is
 /// part of the name.
+///
+/// A name whose segment after the last `.` is all ASCII digits is not a
+/// file: it is an IP address (`192.168.1.1`), a dotted date (`2026.12.13`)
+/// or a version (`1.2.3`). Real files with an all-digit last segment
+/// (`data.001`, `libfoo.so.1`) are refused too — rare in grep/compiler
+/// output, and far cheaper than summarising every one-server log as
+/// "1 file". A hostname still passes (`server01.example.com`, segment
+/// `com` is not digits): this rule does not fix hostnames.
 fn file_named(line: &[u8]) -> Option<&[u8]> {
     let colon = |from: usize| line[from..].iter().position(|&b| b == b':').map(|i| from + i);
     let mut end = colon(0)?;
@@ -503,7 +511,16 @@ fn file_named(line: &[u8]) -> Option<&[u8]> {
     let name = &line[..end];
     let spaced = name.iter().any(|&b| b == b' ' || b == b'\t');
     let plain = !name.is_empty() && !spaced && name.iter().any(|&b| matches!(b, b'.' | b'/' | b'\\'));
-    plain.then_some(name)
+    if !plain {
+        return None;
+    }
+    // The segment after the last dot: all digits means an address, a date
+    // or a version, not a file.
+    let tail = name.rsplit(|&b| b == b'.').next().unwrap_or(name);
+    if !tail.is_empty() && tail.iter().all(|&b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(name)
 }
 
 /// Whether a line reports an error (`Some(true)`) or a warning
@@ -861,6 +878,81 @@ mod tests {
         c.push(text.as_bytes());
         let out = c.finish();
         assert!(summary(&out).is_empty(), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// A dotted token whose last segment is all digits is not a file: an IP
+    /// address, a dotted date or a version must not be summarised as one.
+    #[test]
+    fn a_cut_log_naming_an_ip_address_has_no_file_summary() {
+        let files = files_in("summary_ip");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for _ in 1..=300 {
+            text.push_str("192.168.1.1:8080: GET /index\n");
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert!(summary(&out).is_empty(), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_log_naming_a_second_ip_address_has_no_file_summary() {
+        let files = files_in("summary_ip2");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for _ in 1..=300 {
+            text.push_str("10.0.0.5:9000: connected\n");
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert!(summary(&out).is_empty(), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_log_naming_a_dotted_date_has_no_file_summary() {
+        let files = files_in("summary_dotted_date");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for _ in 1..=300 {
+            text.push_str("2026.12.13: rotation done\n");
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert!(summary(&out).is_empty(), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_log_naming_a_version_has_no_file_summary() {
+        let files = files_in("summary_version");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for _ in 1..=300 {
+            text.push_str("1.2.3: release notes\n");
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert!(summary(&out).is_empty(), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_output_naming_a_bare_filename_is_still_summarised() {
+        // Positive control for the all-digit rule: a bare filename with no
+        // slash (`main.rs:12:`) is still a file summary, as the one-file
+        // fix promises.
+        let files = files_in("summary_bare_filename");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            text.push_str(&format!("main.rs:{i}:    let x = {i};\n"));
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert_eq!(summary(&out), ["[summary: 300 lines name 1 file: main.rs (300)]"], "{out}");
         let _ = std::fs::remove_dir_all(&files.dir);
     }
 
