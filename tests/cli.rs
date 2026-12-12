@@ -386,18 +386,41 @@ fn bundled_commands_run_after_the_running_file_is_moved() {
     // test forking meanwhile keeps it open, so running it fails on Linux
     // with "Text file busy".
     std::fs::hard_link(env!("CARGO_BIN_EXE_lajush"), &exe).unwrap();
-    let out = Command::new(&exe)
-        .args([
-            "run",
-            "--cwd",
-            dir.to_str().unwrap(),
-            &format!("mv la{0} aside{0} && echo x > a && cp a b && cat b", std::env::consts::EXE_SUFFIX),
-        ])
-        .output()
-        .expect("run lajush");
-    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "x\n");
-    assert_eq!(out.status.code(), Some(0));
+    let script = format!("mv la{0} aside{0} && echo x > a && cp a b && cat b", std::env::consts::EXE_SUFFIX);
+    // On Windows the `mv` can fail with os error 32
+    // (ERROR_SHARING_VIOLATION) while the just-created, just-executed file
+    // is still held open by a real-time scan (Windows Defender on the CI
+    // runner): the running image itself is opened with read and delete
+    // sharing, so renaming a running program is allowed — a loaded image's
+    // file object has SharedRead and SharedDelete set, and only deletion is
+    // refused, with access denied rather than a sharing violation (CPython
+    // tracker msg260355, verified in a kernel debugging session) — so a
+    // sharing violation here means another holder, not the running program,
+    // and that holder goes away within moments. The run is therefore
+    // retried a bounded number of times, only on that error, as the probe
+    // spawn is retried on "Text file busy" (42584fe): a file that stays
+    // locked still fails, after a bounded wait, and the failure says how
+    // many attempts ran. Any other failure fails at once.
+    const ATTEMPTS: u32 = 20;
+    let mut last: Option<(u32, Option<i32>, String, String)> = None;
+    for attempt in 1..=ATTEMPTS {
+        let out = Command::new(&exe).args(["run", "--cwd", dir.to_str().unwrap(), &script]).output().expect("run lajush");
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if stderr.is_empty() && stdout == "x\n" && out.status.code() == Some(0) {
+            return;
+        }
+        let transient = stderr.contains("os error 32");
+        last = Some((attempt, out.status.code(), stdout, stderr));
+        if !transient || attempt == ATTEMPTS {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    let (attempt, code, stdout, stderr) = last.expect("at least one attempt ran");
+    assert_eq!(stderr, "", "after {attempt} attempts");
+    assert_eq!(stdout, "x\n");
+    assert_eq!(code, Some(0));
 }
 
 /// A bundled command whose reader goes away ends as a GNU program ends by
