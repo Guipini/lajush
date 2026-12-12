@@ -144,7 +144,10 @@ fn probe(name: &'static str, clone_reader: bool) -> Outcome {
         let _ = child.kill();
         let _ = child.wait();
     }
-    eprintln!("EOF-PROBE {name}: bytes={} eof_within_2s={eof} eof_kind={kind:?} waited={waited:?} eof_after_child_killed={eof_after_kill} eof_kind_after_kill={kind_after_kill:?}", got.len());
+    eprintln!(
+        "EOF-PROBE {name}: bytes={} eof_within_2s={eof} eof_kind={kind:?} waited={waited:?} eof_after_child_killed={eof_after_kill} eof_kind_after_kill={kind_after_kill:?}",
+        got.len()
+    );
     Outcome { bytes: got.len(), eof, kind, eof_after_kill, kind_after_kill }
 }
 
