@@ -14,18 +14,12 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
 const REPLY_WAIT: Duration = Duration::from_secs(20);
-/// How long one HTTP step may wait. Most steps answer in milliseconds
-/// when the server is alive, so a wait this long means it never will; but
-/// the first `tools/call` starts a worker, and on Windows CI starting one
-/// (a new process under a job object, a cold debug binary) has taken
-/// longer than the product's 10 s ready bound (run 415: the spawn alone
-/// held `initialize` past 10 s), so a 10 s budget cannot pass a cold
-/// start even when the server works as designed. The bound must exceed
-/// the ready bound the server is given (30 s here). The server only
-/// closes the connection after it answers, and its wait for a session's
-/// answer is 24 h, so an unbounded read here would hang the test until
-/// CI kills the run.
-const HTTP_WAIT: Duration = Duration::from_secs(30);
+/// How long one HTTP step may wait: the server answers in milliseconds
+/// when it is alive, so a wait this long means it never will. The server
+/// only closes the connection after it answers, and its wait for a
+/// session's answer is 24 h, so an unbounded read here would hang the
+/// test until CI kills the run.
+const HTTP_WAIT: Duration = Duration::from_secs(10);
 
 struct Client {
     child: Child,
@@ -1363,11 +1357,16 @@ fn a_relay_stays_when_an_update_does_not_answer() {
 /// One HTTP exchange with `lajush mcp --http`: the status, the session id
 /// header, and the body. Every wait is bounded by [`HTTP_WAIT`]: a request
 /// the server never answers fails here with `what` naming the step,
-/// instead of hanging the test (the reply is read to the end of the
-/// connection, which only closes once the server has answered). `stderr` is
-/// what the server has printed so far: a server that never answers may have
-/// said why on its own stderr (a panic in its session thread, say), and
-/// without it the failure shows only this side of the connection.
+/// instead of hanging the test. The reply is read by its `Content-Length`,
+/// not to the end of the connection: the server sends `Content-Length` on
+/// every response, and reading to the end would wait forever if a stray
+/// handle keeps the connection open (the Windows initialize timeout, runs
+/// 415/418/423). Reading by length also tells a missing reply apart from
+/// a missing close: no head means the server never answered, a short body
+/// means it answered but stopped. `stderr` is what the server has printed
+/// so far: a server that never answers may have said why on its own stderr
+/// (a panic in its session thread, say), and without it the failure shows
+/// only this side of the connection.
 fn http(
     port: u16,
     method: &str,
@@ -1392,11 +1391,36 @@ fn http(
     stream
         .write_all(request.as_bytes())
         .unwrap_or_else(|e| panic!("http {what}: write to {address} failed: {e}; server stderr: {:?}", stderr.lock().unwrap()));
-    let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap_or_else(|e| {
-        panic!("http {what}: no reply within {HTTP_WAIT:?}: the server never answered: {e}; server stderr: {:?}", stderr.lock().unwrap())
+    let mut reader = BufReader::new(stream);
+    let mut head = String::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap_or_else(|e| {
+            panic!(
+                "http {what}: no reply within {HTTP_WAIT:?}: the server never answered: {e}; server stderr: {:?}",
+                stderr.lock().unwrap()
+            )
+        });
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if line.is_empty() {
+            panic!("http {what}: the server closed the connection with no reply; server stderr: {:?}", stderr.lock().unwrap());
+        }
+        head.push_str(&line);
+    }
+    let length: usize =
+        head.lines().find_map(|l| l.strip_prefix("Content-Length: ")).and_then(|v| v.trim().parse().ok()).unwrap_or_else(|| {
+            panic!("http {what}: the reply has no Content-Length: {head:?}; server stderr: {:?}", stderr.lock().unwrap())
+        });
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap_or_else(|e| {
+        panic!(
+            "http {what}: the reply stopped within {HTTP_WAIT:?} with a short body (head: {head:?}): {e}; server stderr: {:?}",
+            stderr.lock().unwrap()
+        )
     });
-    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    let body = String::from_utf8(body).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).map(str::to_owned);
     (status, session, body.to_owned())
@@ -1407,11 +1431,6 @@ fn http_serves_a_session_and_refuses_strangers() {
     let mut server = Command::new(env!("CARGO_BIN_EXE_lajush"))
         .args(["mcp", "--http", "127.0.0.1:0"])
         .env("LAJUSH_HTTP_TOKEN", "t0ken")
-        // The first call starts a worker; on Windows CI that start has
-        // taken longer than the 10 s default ready bound, so the server
-        // is given 30 s for it (matching HTTP_WAIT above), else the call
-        // fails with "the worker did not start" before the worker is up.
-        .env("LAJUSH_READY_MS", "30000")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

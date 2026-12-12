@@ -73,7 +73,17 @@ pub(super) fn main(config: super::Config, address: &str) -> u8 {
     let bound = listener.local_addr().map_or_else(|_| address.to_string(), |a| a.to_string());
     eprintln!("lajush: serving MCP at http://{bound}/mcp");
     let service = Arc::new(Service { config, token, sessions: Mutex::new(HashMap::new()) });
-    for stream in listener.incoming().flatten() {
+    for result in listener.incoming() {
+        let stream = match result {
+            Ok(stream) => stream,
+            // A failed accept used to vanish in `.flatten()`: the
+            // connection then sat in the backlog with nothing reading it,
+            // which looks exactly like a server that never answers.
+            Err(e) => {
+                super::trace(&format!("lajush: cannot accept a connection: {e}"));
+                continue;
+            }
+        };
         let service = service.clone();
         std::thread::spawn(move || {
             let _ = service.connection(stream);
@@ -183,6 +193,9 @@ impl Service {
         session.send(&request.body);
         match rx.recv_timeout(ANSWER_WAIT) {
             Ok(answer) => {
+                if method == Some("initialize") {
+                    super::trace(&format!("lajush: [{}ms] initialize answered", super::stamp_ms()));
+                }
                 headers.push(("Content-Type".to_owned(), "application/json".to_owned()));
                 (200, headers, answer)
             }
@@ -208,13 +221,11 @@ impl Session {
     /// worker process is started here, so `initialize` is answered at once
     /// instead of waiting on one (starting a worker can stall on Windows,
     /// and a stalled `initialize` is answered with nothing at all); the
-    /// worker starts in the background with the session instead (see
-    /// [`Core::warm`]), so the first call takes it rather than starting
-    /// one itself.
+    /// worker starts with the session's first call.
     fn start(config: super::Config) -> io::Result<Arc<Self>> {
+        super::trace(&format!("lajush: [{}ms] starting a session", super::stamp_ms()));
         let program = WorkerProgram::current()?;
         let core = Arc::new(Core::cold(config, program));
-        core.warm();
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
@@ -234,6 +245,7 @@ impl Session {
             server.serve();
             server.join_threads();
         });
+        super::trace(&format!("lajush: [{}ms] session started", super::stamp_ms()));
         Ok(Arc::new(Self { input: Mutex::new(Some(tx)), waiting }))
     }
 

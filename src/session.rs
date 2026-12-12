@@ -122,7 +122,16 @@ pub struct Session {
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
-        let current = Worker::spawn(&program, config.frame_limit).ok();
+        let current = match Worker::spawn(&program, config.frame_limit) {
+            Ok(worker) => Some(worker),
+            // A worker that never starts used to vanish in `.ok()`: the
+            // first call then silently paid for a cold start, and nothing
+            // said why.
+            Err(e) => {
+                crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
+                None
+            }
+        };
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true }
     }
 
