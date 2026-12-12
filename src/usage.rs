@@ -11,6 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Write as _;
 
 use serde_json::Value;
 
@@ -185,8 +186,35 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// `lajush usage --help`.
+pub const USAGE_HELP: &str = "usage: lajush usage <transcript.jsonl>...
+Reports where a Claude Code session's tokens went, from its transcript
+files (one JSON object per line).
+
+A transcript line is an `assistant` line for a model call, counted once by
+its message.id however many lines repeat it, or a `user` line, one task per
+promptId. Tool calls are the `tool_use` blocks of an assistant message; what
+each returned is the matching `tool_result` block of a user message. Lines
+that are not JSON objects are counted, not read.
+
+The report lists, in order: lines read and lines not JSON; prompts, model
+calls and calls per prompt; tokens (input, cache write, cache read, output)
+and context per call; one line per tool (calls, result bytes, bytes per
+call); then the calls repeated with the same tool and the same input, as
+`Nx <tool> <input>`.
+
+Exit status: 0 when the report was printed; 1 when a transcript could not
+be read; 2 for a usage error.
+
+Example:
+  lajush usage transcript.jsonl";
+
 /// The `usage` subcommand: reads each transcript, prints one report.
 pub fn main(args: &[&str]) -> u8 {
+    if args == ["--help"] {
+        let _ = writeln!(std::io::stdout(), "{USAGE_HELP}");
+        return 0;
+    }
     if args.is_empty() || args.iter().any(|a| a.starts_with('-')) {
         eprintln!("usage: lajush usage <transcript.jsonl>...");
         return 2;

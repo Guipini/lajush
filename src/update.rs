@@ -5,21 +5,39 @@
 //! A build updates only to a later release of its own lane; a `dev` build
 //! (one built from source, not by the release workflow) never updates.
 //!
-//! The MCP server checks for one in the background at most once a day, and
-//! again each day it keeps running
-//! ([`CHECK_EVERY`]), downloads it with curl (Windows' own `curl.exe`; on
-//! Unix the system's), checks it
-//! against the release's `SHA256SUMS`, and keeps it next to the program as
-//! `lajush.exe.update`. The program in use is never replaced while it runs:
-//! the next server start puts the update in place (the old program is kept as
-//! `lajush.exe.old` until a later start removes it) and runs it in its own
-//! place, once no other process runs the same program file. `lajush update`
-//! does the same at once. `LAJUSH_UPDATE=off` turns automatic updates off.
+//! The MCP server checks for one in the background at most once an hour, and
+//! again each hour it keeps running
+//! ([`CHECK_EVERY`], or `LAJUSH_UPDATE_CHECK_SECS`), downloads it with curl (Windows' own `curl.exe`; on
+//! Unix the system's), and checks it
+//! against the release's `SHA256SUMS`.
 //!
-//! The program file that runs the server (or `lajush update`) is updated,
-//! and with it each copy of the old program beside it named `bash.exe` or
-//! `sh.exe` (a copy elsewhere is not; a symbolic link follows by itself). A
-//! copy is moved aside to `<copy>.old` first, so one that runs goes on.
+//! A release install is versioned (see [`crate::layout`]): one directory
+//! per version under `<prefix>/lib/lajush`, with a plain-text pointer file
+//! naming the current one, and the program on PATH is a launcher that
+//! starts the version the pointer names. A checked download is staged into
+//! its own version directory, and the pointer is swapped to it at once: the
+//! swap is atomic, running processes keep their old version, and every new
+//! process is the new one. The previous version stays on disk, so `lajush
+//! update --rollback` puts it back with the same swap. A running relay
+//! server picks a swapped-in version up at its next request. `lajush
+//! update` does the same at once. `LAJUSH_UPDATE=off` turns automatic
+//! updates off.
+//!
+//! A single-file install (no versioned layout yet) still updates the old
+//! way: the download waits beside the program as `lajush.exe.update`, the
+//! next server start puts it in the program's place (the old program is
+//! kept as `lajush.exe.old` until a later start removes it) and runs it in
+//! its own place, once no other process runs the same program file. `lajush
+//! update` and `lajush install` move a release build in a `bin` directory
+//! into the versioned layout first (see [`ensure_layout`]).
+//!
+//! The `bash.exe`/`sh.exe` copies beside the program are updated with it:
+//! in the versioned layout they are copies of the launcher, which
+//! dispatches through the pointer, so they are made sure to exist rather
+//! than replaced; beside a single-file install each copy of the old program
+//! becomes a copy of the new one (a copy elsewhere is not; a symbolic link
+//! follows by itself). A copy is moved aside to `<copy>.old` first, so one
+//! that runs goes on.
 //!
 //! The checksums come from the same release as the program, so they catch a
 //! damaged download, not a forged release: the release itself is trusted.
@@ -32,7 +50,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::stamp::Release;
+use crate::stamp::{Lane, Release};
 
 /// Where the releases are listed.
 const RELEASES: &str = "https://api.github.com/repos/UntaDotMy/lajush/releases?per_page=100";
@@ -48,7 +66,42 @@ const PROGRAM: &str = "lajush-unreleased";
 /// The checksums' asset name in a release.
 const SUMS: &str = "SHA256SUMS";
 /// How often the MCP server looks for an update.
-pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+pub const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
+/// Least the update check may be set to (`LAJUSH_UPDATE_CHECK_SECS`): five
+/// minutes, so even the fastest setting stays well under GitHub's 60
+/// unauthenticated API calls an hour (12 an hour at five minutes).
+pub const MIN_CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
+/// Most the update check may be set to: a week.
+pub const MAX_CHECK_EVERY: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// How often the MCP server looks for an update: `LAJUSH_UPDATE_CHECK_SECS`
+/// (seconds), or `CHECK_EVERY` when unset. A value that does not parse or
+/// is out of range is an error that names the variable, never a silent
+/// fallback.
+pub fn check_every(lookup: impl Fn(&str) -> Option<String>) -> Result<Duration, String> {
+    let Some(raw) = lookup("LAJUSH_UPDATE_CHECK_SECS") else { return Ok(CHECK_EVERY) };
+    match raw.trim().parse::<u64>() {
+        Ok(secs) if secs < MIN_CHECK_EVERY.as_secs() => {
+            Err(format!("LAJUSH_UPDATE_CHECK_SECS={raw} is too small; the least is {}", MIN_CHECK_EVERY.as_secs()))
+        }
+        Ok(secs) if secs > MAX_CHECK_EVERY.as_secs() => {
+            Err(format!("LAJUSH_UPDATE_CHECK_SECS={raw} is too large; the most is {}", MAX_CHECK_EVERY.as_secs()))
+        }
+        Ok(secs) => Ok(Duration::from_secs(secs)),
+        Err(_) => Err(format!("LAJUSH_UPDATE_CHECK_SECS={raw} is not a whole number of seconds")),
+    }
+}
+
+/// Whether a running MCP server picks a staged update up at its next
+/// request: the relay is on (`LAJUSH_RELAY` unset or `on`, the default) and
+/// the server is not shared (`LAJUSH_SHARED` unset or `off`), since a
+/// shared core never looks for updates and the relay does not run when
+/// shared comes first.
+fn relay_mode(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    let relay = matches!(lookup("LAJUSH_RELAY").as_deref().map(str::trim), None | Some("on"));
+    let shared = matches!(lookup("LAJUSH_SHARED").as_deref().map(str::trim), Some("on"));
+    relay && !shared
+}
 
 /// Whether automatic updates are on: `LAJUSH_UPDATE` is `on` (the default)
 /// or `off`.
@@ -172,8 +225,104 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Downloads `url` into `part`, and checks it against `want` (the
+/// checksum the release's `SHA256SUMS` gives for it). A download that does
+/// not match is taken away. A part left by an earlier run is resumed only
+/// when it is of this download: the caller removes a stale one first.
+fn download_checked(url: &str, part: &Path, want: &str, tag: &str) -> Result<(), String> {
+    fetch(url, Some(part))?;
+    let got = std::fs::read(part).map(|bytes| sha256_hex(&bytes));
+    if got.as_deref().ok() != Some(want) {
+        let _ = std::fs::remove_file(part);
+        return Err(format!("the download of {tag} does not match its checksum"));
+    }
+    // A download is not executable until it is told so.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(part, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("cannot make the update executable: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Whether `root` already holds `release`'s binary with checksum `want`,
+/// with its `bash`/`sh` copies beside it (a stage left half-done by a
+/// crash does not count).
+fn staged_good(root: &Path, release: &Release, want: &str) -> bool {
+    let target = crate::layout::version_exe(root, &release.tag());
+    let Ok(bytes) = std::fs::read(&target) else { return false };
+    if sha256_hex(&bytes) != want {
+        return false;
+    }
+    let dir = crate::layout::version_dir(root, &release.tag());
+    COPIES.iter().all(|name| {
+        let copy = dir.join(name);
+        // The same file (usually a hard link of the binary), or the
+        // same bytes: a same-length foreign file does not count.
+        crate::layout::same_file(&target, &copy) || std::fs::read(&copy).is_ok_and(|other| other == bytes)
+    })
+}
+
+/// Stages a checked download of `release` into its version directory in
+/// `root`: `<root>/<tag>/lajush[.exe]`, verified against `want` before it
+/// is put in place, with its `bash`/`sh` copies beside it (the version
+/// directory mirrors the single-file install, so a process invoked as a
+/// shell keeps its meaning). A directory already holding a binary with
+/// that checksum is left as it is (already staged).
+fn stage_version(root: &Path, release: &Release, url: &str, want: &str) -> Result<(), String> {
+    let tag = release.tag();
+    if crate::layout::read_pointer(root).as_deref() == Some(tag.as_str()) {
+        return Err(format!("{tag} is already the current version"));
+    }
+    if staged_good(root, release, want) {
+        return Ok(());
+    }
+    // One part file per stager: two processes staging the same release
+    // at once must not write the same file. Parts left by a crashed
+    // stager are taken away (a live stager keeps its own), as is the
+    // shared part name an earlier version wrote.
+    let part_prefix = format!("{tag}.part-");
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(pid) = name.strip_prefix(&part_prefix).and_then(|p| p.parse::<u32>().ok())
+                && !crate::job::process_alive(pid)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_file(root.join(format!("{tag}.part")));
+    let part = root.join(format!("{part_prefix}{}", std::process::id()));
+    download_checked(url, &part, want, &tag)?;
+    // The placement holds the swap lock: a concurrent prune (which runs
+    // under the same lock) cannot delete the version directory while it
+    // is being filled. Another stager may have placed this version
+    // while this one downloaded: its bytes are checked, so take them.
+    let _placement = crate::layout::lock_swap(root)?;
+    if staged_good(root, release, want) {
+        let _ = std::fs::remove_file(&part);
+        return Ok(());
+    }
+    let dir = crate::layout::version_dir(root, &tag);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+    let target = crate::layout::version_exe(root, &tag);
+    std::fs::rename(&part, &target).map_err(|e| format!("cannot keep the update: {e}"))?;
+    for name in COPIES {
+        crate::layout::link_or_copy(&target, &dir.join(name)).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&dir);
+            format!("cannot put the {name} copy beside the update: {e}")
+        })?;
+    }
+    Ok(())
+}
+
 /// Looks for a later release of `current`'s lane and, if there is one,
-/// downloads and checks it, leaving it beside `exe` as `<exe>.update`.
+/// downloads and checks it, leaving it beside `exe` as `<exe>.update`,
+/// or in its version directory when `exe` is in the versioned layout.
 fn check_and_stage(exe: &Path, current: &Release) -> Result<Option<Release>, String> {
     let list = fetch(RELEASES, None)?;
     let list: serde_json::Value = serde_json::from_slice(&list).map_err(|e| format!("cannot read the release list: {e}"))?;
@@ -181,29 +330,114 @@ fn check_and_stage(exe: &Path, current: &Release) -> Result<Option<Release>, Str
     let sums = fetch(&found.sums, None)?;
     let want = sum_for(&String::from_utf8_lossy(&sums), PROGRAM)
         .ok_or_else(|| format!("{} lists no checksum for {PROGRAM}", found.release.tag()))?;
-    let part = beside(exe, ".part");
-    // A part left by an earlier run may be of another release.
-    let _ = std::fs::remove_file(&part);
-    fetch(&found.program, Some(&part))?;
-    let got = std::fs::read(&part).map(|bytes| sha256_hex(&bytes));
-    if got.as_deref().ok() != Some(want.as_str()) {
+    if let Some(root) = crate::layout::root_for(exe) {
+        stage_version(&root, &found.release, &found.program, &want)?;
+    } else {
+        let part = beside(exe, ".part");
+        // A part left by an earlier run may be of another release.
         let _ = std::fs::remove_file(&part);
-        return Err(format!("the download of {} does not match its checksum", found.release.tag()));
+        download_checked(&found.program, &part, &want, &found.release.tag())?;
+        std::fs::rename(&part, staged(exe)).map_err(|e| format!("cannot keep the update: {e}"))?;
     }
-    // A download is not executable until it is told so.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| format!("cannot make the update executable: {e}"))?;
-    }
-    std::fs::rename(&part, staged(exe)).map_err(|e| format!("cannot keep the update: {e}"))?;
     Ok(Some(found.release))
+}
+
+/// The staged versions in `root` that are later than the pointer's
+/// version on its lane (or than nothing, when the pointer is missing),
+/// newest first: the order [`apply_staged`] tries them in. A directory
+/// whose binary is missing or empty does not count, nor one whose name
+/// is no release tag. Ties on (version, build) break on the tag, so the
+/// order is deterministic; with no pointer the lane filter is off, so
+/// across lanes the pick is newest-by-version, which is best effort in
+/// an already degraded manual state.
+fn staged_tags_newest_first(root: &Path) -> Vec<String> {
+    let current = crate::layout::read_pointer(root).and_then(|t| Release::from_tag(&t));
+    let mut found: Vec<(Release, String)> = crate::layout::staged_tags(root)
+        .into_iter()
+        .filter_map(|tag| {
+            let release = Release::from_tag(&tag)?;
+            if let Some(current) = &current
+                && (release.lane != current.lane || !current.is_older_than(&release))
+            {
+                return None;
+            }
+            if !crate::layout::version_exe(root, &tag).metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
+                return None;
+            }
+            Some((release, tag))
+        })
+        .collect();
+    found.sort_by(|(a, ta), (b, tb)| (b.version, b.build, tb).cmp(&(a.version, a.build, ta)));
+    found.into_iter().map(|(_, tag)| tag).collect()
+}
+
+/// The newest version with a staged directory in `root` that is later
+/// than the pointer's version on its lane (or than nothing, when the
+/// pointer is missing): the first [`staged_tags_newest_first`] would try.
+///
+/// Unix tests only: its callers are `#[cfg(unix)]`, so compiling it on
+/// Windows leaves it with no caller and Clippy's `dead_code` (denied by
+/// `-D warnings`) fires.
+#[cfg(all(test, unix))]
+fn newest_staged_tag(root: &Path) -> Option<String> {
+    staged_tags_newest_first(root).into_iter().next()
 }
 
 /// Puts a downloaded update in `exe`'s place, unless there is none or
 /// another process runs `exe`. Returns whether it did.
+///
+/// In the versioned layout the update is a version directory, and putting
+/// it in place is the atomic pointer swap to the newest staged version: no
+/// process is in the way of a swap, and a staged version that does not run
+/// is refused instead of being swapped to. Refused versions are skipped,
+/// newest first, so one bad staged version does not block an older good
+/// one — and a refused newest no longer wedges every later start on the
+/// same version. A failure that is not a refusal (a write that failed)
+/// is still an error. `Ok(false)` when no staged version applies.
 fn apply_staged(exe: &Path) -> Result<bool, String> {
+    if let Some(root) = crate::layout::root_for(exe) {
+        for tag in staged_tags_newest_first(&root) {
+            match crate::layout::swap_to(&root, &tag) {
+                Ok((changed, _)) => {
+                    if changed {
+                        for problem in update_copies_layout(exe) {
+                            eprintln!("lajush: {problem}");
+                        }
+                    }
+                    return Ok(changed);
+                }
+                Err(e) => {
+                    let target = crate::layout::version_exe(&root, &tag);
+                    // A target a concurrent swap pruned is gone, not
+                    // refused: the re-probe below would fail on the
+                    // missing copy and mislabel it. Skip it; the
+                    // version is re-staged on the next check.
+                    if !target.is_file() {
+                        eprintln!("lajush: staged {tag} is gone (pruned by another swap); skipping");
+                        continue;
+                    }
+                    // Only a probe that fails because the binary does
+                    // not run is a refusal. A probe that could not be
+                    // carried out (a temp-dir or copy failure) says
+                    // nothing about the candidate: it is an error, not
+                    // a reason to skip the version silently. A probe
+                    // that passes means the swap failed for another
+                    // reason, and that error stands.
+                    match crate::layout::runs_version(&target) {
+                        Err(crate::layout::ProbeError::Refused(message)) => {
+                            eprintln!("lajush: refusing staged {tag}: {message}");
+                            continue;
+                        }
+                        Err(crate::layout::ProbeError::Infra(message)) => {
+                            return Err(format!("cannot probe staged {tag}: {message}"));
+                        }
+                        Ok(()) => return Err(e),
+                    }
+                }
+            }
+        }
+        return Ok(false);
+    }
     let staged = staged(exe);
     if !staged.is_file() || crate::job::others_running(exe).unwrap_or(true) {
         return Ok(false);
@@ -221,6 +455,27 @@ fn apply_staged(exe: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Applies a staged version and then prunes, in that order: prune keeps
+/// only the current and previous version directories, so pruning first
+/// would delete a staged-but-unapplied version before apply can swap
+/// to it, breaking the "next server start applies a staged update"
+/// contract. A failed apply (`Err`) prunes nothing, so the version
+/// stays on disk for inspection; a refused version (`Ok(false)`) is
+/// pruned with the rest, since refusal is not an error — it is deleted
+/// at server start and re-staged on the next check.
+fn apply_then_prune(exe: &Path) -> Result<bool, String> {
+    let applied = apply_staged(exe)?;
+    if let Some(root) = crate::layout::root_for(exe) {
+        // Under the swap lock: a concurrent swap cannot be mid-flight
+        // while its version directory is pruned away (see Z1). When the
+        // lock is held, that swap's own prune cleans up instead.
+        if let Ok(_lock) = crate::layout::lock_swap(&root) {
+            crate::layout::prune(&root);
+        }
+    }
+    Ok(applied)
+}
+
 /// The names a copy of the program has beside it to be run as bash (see
 /// [`crate::bash_cli`]).
 #[cfg(windows)]
@@ -232,7 +487,14 @@ const COPIES: [&str; 2] = ["bash", "sh"];
 /// of the previous program beside it, named as in [`COPIES`], becomes a copy
 /// of the new one. The copy is moved aside first (to `<copy>.old`), so one
 /// that runs goes on running. Returns what could not be done.
+///
+/// In the versioned layout the copies beside the launcher are copies of
+/// the launcher, which dispatches through the pointer, so they are made
+/// sure to exist rather than replaced (see [`update_copies_layout`]).
 fn update_copies(exe: &Path, old: &Path) -> Vec<String> {
+    if crate::layout::root_for(exe).is_some() {
+        return update_copies_layout(exe);
+    }
     let mut problems = Vec::new();
     let (Some(dir), Ok(previous)) = (exe.parent(), std::fs::read(old)) else { return problems };
     for name in COPIES {
@@ -254,13 +516,102 @@ fn update_copies(exe: &Path, old: &Path) -> Vec<String> {
     problems
 }
 
-/// `lajush update`: updates now, if a later release of this build's lane
-/// exists and no other process runs this program. Returns the exit status.
-pub fn update_now() -> u8 {
-    let Some(current) = crate::stamp::this_release() else {
-        eprintln!("lajush: a dev build does not update itself; builds of a release lane (alpha, beta, release) do");
-        return 1;
-    };
+/// In the versioned layout: the `bash`/`sh` copies beside the launcher
+/// are copies of the launcher, so after a swap they already run the new
+/// version through the pointer and are never replaced — only made sure to
+/// exist. Returns what could not be done.
+fn update_copies_layout(exe: &Path) -> Vec<String> {
+    let mut problems = Vec::new();
+    let Some(root) = crate::layout::root_for(exe) else { return problems };
+    let Some(launcher) = crate::layout::launcher_path_for_root(&root) else { return problems };
+    if !launcher.is_file() {
+        return problems;
+    }
+    let Some(dir) = launcher.parent() else { return problems };
+    for name in COPIES {
+        if let Err(e) = crate::layout::ensure_proxy(&dir.join(name), &launcher) {
+            problems.push(e);
+        }
+    }
+    problems
+}
+
+/// Moves a single-file release install into the versioned layout (see
+/// [`crate::layout`]), returning the versioned binary's path when it did.
+/// Nothing happens for a build already in the layout, a `dev` build (which
+/// has no release tag to name its directory), or a program not in a `bin`
+/// directory (no conventional prefix to lay out under): those keep the
+/// single-file behaviour. The running program keeps running from its old
+/// file, renamed aside and taken away at the next server start when the
+/// platform would not delete it while it runs; the next process starts
+/// through the launcher.
+pub fn ensure_layout(exe: &Path) -> Result<Option<PathBuf>, String> {
+    if crate::layout::root_for(exe).is_some() {
+        return Ok(None);
+    }
+    let Some(release) = crate::stamp::this_release() else { return Ok(None) };
+    let Some(dir) = exe.parent() else { return Ok(None) };
+    if !dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("bin")) {
+        return Ok(None);
+    }
+    let Some(prefix) = dir.parent() else { return Ok(None) };
+    let root = prefix.join("lib").join("lajush");
+    let tag = release.tag();
+    let versioned = crate::layout::version_exe(&root, &tag);
+    // The versioned copy first: until the pointer names it, nothing has
+    // changed, so a failure here leaves a single-file install.
+    let bytes = std::fs::read(exe).map_err(|e| format!("cannot read {}: {e}", exe.display()))?;
+    if std::fs::read(&versioned).ok().as_deref() != Some(bytes.as_slice()) {
+        let dir = crate::layout::version_dir(&root, &tag);
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot make {}: {e}", dir.display()))?;
+        let _ = std::fs::remove_file(&versioned);
+        std::fs::copy(exe, &versioned).map_err(|e| format!("cannot copy {} to {}: {e}", exe.display(), versioned.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&versioned, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("cannot make the update executable: {e}"))?;
+        }
+    }
+    crate::layout::write_pointer(&root, &tag)?;
+    // The launcher takes the program's place: the running file is renamed
+    // aside first (allowed on Windows for a running program), then linked
+    // to the versioned binary (a copy when the volume refuses a link).
+    let aside = beside(exe, ".old");
+    let _ = std::fs::remove_file(&aside);
+    std::fs::rename(exe, &aside).map_err(|e| {
+        format!(
+            "cannot move {} aside to put the launcher in its place: {e}; the versioned layout is already in place, run again",
+            exe.display()
+        )
+    })?;
+    if let Err(e) = crate::layout::link_or_copy(&versioned, exe) {
+        let _ = std::fs::rename(&aside, exe);
+        return Err(format!("cannot put the launcher at {}: {e}", exe.display()));
+    }
+    // On Windows this fails while the program runs; the next server start
+    // takes the old file away.
+    let _ = std::fs::remove_file(&aside);
+    // The version directory mirrors the single-file install: the bash/sh
+    // copies beside the versioned binary, so a process invoked as a shell
+    // keeps its meaning.
+    let dir = crate::layout::version_dir(&root, &tag);
+    for name in COPIES {
+        if let Err(e) = crate::layout::link_or_copy(&versioned, &dir.join(name)) {
+            eprintln!("lajush: cannot put the {name} copy beside the versioned binary: {e}");
+        }
+    }
+    // The bash/sh proxies beside the launcher.
+    for problem in update_copies(&versioned, exe) {
+        eprintln!("lajush: {problem}");
+    }
+    Ok(Some(versioned))
+}
+
+/// `lajush update --rollback`: puts the previous version back as the
+/// current one, for a versioned install. New processes run it at once; a
+/// running relay moves to it at its next request. Returns the exit status.
+fn rollback_now() -> u8 {
     let exe = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
@@ -268,10 +619,85 @@ pub fn update_now() -> u8 {
             return 1;
         }
     };
+    let Some(root) = crate::layout::root_for(&exe) else {
+        eprintln!("lajush: this install is not versioned, so there is no previous version to go back to");
+        return 1;
+    };
+    match crate::layout::rollback(&root) {
+        Ok(tag) => {
+            let _ = writeln!(std::io::stdout(), "lajush rolled back to {tag}");
+            0
+        }
+        Err(e) => {
+            eprintln!("lajush: {e}");
+            1
+        }
+    }
+}
+
+/// `lajush update [--rollback]`: updates now, if a later release of this
+/// build's lane exists and no other process runs this program. Returns the
+/// exit status.
+/// What `lajush update` prints when this build is already the newest of
+/// its lane: `lajush v0.0.8 is the latest release` on the release lane,
+/// `lajush v0.0.1-alpha.7 is the latest alpha release` on the alpha lane.
+/// The lane name is said once: on the release lane `lane.name()` already
+/// is "release", so the template's trailing "release" would print the
+/// doubled "latest release release".
+fn latest_message(current: &Release) -> String {
+    match current.lane {
+        Lane::Release => format!("lajush {} is the latest release", current.tag()),
+        lane => format!("lajush {} is the latest {} release", current.tag(), lane.name()),
+    }
+}
+
+pub fn update_now(args: &[&str]) -> u8 {
+    if args == ["--rollback"] {
+        return rollback_now();
+    }
+    if !args.is_empty() {
+        eprintln!("lajush: usage: lajush update [--rollback]");
+        return 2;
+    }
+    let Some(current) = crate::stamp::this_release() else {
+        eprintln!("lajush: a dev build does not update itself; builds of a release lane (alpha, beta, release) do");
+        return 1;
+    };
+    let mut exe = match std::env::current_exe() {
+        Ok(exe) => exe,
+        Err(e) => {
+            eprintln!("lajush: cannot find this program: {e}");
+            return 1;
+        }
+    };
+    // A single-file release install moves into the versioned layout first,
+    // so the update lands in a version directory and the pointer moves.
+    match ensure_layout(&exe) {
+        Ok(Some(versioned)) => {
+            let pair = crate::layout::root_for(&versioned)
+                .and_then(|root| crate::layout::launcher_path_for_root(&root).map(|launcher| (root, launcher)));
+            let Some((root, launcher)) = pair else {
+                eprintln!("lajush: the versioned layout is in place but its launcher cannot be found");
+                return 1;
+            };
+            let _ = writeln!(
+                std::io::stdout(),
+                "lajush: this install is now versioned under {}; the launcher is {}",
+                root.display(),
+                launcher.display()
+            );
+            exe = versioned;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("lajush: {e}");
+            return 1;
+        }
+    }
     let release = match check_and_stage(&exe, &current) {
         Ok(Some(release)) => release,
         Ok(None) => {
-            let _ = writeln!(std::io::stdout(), "lajush {} is the latest {} release", current.tag(), current.lane.name());
+            let _ = writeln!(std::io::stdout(), "{}", latest_message(&current));
             return 0;
         }
         Err(e) => {
@@ -279,16 +705,54 @@ pub fn update_now() -> u8 {
             return 1;
         }
     };
+    if let Some(root) = crate::layout::root_for(&exe) {
+        // The swap is atomic and safe while processes run, so an update
+        // takes effect at once for every new process.
+        return match apply_staged(&exe) {
+            Ok(true) => {
+                let tag = crate::layout::read_pointer(&root).unwrap_or_else(|| release.tag());
+                let _ = writeln!(std::io::stdout(), "lajush updated to {tag}");
+                0
+            }
+            Ok(false) => {
+                let tag = crate::layout::read_pointer(&root).unwrap_or_else(|| release.tag());
+                if tag == release.tag() {
+                    // Another process swapped it in first.
+                    let _ = writeln!(std::io::stdout(), "lajush updated to {tag}");
+                    0
+                } else if Release::from_tag(&tag).is_some_and(|have| release.is_older_than(&have)) {
+                    // The pointer already names a newer version.
+                    let _ = writeln!(std::io::stdout(), "lajush is already on {tag}, newer than {}", release.tag());
+                    0
+                } else {
+                    eprintln!("lajush: {} is staged but was not applied; the pointer still names {tag}", release.tag());
+                    1
+                }
+            }
+            Err(e) => {
+                eprintln!("lajush: {e}");
+                1
+            }
+        };
+    }
     match apply_staged(&exe) {
         Ok(true) => {
             let _ = writeln!(std::io::stdout(), "lajush updated to {}", release.tag());
         }
         Ok(false) => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "lajush {} is downloaded; it takes over once no other process runs this program",
-                release.tag()
-            );
+            // Another process runs this program. A relay server picks the
+            // staged update up at its next request; otherwise it waits for
+            // the next server start.
+            if relay_mode(|name| std::env::var(name).ok()) {
+                let _ =
+                    writeln!(std::io::stdout(), "lajush {} is downloaded; a running server picks it up at the next request", release.tag());
+            } else {
+                let _ = writeln!(
+                    std::io::stdout(),
+                    "lajush {} is downloaded; it takes over once no other process runs this program",
+                    release.tag()
+                );
+            }
         }
         Err(e) => {
             eprintln!("lajush: {e}");
@@ -300,7 +764,7 @@ pub fn update_now() -> u8 {
 
 /// At the MCP server's start: puts a downloaded update in place and runs it
 /// with `args` in this process's place, returning its exit status; otherwise
-/// starts the daily check in the background and returns `None`.
+/// starts the update check in the background and returns `None`.
 pub fn at_server_start(args: &[&str]) -> Option<u8> {
     let current = crate::stamp::this_release()?;
     match enabled(|name| std::env::var(name).ok()) {
@@ -311,6 +775,13 @@ pub fn at_server_start(args: &[&str]) -> Option<u8> {
             return None;
         }
     }
+    let every = match check_every(|name| std::env::var(name).ok()) {
+        Ok(every) => every,
+        Err(e) => {
+            eprintln!("lajush: {e}");
+            return None;
+        }
+    };
     let exe = std::env::current_exe().ok()?;
     let _ = std::fs::remove_file(beside(&exe, ".old"));
     if let Some(dir) = exe.parent() {
@@ -318,24 +789,60 @@ pub fn at_server_start(args: &[&str]) -> Option<u8> {
             let _ = std::fs::remove_file(beside(&dir.join(name), ".old"));
         }
     }
-    match apply_staged(&exe) {
-        Ok(true) => return Some(run_in_place(&exe, args)),
-        Ok(false) => {}
-        Err(e) => eprintln!("lajush: {e}"),
+    if let Some(root) = crate::layout::root_for(&exe) {
+        // A migration leaves the old single file beside the launcher until
+        // a process that does not run from it can take it away.
+        if let Some(launcher) = crate::layout::launcher_path_for_root(&root) {
+            let _ = std::fs::remove_file(beside(&launcher, ".old"));
+        }
     }
-    // For as long as the server runs: a session longer than a day checks
-    // again once a day, as a new server would.
+    // A staged version is applied before any pruning (see
+    // `apply_then_prune`): pruning first would delete it before apply
+    // can swap to it.
+    match apply_then_prune(&exe) {
+        Ok(true) => {
+            // The pointer moved: run the version it names now, not the
+            // binary this process started from.
+            let current = crate::self_exe::current_program().unwrap_or(exe);
+            return Some(run_in_place(&current, args));
+        }
+        Ok(false) => {}
+        Err(e) => {
+            eprintln!("lajush: {e}");
+        }
+    }
+    // For as long as the server runs: a session longer than the check
+    // interval checks again, as a new server would.
     std::thread::spawn(move || {
         let marker = beside(&exe, ".update-check");
         loop {
             let checked = std::fs::metadata(&marker).and_then(|m| m.modified()).ok();
-            let wait = next_check_in(checked.map(|t| t.elapsed()));
+            let wait = next_check_in(checked.map(|t| t.elapsed()), every);
             if wait.is_zero() {
                 let _ = std::fs::write(&marker, b"");
-                if let Err(e) = check_and_stage(&exe, &current) {
-                    eprintln!("lajush: update check: {e}");
+                // The current release is re-read each time: the relay
+                // may have moved to a newer core since this thread
+                // started, and checking as the old release would
+                // re-stage that version every hour ("already the
+                // current version").
+                let current = crate::layout::root_for(&exe)
+                    .and_then(|root| crate::layout::read_pointer(&root))
+                    .and_then(|tag| Release::from_tag(&tag))
+                    .unwrap_or(current);
+                match check_and_stage(&exe, &current) {
+                    Ok(Some(_)) if crate::layout::root_for(&exe).is_some() => {
+                        // The pointer swap is atomic and safe while this
+                        // server runs, so a staged version takes effect at
+                        // once; a single-file install still waits for the
+                        // next start (see apply_staged).
+                        if let Err(e) = apply_staged(&exe) {
+                            eprintln!("lajush: update check: {e}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("lajush: update check: {e}"),
                 }
-                std::thread::sleep(CHECK_EVERY);
+                std::thread::sleep(every);
             } else {
                 std::thread::sleep(wait);
             }
@@ -345,10 +852,11 @@ pub fn at_server_start(args: &[&str]) -> Option<u8> {
 }
 
 /// How long until the next update check, given how long ago the last one was
-/// (`None`: never; an error: its time is in the future): none when one is due.
-fn next_check_in(since: Option<Result<Duration, std::time::SystemTimeError>>) -> Duration {
+/// (`None`: never; an error: its time is in the future) and the check
+/// interval `every`: none when one is due.
+fn next_check_in(since: Option<Result<Duration, std::time::SystemTimeError>>, every: Duration) -> Duration {
     match since {
-        Some(Ok(age)) => CHECK_EVERY.saturating_sub(age),
+        Some(Ok(age)) => every.saturating_sub(age),
         Some(Err(_)) | None => Duration::ZERO,
     }
 }
@@ -372,7 +880,7 @@ fn run_in_place(exe: &Path, args: &[&str]) -> u8 {
         let _ = job.assign(&child);
     }
     match child.wait() {
-        Ok(status) => status.code().map_or(1, |c| c as u8),
+        Ok(status) => status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1),
         Err(_) => 1,
     }
 }
@@ -405,6 +913,13 @@ mod tests {
     fn release(tag: &str, draft: bool, files: &[&str]) -> serde_json::Value {
         let assets: Vec<_> = files.iter().map(|f| json!({"name": f, "browser_download_url": format!("https://x/{tag}/{f}")})).collect();
         json!({"tag_name": tag, "draft": draft, "assets": assets})
+    }
+
+    #[test]
+    fn the_up_to_date_message_names_the_lane_once() {
+        assert_eq!(latest_message(&tag("v0.0.8")), "lajush v0.0.8 is the latest release");
+        assert_eq!(latest_message(&tag("v0.0.1-alpha.7")), "lajush v0.0.1-alpha.7 is the latest alpha release");
+        assert_eq!(latest_message(&tag("v0.0.1-beta.2")), "lajush v0.0.1-beta.2 is the latest beta release");
     }
 
     #[test]
@@ -452,15 +967,51 @@ mod tests {
     }
 
     #[test]
-    fn a_check_is_due_once_a_day_for_as_long_as_the_server_runs() {
+    fn a_check_is_due_once_an_hour_for_as_long_as_the_server_runs() {
         let hour = Duration::from_secs(60 * 60);
-        assert_eq!(next_check_in(None), Duration::ZERO, "never checked");
-        assert_eq!(next_check_in(Some(Ok(hour))), CHECK_EVERY - hour);
-        assert_eq!(next_check_in(Some(Ok(CHECK_EVERY))), Duration::ZERO);
-        assert_eq!(next_check_in(Some(Ok(CHECK_EVERY * 2))), Duration::ZERO);
+        assert_eq!(next_check_in(None, CHECK_EVERY), Duration::ZERO, "never checked");
+        assert_eq!(next_check_in(Some(Ok(hour)), CHECK_EVERY), CHECK_EVERY - hour);
+        assert_eq!(next_check_in(Some(Ok(CHECK_EVERY)), CHECK_EVERY), Duration::ZERO);
+        assert_eq!(next_check_in(Some(Ok(CHECK_EVERY * 2)), CHECK_EVERY), Duration::ZERO);
         // A check marked in the future (the clock went back): due now.
         let later = std::time::SystemTime::UNIX_EPOCH.duration_since(std::time::SystemTime::now()).map(|_| Duration::ZERO);
-        assert_eq!(next_check_in(Some(later)), Duration::ZERO);
+        assert_eq!(next_check_in(Some(later), CHECK_EVERY), Duration::ZERO);
+        // A configured interval is honoured, not just the default.
+        let five_minutes = Duration::from_secs(5 * 60);
+        assert_eq!(next_check_in(Some(Ok(Duration::from_secs(100))), five_minutes), Duration::from_secs(200));
+        assert_eq!(next_check_in(Some(Ok(five_minutes)), five_minutes), Duration::ZERO);
+    }
+
+    /// The update check runs once an hour unless `LAJUSH_UPDATE_CHECK_SECS`
+    /// says otherwise (seconds, 5 minutes to a week); a bad value names the
+    /// variable instead of falling back silently.
+    #[test]
+    fn the_update_check_runs_once_an_hour_by_default_and_is_configurable() {
+        assert_eq!(CHECK_EVERY, Duration::from_secs(60 * 60));
+        assert_eq!(check_every(|_| None), Ok(CHECK_EVERY));
+        assert_eq!(check_every(|_| Some("300".into())), Ok(Duration::from_secs(300)));
+        assert_eq!(check_every(|_| Some(" 3600 ".into())), Ok(Duration::from_secs(3600)));
+        assert_eq!(check_every(|_| Some("604800".into())), Ok(Duration::from_secs(604800)));
+        for bad in ["soon", "0", "59", "604801", "-1", ""] {
+            let err = check_every(|_| Some(bad.into())).unwrap_err();
+            assert!(err.contains("LAJUSH_UPDATE_CHECK_SECS") && err.contains(bad), "{bad}: {err}");
+        }
+    }
+
+    /// Whether a running server picks a staged update up at its next
+    /// request: the relay is on (the default) and the server is not shared,
+    /// since a shared core never looks for updates and the relay does not
+    /// run when shared comes first.
+    #[test]
+    fn a_relay_server_picks_a_staged_update_up_at_its_next_request() {
+        let mode = |vars: &[(&str, &str)]| relay_mode(|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
+        assert!(mode(&[]), "relay is on by default");
+        assert!(mode(&[("LAJUSH_RELAY", "on")]));
+        assert!(!mode(&[("LAJUSH_RELAY", "off")]), "direct mode: no relay");
+        assert!(!mode(&[("LAJUSH_RELAY", "maybe")]), "not on: no relay");
+        assert!(!mode(&[("LAJUSH_SHARED", "on")]), "shared comes first: no relay");
+        assert!(!mode(&[("LAJUSH_SHARED", "on"), ("LAJUSH_RELAY", "on")]));
+        assert!(mode(&[("LAJUSH_SHARED", "off")]), "shared off: relay runs");
     }
 
     #[test]
@@ -504,6 +1055,180 @@ mod tests {
         assert_eq!(std::fs::read_to_string(beside(&dir.join(COPIES[0]), ".old")).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(dir.join(COPIES[1])).unwrap(), "someone else's");
         assert!(!beside(&dir.join(COPIES[1]), ".old").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn layout_prefix(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("lajush_update_layout_{name}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let root = dir.join("lib").join("lajush");
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        (dir, root)
+    }
+
+    /// A stand-in binary that answers `--version`: a copy of /bin/true
+    /// under the program's name.
+    #[cfg(unix)]
+    fn stand_in(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::copy("/bin/true", dir.join(crate::layout::program_name())).unwrap();
+    }
+
+    /// A staged version is known by its checksum: the right bytes count
+    /// as staged, wrong bytes and a missing binary do not.
+    #[test]
+    fn a_staged_version_is_known_by_its_checksum() {
+        let (_dir, root) = layout_prefix("staged_good");
+        let release = tag("v0.0.9");
+        assert!(!staged_good(&root, &release, &sha256_hex(b"new")));
+        let target = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"new").unwrap();
+        // `staged_good` requires the bash/sh copies beside the binary
+        // too: a bare binary is not a staged version.
+        let dir = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
+        std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
+        assert!(staged_good(&root, &release, &sha256_hex(b"new")));
+        assert!(!staged_good(&root, &release, &sha256_hex(b"other")));
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// A staged version's bash/sh copies count only when they are the
+    /// binary (or its bytes): a same-length foreign file does not.
+    #[test]
+    fn a_staged_version_s_copies_must_be_the_binary() {
+        let (_dir, root) = layout_prefix("staged_copies");
+        let release = tag("v0.0.9");
+        let target = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"new").unwrap();
+        let dir = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::write(dir.join(COPIES[0]), b"xxx").unwrap();
+        std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
+        assert!(!staged_good(&root, &release, &sha256_hex(b"new")), "a same-length foreign copy does not count");
+        std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
+        assert!(staged_good(&root, &release, &sha256_hex(b"new")));
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// A staged version is applied before it can be pruned away, and a
+    /// refused version is pruned with the rest: apply runs first, so a
+    /// staged version is swapped to instead of deleted, and the prune
+    /// afterwards takes the stale and refused directories.
+    #[test]
+    #[cfg(unix)]
+    fn apply_runs_before_prune_and_a_refused_version_is_pruned() {
+        let (_dir, root) = layout_prefix("apply_prune_order");
+        stand_in(&crate::layout::version_dir(&root, "v0.0.8"));
+        stand_in(&crate::layout::version_dir(&root, "v0.0.9"));
+        std::fs::create_dir_all(crate::layout::version_dir(&root, "v0.0.7")).unwrap();
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(apply_then_prune(&exe), Ok(true), "the staged version applies, not pruned first");
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
+        assert!(!crate::layout::version_dir(&root, "v0.0.7").exists(), "the stale version is pruned after the apply");
+        assert!(crate::layout::version_dir(&root, "v0.0.8").exists(), "the previous version is kept");
+        // A refused version is pruned, not kept for inspection: refusal
+        // is Ok(false), and the prune after it takes the directory.
+        let bad = crate::layout::version_dir(&root, "v0.0.11");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
+        assert_eq!(apply_then_prune(&exe), Ok(false), "the refused version applies nothing");
+        assert!(!bad.exists(), "the refused version is pruned");
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// In the versioned layout the pointer swaps to the newest staged
+    /// version, keeps the previous one, and refuses a staged version that
+    /// does not run; a second apply swaps nothing.
+    #[test]
+    #[cfg(unix)]
+    fn the_pointer_swaps_to_the_newest_staged_version() {
+        let (_dir, root) = layout_prefix("apply_layout");
+        stand_in(&crate::layout::version_dir(&root, "v0.0.8"));
+        stand_in(&crate::layout::version_dir(&root, "v0.0.9"));
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        // An empty binary and a directory that is no release tag do not count.
+        let empty = crate::layout::version_dir(&root, "v0.0.10");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(crate::layout::version_exe(&root, "v0.0.10"), b"").unwrap();
+        stand_in(&crate::layout::version_dir(&root, "notes"));
+        assert_eq!(newest_staged_tag(&root), Some("v0.0.9".to_owned()));
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
+        assert_eq!(crate::layout::read_previous(&root), Some("v0.0.8".to_owned()));
+        assert_eq!(apply_staged(&exe), Ok(false), "nothing newer staged");
+        // A staged version that does not run is refused, pointer untouched,
+        // and no version applies, so nothing is swapped to.
+        let bad = crate::layout::version_dir(&root, "v0.0.11");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
+        assert_eq!(newest_staged_tag(&root), Some("v0.0.11".to_owned()));
+        assert_eq!(apply_staged(&exe), Ok(false), "the refused version blocks nothing; it just does not apply");
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// A refused newest staged version does not block an older good one:
+    /// apply tries newest first and swaps to the older good version.
+    #[test]
+    #[cfg(unix)]
+    fn a_refused_newest_staged_version_falls_back_to_an_older_good_one() {
+        let (_dir, root) = layout_prefix("apply_fallback");
+        stand_in(&crate::layout::version_dir(&root, "v0.0.8"));
+        stand_in(&crate::layout::version_dir(&root, "v0.0.10"));
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        let bad = crate::layout::version_dir(&root, "v0.0.11");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
+        assert_eq!(staged_tags_newest_first(&root), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.10".to_owned()));
+        assert_eq!(crate::layout::read_previous(&root), Some("v0.0.8".to_owned()));
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// In the versioned layout the bash/sh copies beside the launcher are
+    /// made sure to exist as launcher copies; a foreign file of that name
+    /// is left alone.
+    #[test]
+    fn copies_beside_the_launcher_are_made_sure_to_exist() {
+        let (dir, root) = layout_prefix("copies_layout");
+        let launcher = dir.join("bin").join(crate::layout::program_name());
+        std::fs::write(&launcher, b"launcher").unwrap();
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"v8").unwrap();
+        assert_eq!(update_copies(&exe, &exe), Vec::<String>::new());
+        for name in COPIES {
+            assert_eq!(std::fs::read(dir.join("bin").join(name)).unwrap(), b"launcher");
+        }
+        std::fs::write(dir.join("bin").join(COPIES[0]), b"someone else's").unwrap();
+        assert_eq!(update_copies(&exe, &exe), Vec::<String>::new());
+        assert_eq!(std::fs::read(dir.join("bin").join(COPIES[0])).unwrap(), b"someone else's");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A dev build (no release stamp, as under `cargo test`) is left as a
+    /// single file: migration is for release builds only.
+    #[test]
+    fn a_dev_build_is_left_as_a_single_file() {
+        assert_eq!(crate::stamp::this_release(), None, "test builds are dev builds");
+        let dir = std::env::temp_dir().join(format!("lajush_update_dev_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(crate::layout::program_name());
+        std::fs::write(&exe, b"dev").unwrap();
+        assert_eq!(ensure_layout(&exe), Ok(None));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"dev");
+        assert!(!dir.join("lib").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

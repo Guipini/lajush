@@ -44,6 +44,7 @@ pub mod jq;
 pub mod jsonc;
 #[cfg(windows)]
 pub mod kill;
+pub mod layout;
 pub(crate) mod ldouble;
 pub mod ls;
 pub mod mcp;

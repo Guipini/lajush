@@ -3,6 +3,12 @@
 //! lajush for shell commands) in the instructions it reads for every
 //! project, where it has such a file; or takes them out.
 //!
+//! The server entry names the launcher (`<prefix>/bin/lajush[.exe]`), not
+//! a versioned binary: the launcher is the path that stays current across
+//! updates (see [`crate::layout`]). Installing from a single-file release
+//! build moves it into the versioned layout first; uninstall only takes
+//! the entries out again, and leaves the install itself on disk.
+//!
 //! Each client's file, and the fields its entry has, come from that client's
 //! own documentation (the `doc` of each [`Client`]). A client counts as
 //! installed here when one of its folders exists; lajush never makes a
@@ -1167,14 +1173,26 @@ pub fn main(action: Action, args: &[&str]) -> u8 {
             return 1;
         }
     };
-    let exe = match std::env::current_exe() {
+    let exe_path = match std::env::current_exe() {
         Ok(exe) => exe,
         Err(e) => {
             eprintln!("lajush: cannot find this program: {e}");
             return 1;
         }
     };
-    let Some(exe) = exe.to_str() else {
+    // A single-file release install moves into the versioned layout first,
+    // so the clients get the launcher: a versioned binary would go stale
+    // at the next update. A dry run changes nothing, so it migrates nothing.
+    if action == Action::Install && !dry {
+        match crate::update::ensure_layout(&exe_path) {
+            Ok(_) => {}
+            Err(e) => eprintln!("lajush: {e}; installing the program as it is"),
+        }
+    }
+    // Clients run the launcher, not a versioned binary: the launcher is
+    // the path that stays current across updates.
+    let exe_path = crate::layout::launcher_for(&exe_path);
+    let Some(exe) = exe_path.to_str() else {
         eprintln!("lajush: this program's path is not valid Unicode, so clients could not be given it");
         return 1;
     };

@@ -100,9 +100,11 @@ pub fn main() -> u8 {
     let replies = Replies { frames: Arc::new(Mutex::new(frames)), limit };
     let readers = Readers::new(replies.clone(), chunk_capacity(limit).min(64 * 1024));
     let mut next = Prepared::new(&template, stdin.as_ref()).ok();
-    // The processes of this worker's job before any command ran. Taken at the
-    // first request, by when the server has put the worker in its job.
-    let mut baseline: Option<Option<Vec<u32>>> = None;
+    // The processes of this worker's job before any command ran. The worker
+    // is a fresh session leader and has started nothing yet, so the only
+    // process in its job is itself: no /proc scan is needed to know that.
+    // (A scan here cost a full walk of /proc on every worker start.)
+    let baseline: Vec<u32> = vec![std::process::id()];
     replies.send(Reply::Ready);
     loop {
         let request = match read_frame(&mut requests, limit) {
@@ -118,13 +120,7 @@ pub fn main() -> u8 {
         };
         let Ok(Request::Run { id, cwd, command }) = request else { return 1 };
         let prepared = next.take().map_or_else(|| Prepared::new(&template, stdin.as_ref()), Ok);
-        let baseline = baseline.get_or_insert_with(|| {
-            crate::job::own_job_process_ids().ok().map(|mut ids| {
-                ids.sort_unstable();
-                ids
-            })
-        });
-        let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: baseline.as_deref() };
+        let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
         runtime.block_on(run_one(prepared, &config, &replies, &readers, call));
         next = Prepared::new(&template, stdin.as_ref()).ok();
     }
@@ -136,6 +132,20 @@ const PARENT_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How often a worker whose requests have ended checks for remaining work.
 const IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How long a pipe reader that has finished reading gets to deliver its
+/// close signal after the drain wait has passed, before the worker decides
+/// whether anything is still running. The grace applies whenever the pipes
+/// are still unclosed after the drain wait, at any drain value, not only
+/// when the drain is zero. A reader that only needs scheduling is not
+/// background work; real background work holds the pipe far longer than
+/// this, so the bound keeps the drain's design intent. The 50 ms bound is
+/// sized against Windows scheduling (timer granularity ~15.6 ms, thread
+/// quantum ~20 ms), so it covers a missed quantum. This mitigates the
+/// transient-sample race: the exact firing gate in the original failure
+/// was never proven from the log, so this is mitigation, not a proven
+/// root-cause fix.
+const READER_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Waits until no in-process task is running and no output pipe is still
 /// held open: a process started outside the shell's jobs may hold one, and
@@ -244,6 +254,21 @@ async fn run_one(prepared: Result<Prepared, String>, config: &Config, replies: &
     let mut pipes_closed = 0;
     while pipes_closed < 2 && closed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok() {
         pipes_closed += 1;
+    }
+    // The drain wait collects only close signals already delivered. A
+    // reader that has finished reading but has not yet been scheduled to
+    // send its signal looks, at this instant, like a pipe still held open —
+    // and a single instantaneous `others_running` sample taken in that same
+    // instant can then skip the late-reader wait for good, so a finished
+    // command is reported as background work. Give the readers a short
+    // bounded grace to deliver their signals, then re-sample: a reader that
+    // only needs scheduling is not background work, and real background
+    // work holds the pipe far longer than this grace.
+    if pipes_closed < 2 {
+        let grace = Instant::now() + READER_GRACE;
+        while pipes_closed < 2 && closed.recv_timeout(grace.saturating_duration_since(Instant::now())).is_ok() {
+            pipes_closed += 1;
+        }
     }
     // A pipe still open after the drain time with nothing else running that
     // could hold it only has a late reader: wait for that reader. A handle

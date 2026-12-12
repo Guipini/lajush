@@ -28,6 +28,21 @@ pub fn invoked_as_bash(argv0: &Path) -> bool {
     argv0.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("bash") || s.eq_ignore_ascii_case("sh"))
 }
 
+/// The shell name `argv0` was invoked under, lowercased (`bash` or
+/// `sh`), whatever its case: `BASH.EXE` and `Sh` count, as they do in
+/// [`invoked_as_bash`]. The shim passes this name on, so the current
+/// version still runs as that shell.
+pub fn shell_name(argv0: &Path) -> Option<&'static str> {
+    let stem = argv0.file_stem().and_then(|s| s.to_str())?;
+    if stem.eq_ignore_ascii_case("bash") {
+        Some("bash")
+    } else if stem.eq_ignore_ascii_case("sh") {
+        Some("sh")
+    } else {
+        None
+    }
+}
+
 /// What to run, as bash's command line gives it.
 #[derive(Debug, PartialEq, Eq)]
 enum Script {
@@ -247,6 +262,15 @@ mod tests {
         for name in ["lajush.exe", "bashful.exe", "zsh"] {
             assert!(!invoked_as_bash(Path::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn shell_names_match_whatever_their_case() {
+        assert_eq!(shell_name(Path::new("BASH.EXE")), Some("bash"));
+        assert_eq!(shell_name(Path::new("/usr/bin/Sh")), Some("sh"));
+        assert_eq!(shell_name(Path::new("bash")), Some("bash"));
+        assert_eq!(shell_name(Path::new("lajush.exe")), None);
+        assert_eq!(shell_name(Path::new("bashful.exe")), None);
     }
 
     #[test]

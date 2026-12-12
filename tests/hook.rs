@@ -252,3 +252,59 @@ fn a_hook_with_no_client_never_denies_and_never_waits() {
     let err = text(&out.stderr);
     assert!(err.contains("not denying") && err.contains("stdin"), "{err}");
 }
+
+/// With stdin left open, the hook still exits promptly once it has said
+/// what it is: it must not wait for stdin EOF to finish.
+#[test]
+fn a_hook_with_no_client_exits_while_stdin_is_open() {
+    let mut child = Command::new(EXE).arg("hook").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    // The write end of stdin stays open in `child` for the whole wait.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("hook with no client did not exit within 10 s with stdin open");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A known client gets its denial and the hook exits even though stdin
+/// stays open: the payload is read only with a grace period, never to EOF.
+#[test]
+fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
+    use std::io::BufRead;
+    let mut child =
+        Command::new(EXE).arg("hook").arg("grok").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(EVENT.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    // stdin stays open: `stdin` is kept alive until the process exits.
+    let stdout = child.stdout.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("no denial while stdin was open");
+    let v: Value = serde_json::from_str(&line).unwrap_or_else(|e| panic!("denial is not JSON ({e}): {line}"));
+    assert_eq!(v["decision"], "deny", "{line}");
+    drop(stdin);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("hook for grok did not exit within 10 s with stdin open");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}

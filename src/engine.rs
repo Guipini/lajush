@@ -113,8 +113,10 @@ pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<
 /// returns its exit status. Unquoted Windows paths are kept as written (see
 /// [`crate::winpath`]).
 ///
-/// No timeout and no cleanup of leftover child processes: this is the plain
-/// CLI path, not the protected agent path.
+/// No timeout and no cleanup of leftover child processes, and a command that
+/// ends its own shell ends this process with it: run it in a worker (see
+/// [`crate::session`]) when the command must not be able to do either, as
+/// `lajush run` does.
 pub fn run(command: &str) -> u8 {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,

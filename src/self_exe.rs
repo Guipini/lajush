@@ -62,11 +62,10 @@ fn current_install_exe_from(exe: &std::path::Path) -> Option<PathBuf> {
     let name = exe.file_name()?;
     let version_dir = exe.parent()?;
     let root = version_dir.parent()?;
-    let tag = std::fs::read_to_string(root.join("current")).ok()?;
-    let tag = tag.trim();
-    if tag.is_empty() || tag.contains('/') || tag.contains('\\') || tag.contains('\0') {
-        return None;
-    }
+    // The pointer is read and validated by the layout module, so this
+    // cannot drift from the tag rules swap_to and the shim use: a tag
+    // with a separator, a space, or `.`/`..` is refused there.
+    let tag = crate::layout::read_pointer(root)?;
     let candidate = root.join(tag).join(name);
     candidate.is_file().then_some(candidate)
 }
@@ -160,6 +159,10 @@ mod tests {
         assert_eq!(current_install_exe_from(&exe8), Some(exe9.clone()));
         std::fs::write(root.join("current"), "../etc").unwrap();
         assert_eq!(current_install_exe_from(&exe8), None, "a tag with a separator is refused");
+        std::fs::write(root.join("current"), "..").unwrap();
+        assert_eq!(current_install_exe_from(&exe8), None, "a tag naming the parent is refused");
+        std::fs::write(root.join("current"), "v 1").unwrap();
+        assert_eq!(current_install_exe_from(&exe8), None, "a tag with a space is refused");
         std::fs::write(root.join("current"), "v9.9.9").unwrap();
         assert_eq!(current_install_exe_from(&exe8), None, "a tag with no such binary is refused");
         std::fs::remove_file(root.join("current")).unwrap();

@@ -6,7 +6,7 @@ name: ci
 on:
   push:
   pull_request:
-
+    
 permissions:
   contents: read
 
@@ -96,3 +96,81 @@ jobs:
           name: lajush-linux
           path: target/release/lajush
           if-no-files-found: error
+  # Phase 2 shim (seamless updates): two stamped builds of the same source,
+  # then the end-to-end driver (install/migrate, pointer swap, relay
+  # pickup, rollback, uninstall) on Windows and Linux, with no Developer
+  # Mode and no elevation. The builds differ only in their version stamp
+  # (version + commit), so the swap has a visible before/after. Cargo does
+  # not track LAJUSH_* env vars in its fingerprint, so the second build
+  # cleans just the lajush package first, or it would reuse the first
+  # build's stamp. The version bump changes the lockfile, so the second
+  # build runs without --locked (cargo updates the lock for the package).
+  shim:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust 1.99.0
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustc --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.0-
+      - name: Build the old version (v0.0.8, release lane)
+        env:
+          LAJUSH_LANE: release
+          LAJUSH_COMMIT: "1111111111111111111111111111111111111111"
+        run: cargo build --locked
+      - name: Keep the old binary
+        run: |
+          mkdir -p shim-old
+          cp target/debug/lajush.exe shim-old/lajush.exe 2>/dev/null || cp target/debug/lajush shim-old/lajush
+      - name: Build the new version (v0.0.9, release lane)
+        env:
+          LAJUSH_LANE: release
+          LAJUSH_COMMIT: "2222222222222222222222222222222222222222"
+        run: |
+          sed -i 's/^version = "0.0.8"/version = "0.0.9"/' Cargo.toml
+          cargo clean -p lajush
+          cargo build
+      - name: Keep the new binary
+        run: |
+          mkdir -p shim-new
+          cp target/debug/lajush.exe shim-new/lajush.exe 2>/dev/null || cp target/debug/lajush shim-new/lajush
+      - name: Run the shim end-to-end test
+        id: shim_e2e
+        run: |
+          old=shim-old/lajush; [ -f "$old.exe" ] && old="$old.exe"
+          new=shim-new/lajush; [ -f "$new.exe" ] && new="$new.exe"
+          python3 e2e-sandbox/phase2_test.py \
+            --old-bin "$old" --new-bin "$new" \
+            --old-tag v0.0.8 --new-tag v0.0.9 \
+            --old-commit 1111111 --new-commit 2222222 2>&1 | tee shim-e2e.log
+          code="${PIPESTATUS[0]}"
+          test "$code" -eq 0
+      - name: Record the evidence
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Phase 2 shim e2e (${{ matrix.os }})"
+            echo "Old build: v0.0.8 (release, 1111111). New build: v0.0.9 (release, 2222222)."
+            echo "Driver: e2e-sandbox/phase2_test.py (install/migrate, corrupt refusal, relay pickup, rollback, uninstall)."
+            echo "Result: ${{ steps.shim_e2e.outcome }}"
+            echo '```'
+            if [ -f shim-e2e.log ]; then tail -n 60 shim-e2e.log; else echo "(no driver log)"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
