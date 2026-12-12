@@ -1130,11 +1130,25 @@ fn grep_reports_errors_as_gnu_grep_does() {
 }
 
 /// grep passes on what it found in a pipe before the pipe ends: the writer
-/// reads grep's output file while still writing.
+/// reads grep's output file while still writing. The writer waits for the
+/// file to hold grep's output instead of sleeping a fixed second: grep's
+/// `> seen.txt` is only opened when the pipeline's spawn loop reaches grep,
+/// and on a loaded runner that can take longer than a second to happen, so a
+/// fixed sleep flakes (run 48971642597: `cat: seen.txt: No such file or
+/// directory`). Waiting on the file keeps the test's point: grep's output is
+/// read while the pipe is still open, and grep flushes each block it finds
+/// (src/grep.rs `input`, "Pass on what this block found"), so a non-empty
+/// file already holds `hit`.
 #[test]
 fn grep_passes_pipe_output_on_as_it_comes() {
     let d = fresh_dir("grep_streams");
-    let o = lajush_in(&d, &["run", "{ echo hit; sleep 1; cat seen.txt >&2; } | grep hit > seen.txt"]);
+    let o = lajush_in(
+        &d,
+        &[
+            "run",
+            "{ echo hit; for _ in $(seq 1 50); do [ -s seen.txt ] && break; sleep 0.1; done; cat seen.txt >&2; } | grep hit > seen.txt",
+        ],
+    );
     assert_eq!((o.code, o.stderr.as_str()), (Some(0), "hit\n"), "stdout {}", o.stdout);
 }
 

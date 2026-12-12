@@ -207,14 +207,18 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Whether two paths name the same file: equal as written, equal once
-/// links and spelling differences are resolved, or the same file under
-/// two names (a hard link).
-fn same_path(a: &Path, b: &Path) -> bool {
+/// Whether two paths name the same location: equal as written, or equal
+/// once links and spelling differences are resolved. A hard link is NOT
+/// the same location: it is the same file under another name, and a
+/// process running from it still runs under that name — its exe path
+/// names no version — so the shim must exec it into the versioned
+/// binary instead of treating it as already current. (Comparing file
+/// identity here used to do exactly that: after `install` hard-links
+/// the launcher to the versioned binary, every launcher-started
+/// process kept the launcher's exe path, and the relay's cores could
+/// not be proven to run from any version.)
+fn same_location(a: &Path, b: &Path) -> bool {
     if a == b {
-        return true;
-    }
-    if same_file(a, b) {
         return true;
     }
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -238,13 +242,13 @@ pub fn shim_target(exe: &Path, shell: Option<&str>) -> Option<(PathBuf, Option<S
     let name = exe.file_name()?;
     let same_named = version_dir(&root, &tag).join(name);
     if same_named.is_file() {
-        if same_path(&same_named, exe) {
+        if same_location(&same_named, exe) {
             return None;
         }
         return Some((same_named, None));
     }
     let program = version_exe(&root, &tag);
-    if !program.is_file() || same_path(&program, exe) {
+    if !program.is_file() || same_location(&program, exe) {
         return None;
     }
     Some((program, shell.map(str::to_owned)))
@@ -935,18 +939,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A hardlinked launcher is the current binary under another name:
-    /// `same_path` sees hard links, so the shim does not exec it again.
+    /// A hardlinked launcher is the current binary's bytes under another
+    /// name, but not under its own name: the shim execs it into the
+    /// versioned binary, so the process runs from a path that names its
+    /// version. A core's exe path is how the relay's pickup is proven
+    /// (the e2e driver reads it from /proc), and a core that kept
+    /// running from the launcher would name no version at all — the
+    /// same-file shortcut used to leave it there, so the driver failed
+    /// its "relay's core runs from the OLD version" check although the
+    /// core answered on the old version.
     #[test]
     #[cfg(unix)]
-    fn a_hardlinked_launcher_is_recognised_as_current() {
+    fn a_hardlinked_launcher_shims_to_the_versioned_binary() {
         let dir = prefix("hardlink");
         let root = root(&dir);
         stand_in(&version_dir(&root, "v0.0.8"));
         std::fs::write(pointer_path(&root), "v0.0.8").unwrap();
         let launcher = dir.join("bin").join(program_name());
         std::fs::hard_link(version_exe(&root, "v0.0.8"), &launcher).unwrap();
-        assert_eq!(shim_target(&launcher, None), None, "a hard link is the current binary under another name");
+        assert_eq!(
+            shim_target(&launcher, None),
+            Some((version_exe(&root, "v0.0.8"), None)),
+            "a hard link runs from the versioned binary, not the launcher"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

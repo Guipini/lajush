@@ -176,14 +176,18 @@ def core_exes(pid):
     cores, and so the versions the relay is actually serving from.
 
     `pid` is the launcher's pid (the driver starts relays as
-    `Server([launcher, "mcp"])`). On Linux `run_as` uses `exec`, so that
-    pid IS the relay and its cores are its children. On Windows `run_as`
-    uses `spawn` + `wait`, so the launcher stays alive as a parent and
-    the relay runs in its child: the relay must be resolved first (the
-    `lajush*` child of `pid`), and the cores are the relay's children.
-    Querying `pid`'s direct children on Windows returns the relay
-    itself, not a core, which made step 4 and step 6b fail (and step 2
-    pass vacuously) there."""
+    `Server([launcher, "mcp"])`). That pid IS the relay on both
+    platforms: `mcp` is a supervisor command, so it runs the relay
+    in-process instead of shimming (on Linux `run_as` would `exec`
+    anyway). Its cores are its children — but on Windows the FIRST
+    core arrives as an intermediate `lajush core` shim: the relay
+    starts it from the launcher path, and the shim spawns the
+    versioned binary and waits, so the real core is the shim's
+    child. A core started after a swap is spawned from the versioned
+    binary directly, so it is a direct child. Walk down through
+    `lajush core` processes and report the leaf cores' exe paths;
+    after a swap there are two (the old core stays idle by design),
+    so no "exactly one" holds here."""
     if IS_LINUX:
         exes = []
         for p in os.listdir("/proc"):
@@ -205,27 +209,47 @@ def core_exes(pid):
             except Exception:
                 continue
         return exes
-    # Windows: resolve the relay first, then list ITS children filtered
-    # to cores (a `lajush core` command line). The relay is the `lajush*`
-    # child of the launcher pid; anything else under the launcher is not
-    # the relay, and the relay itself is not a core.
-    ps_relay = ('Get-CimInstance Win32_Process -Filter "ParentProcessId=%d" '
-                '| Where-Object { $_.Name -like "lajush*" } '
-                '| Select-Object -ExpandProperty ProcessId' % pid)
-    proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps_relay],
-                          capture_output=True, text=True, timeout=60)
-    check(proc.returncode == 0, "relay lookup succeeds: %s" % proc.stderr.strip())
-    relay_pids = [int(line.strip()) for line in proc.stdout.splitlines() if line.strip()]
-    check(len(relay_pids) == 1,
-          "exactly one relay under the launcher pid %d: %s" % (pid, relay_pids))
-    relay_pid = relay_pids[0]
-    ps = ('Get-CimInstance Win32_Process -Filter "ParentProcessId=%d" '
-          '| Where-Object { $_.Name -like "lajush*" -and $_.CommandLine -match " core" } '
-          '| Select-Object -ExpandProperty ExecutablePath' % relay_pid)
+    # Windows: `pid` IS the relay, and its cores are its children —
+    # except the first core, which is an intermediate `lajush core`
+    # shim (see the docstring) whose child is the real versioned
+    # core. One query lists every `lajush*` process; walk down from
+    # `pid` through `lajush core` processes and keep the leaf cores'
+    # exe paths. A `lajush worker` is not a core (its command line
+    # has no " core"), and other servers' trees are never entered,
+    # because the walk starts at `pid`.
+    ps = ('Get-CimInstance Win32_Process -Filter "Name like \'lajush%\'" '
+          '| ForEach-Object { ($_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine) -join "`t" }')
     proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                           capture_output=True, text=True, timeout=60)
-    check(proc.returncode == 0, "core lookup succeeds: %s" % proc.stderr.strip())
-    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    check(proc.returncode == 0, "process lookup succeeds: %s" % proc.stderr.strip())
+    children = {}
+    for line in proc.stdout.splitlines():
+        parts = line.split("\t", 3)
+        if len(parts) < 4:
+            continue
+        try:
+            child_pid = int(parts[0])
+            parent_pid = int(parts[1])
+        except ValueError:
+            continue
+        children.setdefault(parent_pid, []).append((child_pid, parts[2], parts[3]))
+    exes = []
+    seen = set()
+    stack = [pid]
+    while stack:
+        parent = stack.pop()
+        for (child_pid, exe, cmdline) in children.get(parent, ()):
+            if " core" not in cmdline or child_pid in seen:
+                continue
+            seen.add(child_pid)
+            # A `lajush core` process with a `lajush core` child is the
+            # first core's shim wrapper: descend to the real core
+            # instead of reporting the launcher's path as a core.
+            if any(" core" in c[2] for c in children.get(child_pid, ())):
+                stack.append(child_pid)
+            else:
+                exes.append(exe)
+    return exes
 
 
 def wait_for_worker(tag, timeout=15):
