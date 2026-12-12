@@ -235,6 +235,36 @@ fn run_batch_runs_its_commands_and_reports_each() {
     assert!(text(&help.stdout).contains("run_batch"));
 }
 
+/// `run_batch` summarises a cut output that names a single file, on
+/// either stream, as `run` and the MCP tools do (F22b): the file line
+/// used to need two files before it appeared at all. A plain cut with
+/// nothing to summarise stays bare, and a skipped command still says so.
+#[test]
+fn run_batch_cut_output_naming_one_file_gets_a_summary() {
+    let one_file = "for i in $(seq 1 10000); do echo \"src/a.rs:$i: foo\"; done";
+    let out = run_with(&["run_batch", one_file], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("[summary: 10000 lines name 1 file: src/a.rs (10000)]"), "{said}");
+    assert!(said.contains("[batch: 1 commands, 1 exited 0"), "{said}");
+    // The same cut on stderr.
+    let err = run_with(&["run_batch", "for i in $(seq 1 10000); do echo \"src/a.rs:$i: foo\" >&2; done"], None);
+    assert!(text(&err.stdout).contains("[summary: 10000 lines name 1 file: src/a.rs (10000)]"), "{}", text(&err.stdout));
+    // An error line deep in the cut region is counted and quoted.
+    let boom = run_with(&["run_batch", "seq 1 50000; echo 'error: boom'; seq 50002 100000"], None);
+    let boomed = text(&boom.stdout);
+    assert!(boomed.contains("[summary: 1 error line]"), "{boomed}");
+    assert!(boomed.contains("[line 50001: error: boom]"), "{boomed}");
+    // A plain cut with nothing to summarise stays bare (no false positive).
+    let plain = run_with(&["run_batch", "seq 1 200000"], None);
+    assert!(!text(&plain.stdout).contains("[summary:"), "{}", text(&plain.stdout));
+    // A skipped command still says it was not run.
+    let skip = run_with(&["run_batch", "--after", "", "--after", "1", "false", "echo never"], None);
+    assert_eq!(skip.status.code(), Some(1), "{}", text(&skip.stderr));
+    let skipped = text(&skip.stdout);
+    assert!(skipped.contains("[not run: command 1 did not exit 0]"), "{skipped}");
+}
+
 /// `--fail-fast` stops starting commands still waiting after one fails:
 /// with two places, the failing command and one sleeper run, the other
 /// eight never start.
