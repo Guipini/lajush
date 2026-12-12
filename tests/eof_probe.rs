@@ -12,9 +12,18 @@
 //! seconds while the connection is open, closes the server side, and asks
 //! whether the peer sees EOF within two seconds. A case that times out is
 //! then re-checked after the child is killed: if EOF follows at once, the
-//! child was the holder. Diagnostic for one CI run: remove once the
-//! verdict is read. The verdict is in the test name and the panic message,
-//! because `cargo test` hides a passing test's output.
+//! child was the holder.
+//!
+//! The verdict changed when run #425 read it: C-A is CONFIRMED on Windows
+//! (the cloned reader blocks EOF while the child lives), so this probe is
+//! kept as a regression guard, not removed. It fails only on what would
+//! be unexplained: the plain accepted socket holding the connection open
+//! (the property the server's fix relies on), or the cloned socket
+//! staying held after the child that held it is killed. The cloned leg
+//! blocking EOF while the child lives is std behaviour, recorded in the
+//! verdict line below, and is not a failure: `cargo test` hides a
+//! passing test's output, so the verdict lives in the commit message
+//! that landed the fix, not in this output.
 
 use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -25,11 +34,16 @@ use std::time::{Duration, Instant};
 const EOF_WAIT: Duration = Duration::from_secs(2);
 
 /// A child that stays alive past the EOF wait: long enough to hold a
-/// socket it inherited, short enough not to stall the suite.
+/// socket it inherited, short enough not to stall the suite. Spawned
+/// directly, with no `cmd /c` (or shell) wrapper: `child.kill()` must end
+/// the process that holds the socket, not a wrapper whose grandchild
+/// (e.g. `ping.exe` under `cmd.exe`) survives it and keeps holding the
+/// socket past the re-check window. The first version used `cmd /c ping`
+/// and its kill re-check measured the wrapper's death, not the holder's.
 fn long_lived_child() -> Child {
     let mut command = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/c", "ping", "-n", "6", "127.0.0.1"]);
+        let mut c = Command::new("ping");
+        c.args(["-n", "6", "127.0.0.1"]);
         c
     } else {
         let mut c = Command::new("sleep");
@@ -95,20 +109,38 @@ fn probe(name: &'static str, clone_reader: bool) -> Outcome {
 }
 
 #[test]
-fn a_child_started_while_a_connection_is_open_does_not_hold_it_open() {
+fn a_child_started_while_a_connection_is_open_does_not_hold_the_accepted_socket_open() {
     let plain = probe("plain_accept", false);
     let cloned = probe("cloned_reader", true);
+    // The plain leg is the property the server's fix relies on: the socket
+    // `accept` returns is not inheritable, so EOF must arrive once the
+    // server side drops. `eof_after_kill` is false here by construction
+    // (it is only measured when EOF does not arrive), so it is not
+    // asserted for the plain case.
+    assert!(plain.eof, "EOF-PROBE: plain accept held the connection open: bytes={} eof_within_2s={}", plain.bytes, plain.eof);
     if !cloned.eof {
-        panic!(
-            "EOF-PROBE VERDICT: C-A CONFIRMED via the cloned reader — the peer got {} bytes but no EOF within 2 s while the child lived, and EOF followed once the child was killed: {}; plain accept EOF: {}",
+        // The cloned leg blocking EOF while the child lives is std
+        // behaviour on Windows, not this code: a `try_clone` socket is
+        // inheritable (roomler/hive#177), so a child started while the
+        // clone is open holds the connection. It is reported, not failed
+        // on. What IS failed on is the kill re-check: the child is
+        // spawned directly, so `kill()` ends the actual holder, and EOF
+        // must follow. If it does not, something other than the child
+        // holds the socket, and that is worth failing on. The message
+        // reports the measured booleans; it does not assert in prose what
+        // the booleans say -- the first version of this test did, and its
+        // "EOF followed once the child was killed: false" contradicted
+        // its own data.
+        assert!(
+            cloned.eof_after_kill,
+            "EOF-PROBE: cloned reader held the connection open and EOF did not follow killing the child: bytes={} eof_within_2s={} eof_after_child_killed={}",
+            cloned.bytes, cloned.eof, cloned.eof_after_kill
+        );
+        eprintln!(
+            "EOF-PROBE VERDICT: C-A CONFIRMED via the cloned reader — the peer got {} bytes but no EOF within 2 s while the child lived, and eof_after_child_killed={}; plain accept EOF: {}",
             cloned.bytes, cloned.eof_after_kill, plain.eof
         );
+    } else {
+        eprintln!("EOF-PROBE VERDICT: C-A DEAD — EOF arrived in both cases (plain and cloned reader)");
     }
-    if !plain.eof {
-        panic!(
-            "EOF-PROBE VERDICT: C-A CONFIRMED via the accepted socket — the peer got {} bytes but no EOF within 2 s while the child lived, and EOF followed once the child was killed: {}; cloned reader EOF: {}",
-            plain.bytes, plain.eof_after_kill, cloned.eof
-        );
-    }
-    eprintln!("EOF-PROBE VERDICT: C-A DEAD — EOF arrived in both cases (plain and cloned reader)");
 }

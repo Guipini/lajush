@@ -119,11 +119,23 @@ struct Request {
 impl Service {
     /// Serves the requests of one connection, kept alive between them.
     fn connection(&self, stream: TcpStream) -> io::Result<()> {
-        let mut reader = BufReader::new(stream.try_clone()?);
-        let mut writer = stream;
-        while let Some(request) = read_request(&mut reader)? {
+        // One handle to the socket, for reading and writing both: a second
+        // handle from `try_clone` is inheritable on Windows, and a worker
+        // started while this connection is open (the first call starts one,
+        // or the replacement started after a call) inherits it and holds
+        // the connection open after this side has closed it, so the client
+        // never sees the close and waits until its own timeout. The socket
+        // `accept` returns is not inheritable, so one handle is enough: the
+        // reply is written, this drops, and the client sees the end. That is
+        // what runs 415, 418 and 423 showed: the failing step moved with
+        // the first worker start (initialize, the first call, initialize
+        // again) while every other test passed. The EOF probe in run #425
+        // confirmed it: the plain accepted socket gave EOF in 13.6us while
+        // the cloned reader gave 5 bytes and no EOF within 2 s.
+        let mut stream = BufReader::new(stream);
+        while let Some(request) = read_request(&mut stream)? {
             let (status, headers, body) = self.answer(&request);
-            write_response(&mut writer, status, &headers, &body)?;
+            write_response(stream.get_mut(), status, &headers, &body)?;
             if request.headers.get("connection").is_some_and(|c| c.eq_ignore_ascii_case("close")) {
                 break;
             }

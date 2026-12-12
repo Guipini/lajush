@@ -289,7 +289,16 @@ impl Session {
     /// Starts a new current worker if there is none.
     fn replace(&mut self) {
         if self.spare && self.current.is_none() {
-            self.current = Worker::spawn(&self.program, self.config.frame_limit).ok();
+            match Worker::spawn(&self.program, self.config.frame_limit) {
+                Ok(worker) => self.current = Some(worker),
+                // A spare worker that never starts used to vanish in
+                // `.ok()`, like the first worker did before 94567878
+                // logged it: the next call then silently paid for a cold
+                // start, and nothing said why.
+                Err(e) => {
+                    crate::mcp::trace(&format!("lajush: the spare worker did not start: {e}"));
+                }
+            }
         }
     }
 
