@@ -828,28 +828,28 @@ impl<'p> Interp<'p> {
         if self.split_done {
             return Ok(());
         }
+        // The span split borrows the record, its split and the fields
+        // where they live: cloning the record and the split and taking
+        // the fields out and putting them back was paid on every field
+        // read that resumed a split (F23).
+        let (handled, _, _) = split_spans(&mut self.fields, &self.record, self.split_pos, usize::MAX, &self.record_split, self.paragraph);
+        if handled {
+            self.nf = self.fields.len();
+            self.split_done = true;
+            self.split_pos = 0;
+            return Ok(());
+        }
+        // Not a span split: `split_text` makes all the fields at
+        // once. A stopped split never reaches here — only a span split
+        // stops — so `fields` is empty, as before.
         let record = self.record.clone();
         let mode = self.record_split.clone();
-        let mut fields = std::mem::take(&mut self.fields);
-        let from = self.split_pos;
-        if split_spans(&mut fields, &record, from, usize::MAX, &mode, self.paragraph).0 {
-            self.nf = fields.len();
-            self.fields = fields;
-            self.split_done = true;
-            self.split_pos = 0;
-            Ok(())
-        } else {
-            // Not a span split: `split_text` makes all the fields at
-            // once. A stopped split never reaches here — only a span split
-            // stops — so `fields` is empty, as before.
-            let (texts, _) = self.split_text(&record, &mode, self.paragraph, false)?;
-            fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
-            self.nf = fields.len();
-            self.fields = fields;
-            self.split_done = true;
-            self.split_pos = 0;
-            Ok(())
-        }
+        let (texts, _) = self.split_text(&record, &mode, self.paragraph, false)?;
+        self.fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
+        self.nf = self.fields.len();
+        self.split_done = true;
+        self.split_pos = 0;
+        Ok(())
     }
 
     /// Fields up to `n` (from 1), split only that far: a sum over `$11`
@@ -863,13 +863,8 @@ impl<'p> Interp<'p> {
         if self.split_done || self.fields.len() >= n {
             return Ok(());
         }
-        let record = self.record.clone();
-        let mode = self.record_split.clone();
-        let mut fields = std::mem::take(&mut self.fields);
-        let from = self.split_pos;
-        let (handled, complete, next) = split_spans(&mut fields, &record, from, n, &mode, self.paragraph);
+        let (handled, complete, next) = split_spans(&mut self.fields, &self.record, self.split_pos, n, &self.record_split, self.paragraph);
         if handled {
-            self.fields = fields;
             self.split_pos = next;
             if complete {
                 self.nf = self.fields.len();
@@ -880,10 +875,11 @@ impl<'p> Interp<'p> {
         } else {
             // Not a span split: make all the fields at once, as
             // `ensure_split` does.
+            let record = self.record.clone();
+            let mode = self.record_split.clone();
             let (texts, _) = self.split_text(&record, &mode, self.paragraph, false)?;
-            fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
-            self.nf = fields.len();
-            self.fields = fields;
+            self.fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
+            self.nf = self.fields.len();
             self.split_done = true;
             self.split_pos = 0;
             Ok(())
@@ -1714,10 +1710,14 @@ impl<'p> Interp<'p> {
             }
             text.push_str(&self.gstr(ORS));
         }
-        if redirect.is_none() && text.is_ascii() {
-            // No stand-ins to restore: the line's bytes are its text, so
-            // no encode scan is paid for the usual ASCII line.
-            return self.write_stdout(text.as_bytes());
+        if text.is_ascii() {
+            // No stand-ins to restore: the line's bytes are its text.
+            // Encode would return those same bytes borrowed anyway --
+            // it allocates only when a lead stand-in pair is present,
+            // which ASCII never has -- so this trades its pair scan
+            // for the `is_ascii` scan, for redirected lines too (F23:
+            // standard output already took this path).
+            return self.write(redirect, text.as_bytes());
         }
         let bytes = rawbytes::encode(text);
         self.write(redirect, &bytes)
@@ -1732,7 +1732,7 @@ impl<'p> Interp<'p> {
         let n = self.field_index(fi)?;
         if n == 0 {
             self.rebuild();
-            text.push_str(&self.record.clone());
+            text.push_str(&self.record);
             return Ok(());
         }
         self.ensure_split_upto(n)?;
@@ -1759,10 +1759,20 @@ impl<'p> Interp<'p> {
             Some(Redirect::Append(e)) => (e, true, false),
             Some(Redirect::Pipe(e)) => (e, false, true),
         };
-        let name = self.eval(target)?;
-        let name = self.text(&name).to_string();
+        // The target is evaluated after the printed arguments, once a
+        // print, as before; a literal target, as most are, needs no
+        // evaluation, and the name stays the shared string it already is
+        // until a new output must own it (F23: a fresh `String` for the
+        // name was an allocation per redirected record).
+        let name = match target {
+            Expr::Str(s) => s.clone(),
+            _ => {
+                let value = self.eval(target)?;
+                self.text(&value)
+            }
+        };
         if !pipe {
-            match name.as_str() {
+            match &*name {
                 "/dev/stdout" | "-" => return self.write_stdout(bytes),
                 "/dev/stderr" => {
                     let _ = self.out.flush();
@@ -1773,22 +1783,25 @@ impl<'p> Interp<'p> {
                 _ => {}
             }
         }
-        let i = match self.outputs.iter().position(|(n, _)| *n == name) {
+        let i = match self.outputs.iter().position(|(n, _)| n.as_str() == &*name) {
             Some(i) => i,
             None => {
+                // Buffered as standard output is: the default 8 KiB
+                // buffer turned a print a record into a write every few
+                // hundred records (F23).
                 let output = if pipe {
                     Output::Pipe(Vec::new())
                 } else if let Some(file) = (self.host.device)(&name) {
-                    Output::File(BufWriter::new(Box::new(file)))
+                    Output::File(BufWriter::with_capacity(64 * 1024, Box::new(file)))
                 } else {
                     let path = (self.host.path)(&name);
                     let file = if append { File::options().append(true).create(true).open(&path) } else { File::create(&path) };
                     match file {
-                        Ok(f) => Output::File(BufWriter::new(Box::new(f))),
+                        Ok(f) => Output::File(BufWriter::with_capacity(64 * 1024, Box::new(f))),
                         Err(e) => return fatal(format!("cannot redirect to `{name}': {}", os_error_text(&e))),
                     }
                 };
-                self.outputs.push((name.clone(), output));
+                self.outputs.push((name.to_string(), output));
                 self.outputs.len() - 1
             }
         };

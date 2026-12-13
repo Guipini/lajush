@@ -631,6 +631,67 @@ fn awk_one_character_separator_case_follows_gawk() {
     assert!(bad.is_empty(), "{} of 27 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A redirected print (F23) keeps gawk's answers: an ASCII line is written
+/// without the raw-bytes encode, a repeated target is found without a
+/// fresh name string, and the redirect file is buffered like standard
+/// output — none of which may change what lands where, in what order, or
+/// when `close`/`fflush` take effect. Expected answers are gawk's on the
+/// same files.
+#[test]
+fn awk_redirected_print_keeps_gawk_answers() {
+    let d = fresh_dir("awk_redirected_print");
+    std::fs::write(d.join("nums.txt"), "1 2 3 4 5 6 7 8 9 10 11 12 13\n10 20 30 40 50 60 70 80 90 100 110 120 130\n").unwrap();
+    std::fs::write(d.join("utf8.txt"), "a bé c\nd e f\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // Several fields to one file, record after record: the same
+            // open output is reused, not truncated again.
+            ("awk '{print $1,$5,$13 > \"o.txt\"}' nums.txt; cat o.txt", "1 5 13\n10 50 130\n"),
+            // Custom `OFS` and `ORS` on a redirected print.
+            ("awk 'BEGIN{OFS=\"-\"; ORS=\";\\n\"} {print $1,$3 > \"o.txt\"}' nums.txt; cat o.txt", "1-3;\n10-30;\n"),
+            // `ORS` changed while an argument is evaluated: the new
+            // `ORS` ends that very line.
+            ("awk 'function f(){ORS=\"X\\n\"; return $2} {print $1, f(), $3}' nums.txt", "1 2 3X\n10 20 30X\n"),
+            // A target computed per record opens each file it names.
+            ("awk '{print $1 > (\"o\" NR \".txt\")}' nums.txt; cat o1.txt o2.txt", "1\n10\n"),
+            // Append to a file already open for writing appends.
+            ("awk '{print $1 > \"o.txt\"; print $2 >> \"o.txt\"}' nums.txt; cat o.txt", "1\n2\n10\n20\n"),
+            // After `close`, `>` truncates again and `>>` appends.
+            ("awk 'BEGIN{print \"a\" > \"o.txt\"; close(\"o.txt\"); print \"b\" > \"o.txt\"}'; cat o.txt", "b\n"),
+            ("awk 'BEGIN{print \"a\" > \"o.txt\"; close(\"o.txt\"); print \"b\" >> \"o.txt\"}'; cat o.txt", "a\nb\n"),
+            // A field past `NF` is empty between its separators.
+            ("awk '{print $1,$99,$3 > \"o.txt\"}' nums.txt; cat o.txt", "1  3\n10  30\n"),
+            // A set field, numeric and string, and the rebuilt `$0`.
+            ("awk '{$2=1.5; print $1,$2,$3 > \"o.txt\"}' nums.txt; cat o.txt", "1 1.5 3\n10 1.5 30\n"),
+            (
+                "awk '{$2=\"x y\"; print $0 > \"o.txt\"}' nums.txt; cat o.txt",
+                "1 x y 3 4 5 6 7 8 9 10 11 12 13\n10 x y 30 40 50 60 70 80 90 100 110 120 130\n",
+            ),
+            // Non-ASCII fields still go through the encode path.
+            ("awk '{print $1,$2,$3 > \"o.txt\"}' utf8.txt; cat o.txt", "a bé c\nd e f\n"),
+            // `printf` to a file.
+            ("awk '{printf \"%s-%d\\n\", $2, $1 > \"o.txt\"}' nums.txt; cat o.txt", "2-1\n20-10\n"),
+            // The target is evaluated after the arguments, once a print:
+            // its side effect happens, and the line still lands in the
+            // file it names.
+            ("awk 'function t(){print \"side\"; return \"o.txt\"} {print $1 > t()}' nums.txt; cat o.txt", "side\nside\n1\n10\n"),
+            // An assignment among the arguments, then `$0` rebuilt.
+            (
+                "awk '{print $2, ($2=99), $0}' nums.txt",
+                "2 99 1 99 3 4 5 6 7 8 9 10 11 12 13\n20 99 10 99 30 40 50 60 70 80 90 100 110 120 130\n",
+            ),
+            // `fflush` on the open file, then more of the same file.
+            ("awk 'BEGIN{print \"a\" > \"o.txt\"; fflush(\"o.txt\"); print \"b\" > \"o.txt\"}'; cat o.txt", "a\nb\n"),
+            // A pipe is gathered until it is closed.
+            ("awk 'BEGIN{print \"x\" | \"cat\"; close(\"cat\"); print \"y\"}'", "x\ny\n"),
+            // `/dev/stdout` is standard output, not a file of that name.
+            ("awk '{print $1 > \"/dev/stdout\"}' nums.txt", "1\n10\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 17 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// A started program can read `<(…)`: it gets the path of a temporary file
 /// holding the command's whole output, removed once the program ends, as
 /// Windows programs cannot open `/dev/fd/N`; and `/dev/null` reaches it as
