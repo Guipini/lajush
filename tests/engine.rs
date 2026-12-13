@@ -1480,11 +1480,23 @@ fn awk_stdout_stderr_dev_full() {
         "rc=0\n0\n[]\ny\n",
         "",
     );
-    // The same through a standard-output entry.
+    // A standard-output entry is not plain output. The pipe opens
+    // first and the entry is printed after it, so the explicit
+    // close flushes the entry silently: it returns the pipe's 0,
+    // `ERRNO` stays empty and the pipe's output stands, but the
+    // entry's failure is not resolved — finalisation is fatal
+    // `reason unknown`. Under `NONFATAL` for the entry's exact
+    // name the same close is silent all the way to the end.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "y" | "cat > pipe-entry.txt"; print close("cat > pipe-entry.txt") > "errno.txt"}' >/dev/full; echo rc=$?; cat errno.txt pipe-entry.txt"#,
-        "rc=0\n0\ny\n",
+        r#"awk 'BEGIN{print "y" | "cat > pipe-entry.txt"; print "x" > "/dev/stdout"; print close("cat > pipe-entry.txt") > "errno.txt"; print "[" ERRNO "]" > "errno.txt"}' >/dev/full; echo rc=$?; cat errno.txt pipe-entry.txt"#,
+        "rc=2\n0\n[]\ny\n",
+        "awk: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "y" | "cat > pipe-entry-nonfatal.txt"; print "x" > "/dev/stdout"; print close("cat > pipe-entry-nonfatal.txt") > "errno-nonfatal.txt"; print "[" ERRNO "]" > "errno-nonfatal.txt"}' >/dev/full; echo rc=$?; cat errno-nonfatal.txt pipe-entry-nonfatal.txt"#,
+        "rc=0\n0\n[]\ny\n",
         "",
     );
     // Plain output and a bad redirection failing together at the

@@ -490,8 +490,13 @@ enum Pending {
     /// (`reason unknown`) or `NONFATAL` is added before the close
     /// or the end, which resolves it quietly.
     Broken,
-    /// Already fatal: the program is ending and cleanup must not
-    /// retry the stream or report it again.
+    /// Fatal, but not yet reported when a standard-output entry's
+    /// flush fails silently before a pipe's own output at an
+    /// explicit `close`: the program carries on and finalisation
+    /// reports it `reason unknown`, as an explicit `close` of the
+    /// entry does. Every other fatal stops the program where it
+    /// stands, so cleanup after it must not retry the stream or
+    /// report it again.
     Fatal,
 }
 
@@ -2538,28 +2543,40 @@ impl<'p> Interp<'p> {
 
     /// Before a pipe's own output at an explicit `close`: plain
     /// output and the standard-output entries, best effort and
-    /// silent. No file is flushed again. A failure here is dropped
-    /// with its buffer and its indicator resolved, so plain output
-    /// to `/dev/full` closed behind a pipe returns the pipe's status
-    /// with no warning and no final warning either; a broken pipe
-    /// still defers to status 141 at the end.
+    /// silent. No file is flushed again. Plain output's failure
+    /// here is dropped with its buffer and its indicator resolved,
+    /// so plain output to `/dev/full` closed behind a pipe returns
+    /// the pipe's status with no warning and no final warning
+    /// either. A standard-output entry is not plain output: its
+    /// buffer is likewise discarded and `ERRNO` left standing, but
+    /// the failure itself stands unresolved — fatal at
+    /// finalisation (`reason unknown`), nonfatal under the policy
+    /// of this moment, a broken pipe deferring to status 141 —
+    /// and an indicator already standing is left for a print, a
+    /// `close` or finalisation to resolve.
     fn flush_stdout_best_effort(&mut self) {
-        for entry in &mut self.outputs {
-            if is_stdout_name(&entry.name)
-                && let Output::File(f) = &mut entry.output
-            {
-                match f.pending {
-                    Pending::Nonfatal => f.pending = Pending::No,
-                    Pending::No => {
-                        if let Err(e) = f.writer.flush() {
-                            f.writer.discard();
-                            if e.kind() == io::ErrorKind::BrokenPipe {
-                                f.pending = Pending::Broken;
-                            }
-                        }
-                    }
-                    Pending::Broken | Pending::Fatal => {}
-                }
+        for i in 0..self.outputs.len() {
+            if !is_stdout_name(&self.outputs[i].name) {
+                continue;
+            }
+            let failed = match &mut self.outputs[i].output {
+                Output::File(f) if f.pending == Pending::No => f.writer.flush().err(),
+                _ => None,
+            };
+            let Some(e) = failed else {
+                continue;
+            };
+            let name = self.outputs[i].name.clone();
+            let nonfatal = self.nonfatal(&name);
+            if let Output::File(f) = &mut self.outputs[i].output {
+                f.writer.discard();
+                f.pending = if nonfatal {
+                    Pending::Nonfatal
+                } else if e.kind() == io::ErrorKind::BrokenPipe {
+                    Pending::Broken
+                } else {
+                    Pending::Fatal
+                };
             }
         }
         match self.out_pending {
@@ -2584,7 +2601,9 @@ impl<'p> Interp<'p> {
     /// `reason unknown` without it, a standard-output entry's broken
     /// pipe included. A pipe flushes no file again, only plain
     /// output and the standard-output entries, silently, before its
-    /// own output. A successful file or input close otherwise leaves
+    /// own output; a standard-output entry failing there still
+    /// returns the pipe's status, with its failure standing for
+    /// finalisation. A successful file or input close otherwise leaves
     /// `ERRNO` standing; a pipe or input command that ends with a
     /// nonzero status clears it, and with 0 leaves it.
     fn close(&mut self, name: &str) -> R<f64> {
@@ -2717,6 +2736,10 @@ impl<'p> Interp<'p> {
     /// standing resolves by the policy of this moment: silent under
     /// it, fatal `reason unknown` without it, a standard-output
     /// entry's broken pipe ending quietly with status 141 instead.
+    /// A fatal indicator deferred by an explicit pipe `close` is
+    /// reported here, `reason unknown`; in cleanup after a fatal
+    /// error the original message stands and it is not reported
+    /// again.
     /// A redirection that cannot be flushed is fatal and replaces
     /// any `exit` code. Plain standard output that cannot be
     /// flushed only warns, without a program location and only when
@@ -2737,7 +2760,11 @@ impl<'p> Interp<'p> {
             let entry = self.outputs.remove(0);
             match entry.output {
                 Output::File(mut f) => match f.pending {
-                    Pending::Fatal => {}
+                    Pending::Fatal => {
+                        if !cleanup_after_fatal && outcome.new_fatal.is_none() {
+                            outcome.new_fatal = Some(flush_message_text(FlushCtx::Finish, &entry.name, "reason unknown"));
+                        }
+                    }
                     Pending::Nonfatal | Pending::Broken => {
                         if self.nonfatal(&entry.name) {
                             // Resolved quietly under the policy.
@@ -4808,5 +4835,68 @@ mod tests {
             interp.finish().expect("resolved");
             assert_eq!(interp.exit_code, 0);
         });
+    }
+
+    /// The silent flush before a pipe's own output at an explicit
+    /// `close`: a standard-output entry's failure discards its
+    /// buffer and leaves `ERRNO` standing, but is not resolved —
+    /// fatal `reason unknown` at finalisation, silent under
+    /// `NONFATAL` for the entry's exact name, a broken pipe still
+    /// deferring to 141, and an indicator already standing left
+    /// standing. Plain output's failure there is resolved, with
+    /// no warning and no final warning either.
+    #[test]
+    fn pipe_close_stdout_entry_failure_stands_until_finish() {
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stdout", Box::new(FailWrite), b"x\n");
+            interp.flush_stdout_best_effort();
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"/dev/stdout\" failed: reason unknown"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            let key = format!("/dev/stdout{}NONFATAL", '\x1c');
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::Num(1.0));
+            pending(interp, "/dev/stdout", Box::new(FailWrite), b"x\n");
+            interp.flush_stdout_best_effort();
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            interp.finish().expect("nonfatal entry is silent");
+            assert_eq!(interp.exit_code, 0);
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stdout", Box::new(BrokenWrite), b"x\n");
+            interp.flush_stdout_best_effort();
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("finish gave {other:?}"),
+            }
+            assert_eq!(interp.exit_code, 141);
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+            pending(interp, "/dev/stdout", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nonfatal"), -1.0);
+            interp.array_of(PROCINFO).borrow_mut().remove("NONFATAL");
+            interp.flush_stdout_best_effort();
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"/dev/stdout\" failed: reason unknown"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        let err = Shared::default();
+        let captured = err.clone();
+        // Fails the buffered write, as `/dev/full` does, but an
+        // empty flush after the discard succeeds, as it does there.
+        let plain = Chunky::new(100);
+        plain.0.borrow_mut().fail_after = Some(0);
+        with_interp(Box::new(plain), Box::new(captured), |interp| {
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            interp.flush_stdout_best_effort();
+            interp.finish().expect("plain output is resolved");
+            assert_eq!(interp.exit_code, 0);
+        });
+        assert_eq!(err.text(), "");
     }
 }
