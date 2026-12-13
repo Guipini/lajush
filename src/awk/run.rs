@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -41,6 +41,7 @@ const IGNORECASE: usize = 17;
 const FIELDWIDTHS: usize = 18;
 const FPAT: usize = 19;
 const PROCINFO: usize = 20;
+const ERRNO: usize = 21;
 
 /// How a command runs: its text, what it reads, and whether its output
 /// comes back; gives its status and that output.
@@ -375,11 +376,264 @@ impl Reader {
     }
 }
 
-/// An output stream other than standard output and error.
+/// How much a redirected file (and plain standard output) buffers.
+///
+/// This is a deliberate deviation from gawk, whose stdio streams
+/// buffer 4 KiB: 64 KiB is an F23 performance decision (the default
+/// 8 KiB turned a print a record into a write every few hundred
+/// records, and 4 KiB would be worse). A `print` is likewise
+/// assembled and handed over as one chunk, never split into a write
+/// per argument, which is also F23's hot path. Errors are still
+/// reported, with gawk's wording, but their timing and the moment
+/// output becomes visible differ from gawk's around the buffer
+/// boundary; nothing here claims otherwise.
+const OUT_CAP: usize = 64 * 1024;
+
+/// A writer with a 64 KiB buffer of its own (see [`OUT_CAP`] for why
+/// it is not gawk's 4 KiB stdio buffer): a write that would overflow
+/// the buffer flushes it first, and a write of the buffer's size or
+/// more goes straight through. It is written out here, rather than
+/// `BufWriter`, because a failed flush must discard the buffered
+/// bytes for good while the stream's error indicator stays
+/// unresolved (see [`Pending`]), and `BufWriter` keeps them for a
+/// retry with no way to drop them. A standard-error entry is
+/// unbuffered instead: every write goes straight through, as
+/// gawk's `stderr` does. Dropping an `OutBuf` does not flush it:
+/// every stream is flushed or discarded explicitly.
+struct OutBuf {
+    inner: Box<dyn Write>,
+    buf: Vec<u8>,
+    unbuffered: bool,
+}
+
+impl OutBuf {
+    fn new(inner: Box<dyn Write>) -> OutBuf {
+        OutBuf { inner, buf: Vec::with_capacity(OUT_CAP), unbuffered: false }
+    }
+
+    fn new_unbuffered(inner: Box<dyn Write>) -> OutBuf {
+        OutBuf { inner, buf: Vec::new(), unbuffered: true }
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.unbuffered {
+            return self.inner.write_all(bytes);
+        }
+        if bytes.len() >= OUT_CAP {
+            self.flush_buf()?;
+            return self.inner.write_all(bytes);
+        }
+        if self.buf.len() + bytes.len() > OUT_CAP {
+            self.flush_buf()?;
+        }
+        self.buf.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn flush_buf(&mut self) -> io::Result<()> {
+        let mut written = 0;
+        while written < self.buf.len() {
+            match self.inner.write(&self.buf[written..]) {
+                Ok(0) => {
+                    self.buf.drain(..written);
+                    return Err(io::Error::new(io::ErrorKind::WriteZero, "failed to write whole buffer"));
+                }
+                Ok(n) => written += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    // What did go out is gone from the buffer; the
+                    // rest stays until the caller discards it.
+                    self.buf.drain(..written);
+                    return Err(e);
+                }
+            }
+        }
+        self.buf.clear();
+        Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.unbuffered {
+            return Ok(());
+        }
+        self.flush_buf()?;
+        self.inner.flush()
+    }
+
+    /// Drops the buffered bytes without writing them. The error
+    /// indicator is the caller's to keep unresolved.
+    fn discard(&mut self) {
+        self.buf.clear();
+    }
+}
+
+/// A stream's unresolved error indicator, kept apart from its
+/// buffer: when a write or flush fails, the buffered bytes are
+/// discarded at once, but the indicator stands until a successful
+/// print, a `close`, or finalisation resolves it under the
+/// `PROCINFO["NONFATAL"]` policy of that moment. Discarding the
+/// buffer alone resolves nothing: with the policy deleted since, the
+/// next print, an explicit `close` and finalisation are fatal with
+/// `reason unknown`, while `fflush`, `fflush()`, `system()` and
+/// closing a pipe still run and leave the indicator for the end.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    No,
+    /// Reported under `NONFATAL`, `ERRNO` set: the stream carries on
+    /// while the policy stands, and a successful print or a `close`
+    /// under it clears `ERRNO`.
+    Nonfatal,
+    /// A standard-output entry met a broken pipe with no policy
+    /// covering it: the program carries on and ends with status 141
+    /// and no message, unless an explicit `close` turns it fatal
+    /// (`reason unknown`) or `NONFATAL` is added before the close
+    /// or the end, which resolves it quietly.
+    Broken,
+    /// Already fatal: the program is ending and cleanup must not
+    /// retry the stream or report it again.
+    Fatal,
+}
+
+/// An output stream a redirection opened. The standard names are
+/// real entries here when a print redirects to them, each over a
+/// clone of the descriptor and under its own name (`-` apart from
+/// `/dev/stdout`, `/dev/fd/1` and `/dev/fd/2` under those names);
+/// a standard-output entry buffers, a standard-error entry writes
+/// through. Plain standard output is not an entry and stays
+/// implicit. A redirection that cannot be opened is not an entry
+/// at all, however it failed: the next print tries to open it
+/// again.
 enum Output {
-    File(BufWriter<Box<dyn Write>>),
+    File(FileOut),
     /// A command's input, gathered until it is closed.
     Pipe(Vec<u8>),
+}
+
+/// One open redirection. `outputs` keeps them in the order they
+/// were opened, which is the order finalisation closes them in.
+/// Opening a pipe first flushes everything already open, so no pipe
+/// is ever created behind output that cannot be flushed.
+struct OutEntry {
+    name: String,
+    output: Output,
+}
+
+/// A redirected file and its unresolved error indicator (see
+/// [`Pending`]).
+struct FileOut {
+    writer: OutBuf,
+    pending: Pending,
+}
+
+impl FileOut {
+    fn new(name: &str, writer: Box<dyn Write>) -> FileOut {
+        let writer = if is_stderr_name(name) { OutBuf::new_unbuffered(writer) } else { OutBuf::new(writer) };
+        FileOut { writer, pending: Pending::No }
+    }
+}
+
+/// Whether `name` redirects to standard output as its own entry.
+fn is_stdout_name(name: &str) -> bool {
+    matches!(name, "/dev/stdout" | "-" | "/dev/fd/1")
+}
+
+/// Whether `name` redirects to standard error as its own entry,
+/// write-through and unbuffered.
+fn is_stderr_name(name: &str) -> bool {
+    matches!(name, "/dev/stderr" | "/dev/fd/2")
+}
+
+/// Whether `name` is a standard stream a redirection can open as
+/// its own entry, keeping the other standard streams and plain
+/// output in printed order.
+fn is_std_name(name: &str) -> bool {
+    is_stdout_name(name) || is_stderr_name(name)
+}
+
+/// What a flush is for, which decides how its failure is worded: gawk
+/// names the same `ENOSPC` differently at the end of the program, in
+/// `close`, in a named `fflush`, and in the flush of everything that
+/// `fflush()`, `system()` and opening a pipe do first. Closing a
+/// pipe flushes no file at all.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlushCtx {
+    Finish,
+    Close,
+    FflushNamed,
+    FflushAll,
+    BeforeSystem,
+    PipeOpen,
+}
+
+/// How gawk words a failed flush of the redirection `name` in `ctx`,
+/// with `text` as the reason (`reason unknown` when the error
+/// indicator stands but its errno is gone). Opening a pipe words a
+/// standard-output entry as standard output, not as a file; every
+/// other context words it as the file it is.
+fn flush_message_text(ctx: FlushCtx, name: &str, text: &str) -> String {
+    match ctx {
+        FlushCtx::Finish | FlushCtx::Close => format!("flush to \"{name}\" failed: {text}"),
+        FlushCtx::FflushNamed => format!("fflush: cannot flush file `{name}': {text}"),
+        FlushCtx::FflushAll | FlushCtx::BeforeSystem => format!("file flush of `{name}' failed: {text}"),
+        FlushCtx::PipeOpen if is_stdout_name(name) => format!("fflush: cannot flush standard output: {text}"),
+        FlushCtx::PipeOpen => format!("file flush of `{name}' failed: {text}"),
+    }
+}
+
+fn flush_message(ctx: FlushCtx, name: &str, e: &io::Error) -> String {
+    flush_message_text(ctx, name, &os_error_text(e))
+}
+
+/// How gawk words a failed flush of plain standard output, as a
+/// fatal message. As a nonfatal warning, and at the end of the
+/// program, it is `error writing standard output: ...` instead (see
+/// [`stdout_warning`]).
+fn stdout_flush_message(e: &io::Error) -> String {
+    format!("fflush: cannot flush standard output: {}", os_error_text(e))
+}
+
+/// The warning for a failed flush of plain standard output.
+fn stdout_warning(e: &io::Error) -> String {
+    stdout_warning_text(&os_error_text(e))
+}
+
+fn stdout_warning_text(text: &str) -> String {
+    format!("error writing standard output: {text}")
+}
+
+/// How gawk words a failed `print` or `printf` to `name`: both with
+/// a colon, differing only in the verb.
+fn print_message_text(printf: bool, name: &str, text: &str) -> String {
+    let verb = if printf { "printf" } else { "print" };
+    format!("{verb} to \"{name}\" failed: {text}")
+}
+
+fn print_message(printf: bool, name: &str, e: &io::Error) -> String {
+    print_message_text(printf, name, &os_error_text(e))
+}
+
+/// How one flush went.
+enum FlushOutcome {
+    Ok,
+    Nonfatal,
+    /// A standard-output entry met a broken pipe: deferred to the
+    /// end (status 141, no message), not fatal where it stands.
+    Broken,
+    Fatal(String),
+}
+
+/// How flushing everything went, short of a fatal.
+#[derive(Default)]
+struct FlushAllOutcome {
+    nonfatal: bool,
+    broken: bool,
+}
+
+/// What finalisation found (see `Interp::finish_inner`).
+#[derive(Default)]
+struct FinishOutcome {
+    /// A fatal flush finalisation itself met, worded for the end.
+    new_fatal: Option<String>,
 }
 
 /// A `getline` source other than the main input.
@@ -387,6 +641,8 @@ struct Input {
     reader: Reader,
     /// A command's status.
     status: u8,
+    /// A command's output, not a file's: `fflush` words it a pipe.
+    command: bool,
 }
 
 /// Where the main input is.
@@ -521,7 +777,11 @@ pub(super) struct Interp<'p> {
     rs_cache: Option<RsCache>,
     /// The split last made from `FS`, and the `FS` it was made from.
     fs_cache: Option<(Rc<str>, Split)>,
-    outputs: Vec<(String, Output)>,
+    outputs: Vec<OutEntry>,
+    /// A standard-stream redirection is open: plain prints flush it
+    /// first, so the two buffers keep their order. One flag, so a
+    /// plain print with none open does no lookup (F23 hot path).
+    std_entry_open: bool,
     inputs: HashMap<String, Input>,
     stdin: Option<Reader>,
     main: Option<Main>,
@@ -530,9 +790,23 @@ pub(super) struct Interp<'p> {
     ranges: Vec<bool>,
     seed: f64,
     random: Random,
-    out: BufWriter<Box<dyn Write>>,
+    out: OutBuf,
+    /// Plain standard output's unresolved error indicator. Plain
+    /// output is not a redirection entry and finalisation words it
+    /// differently: a warning and status 1, even under `NONFATAL`,
+    /// where an entry is silent.
+    out_pending: Pending,
     err: Box<dyn Write>,
     pub(super) exit_code: i32,
+    /// An `exit` with a code ran: a failed final flush of standard
+    /// output warns but does not replace that code.
+    exit_explicit: bool,
+    /// `finish` has run: its errors were reported once already.
+    finished: bool,
+    /// The fatal message being returned is finalisation's, so its
+    /// prefix carries no program location, only the input file and
+    /// record when one was read.
+    unlocated_fatal: bool,
     /// The statement running, for messages.
     at: Option<usize>,
     /// Output failed for good: stop without more output.
@@ -561,7 +835,7 @@ impl<'p> Interp<'p> {
         globals[IGNORECASE] = Cell::Val(Value::Num(0.0));
         globals[FIELDWIDTHS] = s("");
         globals[FPAT] = s("[^[:space:]]+");
-        globals[super::parse::SPECIALS.iter().position(|n| *n == "ERRNO").unwrap_or(21)] = s("");
+        globals[ERRNO] = s("");
         let mut env = Array::default();
         for (k, v) in &host.env {
             env.set(Rc::from(k.as_str()), Value::input(Rc::from(v.as_str())));
@@ -596,6 +870,7 @@ impl<'p> Interp<'p> {
             rs_cache: None,
             fs_cache: None,
             outputs: Vec::new(),
+            std_entry_open: false,
             inputs: HashMap::new(),
             stdin: None,
             main: None,
@@ -605,9 +880,13 @@ impl<'p> Interp<'p> {
             // gawk's seed before any `srand`.
             seed: 1.0,
             random: Random::new(1),
-            out: BufWriter::with_capacity(64 * 1024, out),
+            out: OutBuf::new(out),
+            out_pending: Pending::No,
             err,
             exit_code: 0,
+            exit_explicit: false,
+            finished: false,
+            unlocated_fatal: false,
             at: None,
             broken: false,
             print_buf: String::new(),
@@ -1571,6 +1850,7 @@ impl<'p> Interp<'p> {
             StmtKind::Exit(code) => {
                 if let Some(code) = code {
                     self.exit_code = self.eval(code)?.num() as i32;
+                    self.exit_explicit = true;
                 }
                 return Err(Jump::Exit);
             }
@@ -1729,10 +2009,10 @@ impl<'p> Interp<'p> {
             // which ASCII never has -- so this trades its pair scan
             // for the `is_ascii` scan, for redirected lines too (F23:
             // standard output already took this path).
-            return self.write(redirect, text.as_bytes());
+            return self.write(redirect, text.as_bytes(), printf);
         }
         let bytes = rawbytes::encode(text);
-        self.write(redirect, &bytes)
+        self.write(redirect, &bytes, printf)
     }
 
     /// The largest field index a `print` asks for, when every argument
@@ -1788,9 +2068,9 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
-    fn write(&mut self, redirect: Option<&Redirect>, bytes: &[u8]) -> R<()> {
+    fn write(&mut self, redirect: Option<&Redirect>, bytes: &[u8], printf: bool) -> R<()> {
         let (target, append, pipe) = match redirect {
-            None => return self.write_stdout(bytes),
+            None => return self.write_stdout(bytes, printf),
             Some(Redirect::File(e)) => (e, false, false),
             Some(Redirect::Append(e)) => (e, true, false),
             Some(Redirect::Pipe(e)) => (e, false, true),
@@ -1807,107 +2087,717 @@ impl<'p> Interp<'p> {
                 self.text(&value)
             }
         };
-        if !pipe {
-            match &*name {
-                "/dev/stdout" | "-" => return self.write_stdout(bytes),
-                "/dev/stderr" => {
-                    let _ = self.out.flush();
-                    let _ = self.err.write_all(bytes);
-                    let _ = self.err.flush();
-                    return Ok(());
-                }
-                _ => {}
-            }
-        }
-        let i = match self.outputs.iter().position(|(n, _)| n.as_str() == &*name) {
-            Some(i) => i,
-            None => {
-                // Buffered as standard output is: the default 8 KiB
-                // buffer turned a print a record into a write every few
-                // hundred records (F23).
-                let output = if pipe {
-                    Output::Pipe(Vec::new())
-                } else if let Some(file) = (self.host.device)(&name) {
-                    Output::File(BufWriter::with_capacity(64 * 1024, Box::new(file)))
-                } else {
-                    let path = (self.host.path)(&name);
-                    let file = if append { File::options().append(true).create(true).open(&path) } else { File::create(&path) };
-                    match file {
-                        Ok(f) => Output::File(BufWriter::with_capacity(64 * 1024, Box::new(f))),
-                        Err(e) => return fatal(format!("cannot redirect to `{name}': {}", os_error_text(&e))),
-                    }
+        let i = match self.outputs.iter().position(|entry| entry.name.as_str() == &*name) {
+            Some(i) => {
+                // An unresolved nonfatal indicator whose policy has
+                // been deleted since: this print is fatal, and the
+                // errno is gone. A broken-pipe indicator is not:
+                // printing again just buffers, to meet the same pipe
+                // at the next flush, close or the end.
+                let pending = match &self.outputs[i].output {
+                    Output::File(f) => f.pending,
+                    Output::Pipe(_) => Pending::No,
                 };
-                self.outputs.push((name.to_string(), output));
+                if pending == Pending::Nonfatal && !self.nonfatal(&name) {
+                    if let Output::File(f) = &mut self.outputs[i].output {
+                        f.pending = Pending::Fatal;
+                    }
+                    return fatal(print_message_text(printf, &name, "reason unknown"));
+                }
+                i
+            }
+            None => {
+                if pipe {
+                    // Opening a pipe flushes everything already
+                    // open, plain standard output included, before
+                    // the pipe exists: a fatal flush means the pipe
+                    // is never created or run and this statement
+                    // does not complete. Printing to a pipe that is
+                    // already open flushes nothing. A standard-output
+                    // entry meeting a broken pipe here drops this
+                    // print and defers to the end, as that entry
+                    // does everywhere else.
+                    if self.flush_all(FlushCtx::PipeOpen)?.broken {
+                        return Ok(());
+                    }
+                    self.outputs.push(OutEntry { name: name.to_string(), output: Output::Pipe(Vec::new()) });
+                } else {
+                    // A standard name is a real entry over a clone of
+                    // the descriptor, under its own name: `-` is
+                    // standard output's descriptor. Any other device
+                    // name the shell knows is an entry over that
+                    // descriptor too. A redirection that cannot be
+                    // opened leaves no entry and no place in opening
+                    // order, fatal or not: under `NONFATAL` the
+                    // print is dropped and `ERRNO` set, and the next
+                    // print tries to open it again, so a filesystem
+                    // that has changed since can let it succeed, and
+                    // a new failure reports its own cause.
+                    let opened = if is_std_name(&name) {
+                        let device = if &*name == "-" { "/dev/stdout" } else { &*name };
+                        (self.host.device)(device).ok_or_else(|| io::Error::from_raw_os_error(2))
+                    } else if let Some(file) = (self.host.device)(&name) {
+                        Ok(file)
+                    } else {
+                        let path = (self.host.path)(&name);
+                        let file = if append { File::options().append(true).create(true).open(&path) } else { File::create(&path) };
+                        file.map(OpenFile::from)
+                    };
+                    let file = match opened {
+                        Ok(file) => file,
+                        // The policy is read only here, on the error:
+                        // a successful redirected print never looks
+                        // `PROCINFO` up (F23 hot path).
+                        Err(e) if self.nonfatal(&name) => {
+                            self.set_errno_error(&e);
+                            return Ok(());
+                        }
+                        Err(e) => return fatal(format!("cannot redirect to `{name}': {}", os_error_text(&e))),
+                    };
+                    if is_std_name(&name) {
+                        self.std_entry_open = true;
+                    }
+                    let output = Output::File(FileOut::new(&name, Box::new(file)));
+                    self.outputs.push(OutEntry { name: name.to_string(), output });
+                }
                 self.outputs.len() - 1
             }
         };
-        match &mut self.outputs[i].1 {
-            Output::Pipe(buf) => buf.extend_from_slice(bytes),
+        // Writing to a standard stream flushes the others first, so
+        // plain output and a standard-output or standard-error entry
+        // keep the order they were printed in.
+        if !pipe && is_std_name(&name) && matches!(self.outputs[i].output, Output::File(_)) {
+            self.flush_std_others(&name)?;
+        }
+        enum Wrote {
+            Done,
+            /// Succeeded after a nonfatal error: `ERRNO` clears.
+            ClearedErrno,
+            Failed(io::Error),
+        }
+        let wrote = match &mut self.outputs[i].output {
+            Output::Pipe(buf) => {
+                buf.extend_from_slice(bytes);
+                Wrote::Done
+            }
             Output::File(f) => {
-                if let Err(e) = f.write_all(bytes) {
-                    return fatal(format!("print to \"{name}\" failed ({})", os_error_text(&e)));
+                let was = f.pending;
+                match f.writer.write_all(bytes) {
+                    Ok(()) => {
+                        f.pending = Pending::No;
+                        if was == Pending::Nonfatal { Wrote::ClearedErrno } else { Wrote::Done }
+                    }
+                    Err(e) => {
+                        f.writer.discard();
+                        Wrote::Failed(e)
+                    }
+                }
+            }
+        };
+        match wrote {
+            Wrote::Done => Ok(()),
+            Wrote::ClearedErrno => {
+                self.clear_errno();
+                Ok(())
+            }
+            // A standard-output entry on a broken pipe, with no
+            // policy covering it, is deferred: other statements run
+            // and the program ends with status 141 and no message.
+            Wrote::Failed(e) if e.kind() == io::ErrorKind::BrokenPipe && is_stdout_name(&name) && !self.nonfatal(&name) => {
+                if let Output::File(f) = &mut self.outputs[i].output {
+                    f.pending = Pending::Broken;
+                }
+                Ok(())
+            }
+            Wrote::Failed(e) if self.nonfatal(&name) => {
+                if let Output::File(f) = &mut self.outputs[i].output {
+                    f.pending = Pending::Nonfatal;
+                }
+                self.set_errno_error(&e);
+                Ok(())
+            }
+            Wrote::Failed(e) => {
+                if let Output::File(f) = &mut self.outputs[i].output {
+                    f.pending = Pending::Fatal;
+                }
+                fatal(print_message(printf, &name, &e))
+            }
+        }
+    }
+
+    /// Whether errors on `name` are nonfatal, as `PROCINFO` stands
+    /// now: the existence of `PROCINFO["NONFATAL"]` or of
+    /// `PROCINFO[name, "NONFATAL"]` (joined with the current
+    /// `SUBSEP`), whatever value either holds. Called only when an
+    /// error has happened, never on a successful print.
+    fn nonfatal(&self, name: &str) -> bool {
+        let Cell::Arr(info) = &self.globals[PROCINFO] else {
+            return false;
+        };
+        let info = info.borrow();
+        info.contains("NONFATAL") || info.contains(&format!("{name}{}NONFATAL", self.gstr(SUBSEP)))
+    }
+
+    /// `ERRNO` and `PROCINFO["errno"]` for an error: its text and its
+    /// raw OS code, 0 when it has none. An ordinary successful
+    /// operation leaves them standing; only the places gawk clears
+    /// them call [`Interp::clear_errno`].
+    fn set_errno(&mut self, text: &str, raw: Option<i32>) {
+        self.globals[ERRNO] = Cell::Val(Value::str(text));
+        if let Cell::Arr(info) = &self.globals[PROCINFO] {
+            info.borrow_mut().set(Rc::from("errno"), Value::Num(f64::from(raw.unwrap_or(0))));
+        }
+    }
+
+    fn set_errno_error(&mut self, e: &io::Error) {
+        let text = os_error_text(e);
+        self.set_errno(&text, e.raw_os_error());
+    }
+
+    fn clear_errno(&mut self) {
+        self.set_errno("", None);
+    }
+
+    /// A warning on standard error, best effort: a diagnostic that
+    /// itself fails is dropped, never reported in its turn. A warning
+    /// in the program carries its location; finalisation's carries
+    /// only the input file and record, when one was read.
+    fn warn(&mut self, message: &str) {
+        self.warn_at(message, true);
+    }
+
+    fn warn_plain(&mut self, message: &str) {
+        self.warn_at(message, false);
+    }
+
+    fn warn_at(&mut self, message: &str, located: bool) {
+        self.flush_std_best_effort();
+        let prefix = if located { self.fatal_prefix() } else { self.finish_prefix() };
+        let _ = writeln!(self.err, "{prefix}warning: {message}");
+        let _ = self.err.flush();
+    }
+
+    /// Flushes plain output and any standard-stream entries before a
+    /// diagnostic, so what was printed first comes first. Best
+    /// effort: a failure here is left for `close` or finalisation to
+    /// report, with its bytes still buffered, and an unresolved
+    /// indicator is left standing.
+    fn flush_std_best_effort(&mut self) {
+        for entry in &mut self.outputs {
+            if is_std_name(&entry.name)
+                && let Output::File(f) = &mut entry.output
+                && f.pending == Pending::No
+            {
+                let _ = f.writer.flush();
+            }
+        }
+        if self.out_pending == Pending::No {
+            let _ = self.out.flush();
+        }
+    }
+
+    /// Whether standard output is already known to be a broken pipe,
+    /// through an entry or plain output itself: further plain output
+    /// then defers to the end instead of stopping where it stands.
+    fn stdout_broken(&self) -> bool {
+        self.out_pending == Pending::Broken
+            || self.outputs.iter().any(|entry| matches!(&entry.output, Output::File(f) if f.pending == Pending::Broken))
+    }
+
+    fn write_stdout(&mut self, bytes: &[u8], printf: bool) -> R<()> {
+        if self.std_entry_open {
+            self.flush_std_entries()?;
+        }
+        // Plain output's unresolved indicator, its policy deleted
+        // since: this print is fatal with the errno gone. (With no
+        // new print, finalisation is silent about it instead.)
+        if self.out_pending == Pending::Nonfatal && !self.nonfatal("/dev/stdout") {
+            self.out_pending = Pending::Fatal;
+            return fatal(print_message_text(printf, "standard output", "reason unknown"));
+        }
+        let was = self.out_pending;
+        match self.out.write_all(bytes) {
+            Ok(()) => {
+                if was == Pending::Nonfatal {
+                    self.out_pending = Pending::No;
+                    self.clear_errno();
+                }
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe && self.stdout_broken() => {
+                self.out.discard();
+                self.out_pending = Pending::Broken;
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                self.out.discard();
+                self.out_pending = Pending::Fatal;
+                Err(self.broken_pipe())
+            }
+            Err(e) if self.nonfatal("/dev/stdout") => {
+                self.out.discard();
+                self.out_pending = Pending::Nonfatal;
+                self.set_errno_error(&e);
+                Ok(())
+            }
+            Err(e) => {
+                self.out.discard();
+                self.out_pending = Pending::Fatal;
+                fatal(print_message(printf, "standard output", &e))
+            }
+        }
+    }
+
+    /// Plain standard output is a broken pipe: stop, with its status.
+    fn broken_pipe(&mut self) -> Jump {
+        self.broken = true;
+        self.exit_code = i32::from(BROKEN_PIPE_STATUS);
+        Jump::Exit
+    }
+
+    /// Flushes the standard-stream entries before a plain print, so
+    /// the two buffers keep their order. A nonfatal failure discards
+    /// that entry's buffer, sets `ERRNO` and leaves its indicator
+    /// unresolved; a broken pipe defers; a fatal one is the print's
+    /// fatal, worded as that entry's flush.
+    fn flush_std_entries(&mut self) -> R<()> {
+        for i in 0..self.outputs.len() {
+            if is_std_name(&self.outputs[i].name) && matches!(self.outputs[i].output, Output::File(_)) {
+                match self.flush_entry(i, FlushCtx::Finish, false) {
+                    FlushOutcome::Ok | FlushOutcome::Nonfatal | FlushOutcome::Broken => {}
+                    FlushOutcome::Fatal(message) => return fatal(message),
                 }
             }
         }
         Ok(())
     }
 
-    fn write_stdout(&mut self, bytes: &[u8]) -> R<()> {
-        if let Err(e) = self.out.write_all(bytes) {
-            return self.stdout_failed(&e);
-        }
-        Ok(())
-    }
-
-    fn stdout_failed<T>(&mut self, e: &io::Error) -> R<T> {
-        if e.kind() == io::ErrorKind::BrokenPipe {
-            self.broken = true;
-            self.exit_code = i32::from(BROKEN_PIPE_STATUS);
-            return Err(Jump::Exit);
-        }
-        fatal(format!("print to \"standard output\" failed ({})", os_error_text(e)))
-    }
-
-    fn flush_all(&mut self) -> R<()> {
-        if let Err(e) = self.out.flush() {
-            return self.stdout_failed(&e);
-        }
-        for (_, o) in &mut self.outputs {
-            if let Output::File(f) = o {
-                let _ = f.flush();
+    /// Flushes every standard stream but the entry `name` before a
+    /// print to it: the other entries, then plain output. As
+    /// [`Interp::flush_std_entries`] for the entries; plain output
+    /// failing nonfatally warns, and fatally cannot be flushed.
+    fn flush_std_others(&mut self, name: &str) -> R<()> {
+        for i in 0..self.outputs.len() {
+            if self.outputs[i].name != name && is_std_name(&self.outputs[i].name) && matches!(self.outputs[i].output, Output::File(_)) {
+                match self.flush_entry(i, FlushCtx::Finish, false) {
+                    FlushOutcome::Ok | FlushOutcome::Nonfatal | FlushOutcome::Broken => {}
+                    FlushOutcome::Fatal(message) => return fatal(message),
+                }
             }
         }
-        Ok(())
+        match self.flush_stdout(true)? {
+            FlushOutcome::Ok | FlushOutcome::Nonfatal | FlushOutcome::Broken => Ok(()),
+            FlushOutcome::Fatal(message) => fatal(message),
+        }
     }
 
-    /// `close(name)`: its status, or -1 if nothing has that name.
+    /// Flushes the redirection at `i`, discarding its buffer on any
+    /// failure and leaving the error indicator unresolved. A
+    /// nonfatal failure sets `ERRNO` and, when `warn_nonfatal`,
+    /// warns with its location; a standard-output entry's broken
+    /// pipe defers; any other failure is fatal and returned as its
+    /// message. An entry whose indicator already stands has no
+    /// buffer to flush and succeeds here whatever the policy now
+    /// says, leaving `ERRNO` and the indicator standing for a print,
+    /// a `close` or finalisation to resolve.
+    fn flush_entry(&mut self, i: usize, ctx: FlushCtx, warn_nonfatal: bool) -> FlushOutcome {
+        let failed = match &mut self.outputs[i].output {
+            Output::File(f) if f.pending == Pending::No => f.writer.flush().err(),
+            _ => None,
+        };
+        let Some(e) = failed else {
+            return FlushOutcome::Ok;
+        };
+        let name = self.outputs[i].name.clone();
+        let nonfatal = self.nonfatal(&name);
+        if let Output::File(f) = &mut self.outputs[i].output {
+            f.writer.discard();
+            f.pending = if nonfatal {
+                Pending::Nonfatal
+            } else if e.kind() == io::ErrorKind::BrokenPipe && is_stdout_name(&name) {
+                Pending::Broken
+            } else {
+                Pending::Fatal
+            };
+        }
+        if nonfatal {
+            self.set_errno_error(&e);
+            if warn_nonfatal {
+                self.warn(&flush_message(ctx, &name, &e));
+            }
+            FlushOutcome::Nonfatal
+        } else if e.kind() == io::ErrorKind::BrokenPipe && is_stdout_name(&name) {
+            FlushOutcome::Broken
+        } else {
+            FlushOutcome::Fatal(flush_message(ctx, &name, &e))
+        }
+    }
+
+    /// Flushes plain standard output, discarding its buffer on any
+    /// failure and leaving the indicator unresolved. A nonfatal
+    /// failure sets `ERRNO` and, when `warn_nonfatal`, warns `error
+    /// writing standard output: ...`; a fatal one returns its
+    /// message; a broken pipe stops the program, unless standard
+    /// output is already known broken through an entry, when it
+    /// defers to the end. An indicator already standing succeeds
+    /// here whatever the policy now says.
+    fn flush_stdout(&mut self, warn_nonfatal: bool) -> R<FlushOutcome> {
+        if self.out_pending != Pending::No {
+            return Ok(FlushOutcome::Ok);
+        }
+        match self.out.flush() {
+            Ok(()) => Ok(FlushOutcome::Ok),
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe && self.stdout_broken() => {
+                self.out.discard();
+                self.out_pending = Pending::Broken;
+                Ok(FlushOutcome::Broken)
+            }
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => {
+                self.out.discard();
+                self.out_pending = Pending::Fatal;
+                Err(self.broken_pipe())
+            }
+            Err(e) if self.nonfatal("/dev/stdout") => {
+                self.out.discard();
+                self.out_pending = Pending::Nonfatal;
+                self.set_errno_error(&e);
+                if warn_nonfatal {
+                    self.warn(&stdout_warning(&e));
+                }
+                Ok(FlushOutcome::Nonfatal)
+            }
+            Err(e) => {
+                self.out.discard();
+                self.out_pending = Pending::Fatal;
+                Ok(FlushOutcome::Fatal(stdout_flush_message(&e)))
+            }
+        }
+    }
+
+    /// Flushes every redirected file, then plain standard output,
+    /// trying them all even when one fails, so a bad file does not
+    /// keep a good one's output back: what `fflush()`, `system()`
+    /// and opening a pipe do first. A failure under `NONFATAL` warns
+    /// and sets `ERRNO`; any other failure is fatal, the first of
+    /// them, once the rest have been tried; a standard-output
+    /// entry's broken pipe defers. Pipes are not flushed: their
+    /// input is gathered until closed. An indicator already standing
+    /// is not a failure here, whatever the policy now says.
+    fn flush_all(&mut self, ctx: FlushCtx) -> R<FlushAllOutcome> {
+        let mut outcome = FlushAllOutcome::default();
+        let mut first_fatal: Option<String> = None;
+        for i in 0..self.outputs.len() {
+            if !matches!(self.outputs[i].output, Output::File(_)) {
+                continue;
+            }
+            match self.flush_entry(i, ctx, true) {
+                FlushOutcome::Ok => {}
+                FlushOutcome::Nonfatal => outcome.nonfatal = true,
+                FlushOutcome::Broken => outcome.broken = true,
+                FlushOutcome::Fatal(message) => {
+                    if first_fatal.is_none() {
+                        first_fatal = Some(message);
+                    }
+                }
+            }
+        }
+        match self.flush_stdout(true)? {
+            FlushOutcome::Ok => {}
+            FlushOutcome::Nonfatal => outcome.nonfatal = true,
+            FlushOutcome::Broken => outcome.broken = true,
+            FlushOutcome::Fatal(message) => {
+                if first_fatal.is_none() {
+                    first_fatal = Some(message);
+                }
+            }
+        }
+        match first_fatal {
+            Some(message) => fatal(message),
+            None => Ok(outcome),
+        }
+    }
+
+    /// Before a pipe's own output at an explicit `close`: plain
+    /// output and the standard-output entries, best effort and
+    /// silent. No file is flushed again. A failure here is dropped
+    /// with its buffer and its indicator resolved, so plain output
+    /// to `/dev/full` closed behind a pipe returns the pipe's status
+    /// with no warning and no final warning either; a broken pipe
+    /// still defers to status 141 at the end.
+    fn flush_stdout_best_effort(&mut self) {
+        for entry in &mut self.outputs {
+            if is_stdout_name(&entry.name)
+                && let Output::File(f) = &mut entry.output
+            {
+                match f.pending {
+                    Pending::Nonfatal => f.pending = Pending::No,
+                    Pending::No => {
+                        if let Err(e) = f.writer.flush() {
+                            f.writer.discard();
+                            if e.kind() == io::ErrorKind::BrokenPipe {
+                                f.pending = Pending::Broken;
+                            }
+                        }
+                    }
+                    Pending::Broken | Pending::Fatal => {}
+                }
+            }
+        }
+        match self.out_pending {
+            Pending::Nonfatal => self.out_pending = Pending::No,
+            Pending::No => {
+                if let Err(e) = self.out.flush() {
+                    self.out.discard();
+                    if e.kind() == io::ErrorKind::BrokenPipe {
+                        self.out_pending = Pending::Broken;
+                    }
+                }
+            }
+            Pending::Broken | Pending::Fatal => {}
+        }
+    }
+
+    /// `close(name)`: its status, or -1 if nothing has that name,
+    /// which includes a redirection that could not be opened. A file
+    /// whose flush fails is fatal, or 0 with `ERRNO` set under
+    /// `NONFATAL`; an indicator already standing resolves by the
+    /// policy of this moment, 0 and `ERRNO` cleared under it, fatal
+    /// `reason unknown` without it, a standard-output entry's broken
+    /// pipe included. A pipe flushes no file again, only plain
+    /// output and the standard-output entries, silently, before its
+    /// own output. A successful file or input close otherwise leaves
+    /// `ERRNO` standing; a pipe or input command that ends with a
+    /// nonzero status clears it, and with 0 leaves it.
     fn close(&mut self, name: &str) -> R<f64> {
-        if let Some(i) = self.outputs.iter().position(|(n, _)| n == name) {
-            let (name, output) = self.outputs.remove(i);
-            return match output {
-                Output::File(mut f) => Ok(if f.flush().is_ok() { 0.0 } else { -1.0 }),
+        if let Some(i) = self.outputs.iter().position(|entry| entry.name == name) {
+            let entry = self.outputs.remove(i);
+            self.refresh_std_entry_open();
+            return match entry.output {
+                Output::File(mut f) => {
+                    if f.pending == Pending::Nonfatal || f.pending == Pending::Broken {
+                        if self.nonfatal(&entry.name) {
+                            self.clear_errno();
+                            return Ok(0.0);
+                        }
+                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
+                    }
+                    if f.pending == Pending::Fatal {
+                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
+                    }
+                    match f.writer.flush() {
+                        Ok(()) => Ok(0.0),
+                        Err(e) if e.kind() == io::ErrorKind::BrokenPipe && is_stdout_name(&entry.name) => {
+                            if self.nonfatal(&entry.name) {
+                                self.clear_errno();
+                                Ok(0.0)
+                            } else {
+                                fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"))
+                            }
+                        }
+                        Err(e) if self.nonfatal(&entry.name) => {
+                            self.set_errno_error(&e);
+                            Ok(0.0)
+                        }
+                        Err(e) => fatal(flush_message(FlushCtx::Close, &entry.name, &e)),
+                    }
+                }
                 Output::Pipe(buf) => {
-                    self.flush_all()?;
-                    match (self.host.exec)(&name, Some(buf), false) {
-                        Ok((status, _)) => Ok(f64::from(status)),
+                    self.flush_stdout_best_effort();
+                    match (self.host.exec)(&entry.name, Some(buf), false) {
+                        Ok((status, _)) => {
+                            if status != 0 {
+                                self.clear_errno();
+                            }
+                            Ok(f64::from(status))
+                        }
                         Err(_) => Ok(-1.0),
                     }
                 }
             };
         }
         if let Some(input) = self.inputs.remove(name) {
+            if input.status != 0 {
+                self.clear_errno();
+            }
             return Ok(f64::from(input.status));
         }
+        // The standard streams included: one that was never opened
+        // as a redirection was never opened.
+        self.set_errno("close of redirection that was never opened", None);
         Ok(-1.0)
     }
 
-    /// At the end: every stream closed, standard output flushed.
-    pub(super) fn finish(&mut self) -> R<()> {
-        let names: Vec<String> = self.outputs.iter().map(|(n, _)| n.clone()).collect();
-        for name in names {
-            self.close(&name)?;
+    fn refresh_std_entry_open(&mut self) {
+        self.std_entry_open = self.outputs.iter().any(|entry| is_std_name(&entry.name) && matches!(entry.output, Output::File(_)));
+    }
+
+    /// `fflush(name)`, or `fflush()`/`fflush("")` for everything: 0,
+    /// or -1 when the flush failed nonfatally (or met a broken pipe
+    /// through a standard-output entry) or there is nothing of that
+    /// name to flush. An indicator already standing returns 0 and
+    /// leaves `ERRNO` and the indicator for later. Plain standard
+    /// output failing nonfatally under its own name warns and
+    /// returns 1; under `fflush()` it warns and the result is -1. A
+    /// named standard stream flushes only itself, never the
+    /// redirections, unless a redirection of that name is open,
+    /// which is then the file flushed; `-` and the `/dev/fd` names
+    /// with no entry are not open at all, and `/dev/stderr` with no
+    /// entry is unbuffered and always 0.
+    fn fflush(&mut self, name: Option<&str>) -> R<f64> {
+        let Some(name) = name.filter(|n| !n.is_empty()) else {
+            let outcome = self.flush_all(FlushCtx::FflushAll)?;
+            return Ok(if outcome.nonfatal || outcome.broken { -1.0 } else { 0.0 });
+        };
+        if let Some(i) = self.outputs.iter().position(|entry| entry.name == name) {
+            return match &self.outputs[i].output {
+                Output::File(_) => match self.flush_entry(i, FlushCtx::FflushNamed, false) {
+                    FlushOutcome::Ok => Ok(0.0),
+                    FlushOutcome::Nonfatal | FlushOutcome::Broken => Ok(-1.0),
+                    FlushOutcome::Fatal(message) => fatal(message),
+                },
+                Output::Pipe(_) => Ok(0.0),
+            };
         }
-        self.flush_all()
+        if name == "/dev/stdout" {
+            return match self.flush_stdout(true)? {
+                FlushOutcome::Ok => Ok(0.0),
+                FlushOutcome::Nonfatal | FlushOutcome::Broken => Ok(1.0),
+                FlushOutcome::Fatal(message) => fatal(message),
+            };
+        }
+        if name == "/dev/stderr" {
+            // No entry: standard error is unbuffered, so this is 0
+            // even when the descriptor itself cannot be written.
+            let _ = self.err.flush();
+            return Ok(0.0);
+        }
+        if let Some(input) = self.inputs.get(name) {
+            if input.command {
+                self.warn(&format!("fflush: cannot flush: pipe `{name}' opened for reading, not writing"));
+            } else {
+                self.warn(&format!("fflush: cannot flush: file `{name}' opened for reading, not writing"));
+            }
+            return Ok(-1.0);
+        }
+        self.warn(&format!("fflush: `{name}' is not an open file, pipe or co-process"));
+        Ok(-1.0)
+    }
+
+    /// At the end, and in cleanup after a fatal error: every stream
+    /// closed in opening order, all of them tried whatever fails,
+    /// pipes run whatever a file's flush did (opening the pipe
+    /// already flushed what stood before it; what was printed to a
+    /// file since is finalisation's own failure, worded `flush to`,
+    /// and does not hold the pipe back), and plain standard output
+    /// flushed last, so plain output printed after a pipe was opened
+    /// comes after the pipe's own output. An indicator still
+    /// standing resolves by the policy of this moment: silent under
+    /// it, fatal `reason unknown` without it, a standard-output
+    /// entry's broken pipe ending quietly with status 141 instead.
+    /// A redirection that cannot be flushed is fatal and replaces
+    /// any `exit` code. Plain standard output that cannot be
+    /// flushed only warns, without a program location and only when
+    /// no fatal redirection and no fatal error came first, with
+    /// status 1 when no `exit` code was given; that is so even under
+    /// `NONFATAL`, where an entry is silent, and an indicator
+    /// already standing warns again under the policy and is silent
+    /// without it when no new data was printed. The outcome says
+    /// what finalisation itself found fatal.
+    fn finish_inner(&mut self, cleanup_after_fatal: bool) -> FinishOutcome {
+        if self.finished {
+            return FinishOutcome::default();
+        }
+        self.finished = true;
+        let mut outcome = FinishOutcome::default();
+        let mut broken = false;
+        while !self.outputs.is_empty() {
+            let entry = self.outputs.remove(0);
+            match entry.output {
+                Output::File(mut f) => match f.pending {
+                    Pending::Fatal => {}
+                    Pending::Nonfatal | Pending::Broken => {
+                        if self.nonfatal(&entry.name) {
+                            // Resolved quietly under the policy.
+                        } else if f.pending == Pending::Broken {
+                            broken = true;
+                        } else if outcome.new_fatal.is_none() {
+                            outcome.new_fatal = Some(flush_message_text(FlushCtx::Finish, &entry.name, "reason unknown"));
+                        }
+                    }
+                    Pending::No => {
+                        if let Err(e) = f.writer.flush() {
+                            f.writer.discard();
+                            if e.kind() == io::ErrorKind::BrokenPipe && is_stdout_name(&entry.name) {
+                                if !self.nonfatal(&entry.name) {
+                                    broken = true;
+                                }
+                            } else if self.nonfatal(&entry.name) {
+                                self.set_errno_error(&e);
+                            } else if outcome.new_fatal.is_none() {
+                                outcome.new_fatal = Some(flush_message(FlushCtx::Finish, &entry.name, &e));
+                            }
+                        }
+                    }
+                },
+                Output::Pipe(buf) => {
+                    let _ = (self.host.exec)(&entry.name, Some(buf), false);
+                }
+            }
+        }
+        self.std_entry_open = false;
+        let mut stdout_error: Option<String> = None;
+        match self.out_pending {
+            Pending::Fatal => {}
+            Pending::Broken => broken = true,
+            Pending::Nonfatal => {
+                if self.nonfatal("/dev/stdout") {
+                    stdout_error = Some(stdout_warning_text("reason unknown"));
+                }
+            }
+            Pending::No => {
+                if let Err(e) = self.out.flush() {
+                    self.out.discard();
+                    if e.kind() == io::ErrorKind::BrokenPipe {
+                        broken = true;
+                        self.out_pending = Pending::Broken;
+                    } else {
+                        if self.nonfatal("/dev/stdout") {
+                            self.set_errno_error(&e);
+                        }
+                        stdout_error = Some(stdout_warning(&e));
+                    }
+                }
+            }
+        }
+        let _ = self.err.flush();
+        if broken && outcome.new_fatal.is_none() && !cleanup_after_fatal {
+            self.broken = true;
+            self.exit_code = i32::from(BROKEN_PIPE_STATUS);
+        } else if let Some(warning) = stdout_error
+            && !cleanup_after_fatal
+            && outcome.new_fatal.is_none()
+            && !broken
+            && !self.broken
+        {
+            self.warn_plain(&warning);
+            if !self.exit_explicit {
+                self.exit_code = 1;
+            }
+        }
+        outcome
+    }
+
+    /// Finalisation on its own (after the program, or from the
+    /// caller after a fatal error it reported itself).
+    pub(super) fn finish(&mut self) -> R<()> {
+        let outcome = self.finish_inner(false);
+        if let Some(message) = outcome.new_fatal {
+            return fatal(message);
+        }
+        if self.broken {
+            return Err(Jump::Exit);
+        }
+        Ok(())
     }
 
     // Input.
@@ -2063,18 +2953,38 @@ impl<'p> Interp<'p> {
                     self.stdin_reader().record(&rs)
                 } else {
                     if !self.inputs.contains_key(&name) {
+                        // Nothing is flushed before a `getline`
+                        // command: not plain output, not a
+                        // redirection, not a standard-error entry
+                        // (which needs none, being write-through).
+                        // Buffered output printed before the command
+                        // therefore comes after the command's own.
+                        // An open failure is -1 with `ERRNO` and
+                        // `PROCINFO["errno"]` set, and nothing is
+                        // kept open, so the next `getline` tries
+                        // again.
                         let input = if command {
-                            self.flush_all()?;
                             match (self.host.exec)(&name, None, true) {
-                                Ok((status, out)) => Input { reader: Reader::new(Box::new(io::Cursor::new(out))), status },
-                                Err(_) => return Ok(Value::Num(-1.0)),
+                                Ok((status, out)) => Input { reader: Reader::new(Box::new(io::Cursor::new(out))), status, command: true },
+                                Err(message) => {
+                                    self.set_errno(&message, None);
+                                    return Ok(Value::Num(-1.0));
+                                }
                             }
                         } else if let Some(file) = (self.host.device)(&name) {
-                            Input { reader: Reader::new(Box::new(file)), status: 0 }
+                            Input { reader: Reader::new(Box::new(file)), status: 0, command: false }
                         } else {
-                            match File::open((self.host.path)(&name)) {
-                                Ok(f) if !(self.host.path)(&name).is_dir() => Input { reader: Reader::new(Box::new(f)), status: 0 },
-                                _ => return Ok(Value::Num(-1.0)),
+                            let path = (self.host.path)(&name);
+                            if path.is_dir() {
+                                self.set_errno("Is a directory", if cfg!(unix) { Some(21) } else { None });
+                                return Ok(Value::Num(-1.0));
+                            }
+                            match File::open(&path) {
+                                Ok(f) => Input { reader: Reader::new(Box::new(f)), status: 0, command: false },
+                                Err(e) => {
+                                    self.set_errno_error(&e);
+                                    return Ok(Value::Num(-1.0));
+                                }
                             }
                         };
                         self.inputs.insert(name.clone(), input);
@@ -2091,7 +3001,10 @@ impl<'p> Interp<'p> {
                         rec
                     }
                     Ok(None) => return Ok(Value::Num(0.0)),
-                    Err(_) => return Ok(Value::Num(-1.0)),
+                    Err(e) => {
+                        self.set_errno_error(&e);
+                        return Ok(Value::Num(-1.0));
+                    }
                 }
             }
         };
@@ -2104,10 +3017,16 @@ impl<'p> Interp<'p> {
 
     // The program.
 
-    /// Runs the program; returns how it ended (a fatal message, if any).
+    /// Runs the program; returns how it ended (a fatal message, if
+    /// any). A fatal error is not reported until cleanup has run:
+    /// good output still flushes and pipes still run, and the
+    /// original message stands. Finalisation's own fatal carries no
+    /// program location, only the input file and record when one
+    /// was read.
     pub(super) fn run(&mut self) -> Result<(), String> {
         let prog = self.prog;
         let mut exited = false;
+        let mut fatal_message: Option<String> = None;
         for s in &prog.begin {
             match self.exec(s) {
                 Ok(()) => {}
@@ -2115,32 +3034,45 @@ impl<'p> Interp<'p> {
                     exited = true;
                     break;
                 }
-                Err(Jump::Fatal(m)) => return Err(m),
+                Err(Jump::Fatal(m)) => {
+                    fatal_message = Some(m);
+                    break;
+                }
                 Err(_) => {}
             }
         }
         let reads = !prog.rules.is_empty() || !prog.end.is_empty() || !prog.begin_file.is_empty() || !prog.end_file.is_empty();
-        if !exited && reads {
+        if fatal_message.is_none() && !exited && reads {
             match self.main_loop() {
                 Ok(()) => {}
-                Err(Jump::Fatal(m)) => return Err(m),
+                Err(Jump::Fatal(m)) => fatal_message = Some(m),
                 Err(_) => {}
             }
         }
-        if !self.broken {
+        if fatal_message.is_none() && !self.broken {
             for s in &prog.end {
                 match self.exec(s) {
                     Ok(()) => {}
                     Err(Jump::Exit) => break,
-                    Err(Jump::Fatal(m)) => return Err(m),
+                    Err(Jump::Fatal(m)) => {
+                        fatal_message = Some(m);
+                        break;
+                    }
                     Err(_) => {}
                 }
             }
         }
-        match self.finish() {
-            Ok(()) | Err(Jump::Exit) => Ok(()),
-            Err(Jump::Fatal(m)) => Err(m),
-            Err(_) => Ok(()),
+        if let Some(message) = fatal_message {
+            self.finish_inner(true);
+            return Err(message);
+        }
+        let outcome = self.finish_inner(false);
+        match outcome.new_fatal {
+            Some(message) => {
+                self.unlocated_fatal = true;
+                Err(message)
+            }
+            None => Ok(()),
         }
     }
 
@@ -2190,23 +3122,42 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// The input file and record, once a record was read from it, as
+    /// gawk names them in a message prefix.
+    fn record_prefix(&self) -> String {
+        let file = self.gstr(FILENAME);
+        if self.fnr > 0.0 && !file.is_empty() {
+            format!("(FILENAME={file} FNR={}) ", self.fnr)
+        } else {
+            String::new()
+        }
+    }
+
+    /// Finalisation's prefix: no program location, but the input
+    /// file and record when one was read, for its warning and its
+    /// fatal alike.
+    fn finish_prefix(&self) -> String {
+        format!("awk: {}", self.record_prefix())
+    }
+
     /// Where a fatal error happened, as gawk names it: the program line once
     /// something ran, and the input file once a record was read from it.
+    /// Finalisation's fatal has no program location.
     pub(super) fn fatal_prefix(&self) -> String {
+        if self.unlocated_fatal {
+            return self.finish_prefix();
+        }
         let mut s = String::from("awk: ");
         if let Some(at) = self.at {
             s.push_str(&(self.host.place)(at));
             s.push_str(": ");
         }
-        let file = self.gstr(FILENAME);
-        if self.fnr > 0.0 && !file.is_empty() {
-            s.push_str(&format!("(FILENAME={file} FNR={}) ", self.fnr));
-        }
+        s.push_str(&self.record_prefix());
         s
     }
 
     pub(super) fn err(&mut self) -> &mut dyn Write {
-        let _ = self.out.flush();
+        self.flush_std_best_effort();
         &mut *self.err
     }
 
@@ -2454,7 +3405,8 @@ impl<'p> Interp<'p> {
             Builtin::Toupper => Ok(Value::Str(Rc::from(self.arg_text(args, 0)?.to_uppercase()))),
             Builtin::System => {
                 let cmd = self.arg_text(args, 0)?;
-                self.flush_all()?;
+                // A fatal flush means the command does not run.
+                self.flush_all(FlushCtx::BeforeSystem)?;
                 match (self.host.exec)(&cmd, None, false) {
                     Ok((status, _)) => num(f64::from(status)),
                     Err(_) => num(-1.0),
@@ -2466,19 +3418,10 @@ impl<'p> Interp<'p> {
             }
             Builtin::Fflush => {
                 if args.is_empty() {
-                    self.flush_all()?;
-                    return num(0.0);
+                    return num(self.fflush(None)?);
                 }
                 let name = self.arg_text(args, 0)?;
-                if &*name == "/dev/stdout" {
-                    self.flush_all()?;
-                    return num(0.0);
-                }
-                match self.outputs.iter_mut().find(|(n, _)| **n == *name) {
-                    Some((_, Output::File(f))) => num(if f.flush().is_ok() { 0.0 } else { -1.0 }),
-                    Some(_) => num(0.0),
-                    None => num(-1.0),
-                }
+                num(self.fflush(Some(&name))?)
             }
             Builtin::Asort | Builtin::Asorti => {
                 let name = if b == Builtin::Asort { "asort" } else { "asorti" };
@@ -3275,5 +4218,539 @@ mod tests {
         assert_eq!(assignment("v=1"), Some(("v", "1")));
         assert_eq!(assignment("1v=1"), None);
         assert_eq!(assignment("a/b=c"), None);
+    }
+
+    /// A writer that fails every write and flush, as `/dev/full`
+    /// does, on any platform.
+    struct FailWrite;
+
+    impl Write for FailWrite {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(28))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(28))
+        }
+    }
+
+    /// A writer whose bytes the test can read back.
+    #[derive(Clone, Default)]
+    struct Shared(Rc<RefCell<Vec<u8>>>);
+
+    impl Shared {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.borrow()).into_owned()
+        }
+    }
+
+    impl Write for Shared {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// An interpreter with no program, over the given streams.
+    fn with_interp(out: Box<dyn Write>, err: Box<dyn Write>, run: impl FnOnce(&mut Interp)) {
+        let prog = Program {
+            begin: Vec::new(),
+            end: Vec::new(),
+            begin_file: Vec::new(),
+            end_file: Vec::new(),
+            rules: Vec::new(),
+            funcs: Vec::new(),
+            globals: super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
+            regexes: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let stdin = || Box::new(io::empty()) as Box<dyn Read>;
+        let path = |name: &str| PathBuf::from(name);
+        let device = |_: &str| -> Option<OpenFile> { None };
+        let exec = |_: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> { Ok((0, Vec::new())) };
+        let place = |_: usize| "cmd. line:1".to_string();
+        let host = Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, place: &place, tz: None };
+        run(&mut Interp::new(&prog, &host, out, err, false));
+    }
+
+    /// A writer that fails until told not to, then keeps its bytes:
+    /// a device that recovers after a discarded buffer.
+    #[derive(Clone, Default)]
+    struct Flaky(Rc<RefCell<(bool, Vec<u8>)>>);
+
+    impl Flaky {
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.borrow().1).into_owned()
+        }
+    }
+
+    impl Write for Flaky {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut state = self.0.borrow_mut();
+            if state.0 {
+                return Err(io::Error::from_raw_os_error(28));
+            }
+            state.1.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.0.borrow().0 { Err(io::Error::from_raw_os_error(28)) } else { Ok(()) }
+        }
+    }
+
+    /// An open redirection to `writer`, holding `bytes` unflushed.
+    fn pending(interp: &mut Interp, name: &str, writer: Box<dyn Write>, bytes: &[u8]) {
+        if is_std_name(name) {
+            interp.std_entry_open = true;
+        }
+        interp.outputs.push(OutEntry { name: name.to_string(), output: Output::File(FileOut::new(name, writer)) });
+        if let Output::File(f) = &mut interp.outputs.last_mut().expect("just pushed").output {
+            f.writer.buf.extend_from_slice(bytes);
+        }
+    }
+
+    /// A writer that takes at most `max` bytes a write, can be told
+    /// to interrupt, write zero, or fail once `fail_after` bytes are
+    /// through: the partial-write shapes `OutBuf` must survive.
+    #[derive(Clone)]
+    struct Chunky(Rc<RefCell<ChunkState>>);
+
+    struct ChunkState {
+        bytes: Vec<u8>,
+        max: usize,
+        interrupts: usize,
+        zero_after: Option<usize>,
+        fail_after: Option<usize>,
+    }
+
+    impl Chunky {
+        fn new(max: usize) -> Chunky {
+            Chunky(Rc::new(RefCell::new(ChunkState { bytes: Vec::new(), max, interrupts: 0, zero_after: None, fail_after: None })))
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8_lossy(&self.0.borrow().bytes).into_owned()
+        }
+    }
+
+    impl Write for Chunky {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut state = self.0.borrow_mut();
+            if state.interrupts > 0 {
+                state.interrupts -= 1;
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+            }
+            if state.zero_after.is_some_and(|n| state.bytes.len() >= n) {
+                return Ok(0);
+            }
+            if state.fail_after.is_some_and(|n| state.bytes.len() >= n) {
+                return Err(io::Error::from_raw_os_error(28));
+            }
+            let mut n = state.max.min(bytes.len());
+            if let Some(limit) = state.fail_after {
+                n = n.min(limit - state.bytes.len());
+            }
+            if let Some(limit) = state.zero_after {
+                n = n.min(limit - state.bytes.len());
+            }
+            state.bytes.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A writer on a broken pipe.
+    struct BrokenWrite;
+
+    impl Write for BrokenWrite {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::BrokenPipe, "Broken pipe"))
+        }
+    }
+
+    fn procinfo_errno(interp: &Interp) -> f64 {
+        interp.array_of(PROCINFO).borrow().get("errno").map_or(f64::NAN, Value::num)
+    }
+
+    fn redirect(name: &str) -> Redirect {
+        Redirect::File(Expr::Str(Rc::from(name)))
+    }
+
+    #[test]
+    fn outbuf_boundaries_match_a_64k_buffer() {
+        let mut out = OutBuf::new(Box::new(FailWrite));
+        // One byte under the buffer: held, and only the flush fails.
+        out.write_all(&vec![b'x'; OUT_CAP - 1]).expect("buffered");
+        assert!(out.flush().is_err());
+        out.discard();
+        // The buffer's size or more: straight through, failing now.
+        assert!(out.write_all(&vec![b'x'; OUT_CAP]).is_err());
+        assert!(out.write_all(&vec![b'x'; OUT_CAP + 1]).is_err());
+        // Exactly full is held; the next byte flushes and fails.
+        out.write_all(&vec![b'x'; OUT_CAP / 2]).expect("buffered");
+        out.write_all(&vec![b'x'; OUT_CAP / 2]).expect("exactly full");
+        assert!(out.write_all(b"x").is_err());
+        // `print` and `printf` word that failure with a colon both.
+        let e = io::Error::from_raw_os_error(28);
+        assert!(print_message(false, "bad", &e).starts_with("print to \"bad\" failed: "));
+        assert!(print_message(true, "bad", &e).starts_with("printf to \"bad\" failed: "));
+    }
+
+    #[test]
+    fn outbuf_partial_interrupted_zero_and_failed_writes() {
+        // Partial writes: the flush loops until all of it is through.
+        let chunky = Chunky::new(3);
+        let kept = chunky.clone();
+        let mut out = OutBuf::new(Box::new(kept));
+        out.write_all(b"abcdefghij").expect("buffered");
+        out.flush().expect("partial writes complete");
+        assert_eq!(chunky.text(), "abcdefghij");
+
+        // Interrupted writes are retried, not reported.
+        let chunky = Chunky::new(100);
+        chunky.0.borrow_mut().interrupts = 2;
+        let kept = chunky.clone();
+        let mut out = OutBuf::new(Box::new(kept));
+        out.write_all(b"abc").expect("buffered");
+        out.flush().expect("interrupted writes retry");
+        assert_eq!(chunky.text(), "abc");
+
+        // A zero write after some bytes: WriteZero, what went out is
+        // gone from the buffer and the rest stays for the caller to
+        // discard.
+        let chunky = Chunky::new(2);
+        chunky.0.borrow_mut().zero_after = Some(4);
+        let kept = chunky.clone();
+        let mut out = OutBuf::new(Box::new(kept));
+        out.write_all(b"abcdefghij").expect("buffered");
+        let e = out.flush().expect_err("write zero");
+        assert_eq!(e.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(chunky.text(), "abcd");
+        assert_eq!(out.buf, b"efghij");
+        out.discard();
+        assert!(out.buf.is_empty());
+
+        // An error after some bytes, the same shape.
+        let chunky = Chunky::new(2);
+        chunky.0.borrow_mut().fail_after = Some(5);
+        let kept = chunky.clone();
+        let mut out = OutBuf::new(Box::new(kept));
+        out.write_all(b"abcdefghij").expect("buffered");
+        assert!(out.flush().is_err());
+        assert_eq!(chunky.text(), "abcde");
+        assert_eq!(out.buf, b"fghij");
+        out.discard();
+        assert!(out.buf.is_empty());
+
+        // A large write behind a small buffer: the buffer goes
+        // first, then the large write straight through, in order.
+        let shared = Shared::default();
+        let kept = shared.clone();
+        let mut out = OutBuf::new(Box::new(kept));
+        out.write_all(b"a\n").expect("buffered");
+        out.write_all(&vec![b'x'; OUT_CAP]).expect("large write");
+        assert_eq!(shared.0.borrow().len(), OUT_CAP + 2);
+        assert!(shared.text().starts_with("a\nxxx"));
+        assert!(out.buf.is_empty());
+
+        // Unbuffered: a small write is attempted at once, and a
+        // flush has nothing to do.
+        let mut out = OutBuf::new_unbuffered(Box::new(FailWrite));
+        assert!(out.write_all(b"x\n").is_err());
+        assert!(out.flush().is_ok());
+        let shared = Shared::default();
+        let kept = shared.clone();
+        let mut out = OutBuf::new_unbuffered(Box::new(kept));
+        out.write_all(b"x\n").expect("written through");
+        assert_eq!(shared.text(), "x\n");
+    }
+
+    #[test]
+    fn finish_tries_every_output_and_reports_the_first_fatal() {
+        let (good1, good2) = (Shared::default(), Shared::default());
+        let (g1, g2) = (good1.clone(), good2.clone());
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "good1", Box::new(g1), b"a\n");
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            pending(interp, "good2", Box::new(g2), b"b\n");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("flush to \"bad\" failed: "), "{m}"),
+                other => panic!("finish gave {other:?}"),
+            }
+            // Reported once: a second finish is quiet.
+            assert!(interp.finish().is_ok());
+        });
+        assert_eq!(good1.text(), "a\n");
+        assert_eq!(good2.text(), "b\n");
+    }
+
+    #[test]
+    fn nonfatal_fflush_discards_then_close_clears_errno() {
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            // The key's existence is the policy, not its value.
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(0.0));
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            assert!(!interp.gstr(ERRNO).is_empty());
+            assert_eq!(procinfo_errno(interp), 28.0);
+            // Discarded: a second flush succeeds, `ERRNO` standing.
+            assert_eq!(interp.fflush(Some("bad")).expect("discarded"), 0.0);
+            assert!(!interp.gstr(ERRNO).is_empty());
+            assert_eq!(interp.close("bad").expect("discarded already"), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            assert_eq!(procinfo_errno(interp), 0.0);
+        });
+    }
+
+    #[test]
+    fn discarded_bytes_do_not_reappear_when_the_device_recovers() {
+        let flaky = Flaky(Rc::new(RefCell::new((true, Vec::new()))));
+        let kept = flaky.clone();
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+            pending(interp, "bad", Box::new(kept), b"old\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            flaky.0.borrow_mut().0 = false;
+            // The next successful print clears `ERRNO`, and only its
+            // bytes are ever written.
+            interp.write(Some(&redirect("bad")), b"new\n", false).expect("recovered");
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            assert_eq!(procinfo_errno(interp), 0.0);
+            assert_eq!(interp.close("bad").expect("close"), 0.0);
+        });
+        assert_eq!(flaky.text(), "new\n");
+    }
+
+    #[test]
+    fn named_fflush_and_missing_names() {
+        let err = Shared::default();
+        let captured = err.clone();
+        with_interp(Box::new(io::sink()), Box::new(captured), |interp| {
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            match interp.fflush(Some("bad")) {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("fflush: cannot flush file `bad': "), "{m}"),
+                other => panic!("fflush gave {other:?}"),
+            }
+            assert_eq!(interp.fflush(Some("/nope")).expect("missing"), -1.0);
+            assert_eq!(interp.close("/nope").expect("missing"), -1.0);
+            assert_eq!(&*interp.gstr(ERRNO), "close of redirection that was never opened");
+            assert_eq!(procinfo_errno(interp), 0.0);
+            // Never opened as redirections: all three standard names.
+            assert_eq!(interp.close("/dev/stdout").expect("never opened"), -1.0);
+            assert_eq!(interp.close("-").expect("never opened"), -1.0);
+            assert_eq!(interp.close("/dev/stderr").expect("never opened"), -1.0);
+            assert_eq!(&*interp.gstr(ERRNO), "close of redirection that was never opened");
+        });
+        assert!(err.text().contains("fflush: `/nope' is not an open file, pipe or co-process"), "{}", err.text());
+    }
+
+    #[test]
+    fn stdout_finish_warns_and_keeps_an_explicit_exit() {
+        let err = Shared::default();
+        let captured = err.clone();
+        with_interp(Box::new(FailWrite), Box::new(captured), |interp| {
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            interp.finish().expect("a warning, not a fatal");
+            assert_eq!(interp.exit_code, 1);
+        });
+        // Finalisation's warning has no program location.
+        assert!(err.text().starts_with("awk: warning: error writing standard output: "), "{}", err.text());
+        with_interp(Box::new(FailWrite), Box::new(io::sink()), |interp| {
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            interp.exit_code = 42;
+            interp.exit_explicit = true;
+            interp.finish().expect("a warning, not a fatal");
+            assert_eq!(interp.exit_code, 42);
+        });
+    }
+
+    #[test]
+    fn stdout_nonfatal_fflush_warns_returns_one_and_discards() {
+        let err = Shared::default();
+        let captured = err.clone();
+        with_interp(Box::new(FailWrite), Box::new(captured), |interp| {
+            let key = format!("/dev/stdout{}NONFATAL", '\x1c');
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::str(""));
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nonfatal"), 1.0);
+            assert!(!interp.gstr(ERRNO).is_empty());
+            assert_eq!(procinfo_errno(interp), 28.0);
+            // Discarded: the second flush succeeds, `ERRNO` standing,
+            // and a successful print after it clears `ERRNO`.
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("discarded"), 0.0);
+            assert!(!interp.gstr(ERRNO).is_empty());
+            interp.write_stdout(b"y\n", false).expect("buffered");
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            assert_eq!(procinfo_errno(interp), 0.0);
+            // Plain output at the end warns and sets status 1 even
+            // under `NONFATAL`, where an entry would be silent.
+            interp.finish().expect("a warning, not a fatal");
+            assert_eq!(interp.exit_code, 1);
+        });
+        assert!(err.text().contains("warning: error writing standard output: "), "{}", err.text());
+        assert_eq!(err.text().matches("warning:").count(), 2, "{}", err.text());
+    }
+
+    /// A `/dev/stderr` entry writes through: a print to a failing
+    /// one fails in that statement, `ERRNO` is set at once under
+    /// `NONFATAL`, and its `close` then succeeds and clears `ERRNO`.
+    /// With no entry, `fflush("/dev/stderr")` is 0 even when the
+    /// descriptor itself cannot be written.
+    #[test]
+    fn stderr_entry_writes_through() {
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stderr", Box::new(FailWrite), b"");
+            match interp.write(Some(&redirect("/dev/stderr")), b"x\n", false) {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("print to \"/dev/stderr\" failed: "), "{m}"),
+                other => panic!("write gave {other:?}"),
+            }
+        });
+        let shared = Shared::default();
+        let kept = shared.clone();
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/fd/2", Box::new(kept), b"");
+            interp.write(Some(&redirect("/dev/fd/2")), b"now\n", false).expect("written through");
+            // Already out, before any flush or close.
+            assert_eq!(shared.text(), "now\n");
+            assert_eq!(interp.fflush(Some("/dev/fd/2")).expect("nothing buffered"), 0.0);
+            assert_eq!(interp.close("/dev/fd/2").expect("close"), 0.0);
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            let key = format!("/dev/stderr{}NONFATAL", '\x1c');
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::str(""));
+            pending(interp, "/dev/stderr", Box::new(FailWrite), b"");
+            interp.write(Some(&redirect("/dev/stderr")), b"x\n", false).expect("nonfatal at once");
+            assert!(!interp.gstr(ERRNO).is_empty());
+            assert_eq!(procinfo_errno(interp), 28.0);
+            assert_eq!(interp.close("/dev/stderr").expect("close"), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            assert_eq!(procinfo_errno(interp), 0.0);
+        });
+        with_interp(Box::new(io::sink()), Box::new(FailWrite), |interp| {
+            assert_eq!(interp.fflush(Some("/dev/stderr")).expect("unbuffered"), 0.0);
+        });
+    }
+
+    /// The indicator outlives the discarded buffer: deleting
+    /// `NONFATAL` after a nonfatal failure makes the next print, an
+    /// explicit close and finalisation fatal `reason unknown`,
+    /// while `fflush` still returns 0; putting the policy back
+    /// before a close resolves it and clears `ERRNO`. Plain output
+    /// is fatal on the next print too, but silent at the end with
+    /// no new data.
+    #[test]
+    fn unresolved_indicator_resolves_by_the_policy_of_the_moment() {
+        let set_nonfatal = |interp: &mut Interp| {
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+        };
+        let delete_nonfatal = |interp: &mut Interp| {
+            interp.array_of(PROCINFO).borrow_mut().remove("NONFATAL");
+        };
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            delete_nonfatal(interp);
+            assert_eq!(interp.fflush(Some("bad")).expect("still returns"), 0.0);
+            match interp.write(Some(&redirect("bad")), b"y\n", true) {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "printf to \"bad\" failed: reason unknown"),
+                other => panic!("write gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            delete_nonfatal(interp);
+            match interp.close("bad") {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"bad\" failed: reason unknown"),
+                other => panic!("close gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            delete_nonfatal(interp);
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"bad\" failed: reason unknown"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            pending(interp, "bad", Box::new(FailWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("bad")).expect("nonfatal"), -1.0);
+            delete_nonfatal(interp);
+            set_nonfatal(interp);
+            assert_eq!(interp.close("bad").expect("policy back"), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "");
+        });
+        with_interp(Box::new(FailWrite), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nonfatal"), 1.0);
+            delete_nonfatal(interp);
+            match interp.write_stdout(b"y\n", false) {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "print to \"standard output\" failed: reason unknown"),
+                other => panic!("write gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(FailWrite), Box::new(io::sink()), |interp| {
+            set_nonfatal(interp);
+            interp.write_stdout(b"x\n", false).expect("buffered");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nonfatal"), 1.0);
+            delete_nonfatal(interp);
+            interp.finish().expect("silent with no new data");
+            assert_eq!(interp.exit_code, 0);
+        });
+    }
+
+    /// A standard-output entry on a broken pipe defers: a plain
+    /// print after it still runs, and finalisation ends with 141
+    /// and no fatal. An explicit close turns it fatal `reason
+    /// unknown`, or resolves it under `NONFATAL` with `ERRNO`
+    /// cleared.
+    #[test]
+    fn stdout_entry_broken_pipe_defers_to_the_end() {
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stdout", Box::new(BrokenWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("deferred"), -1.0);
+            interp.write_stdout(b"plain\n", false).expect("plain print runs");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("finish gave {other:?}"),
+            }
+            assert_eq!(interp.exit_code, 141);
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "-", Box::new(BrokenWrite), b"x\n");
+            match interp.close("-") {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"-\" failed: reason unknown"),
+                other => panic!("close gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+            interp.set_errno("prev", Some(28));
+            pending(interp, "/dev/fd/1", Box::new(BrokenWrite), b"x\n");
+            assert_eq!(interp.close("/dev/fd/1").expect("nonfatal close"), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            assert_eq!(procinfo_errno(interp), 0.0);
+            interp.finish().expect("resolved");
+            assert_eq!(interp.exit_code, 0);
+        });
     }
 }
