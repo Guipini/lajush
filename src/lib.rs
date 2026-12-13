@@ -78,6 +78,7 @@ pub mod seq;
 pub mod session;
 pub mod sort;
 pub mod stamp;
+pub mod startup_trace;
 pub mod stat;
 pub mod strings;
 pub mod tail;

@@ -58,7 +58,14 @@ impl Job {
     /// Puts `child`, started from a command [`prepare`]d for it, and its
     /// session in the job.
     pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
-        let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
+        self.assign_pid(child.id())
+    }
+
+    /// Puts the process `pid` (a session leader of its own) in the job:
+    /// for a worker started without executing it again (see
+    /// [`crate::session`]'s fork start), which has no `Child` to hand over.
+    pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
+        let pid = i32::try_from(pid).map_err(io::Error::other)?;
         // SAFETY: plain argument.
         let session = unsafe { libc::getsid(pid) };
         if session != pid {
@@ -138,6 +145,40 @@ impl Job {
     }
 }
 
+/// Whether this process has only its own thread: forking a worker is only
+/// safe then. A forked child of a multi-threaded process can deadlock on
+/// a lock another thread holds, so the check fails closed (unknown counts
+/// as multi-threaded) and the caller falls back to executing the worker.
+/// The check itself cannot close the race — a thread could spawn after
+/// it — so it is a guard against misuse, not the guarantee: the guarantee
+/// is the caller's construction (the CLI's one-shot run, single-threaded).
+pub fn single_threaded() -> bool {
+    std::fs::read_dir("/proc/self/task").map(|entries| entries.count() <= 1).unwrap_or(false)
+}
+
+/// Closes every open descriptor from `first` up, except `keep`: for a
+/// forked worker, which must not hold the parent's pipe ends or files
+/// (one it kept would hold the frames open forever). The descriptors
+/// are listed before any is closed.
+pub fn close_fds_except(first: i32, keep: Option<i32>) -> io::Result<()> {
+    let mut fds: Vec<i32> = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str()
+            && let Ok(fd) = name.parse::<i32>()
+            && fd >= first
+            && Some(fd) != keep
+        {
+            fds.push(fd);
+        }
+    }
+    for fd in fds {
+        // SAFETY: plain argument; a descriptor already closed gives an error.
+        unsafe { libc::close(fd) };
+    }
+    Ok(())
+}
+
 /// Makes this process the first of a session of its own, the job that
 /// [`Job::adopt`] names by this process's id. A process that already leads
 /// its process group (the shell may start a program so) cannot start a
@@ -199,6 +240,17 @@ pub fn watch_parent(every: Duration) {
 fn end_session(session: i32) {
     // SAFETY: no preconditions.
     let (me, my_group) = unsafe { (libc::getpid(), libc::getpgid(0)) };
+    // The session's leader is the worker that owns it: end it first, so
+    // the first scan below already finds an empty session when nothing
+    // else was left behind (one scan, no sleep). Without this the first
+    // scan always finds the waiting worker, forcing a second scan after
+    // a 200 µs sleep on every single shutdown. The leader is one of our
+    // own processes (see `Job::assign`); ending it here is what the group
+    // kill below does anyway. Never the caller itself.
+    if session != me {
+        // SAFETY: plain argument; a leader already gone gives an error.
+        unsafe { libc::kill(session, libc::SIGKILL) };
+    }
     let until = Instant::now() + TERMINATE_FOR;
     let mut wait = FIRST_LOOK;
     loop {

@@ -2,11 +2,13 @@
 //! worker, output cap and summaries (see [`crate::mcp`]), for a caller that
 //! runs lajush as a program.
 //!
-//! The command runs in a worker process of its own ([`Session::single`]),
-//! so a command that ends its shell (`kill -9 $$`) ends the worker, not
-//! lajush, and everything the command started ends when lajush does: nothing
-//! is left running. `run` passes its own standard input on to the command;
-//! `run_batch` gives its commands none, as the MCP tools do.
+//! The command runs in a worker of its own ([`Session::single_forked`]),
+//! started by forking this process so the second dynamic load is skipped;
+//! the worker is still a process of its own, so a command that ends its
+//! shell (`kill -9 $$`) ends the worker, not lajush, and everything the
+//! command started ends when lajush does: nothing is left running. `run`
+//! passes its own standard input on to the command; `run_batch` gives its
+//! commands none, as the MCP tools do.
 //!
 //! `run` writes the command's bytes unchanged, the first half of the cap as
 //! they come. Past the cap the first and last parts stay, with a line naming
@@ -211,6 +213,7 @@ pub fn run(args: &[&str]) -> u8 {
         Ok(p) => p,
         Err(code) => return code,
     };
+    crate::startup_trace::mark("cli-prepared");
     let cap = args.cap.unwrap_or(config.output_cap);
     let files = config.output_files.clone();
     // Standard input is passed on unless --file - has read it.
@@ -218,7 +221,8 @@ pub fn run(args: &[&str]) -> u8 {
     if let Some((_, raw)) = &stdin {
         program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
     }
-    let mut session = Session::single(config, program);
+    let mut session = Session::single_forked(config, program);
+    crate::startup_trace::mark("cli-session");
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     if args.cap == Some(0) {
         // No cap: the bytes go out unchanged as they come, still from the
@@ -233,8 +237,10 @@ pub fn run(args: &[&str]) -> u8 {
             };
             let _ = w.write_all(bytes).and_then(|()| w.flush());
         });
+        crate::startup_trace::mark("cli-run-raw-done");
         drop(session);
         drop(stdin);
+        crate::startup_trace::mark("cli-dropped");
         return exit_status(&status, start.elapsed().as_millis(), &mut err);
     }
     let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
@@ -243,9 +249,11 @@ pub fn run(args: &[&str]) -> u8 {
         Stream::Stdout => out.push(bytes),
         Stream::Stderr => err.push(bytes),
     });
+    crate::startup_trace::mark("cli-run-raw-done");
     // Ends everything the command left running.
     drop(session);
     drop(stdin);
+    crate::startup_trace::mark("cli-dropped");
     drop(out.finish());
     let mut err = err.finish();
     exit_status(&status, start.elapsed().as_millis(), &mut err)

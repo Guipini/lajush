@@ -18,10 +18,15 @@
 //! started end with it.
 
 use std::ffi::OsString;
+use std::fs::File;
+#[cfg(unix)]
+use std::os::unix::io::{FromRawFd, IntoRawFd};
+#[cfg(windows)]
+use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
@@ -117,12 +122,15 @@ pub struct Session {
     next_id: u64,
     /// Whether a new worker starts at once after each call, ready for the next.
     spare: bool,
+    /// Whether a worker starts by forking this process instead of
+    /// executing it again (Unix, single-threaded callers only).
+    fork: bool,
 }
 
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
-        let current = match Worker::spawn(&program, config.frame_limit) {
+        let current = match Worker::spawn(&program, config.frame_limit, false) {
             Ok(worker) => Some(worker),
             // A worker that never starts used to vanish in `.ok()`: the
             // first call then silently paid for a cold start, and nothing
@@ -132,18 +140,26 @@ impl Session {
                 None
             }
         };
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true }
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false }
     }
 
     /// A session with no worker yet: one starts with the first call.
     pub fn cold(config: Config, program: WorkerProgram) -> Self {
-        Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true }
+        Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false }
     }
 
     /// A session for one call: its worker starts with the call, and none
     /// waits after it (`lajush run`).
     pub fn single(config: Config, program: WorkerProgram) -> Self {
         Self { spare: false, ..Self::cold(config, program) }
+    }
+
+    /// A session for one call whose worker starts by forking this process
+    /// instead of executing it again: `lajush run`. The caller must be
+    /// single-threaded — the CLI's one-shot run is; `run_batch` (scoped
+    /// threads) and the MCP server are not, and keep [`Session::single`].
+    pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
+        Self { fork: true, ..Self::single(config, program) }
     }
 
     /// Whether a worker is started for the next call.
@@ -212,7 +228,7 @@ impl Session {
         }
         let mut worker = match self.current.take() {
             Some(w) => w,
-            None => match Worker::spawn(&self.program, limit) {
+            None => match Worker::spawn(&self.program, limit, self.fork) {
                 Ok(w) => w,
                 Err(e) => return (Status::Error(e), start),
             },
@@ -236,6 +252,7 @@ impl Session {
                 return (Status::Error(message), start);
             }
         }
+        crate::startup_trace::mark("session-ready");
         let sent = worker.requests.as_mut().is_some_and(|r| write_frame(r, &request, limit).is_ok());
         if !sent {
             worker.stop();
@@ -289,7 +306,7 @@ impl Session {
     /// Starts a new current worker if there is none.
     fn replace(&mut self) {
         if self.spare && self.current.is_none() {
-            match Worker::spawn(&self.program, self.config.frame_limit) {
+            match Worker::spawn(&self.program, self.config.frame_limit, self.fork) {
                 Ok(worker) => self.current = Some(worker),
                 // A spare worker that never starts used to vanish in
                 // `.ok()`, like the first worker did before 94567878
@@ -336,11 +353,70 @@ enum Event {
     Ended,
 }
 
+/// A worker process, executed or (Unix) forked: the two ways to start one.
+/// An executed worker is a `Child`; a forked one is only a pid — it was
+/// never executed, so there is no `Child` to hand over.
+enum WorkerProcess {
+    Spawned(Child),
+    #[cfg(unix)]
+    Forked {
+        pid: u32,
+    },
+}
+
+impl WorkerProcess {
+    fn id(&self) -> u32 {
+        match self {
+            Self::Spawned(child) => child.id(),
+            #[cfg(unix)]
+            Self::Forked { pid } => *pid,
+        }
+    }
+
+    /// Ends the process. A process already gone counts as ended.
+    fn kill(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Spawned(child) => child.kill(),
+            #[cfg(unix)]
+            Self::Forked { pid } => {
+                // SAFETY: plain argument.
+                if unsafe { libc::kill(*pid as i32, libc::SIGKILL) } == -1 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ESRCH) {
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits until the process has ended. Already reaped counts as waited.
+    fn wait(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Spawned(child) => child.wait().map(|_| ()),
+            #[cfg(unix)]
+            Self::Forked { pid } => {
+                let mut status = 0;
+                // SAFETY: plain arguments; the status is written by waitpid.
+                let done = unsafe { libc::waitpid(*pid as i32, &mut status, 0) };
+                if done == -1 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(libc::ECHILD) {
+                        return Err(e);
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// One worker process and its job.
 struct Worker {
-    child: Child,
+    child: WorkerProcess,
     job: Job,
-    requests: Option<ChildStdin>,
+    requests: Option<File>,
     events: Option<Receiver<Event>>,
     /// Process ids in the job when the worker said it was ready.
     baseline: Option<Vec<u32>>,
@@ -348,29 +424,23 @@ struct Worker {
 
 impl Worker {
     /// Starts a worker and puts it in its job before it is sent anything.
-    fn spawn(program: &WorkerProgram, frame_limit: u32) -> Result<Self, String> {
-        let mut command = Command::new(&program.program);
-        command
-            .args(&program.args)
-            .envs(program.envs.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        #[cfg(unix)]
-        crate::job::prepare(&mut command);
-        let mut child = command.spawn().map_err(|e| format!("cannot start a worker ({}): {e}", program.program.display()))?;
-        let job = match Job::new().and_then(|job| job.assign(&child).map(|()| job)) {
+    /// `fork` asks for a fork start (Unix, single-threaded callers only):
+    /// the child runs the worker in this process's image, skipping the
+    /// second dynamic load. Anything that rules forking out — another
+    /// platform, another thread, a fork that fails — falls back to
+    /// executing the program again, so the caller never sees the choice.
+    fn spawn(program: &WorkerProgram, frame_limit: u32, fork: bool) -> Result<Self, String> {
+        let (child, requests, mut frames) = Self::start(program, fork)?;
+        crate::startup_trace::mark("session-spawned");
+        let job = match Job::new().and_then(|job| Self::assign(&job, &child).map(|()| job)) {
             Ok(job) => job,
             Err(e) => {
+                let mut child = child;
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(format!("cannot put the worker in a job: {e}"));
             }
         };
-        let requests = child.stdin.take();
-        let mut frames = child.stdout.take().expect("stdout is piped");
         let (events, receiver) = sync_channel(EVENT_QUEUE);
         std::thread::spawn(move || {
             let mut listening = true;
@@ -383,7 +453,94 @@ impl Worker {
             }
             let _ = events.send(Event::Ended);
         });
-        Ok(Self { child, job, requests, events: Some(receiver), baseline: None })
+        Ok(Self { child, job, requests: Some(requests), events: Some(receiver), baseline: None })
+    }
+
+    /// Puts `child`'s session in `job`: by pid on Unix (a forked worker
+    /// has no `Child`), by handle elsewhere.
+    #[cfg(unix)]
+    fn assign(job: &Job, child: &WorkerProcess) -> std::io::Result<()> {
+        job.assign_pid(child.id())
+    }
+
+    /// Puts `child`'s session in `job`: by pid on Unix (a forked worker
+    /// has no `Child`), by handle elsewhere.
+    #[cfg(not(unix))]
+    fn assign(job: &Job, child: &WorkerProcess) -> std::io::Result<()> {
+        match child {
+            WorkerProcess::Spawned(child) => job.assign(child),
+        }
+    }
+
+    /// Starts the worker process and hands back its handle and the two
+    /// frame pipes (the parent's ends): requests to write, replies to read.
+    fn start(program: &WorkerProgram, fork: bool) -> Result<(WorkerProcess, File, File), String> {
+        #[cfg(unix)]
+        if fork && crate::job::single_threaded() {
+            match Self::start_forked(program) {
+                Ok(started) => return Ok(started),
+                Err(e) => {
+                    // A fork that fails must not fail the call: execute
+                    // the worker as usual instead, and say so.
+                    crate::mcp::trace(&format!("lajush: the forked worker did not start ({e}); executing it instead"));
+                }
+            }
+        }
+        let _ = fork;
+        Self::start_executed(program)
+    }
+
+    /// Starts the worker by executing the program again, as before.
+    fn start_executed(program: &WorkerProgram) -> Result<(WorkerProcess, File, File), String> {
+        let mut command = Command::new(&program.program);
+        command.args(&program.args).envs(program.envs.iter().map(|(k, v)| (k, v))).stdin(Stdio::piped()).stdout(Stdio::piped());
+        // While startup tracing is on, the worker's standard error stays
+        // visible so its trace marks reach the caller; otherwise it is
+        // the null device, as before.
+        if crate::startup_trace::is_enabled() {
+            command.stderr(Stdio::inherit());
+        } else {
+            command.stderr(Stdio::null());
+        }
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        #[cfg(unix)]
+        crate::job::prepare(&mut command);
+        let mut child = command.spawn().map_err(|e| format!("cannot start a worker ({}): {e}", program.program.display()))?;
+        let requests = child.stdin.take().expect("stdin is piped");
+        let replies = child.stdout.take().expect("stdout is piped");
+        Ok((WorkerProcess::Spawned(child), into_file(requests), into_file(replies)))
+    }
+
+    /// Starts the worker by forking this process (Unix): the child runs
+    /// the worker in this process's image, so no second dynamic load
+    /// happens. Only called single-threaded (see [`Self::start`]): after
+    /// the fork the child must not touch anything another thread could hold.
+    #[cfg(unix)]
+    fn start_forked(program: &WorkerProgram) -> Result<(WorkerProcess, File, File), String> {
+        let (req_r, req_w) = pipe().map_err(|e| format!("cannot create the worker requests pipe: {e}"))?;
+        let (rep_r, rep_w) = pipe().map_err(|e| format!("cannot create the worker replies pipe: {e}"))?;
+        // The input the worker passes on to its commands, if any: the
+        // number is set in the child's environment (see `forked_child`).
+        let stdin_fd = program
+            .envs
+            .iter()
+            .find(|(k, _)| k == crate::worker::STDIN_VAR)
+            .and_then(|(_, v)| v.to_str())
+            .and_then(|v| v.parse::<i32>().ok());
+        // SAFETY: forking a single-threaded process; the child runs the
+        // worker and never returns here.
+        let pid = unsafe { libc::fork() };
+        if pid == -1 {
+            return Err(format!("cannot fork a worker: {}", std::io::Error::last_os_error()));
+        }
+        if pid == 0 {
+            forked_child(req_r, rep_w, stdin_fd);
+        }
+        // The parent: the child's ends are closed; ours stay.
+        drop(req_r);
+        drop(rep_w);
+        Ok((WorkerProcess::Forked { pid: pid as u32 }, req_w, rep_r))
     }
 
     /// Waits until `by` for the worker to say it is ready.
@@ -421,4 +578,89 @@ impl Worker {
         let _ = self.job.terminate(1);
         let _ = self.child.wait();
     }
+}
+
+/// A pipe as two files (read, write), both close-on-exec: the parent's
+/// ends stay its own, and a child that keeps one by mistake cannot hold
+/// the frames open past the other end's close.
+#[cfg(unix)]
+fn pipe() -> std::io::Result<(File, File)> {
+    let mut fds = [0; 2];
+    // SAFETY: plain arguments; both descriptors are checked.
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: both descriptors are newly owned.
+    Ok(unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) })
+}
+
+/// A standard stream as a plain file, taking its descriptor over.
+#[cfg(unix)]
+fn into_file(stream: impl IntoRawFd) -> File {
+    // SAFETY: the descriptor is owned by the stream, which is consumed.
+    unsafe { File::from_raw_fd(stream.into_raw_fd()) }
+}
+
+/// A standard stream as a plain file, taking its handle over.
+#[cfg(windows)]
+fn into_file(stream: impl IntoRawHandle) -> File {
+    // SAFETY: the handle is owned by the stream, which is consumed.
+    unsafe { File::from_raw_handle(stream.into_raw_handle()) }
+}
+
+/// The forked worker's half: never returns. Sets the child up as the
+/// worker — its own session, the frame pipes as its standard streams,
+/// the passed-on input in its environment — and runs it. Every failure
+/// here ends the child at once: it must never return to the parent's code,
+/// and must never run the parent's destructors (hence `_exit`, not a
+/// return or an exit through the runtime).
+#[cfg(unix)]
+fn forked_child(requests: File, replies: File, stdin_fd: Option<i32>) -> ! {
+    use std::os::unix::io::AsRawFd;
+    let fail = |message: String| -> ! {
+        eprintln!("lajush worker: {message}");
+        // SAFETY: ends the child without running the parent's destructors.
+        unsafe { libc::_exit(1) };
+    };
+    // The frame pipes become the standard streams.
+    // SAFETY: plain arguments on open descriptors.
+    if unsafe { libc::dup2(requests.as_raw_fd(), 0) } == -1 {
+        fail(format!("cannot take the requests pipe: {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: plain arguments on open descriptors.
+    if unsafe { libc::dup2(replies.as_raw_fd(), 1) } == -1 {
+        fail(format!("cannot take the replies pipe: {}", std::io::Error::last_os_error()));
+    }
+    // Its own session, as `job::prepare` gives an executed worker.
+    // SAFETY: no preconditions; a fresh fork is never a group leader.
+    if unsafe { libc::setsid() } == -1 {
+        fail(format!("cannot start a session of its own: {}", std::io::Error::last_os_error()));
+    }
+    // Nothing of the parent's stays open: a pipe end it kept would hold
+    // the frames open past the other end's close, and the worker would
+    // never see the request stream end.
+    if let Err(e) = crate::job::close_fds_except(3, stdin_fd) {
+        fail(format!("cannot close the parent's descriptors: {e}"));
+    }
+    // Standard error is the null device, as for an executed worker —
+    // unless tracing, when it stays inherited so the marks are seen.
+    if !crate::startup_trace::is_enabled() {
+        match std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") {
+            Ok(null) => {
+                // SAFETY: plain arguments on open descriptors.
+                if unsafe { libc::dup2(null.as_raw_fd(), 2) } == -1 {
+                    fail(format!("cannot take the null device: {}", std::io::Error::last_os_error()));
+                }
+            }
+            Err(e) => fail(format!("cannot open the null device: {e}")),
+        }
+    }
+    // The input passed on, named by its descriptor number.
+    if let Some(fd) = stdin_fd {
+        // SAFETY: the child is single-threaded (just forked), so no other
+        // thread reads the environment.
+        unsafe { std::env::set_var(crate::worker::STDIN_VAR, fd.to_string()) };
+    }
+    // SAFETY: ends the child without running the parent's destructors.
+    unsafe { libc::_exit(crate::worker::main() as i32) };
 }

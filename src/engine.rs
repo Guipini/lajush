@@ -32,6 +32,7 @@ pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<
         .shell_args(args)
         .build()
         .await?;
+    crate::startup_trace::mark("shell-brush-built");
     let builtins = shell.builtins_mut();
     // In-process versions first: the shim loop only fills names still free.
     builtins.register_if_absent("basename", Registration::of::<crate::pathname::Basename>());
@@ -106,6 +107,7 @@ pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<
     for name in bundled::shim_names() {
         builtins.register_if_absent(name.clone(), Registration::of::<bundled::Shim>());
     }
+    crate::startup_trace::mark("shell-registered");
     Ok(shell)
 }
 

@@ -15,6 +15,7 @@ const USAGE: &str = "usage: lajush --version
        lajush usage <transcript.jsonl>...      (lajush usage --help)";
 
 fn main() -> ExitCode {
+    lajush::startup_trace::mark("main");
     let mut argv = std::env::args_os();
     let argv0 = argv.next().unwrap_or_default();
     let args: Vec<OsString> = argv.collect();
@@ -36,6 +37,7 @@ fn main() -> ExitCode {
     if !supervisor && let Some(code) = lajush::layout::shim(&args, shell) {
         return ExitCode::from(code);
     }
+    lajush::startup_trace::mark("shim-done");
     // Copied as bash.exe: bash's command line, for tools that run Git Bash.
     // Calls lajush makes to itself (a worker, a command under `timeout`) keep
     // their meaning whatever the binary is named.
@@ -85,6 +87,7 @@ fn main() -> ExitCode {
         }
         ["run", rest @ ..] => {
             lajush::job::keep_std_handles_private();
+            lajush::startup_trace::mark("run-dispatch");
             ExitCode::from(lajush::cli::run(rest))
         }
         ["run_batch", rest @ ..] => {
