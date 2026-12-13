@@ -832,8 +832,7 @@ impl<'p> Interp<'p> {
         let mode = self.record_split.clone();
         let mut fields = std::mem::take(&mut self.fields);
         let from = self.split_pos;
-        let icase = matches!(mode, Split::Char(_)) && self.icase();
-        if split_spans(&mut fields, &record, from, usize::MAX, &mode, self.paragraph, icase).0 {
+        if split_spans(&mut fields, &record, from, usize::MAX, &mode, self.paragraph).0 {
             self.nf = fields.len();
             self.fields = fields;
             self.split_done = true;
@@ -868,8 +867,7 @@ impl<'p> Interp<'p> {
         let mode = self.record_split.clone();
         let mut fields = std::mem::take(&mut self.fields);
         let from = self.split_pos;
-        let icase = matches!(mode, Split::Char(_)) && self.icase();
-        let (handled, complete, next) = split_spans(&mut fields, &record, from, n, &mode, self.paragraph, icase);
+        let (handled, complete, next) = split_spans(&mut fields, &record, from, n, &mode, self.paragraph);
         if handled {
             self.fields = fields;
             self.split_pos = next;
@@ -1035,7 +1033,17 @@ impl<'p> Interp<'p> {
                 }
             }
             Split::Char(c) => {
-                let icase = self.icase() && c.is_alphabetic();
+                // A one-ASCII-character separator is literal: `IGNORECASE`
+                // governs a regular-expression separator, not this one, so
+                // toggling it can never change (or redo) this split. A
+                // separator gawk reaches through its regex path -- a
+                // multibyte character, or any character in paragraph mode,
+                // where the separator is `(c)|\n` -- obeys `IGNORECASE` as a
+                // regex separator does; those splits are made whole at the
+                // first field access and never resumed, so a later toggle
+                // cannot redo or duplicate them. Paragraph mode still splits
+                // at newlines too.
+                let icase = self.icase() && c.is_alphabetic() && (!c.is_ascii() || paragraph);
                 let mut start = 0;
                 for (i, ch) in text.char_indices() {
                     let hit = ch == *c || (icase && ch.to_lowercase().eq(c.to_lowercase())) || (paragraph && ch == '\n');
@@ -2692,15 +2700,7 @@ enum Field {
 /// byte, so a field read only pays for the fields up to it (F23). Blanks
 /// and an ASCII character are single bytes that no UTF-8 sequence holds, so
 /// a byte scan finds the same fields as a scan of characters.
-fn split_spans(
-    fields: &mut Vec<Field>,
-    text: &str,
-    from: usize,
-    limit: usize,
-    mode: &Split,
-    paragraph: bool,
-    icase: bool,
-) -> (bool, bool, usize) {
+fn split_spans(fields: &mut Vec<Field>, text: &str, from: usize, limit: usize, mode: &Split, paragraph: bool) -> (bool, bool, usize) {
     let bytes = text.as_bytes();
     match mode {
         Split::Default => {
@@ -2738,7 +2738,7 @@ fn split_spans(
                 }
             }
         }
-        Split::Char(c) if c.is_ascii() && !paragraph && !(icase && c.is_ascii_alphabetic()) => {
+        Split::Char(c) if c.is_ascii() && !paragraph => {
             if bytes.is_empty() {
                 return (true, true, 0);
             }
@@ -3070,9 +3070,9 @@ mod tests {
 
     /// The fields `split_spans` finds in `text`, or `None` when it leaves the
     /// split to `split_text`.
-    fn spans(text: &str, mode: Split, paragraph: bool, icase: bool) -> Option<Vec<&str>> {
+    fn spans(text: &str, mode: Split, paragraph: bool) -> Option<Vec<&str>> {
         let mut fields = Vec::new();
-        let (handled, complete, _) = split_spans(&mut fields, text, 0, usize::MAX, &mode, paragraph, icase);
+        let (handled, complete, _) = split_spans(&mut fields, text, 0, usize::MAX, &mode, paragraph);
         if !handled {
             assert!(fields.is_empty());
             return None;
@@ -3084,9 +3084,9 @@ mod tests {
     /// The fields `split_spans` finds in `text` when it is stopped after
     /// `first` fields and then resumed to the end, with whether each step
     /// reached the end of the record.
-    fn spans_resumed(text: &str, mode: Split, paragraph: bool, icase: bool, first: usize) -> (Option<Vec<&str>>, bool, bool) {
+    fn spans_resumed(text: &str, mode: Split, paragraph: bool, first: usize) -> (Option<Vec<&str>>, bool, bool) {
         let mut fields = Vec::new();
-        let (handled, complete1, at) = split_spans(&mut fields, text, 0, first, &mode, paragraph, icase);
+        let (handled, complete1, at) = split_spans(&mut fields, text, 0, first, &mode, paragraph);
         if !handled {
             assert!(fields.is_empty());
             return (None, false, false);
@@ -3096,7 +3096,7 @@ mod tests {
         let complete2 = if complete1 {
             true
         } else {
-            let (handled2, complete2, _) = split_spans(&mut fields, text, at, usize::MAX, &mode, paragraph, icase);
+            let (handled2, complete2, _) = split_spans(&mut fields, text, at, usize::MAX, &mode, paragraph);
             assert!(handled2, "a resumed span split stays a span split");
             complete2
         };
@@ -3110,27 +3110,28 @@ mod tests {
         // fields and resuming finds the same fields as one full split, and
         // the first step only claims to be complete when it really reached
         // the end of the record.
-        let cases: &[(&str, Split, bool, bool)] = &[
-            ("a b c d e", Split::Default, false, false),
-            ("  a\tbé  c\n", Split::Default, false, false),
-            ("a  b\t\tc\n\nd ", Split::Default, false, false),
-            ("abc", Split::Default, false, false),
-            ("", Split::Default, false, false),
-            (" \t ", Split::Default, false, false),
-            ("a\nb", Split::Default, true, false),
-            (":a::é:", Split::Char(':'), false, false),
-            ("a::b:", Split::Char(':'), false, false),
-            ("::", Split::Char(':'), false, false),
-            ("abc", Split::Char(':'), false, false),
-            ("a\tb\tc", Split::Char('\t'), false, false),
+        let cases: &[(&str, Split, bool)] = &[
+            ("a b c d e", Split::Default, false),
+            ("  a\tbé  c\n", Split::Default, false),
+            ("a  b\t\tc\n\nd ", Split::Default, false),
+            ("abc", Split::Default, false),
+            ("", Split::Default, false),
+            (" \t ", Split::Default, false),
+            ("a\nb", Split::Default, true),
+            (":a::é:", Split::Char(':'), false),
+            ("a::b:", Split::Char(':'), false),
+            ("::", Split::Char(':'), false),
+            ("abc", Split::Char(':'), false),
+            ("a\tb\tc", Split::Char('\t'), false),
+            ("1a2A3a4", Split::Char('a'), false),
         ];
-        for (text, mode, paragraph, icase) in cases {
-            let full = spans(text, mode.clone(), *paragraph, *icase).unwrap();
+        for (text, mode, paragraph) in cases {
+            let full = spans(text, mode.clone(), *paragraph).unwrap();
             let n = full.len();
             // `first` is a number of fields wanted, so it starts at 1:
             // field 0 is the record, never a split.
             for k in 1..=n + 1 {
-                let (resumed, complete1, complete2) = spans_resumed(text, mode.clone(), *paragraph, *icase, k);
+                let (resumed, complete1, complete2) = spans_resumed(text, mode.clone(), *paragraph, k);
                 assert_eq!(resumed.as_deref(), Some(full.as_slice()), "resume after {k} of {text:?}");
                 assert!(complete2, "the resumed split reaches the end of {text:?}");
                 // Complete at the first step only when the stop point is
@@ -3139,33 +3140,33 @@ mod tests {
             }
         }
         // Non-span splits do not resume: they are left to `split_text`.
-        assert_eq!(spans_resumed("a,b", Split::Regex(Rc::from(",+")), false, false, 1), (None, false, false));
+        assert_eq!(spans_resumed("a,b", Split::Regex(Rc::from(",+")), false, 1), (None, false, false));
     }
 
     #[test]
     fn split_spans_finds_the_fields_a_split_by_characters_finds() {
-        assert_eq!(spans("  a\tbé  c\n", Split::Default, false, false), Some(vec!["a", "bé", "c"]));
-        assert_eq!(spans("a\nb", Split::Default, true, false), Some(vec!["a", "b"]));
-        assert_eq!(spans("", Split::Default, false, false), Some(vec![]));
-        assert_eq!(spans(" \t ", Split::Default, false, false), Some(vec![]));
+        assert_eq!(spans("  a\tbé  c\n", Split::Default, false), Some(vec!["a", "bé", "c"]));
+        assert_eq!(spans("a\nb", Split::Default, true), Some(vec!["a", "b"]));
+        assert_eq!(spans("", Split::Default, false), Some(vec![]));
+        assert_eq!(spans(" \t ", Split::Default, false), Some(vec![]));
         // Mixed blanks, leading and trailing runs, and a field at the end
         // with no separator after it: the blank scan must not lose or
         // merge a field at any of those places.
-        assert_eq!(spans("a  b\t\tc\n\nd ", Split::Default, false, false), Some(vec!["a", "b", "c", "d"]));
-        assert_eq!(spans(" \t a b \n", Split::Default, false, false), Some(vec!["a", "b"]));
-        assert_eq!(spans("abc", Split::Default, false, false), Some(vec!["abc"]));
-        assert_eq!(spans("a b\tc\nd", Split::Default, false, false), Some(vec!["a", "b", "c", "d"]));
-        assert_eq!(spans(":a::é:", Split::Char(':'), false, false), Some(vec!["", "a", "", "é", ""]));
-        assert_eq!(spans("a\tb", Split::Char('\t'), false, false), Some(vec!["a", "b"]));
-        assert_eq!(spans("", Split::Char(':'), false, false), Some(vec![]));
-        assert_eq!(spans("a::b:", Split::Char(':'), false, false), Some(vec!["a", "", "b", ""]));
-        assert_eq!(spans("::", Split::Char(':'), false, false), Some(vec!["", "", ""]));
-        assert_eq!(spans("abc", Split::Char(':'), false, false), Some(vec!["abc"]));
-        assert_eq!(spans("x:y", Split::Char(':'), false, true), Some(vec!["x", "y"]), "case does not matter to ':'");
-        assert_eq!(spans("aéb", Split::Char('é'), false, false), None, "a character of more bytes than one");
-        assert_eq!(spans("aAb", Split::Char('a'), false, true), None, "a letter, case ignored");
-        assert_eq!(spans("a:b\nc", Split::Char(':'), true, false), None, "paragraph mode splits at newlines too");
-        assert_eq!(spans("a,b", Split::Regex(Rc::from(",+")), false, false), None);
+        assert_eq!(spans("a  b\t\tc\n\nd ", Split::Default, false), Some(vec!["a", "b", "c", "d"]));
+        assert_eq!(spans(" \t a b \n", Split::Default, false), Some(vec!["a", "b"]));
+        assert_eq!(spans("abc", Split::Default, false), Some(vec!["abc"]));
+        assert_eq!(spans("a b\tc\nd", Split::Default, false), Some(vec!["a", "b", "c", "d"]));
+        assert_eq!(spans(":a::é:", Split::Char(':'), false), Some(vec!["", "a", "", "é", ""]));
+        assert_eq!(spans("a\tb", Split::Char('\t'), false), Some(vec!["a", "b"]));
+        assert_eq!(spans("", Split::Char(':'), false), Some(vec![]));
+        assert_eq!(spans("a::b:", Split::Char(':'), false), Some(vec!["a", "", "b", ""]));
+        assert_eq!(spans("::", Split::Char(':'), false), Some(vec!["", "", ""]));
+        assert_eq!(spans("abc", Split::Char(':'), false), Some(vec!["abc"]));
+        assert_eq!(spans("x:y", Split::Char(':'), false), Some(vec!["x", "y"]));
+        assert_eq!(spans("aéb", Split::Char('é'), false), None, "a character of more bytes than one");
+        assert_eq!(spans("aAb", Split::Char('a'), false), Some(vec!["", "Ab"]), "a letter separator is literal, case and all");
+        assert_eq!(spans("a:b\nc", Split::Char(':'), true), None, "paragraph mode splits at newlines too");
+        assert_eq!(spans("a,b", Split::Regex(Rc::from(",+")), false), None);
     }
 
     #[test]

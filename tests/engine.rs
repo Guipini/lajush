@@ -543,6 +543,94 @@ fn awk_partial_split_keeps_gawk_answers() {
     assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A one-character `FS` (or `split` separator) follows gawk's case
+/// rules: a one-ASCII-character separator is literal, so `IGNORECASE`
+/// neither changes its fields nor splits the record again when toggled
+/// — before the first field, or after a partial split has stopped at
+/// `$1`. A separator gawk reaches through its regex path — a multibyte
+/// character, or any character in paragraph mode, where the separator
+/// is `(c)|\n` — obeys `IGNORECASE` as a regex separator does; those
+/// splits are made whole at the first field access and never resumed,
+/// so a later toggle cannot redo or duplicate them. The ASCII toggle
+/// cases are the regression test for the duplicated fields a resumed
+/// split once produced (`NF` 5 where gawk says 3). Expected answers
+/// are gawk's on the same files (`LC_CTYPE=C.UTF-8` for the multibyte
+/// cases).
+#[test]
+fn awk_one_character_separator_case_follows_gawk() {
+    let d = fresh_dir("awk_char_icase");
+    std::fs::write(d.join("char.txt"), "1a2A3a4\n5A6a7\n").unwrap();
+    std::fs::write(d.join("utf8char.txt"), "1é2É3é4\n").unwrap();
+    std::fs::write(d.join("para.txt"), "1a2\n3A4\n\n5a6\n").unwrap();
+    std::fs::write(d.join("nums.txt"), "1 2 3\n10 20 30\n").unwrap();
+    std::fs::write(d.join("short.txt"), "a b c\n\nx y\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // The same fields with `IGNORECASE` off and on: only the
+            // literal `a` separates, never `A`.
+            ("awk 'BEGIN{FS=\"a\"} {print NF,$1,$2,$3}' char.txt", "3 1 2A3 4\n2 5A6 7 \n"),
+            ("awk 'BEGIN{FS=\"a\"; IGNORECASE=1} {print NF,$1,$2,$3}' char.txt", "3 1 2A3 4\n2 5A6 7 \n"),
+            // Toggled on after `$1` stopped the split part-way: the
+            // rest of the record splits as it began, and the next
+            // record too. This is the `NF` 5 against 3 reproducer.
+            ("awk 'BEGIN{FS=\"a\"} {x=$1; IGNORECASE=1; print $3,NF}' char.txt", "4 3\n 2\n"),
+            ("awk 'BEGIN{FS=\"a\"} {x=$1; IGNORECASE=1; print x,NF,$2,$3}' char.txt", "1 3 2A3 4\n5A6 2 7 \n"),
+            // And toggled off after `$1`, having started on.
+            ("awk 'BEGIN{FS=\"a\"; IGNORECASE=1} {x=$1; IGNORECASE=0; print x,NF,$2,$3}' char.txt", "1 3 2A3 4\n5A6 2 7 \n"),
+            // Toggled either way before any field is read.
+            ("awk 'BEGIN{FS=\"a\"} {IGNORECASE=1; print NF,$2}' char.txt", "3 2A3\n2 7\n"),
+            ("awk 'BEGIN{FS=\"a\"; IGNORECASE=1} {IGNORECASE=0; print NF,$2}' char.txt", "3 2A3\n2 7\n"),
+            // An upper-case ASCII separator is just as literal.
+            ("awk 'BEGIN{FS=\"A\"; IGNORECASE=1} {print NF,$1,$2}' char.txt", "2 1a2 3a4\n2 5 6a7\n"),
+            // A separator of more bytes than one, and toggling after
+            // `$1` there: the whole split is made at the first field,
+            // and the toggle does not remake it.
+            ("awk 'BEGIN{FS=\"é\"} {print NF,$1,$2,$3}' utf8char.txt", "3 1 2É3 4\n"),
+            ("awk 'BEGIN{FS=\"é\"} {x=$1; IGNORECASE=1; print x,NF,$2,$3}' utf8char.txt", "1 3 2É3 4\n"),
+            // With `IGNORECASE` on from the start, the multibyte
+            // separator obeys it as gawk's regex path does, upper-case
+            // separator and all; toggling it off after `$1` does not
+            // remake the whole split made at that first access.
+            ("awk 'BEGIN{FS=\"é\"; IGNORECASE=1} {print NF,$1,$2,$3,$4}' utf8char.txt", "4 1 2 3 4\n"),
+            ("awk 'BEGIN{FS=\"É\"; IGNORECASE=1} {print NF,$1,$2,$3,$4}' utf8char.txt", "4 1 2 3 4\n"),
+            ("awk 'BEGIN{FS=\"é\"; IGNORECASE=1} {x=$1; IGNORECASE=0; print x,NF,$2,$3,$4}' utf8char.txt", "1 4 2 3 4\n"),
+            // `split` with a one-ASCII-character string separator, named
+            // or taken from `FS`, is literal too, separators and all.
+            ("awk 'BEGIN{IGNORECASE=1; n=split(\"1a2A3a4\",a,\"a\"); print n,a[1],a[2],a[3]}'", "3 1 2A3 4\n"),
+            ("awk 'BEGIN{FS=\"a\"; IGNORECASE=1; n=split(\"1a2A3\",b); print n,b[2]}'", "2 2A3\n"),
+            ("awk 'BEGIN{IGNORECASE=1; n=split(\"1a2A3\",a,\"a\",s); print n,s[1],s[2]}'", "2 a \n"),
+            // A multibyte `split` separator obeys `IGNORECASE`, and the
+            // separators array keeps the character actually matched.
+            ("awk 'BEGIN{IGNORECASE=1; n=split(\"1é2É3é4\",a,\"é\",s); print n,a[1],a[2],a[3],a[4],s[1],s[2],s[3]}'", "4 1 2 3 4 é É é\n"),
+            // A regular-expression separator still obeys `IGNORECASE`,
+            // in `split` and as `FS`.
+            ("awk 'BEGIN{IGNORECASE=1; n=split(\"1a2A3a4\",a,/[a]/); print n,a[2],a[3],a[4]}'", "4 2 3 4\n"),
+            ("awk 'BEGIN{IGNORECASE=1; n=split(\"1a2A3a4\",a,\"[a]\"); print n,a[2],a[3],a[4]}'", "4 2 3 4\n"),
+            ("awk 'BEGIN{FS=\"[a]\"; IGNORECASE=1} {print NF,$1,$2,$3,$4}' char.txt", "4 1 2 3 4\n3 5 6 7 \n"),
+            // The whitespace and empty separators are untouched.
+            ("awk 'BEGIN{FS=\" \"; IGNORECASE=1} {print NF,$2}' nums.txt", "3 2\n3 20\n"),
+            ("awk 'BEGIN{FS=\"\"; IGNORECASE=1} {print NF,$1,$2}' short.txt", "5 a  \n0  \n3 x  \n"),
+            // Paragraph mode still splits at newlines as well, and a
+            // toggle after `$1` does not remake that split either.
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"} {print NR,NF,$1,$2,$3}' para.txt", "1 3 1 2 3A4\n2 2 5 6 \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"} {x=$1; IGNORECASE=1; print NR,x,NF,$2,$3}' para.txt", "1 1 3 2 3A4\n2 5 2 6 \n"),
+            // In paragraph mode the separator is `(a)|\n`, a regex path,
+            // so `IGNORECASE` on from the start splits at `A` too;
+            // toggling it off after `$1` does not remake that split.
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 4 1 2 3 4\n2 2 5 6  \n"),
+            (
+                "awk 'BEGIN{RS=\"\"; FS=\"a\"; IGNORECASE=1} {x=$1; IGNORECASE=0; print NR,x,NF,$2,$3,$4}' para.txt",
+                "1 1 4 2 3 4\n2 5 2 6  \n",
+            ),
+            // Paragraph mode does not leak into `split`: its default
+            // separator stays the literal ASCII `a`, newline and all.
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"; IGNORECASE=1; n=split(\"1a2\\n3A4\",b); print n,b[1],b[2]}'", "2 1 2\n3A4\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 27 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// A started program can read `<(…)`: it gets the path of a temporary file
 /// holding the command's whole output, removed once the program ends, as
 /// Windows programs cannot open `/dev/fd/N`; and `/dev/null` reaches it as
