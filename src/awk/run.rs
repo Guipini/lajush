@@ -503,6 +503,11 @@ pub(super) struct Interp<'p> {
     record: Rc<str>,
     fields: Vec<Field>,
     split_done: bool,
+    /// Where a stopped split resumes: the byte after the last field it
+    /// found, so `ensure_split_upto` only scans the record as far as the
+    /// field asked for (F23). Only a span split stops part-way, and only
+    /// `ensure_split` or a further `ensure_split_upto` reads it.
+    split_pos: usize,
     /// Fields changed: `$0` must be rebuilt.
     dirty: bool,
     nf: usize,
@@ -532,6 +537,10 @@ pub(super) struct Interp<'p> {
     at: Option<usize>,
     /// Output failed for good: stop without more output.
     broken: bool,
+    /// One scratch line for `print`, kept between prints instead of a
+    /// fresh `String` per record (F23: the allocation was most of the
+    /// print workload's time).
+    print_buf: String,
 }
 
 impl<'p> Interp<'p> {
@@ -574,6 +583,7 @@ impl<'p> Interp<'p> {
             record: Rc::from(""),
             fields: Vec::new(),
             split_done: true,
+            split_pos: 0,
             dirty: false,
             nf: 0,
             record_split: Split::Default,
@@ -600,6 +610,7 @@ impl<'p> Interp<'p> {
             exit_code: 0,
             at: None,
             broken: false,
+            print_buf: String::new(),
         }
     }
 
@@ -802,7 +813,12 @@ impl<'p> Interp<'p> {
     fn set_record(&mut self, text: Rc<str>) -> R<()> {
         self.record = text;
         self.split_done = false;
+        self.split_pos = 0;
         self.dirty = false;
+        // A new record: the old fields name places in the old text, so
+        // they go now, not when the split runs — a stopped split resumes
+        // into this same vector, and must not find the old fields in it.
+        self.fields.clear();
         self.record_split = self.split_mode()?;
         self.paragraph = self.is_empty_text(RS);
         Ok(())
@@ -815,16 +831,65 @@ impl<'p> Interp<'p> {
         let record = self.record.clone();
         let mode = self.record_split.clone();
         let mut fields = std::mem::take(&mut self.fields);
-        fields.clear();
+        let from = self.split_pos;
         let icase = matches!(mode, Split::Char(_)) && self.icase();
-        if !split_spans(&mut fields, &record, &mode, self.paragraph, icase) {
+        if split_spans(&mut fields, &record, from, usize::MAX, &mode, self.paragraph, icase).0 {
+            self.nf = fields.len();
+            self.fields = fields;
+            self.split_done = true;
+            self.split_pos = 0;
+            Ok(())
+        } else {
+            // Not a span split: `split_text` makes all the fields at
+            // once. A stopped split never reaches here — only a span split
+            // stops — so `fields` is empty, as before.
             let (texts, _) = self.split_text(&record, &mode, self.paragraph, false)?;
             fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
+            self.nf = fields.len();
+            self.fields = fields;
+            self.split_done = true;
+            self.split_pos = 0;
+            Ok(())
         }
-        self.nf = fields.len();
-        self.fields = fields;
-        self.split_done = true;
-        Ok(())
+    }
+
+    /// Fields up to `n` (from 1), split only that far: a sum over `$11`
+    /// does not pay for scanning fields 12 and 13, and a `$1` does not pay
+    /// for the rest of the record. `NF` stays unknown until a full split
+    /// (see [`Self::ensure_split`]), so nothing here reads `self.nf`: a
+    /// field past the end is 0 only once the split is complete, which
+    /// `fields.len()` shows — `ensure_split_upto(n)` either finds `n`
+    /// fields or reaches the end of the record.
+    fn ensure_split_upto(&mut self, n: usize) -> R<()> {
+        if self.split_done || self.fields.len() >= n {
+            return Ok(());
+        }
+        let record = self.record.clone();
+        let mode = self.record_split.clone();
+        let mut fields = std::mem::take(&mut self.fields);
+        let from = self.split_pos;
+        let icase = matches!(mode, Split::Char(_)) && self.icase();
+        let (handled, complete, next) = split_spans(&mut fields, &record, from, n, &mode, self.paragraph, icase);
+        if handled {
+            self.fields = fields;
+            self.split_pos = next;
+            if complete {
+                self.nf = self.fields.len();
+                self.split_done = true;
+                self.split_pos = 0;
+            }
+            Ok(())
+        } else {
+            // Not a span split: make all the fields at once, as
+            // `ensure_split` does.
+            let (texts, _) = self.split_text(&record, &mode, self.paragraph, false)?;
+            fields.extend(texts.into_iter().map(|t| Field::Val(Value::input(t))));
+            self.nf = fields.len();
+            self.fields = fields;
+            self.split_done = true;
+            self.split_pos = 0;
+            Ok(())
+        }
     }
 
     /// Field `i` (from 0) as a value, made from its place in the record the
@@ -850,8 +915,8 @@ impl<'p> Interp<'p> {
             let record = &self.record;
             return Ok(value::looks_numeric(record).unwrap_or_else(|| value::str_to_num(record)));
         }
-        self.ensure_split()?;
-        if n > self.nf {
+        self.ensure_split_upto(n)?;
+        if n > self.fields.len() {
             return Ok(0.0);
         }
         Ok(match &self.fields[n - 1] {
@@ -880,6 +945,9 @@ impl<'p> Interp<'p> {
         if !self.dirty {
             return;
         }
+        // A dirty record was fully split: only `set_field` and `set_nf`
+        // set `dirty`, and both split the whole record first, so `nf`
+        // is exact here even though a read may have split only part-way.
         let ofs = self.gstr(OFS);
         // Every field becomes a value first: a place would name the old record.
         let mut parts: Vec<Rc<str>> = Vec::with_capacity(self.nf);
@@ -896,8 +964,8 @@ impl<'p> Interp<'p> {
             self.rebuild();
             return Ok(Value::input(self.record.clone()));
         }
-        self.ensure_split()?;
-        Ok(if n <= self.nf { self.field(n - 1) } else { Value::Uninit })
+        self.ensure_split_upto(n)?;
+        Ok(if n <= self.fields.len() { self.field(n - 1) } else { Value::Uninit })
     }
 
     fn set_field(&mut self, n: usize, value: Value) -> R<()> {
@@ -1591,7 +1659,22 @@ impl<'p> Interp<'p> {
     // Output.
 
     fn print(&mut self, args: &[Expr], printf: bool, redirect: Option<&Redirect>) -> R<()> {
-        let mut text = String::new();
+        // One scratch line, kept between prints: a print a record builds
+        // a fresh `String` per record otherwise, and the allocation was
+        // most of the print workload's time (F23: standalone micro-bench,
+        // 200k records: a fresh `String` per line 27.4 ms, a reused one
+        // 2.8 ms). Taken out here so `print_field` can still borrow it
+        // while `self` is borrowed; put back on every exit, so a print
+        // inside an argument's function call takes the empty buffer, not
+        // this line.
+        let mut text = std::mem::take(&mut self.print_buf);
+        text.clear();
+        let result = self.print_into(&mut text, args, printf, redirect);
+        self.print_buf = text;
+        result
+    }
+
+    fn print_into(&mut self, text: &mut String, args: &[Expr], printf: bool, redirect: Option<&Redirect>) -> R<()> {
         if printf {
             let mut values = Vec::with_capacity(args.len());
             for a in args {
@@ -1599,7 +1682,7 @@ impl<'p> Interp<'p> {
             }
             let fmt = self.text(&values[0]);
             match value::format(&fmt, &values[1..], &self.convfmt()) {
-                Ok(s) => text = s,
+                Ok(s) => *text = s,
                 Err(e) => return fatal(e.0),
             }
         } else {
@@ -1613,7 +1696,7 @@ impl<'p> Interp<'p> {
                         text.push_str(&ofs);
                     }
                     match a {
-                        Expr::Field(fi) => self.print_field(&mut text, fi)?,
+                        Expr::Field(fi) => self.print_field(&mut *text, fi)?,
                         _ => {
                             let v = self.eval(a)?;
                             text.push_str(&self.out_text(&v));
@@ -1623,7 +1706,12 @@ impl<'p> Interp<'p> {
             }
             text.push_str(&self.gstr(ORS));
         }
-        let bytes = rawbytes::encode(&text);
+        if redirect.is_none() && text.is_ascii() {
+            // No stand-ins to restore: the line's bytes are its text, so
+            // no encode scan is paid for the usual ASCII line.
+            return self.write_stdout(text.as_bytes());
+        }
+        let bytes = rawbytes::encode(text);
         self.write(redirect, &bytes)
     }
 
@@ -1639,8 +1727,8 @@ impl<'p> Interp<'p> {
             text.push_str(&self.record.clone());
             return Ok(());
         }
-        self.ensure_split()?;
-        if n > self.nf {
+        self.ensure_split_upto(n)?;
+        if n > self.fields.len() {
             return Ok(());
         }
         match &self.fields[n - 1] {
@@ -2596,11 +2684,23 @@ enum Field {
 }
 
 /// Pushes the places of `text`'s fields when `mode` splits at blanks or at
-/// one ASCII character matched as is; false, with nothing pushed, for any
-/// other split (which [`Interp::split_text`] makes). Blanks and an ASCII
-/// character are single bytes that no UTF-8 sequence holds, so a byte scan
-/// finds the same fields as a scan of characters.
-fn split_spans(fields: &mut Vec<Field>, text: &str, mode: &Split, paragraph: bool, icase: bool) -> bool {
+/// one ASCII character matched as is, starting at byte `from` and stopping
+/// once `fields` holds `limit` places; false, with nothing pushed, for any
+/// other split (which [`Interp::split_text`] makes). Returns whether this
+/// split applies, whether the end of the record was reached, and the byte
+/// to resume from: a stopped split is resumed by calling again with that
+/// byte, so a field read only pays for the fields up to it (F23). Blanks
+/// and an ASCII character are single bytes that no UTF-8 sequence holds, so
+/// a byte scan finds the same fields as a scan of characters.
+fn split_spans(
+    fields: &mut Vec<Field>,
+    text: &str,
+    from: usize,
+    limit: usize,
+    mode: &Split,
+    paragraph: bool,
+    icase: bool,
+) -> (bool, bool, usize) {
     let bytes = text.as_bytes();
     match mode {
         Split::Default => {
@@ -2608,39 +2708,55 @@ fn split_spans(fields: &mut Vec<Field>, text: &str, mode: &Split, paragraph: boo
             // this beats a `memchr3` per field, whose per-call setup costs
             // more than scanning the few bytes to the next blank (measured
             // on 200k x 13 fields, release: byte loop 10.7 ms, memchr3
-            // 37.6 ms for the scan alone; F23).
+            // 37.6 ms for the scan alone; F23). Re-checked 13 Dec 2026 in
+            // a standalone micro-bench on the same shape: unchecked
+            // indexing, iterator `position` and a memchr2-style scan are
+            // all within noise of this loop, and a SWAR word scan is only
+            // ~7% faster, so the loop stays.
             let blank = |b: u8| matches!(b, b' ' | b'\t' | b'\n');
-            let mut i = 0;
+            let mut i = from;
             loop {
                 while i < bytes.len() && blank(bytes[i]) {
                     i += 1;
                 }
                 if i == bytes.len() {
-                    return true;
+                    return (true, true, i);
                 }
                 let start = i;
                 while i < bytes.len() && !blank(bytes[i]) {
                     i += 1;
                 }
                 fields.push(Field::At(start, i));
+                if fields.len() >= limit {
+                    // Only blanks can follow the wanted fields: skip
+                    // them, and the split is complete when nothing but
+                    // blanks is left.
+                    while i < bytes.len() && blank(bytes[i]) {
+                        i += 1;
+                    }
+                    return (true, i == bytes.len(), i);
+                }
             }
         }
         Split::Char(c) if c.is_ascii() && !paragraph && !(icase && c.is_ascii_alphabetic()) => {
             if bytes.is_empty() {
-                return true;
+                return (true, true, 0);
             }
             let c = *c as u8;
-            let mut start = 0;
-            for (i, &b) in bytes.iter().enumerate() {
+            let mut start = from;
+            for (i, &b) in bytes.iter().enumerate().skip(from) {
                 if b == c {
                     fields.push(Field::At(start, i));
+                    if fields.len() >= limit {
+                        return (true, false, i + 1);
+                    }
                     start = i + 1;
                 }
             }
             fields.push(Field::At(start, bytes.len()));
-            true
+            (true, true, bytes.len())
         }
-        _ => false,
+        _ => (false, false, from),
     }
 }
 /// How `FS` (or `split`'s separator) splits.
@@ -2956,11 +3072,74 @@ mod tests {
     /// split to `split_text`.
     fn spans(text: &str, mode: Split, paragraph: bool, icase: bool) -> Option<Vec<&str>> {
         let mut fields = Vec::new();
-        if !split_spans(&mut fields, text, &mode, paragraph, icase) {
+        let (handled, complete, _) = split_spans(&mut fields, text, 0, usize::MAX, &mode, paragraph, icase);
+        if !handled {
             assert!(fields.is_empty());
             return None;
         }
+        assert!(complete, "a full split reaches the end of {text:?}");
         Some(fields.iter().map(|f| if let Field::At(a, b) = f { &text[*a..*b] } else { panic!("a value") }).collect())
+    }
+
+    /// The fields `split_spans` finds in `text` when it is stopped after
+    /// `first` fields and then resumed to the end, with whether each step
+    /// reached the end of the record.
+    fn spans_resumed(text: &str, mode: Split, paragraph: bool, icase: bool, first: usize) -> (Option<Vec<&str>>, bool, bool) {
+        let mut fields = Vec::new();
+        let (handled, complete1, at) = split_spans(&mut fields, text, 0, first, &mode, paragraph, icase);
+        if !handled {
+            assert!(fields.is_empty());
+            return (None, false, false);
+        }
+        // A complete first step already holds every field: resuming
+        // would push the last field twice.
+        let complete2 = if complete1 {
+            true
+        } else {
+            let (handled2, complete2, _) = split_spans(&mut fields, text, at, usize::MAX, &mode, paragraph, icase);
+            assert!(handled2, "a resumed span split stays a span split");
+            complete2
+        };
+        let out = fields.iter().map(|f| if let Field::At(a, b) = f { &text[*a..*b] } else { panic!("a value") }).collect();
+        (Some(out), complete1, complete2)
+    }
+
+    #[test]
+    fn split_spans_resumed_matches_a_full_split() {
+        // Every stop point, on every shape of record: stopping after `k`
+        // fields and resuming finds the same fields as one full split, and
+        // the first step only claims to be complete when it really reached
+        // the end of the record.
+        let cases: &[(&str, Split, bool, bool)] = &[
+            ("a b c d e", Split::Default, false, false),
+            ("  a\tbé  c\n", Split::Default, false, false),
+            ("a  b\t\tc\n\nd ", Split::Default, false, false),
+            ("abc", Split::Default, false, false),
+            ("", Split::Default, false, false),
+            (" \t ", Split::Default, false, false),
+            ("a\nb", Split::Default, true, false),
+            (":a::é:", Split::Char(':'), false, false),
+            ("a::b:", Split::Char(':'), false, false),
+            ("::", Split::Char(':'), false, false),
+            ("abc", Split::Char(':'), false, false),
+            ("a\tb\tc", Split::Char('\t'), false, false),
+        ];
+        for (text, mode, paragraph, icase) in cases {
+            let full = spans(text, mode.clone(), *paragraph, *icase).unwrap();
+            let n = full.len();
+            // `first` is a number of fields wanted, so it starts at 1:
+            // field 0 is the record, never a split.
+            for k in 1..=n + 1 {
+                let (resumed, complete1, complete2) = spans_resumed(text, mode.clone(), *paragraph, *icase, k);
+                assert_eq!(resumed.as_deref(), Some(full.as_slice()), "resume after {k} of {text:?}");
+                assert!(complete2, "the resumed split reaches the end of {text:?}");
+                // Complete at the first step only when the stop point is
+                // past the last field (or the record has no fields at all).
+                assert_eq!(complete1, k >= n, "complete after {k} of {n} fields in {text:?}");
+            }
+        }
+        // Non-span splits do not resume: they are left to `split_text`.
+        assert_eq!(spans_resumed("a,b", Split::Regex(Rc::from(",+")), false, false, 1), (None, false, false));
     }
 
     #[test]

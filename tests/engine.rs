@@ -493,6 +493,56 @@ fn awk_field_fast_paths_keep_gawk_answers() {
     assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A partial field split (F23) keeps gawk's answers: a record is split
+/// only as far as the field asked for, `NF` still forces the whole split,
+/// a set field still rebuilds `$0`, and changing `FS` after a record was
+/// read still splits it with the old `FS`. Expected answers are gawk's on
+/// the same files.
+#[test]
+fn awk_partial_split_keeps_gawk_answers() {
+    let d = fresh_dir("awk_partial_split");
+    std::fs::write(
+        d.join("nums.txt"),
+        "1 2 3 4 5 6 7 8 9 10 11 12 13\n10 20 30 40 50 60 70 80 90 100 110 120 130\n-5 -4 -3 -2 -1 0 1 2 3 4 5 6 7\n1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 11.5 12.5 13.5\n",
+    )
+    .unwrap();
+    std::fs::write(d.join("utf8.txt"), "a bé c\nd e f\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // Only the first field is ever asked for: the rest of the
+            // record must never be scanned, but the answers stay gawk's.
+            ("awk '{s+=$1} END{print s}' nums.txt", "7.5\n"),
+            ("awk '{print $1}' nums.txt", "1\n10\n-5\n1.5\n"),
+            // The last field needs the whole split; `NF` forces it too.
+            ("awk '{s+=$13} END{print s}' nums.txt", "163.5\n"),
+            ("awk '{s+=$11; n=NF} END{print s, n}' nums.txt", "137.5 13\n"),
+            ("awk '{print $NF}' nums.txt", "13\n130\n7\n13.5\n"),
+            // A set field rebuilds `$0` from the full split.
+            ("awk '{$1=99; print $1,$2,$13}' nums.txt", "99 2 13\n99 20 130\n99 -4 7\n99 2.5 13.5\n"),
+            (
+                "awk '{$11++; print $0}' nums.txt",
+                "1 2 3 4 5 6 7 8 9 10 12 12 13\n10 20 30 40 50 60 70 80 90 100 111 120 130\n-5 -4 -3 -2 -1 0 1 2 3 4 6 6 7\n1.5 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 10.5 12.5 12.5 13.5\n",
+            ),
+            // `FS` changed after the first record was read: that record
+            // still splits on the old `FS`; later records on the new one.
+            ("awk 'NR==1{FS=\":\"} {print $2}' nums.txt", "2\n\n\n\n"),
+            // A printed field that is not ASCII goes through the encode
+            // path, not the ASCII fast path, and keeps its bytes.
+            ("awk '{print $2}' utf8.txt", "bé\ne\n"),
+            // One print after another, fields of different lengths: the
+            // reused print buffer must not carry a longer line over.
+            ("awk '{print $13, $1}' nums.txt", "13 1\n130 10\n7 -5\n13.5 1.5\n"),
+            // A redirected non-ASCII print goes through the encode path.
+            ("awk '{print $2 > \"o.txt\"} utf8.txt; cat o.txt", "bé\ne\n"),
+            // A print inside a function, between two prints: the reused
+            // buffer belongs to the outer print, not the inner one.
+            ("awk 'function f(){print \"in\"} {print $1; f(); print $2}' nums.txt", "1\nin\n2\n10\nin\n20\n-5\nin\n-4\n1.5\nin\n2.5\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// A started program can read `<(…)`: it gets the path of a temporary file
 /// holding the command's whole output, removed once the program ends, as
 /// Windows programs cannot open `/dev/fd/N`; and `/dev/null` reaches it as
