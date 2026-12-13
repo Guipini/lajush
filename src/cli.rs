@@ -209,11 +209,19 @@ pub fn run(args: &[&str]) -> u8 {
     if args.fail_fast || !args.after.is_empty() {
         return usage("--fail-fast and --after are run_batch options", RUN_HELP);
     }
-    // The command's shape is checked before the worker starts; a file's
-    // contents are read after it, while the worker starts.
-    let (file, command) = match (&args.file, args.commands.as_slice()) {
-        (Some(path), []) => (Some(path.clone()), None),
-        (None, [command]) => (None, Some(command.clone())),
+    // The command is settled before the worker starts: a `--file` is read
+    // first, as it was before the eager fork, so an unreadable file fails
+    // before any worker starts (and before a config error is reported).
+    // Only the config load below overlaps the worker's start.
+    let command = match (&args.file, args.commands.as_slice()) {
+        (Some(path), []) => match read_file(path) {
+            Ok(text) => text,
+            Err(e) => {
+                eprintln!("lajush: {e}");
+                return 125;
+            }
+        },
+        (None, [command]) => command.clone(),
         _ => return usage("give one command, or --file", RUN_HELP),
     };
     let mut program = match load_program() {
@@ -235,21 +243,12 @@ pub fn run(args: &[&str]) -> u8 {
     // Fork first: the worker starts while the config below still loads, so
     // the load overlaps the worker's start instead of preceding it.
     // Dropping the session ends the worker, so a failure below leaves none
-    // behind.
+    // behind. Known change from before the eager fork: the worker (and its
+    // shell build) now starts even when the config then fails, and a
+    // program/frame-limit failure is reported before the rest of the
+    // config is checked — each single failure keeps its old exit status.
     let mut session = Session::single_forked_early(frame_limit, program);
     crate::startup_trace::mark("cli-session");
-    let command = match (file, command) {
-        (Some(path), None) => match read_file(&path) {
-            Ok(text) => text,
-            Err(e) => {
-                eprintln!("lajush: {e}");
-                return 125;
-            }
-        },
-        (None, Some(command)) => command,
-        // The shape was checked above.
-        _ => unreachable!(),
-    };
     let config = match load_config() {
         Ok(c) => c,
         Err(code) => return code,

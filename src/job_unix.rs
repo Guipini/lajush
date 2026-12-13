@@ -367,15 +367,31 @@ struct ProcStatLight {
 
 /// Reads those fields for `pid` without allocating: the path is built in a
 /// stack buffer and the line is read into one too, and only the fields up
-/// to the session are parsed. When the light read fails, the full read is
-/// tried instead, so the result is exactly [`proc_stat`]'s — `None` only
-/// when the process is gone or unreadable.
+/// to the session are parsed. For a real `/proc` line the fields are
+/// [`proc_stat`]'s; the two can differ only on a line `/proc` does not
+/// produce (a name that is not UTF-8 parses here and fails the full read).
+/// A line that does not parse falls back to the full read; a file that
+/// cannot be opened does not — the process is gone or unreadable either
+/// way, and a second failed open would only cost the scan it serves.
 fn proc_stat_light(pid: u32) -> Option<ProcStatLight> {
-    light_stat(pid).or_else(|| proc_stat(pid).map(|s| ProcStatLight { parent: s.parent, session: s.session, zombie: s.zombie }))
+    match light_stat(pid) {
+        LightStat::Parsed(stat) => Some(stat),
+        LightStat::Unreadable => None,
+        LightStat::Unparsed => proc_stat(pid).map(|s| ProcStatLight { parent: s.parent, session: s.session, zombie: s.zombie }),
+    }
+}
+
+/// How the allocation-free read [`proc_stat_light`] tries first ended.
+enum LightStat {
+    Parsed(ProcStatLight),
+    /// The stat file could not be opened: gone or unreadable, no fallback.
+    Unreadable,
+    /// The line was read but did not parse: the full read decides.
+    Unparsed,
 }
 
 /// The allocation-free read [`proc_stat_light`] tries first.
-fn light_stat(pid: u32) -> Option<ProcStatLight> {
+fn light_stat(pid: u32) -> LightStat {
     use std::io::Read as _;
     use std::os::unix::ffi::OsStrExt;
     // "/proc/<pid>/stat": 6 + up to 10 digits + 5.
@@ -405,10 +421,15 @@ fn light_stat(pid: u32) -> Option<ProcStatLight> {
         path[len] = b;
         len += 1;
     }
-    let mut file = std::fs::File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(&path[..len]))).ok()?;
+    let Ok(mut file) = std::fs::File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(&path[..len]))) else {
+        return LightStat::Unreadable;
+    };
     let mut buf = [0u8; 256];
-    let read = file.read(&mut buf).ok()?;
-    parse_stat_light(buf.get(..read)?)
+    let Ok(read) = file.read(&mut buf) else { return LightStat::Unparsed };
+    match buf.get(..read).and_then(parse_stat_light) {
+        Some(stat) => LightStat::Parsed(stat),
+        None => LightStat::Unparsed,
+    }
 }
 
 /// Parses the fields [`ProcStatLight`] holds from one `/proc/<pid>/stat`
@@ -417,11 +438,15 @@ fn light_stat(pid: u32) -> Option<ProcStatLight> {
 /// up to the session are read, so a line cut short after them still parses.
 fn parse_stat_light(line: &[u8]) -> Option<ProcStatLight> {
     let close = line.iter().rposition(|&b| b == b')')?;
+    // The name's opening parenthesis, as the full read requires one.
+    if !line.get(..close)?.contains(&b'(') {
+        return None;
+    }
     let rest = line.get(close + 1..)?;
     let mut fields = rest.split(|&b| b == b' ' || b == b'\t' || b == b'\n').filter(|t| !t.is_empty());
     let state = fields.next()?;
     let parent = parse_stat_u32(fields.next()?)?;
-    let _group = fields.next()?;
+    let _group = parse_stat_i32(fields.next()?)?;
     let session = parse_stat_i32(fields.next()?)?;
     Some(ProcStatLight { parent, session, zombie: matches!(state, b"Z" | b"X") })
 }
@@ -687,11 +712,14 @@ mod tests {
         let line = b"1234 (my prog (x)) S 100 200 300 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 123456 1000000 100 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
         let s = parse_stat_light(line).expect("parses");
         assert_eq!((s.parent, s.session, s.zombie), (100, 300, false));
-        let zombie = b"1234 (sh) Z 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 1 1 1 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
+        let zombie =
+            b"1234 (sh) Z 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 1 1 1 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
         assert!(parse_stat_light(zombie).expect("parses").zombie);
         assert!(parse_stat_light(b"").is_none(), "empty");
         assert!(parse_stat_light(b"1234 (sh) S 1").is_none(), "cut short before the session");
         assert!(parse_stat_light(b"1234 (sh) S one 2 3").is_none(), "not a number");
+        assert!(parse_stat_light(b"1234 (sh) S 1 group 3").is_none(), "the group is not a number");
+        assert!(parse_stat_light(b"1234 sh) S 1 2 3").is_none(), "no opening parenthesis");
     }
 
     #[test]

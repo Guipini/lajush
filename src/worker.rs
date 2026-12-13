@@ -85,15 +85,20 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-streams");
-    // One worker thread: the runtime's work here runs either on the thread
-    // that blocks on it (this one), on tasks that yield (async I/O), or on
-    // the blocking pool (`spawn_blocking`); external commands are child
+    // One worker thread, for every worker (MCP, `run_batch` and `run`
+    // alike): the runtime's work here runs either on the thread that
+    // blocks on it (this one), on tasks that yield (async I/O), or on the
+    // blocking pool (`spawn_blocking`); external commands are child
     // processes, not pool threads, and call timeouts are enforced by the
     // parent. The default (one thread per processor) paid a thread spawn
     // each at startup — a thread spawn costs tens of microseconds — for
-    // threads a short run never uses. The busy-loop test
-    // (`a_single_forked_session_times_out_a_busy_loop`) guards the timeout
-    // behaviour this relies on.
+    // threads a short run never uses. Known trade-off, for the audit to
+    // decide: a spawned task that never yields (a background busy loop)
+    // can hold the one thread and starve another task's timer, where the
+    // old pool had a thread to spare. The parent timeout still ends the
+    // call either way; `a_worker_timer_is_not_starved_by_a_background_busy_loop`
+    // is the in-worker evidence, and `worker_threads(2)` is the fallback
+    // if it fails.
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(1).build() {
         Ok(rt) => rt,
         Err(e) => {

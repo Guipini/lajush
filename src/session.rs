@@ -127,13 +127,17 @@ pub struct Session {
     /// Whether a worker starts by forking this process instead of
     /// executing it again (Unix, single-threaded callers only).
     fork: bool,
+    /// Whether `config` is the real one: false only for a
+    /// [`Session::single_forked_early`] session still running on its
+    /// placeholder, until [`Session::set_config`] attaches the real one.
+    config_attached: bool,
 }
 
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, false);
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false }
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false, config_attached: true }
     }
 
     /// Starts a worker, or reports when it never starts instead of failing
@@ -152,7 +156,7 @@ impl Session {
 
     /// A session with no worker yet: one starts with the first call.
     pub fn cold(config: Config, program: WorkerProgram) -> Self {
-        Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false }
+        Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false, config_attached: true }
     }
 
     /// A session for one call: its worker starts with the call. Dropping
@@ -177,7 +181,7 @@ impl Session {
     /// again with the call, as [`Session::cold`] does.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, true);
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true }
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: true }
     }
 
     /// Like [`Session::single_forked`], but the worker starts before the
@@ -189,15 +193,22 @@ impl Session {
     /// real one (see [`Config::frame_limit_from_env`]), so the frames the
     /// worker is sent are sized right from the start.
     pub fn single_forked_early(frame_limit: u32, program: WorkerProgram) -> Self {
-        let config = Config { frame_limit, ..Config::default() };
+        // Spawn first: building the placeholder (`Config::default()` reads
+        // the processor count and the temp folder) then overlaps the
+        // worker's start instead of preceding the fork.
         let current = Self::spawn_first(&program, frame_limit, true);
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true }
+        let config = Config { frame_limit, ..Config::default() };
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: false }
     }
 
     /// Attaches the config a [`Session::single_forked_early`] session runs
-    /// with. Must be called before the first call.
+    /// with. Must be called before the first call, and its frame limit
+    /// must be the one the worker was spawned with — the worker's frame
+    /// reader is already sized by it.
     pub fn set_config(&mut self, config: Config) {
+        debug_assert_eq!(config.frame_limit, self.config.frame_limit, "the attached config must keep the spawned frame limit");
         self.config = config;
+        self.config_attached = true;
     }
 
     /// Whether a worker is started for the next call.
@@ -292,6 +303,7 @@ impl Session {
         cancel: Option<&AtomicBool>,
         sink: &mut dyn FnMut(Stream, &[u8]),
     ) -> (Status, Instant) {
+        debug_assert!(self.config_attached, "a single_forked_early session must have its config attached before the first call");
         let start = Instant::now();
         self.reap();
         let deadline = start + timeout.unwrap_or(self.config.timeout).get();

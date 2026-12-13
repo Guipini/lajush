@@ -287,14 +287,21 @@ fn a_single_forked_session_round_trips() {
 #[test]
 fn a_single_forked_early_session_runs_once_its_config_is_attached() {
     // The eager fork: the worker starts before the config is read, and the
-    // config is attached after. The call must see the attached config, not
-    // the placeholder's defaults. As with `single_forked` above, this runs
-    // the exec fallback under the multi-threaded harness, not the fork
-    // backend; the fork backend is covered by the CLI tests.
+    // config is attached after. The attached config differs from the
+    // placeholder's defaults where the call can see it — a 10-byte output
+    // cap against the placeholder's 4096 — so the capped output below
+    // proves the attach, not just the wiring. As with `single_forked`
+    // above, this runs the exec fallback under the multi-threaded
+    // harness, not the fork backend; the fork backend is covered by the
+    // CLI tests.
     let mut s = Session::single_forked_early(config(&[]).frame_limit, program());
-    s.set_config(config(&[]));
+    s.set_config(config(&[("LAJUSH_OUTPUT_CAP", "10")]));
     let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
     assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
+    let o = s.run("seq 1 20", None, None, None);
+    assert_eq!(o.status, Status::Done { exit: 0 }, "{o:?}");
+    assert!(o.stdout.contains("cut"), "the attached 10-byte cap must cut this, not the placeholder's 4096: {}", o.stdout);
+    assert!(o.made > 10, "the command made more than the cap: {o:?}");
 }
 
 #[test]
@@ -321,6 +328,51 @@ fn a_single_forked_session_times_out_a_busy_loop() {
     let mut s = single_forked(&[]);
     let o = s.run("echo ok-after-busy", None, None, None);
     assert_eq!((o.stdout.as_str(), &o.status), ("ok-after-busy\n", &Status::Done { exit: 0 }));
+}
+
+/// The worker runtime has one thread now (every worker: MCP, `run_batch`
+/// and `run`), so a background task that never yields could hold that
+/// thread and starve a foreground wait that needs the runtime's timer or
+/// child-wait driver. The parent timeout cannot show this — it ends the
+/// call either way, as `a_single_forked_session_times_out_a_busy_loop`
+/// proves — so these calls must finish by themselves, well inside the
+/// parent deadline: a foreground `sleep 1` beside a background busy loop,
+/// and (Unix) a `read -t 1` whose input stays open with nothing to read.
+/// If either only ends at the parent deadline, the one-thread runtime is
+/// starving it and the audit's fallback is `worker_threads(2)`.
+#[test]
+fn a_worker_timer_is_not_starved_by_a_background_busy_loop() {
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run("while :; do :; done & sleep 1; echo done", None, Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()), None);
+    assert_eq!(o.stdout.as_str(), "done\n", "{o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() >= Duration::from_millis(800), "the sleep did not run its second: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5), "the foreground sleep was starved: {:?}", start.elapsed());
+    drop(s);
+
+    // The read's input is a fifo a background sleep holds open, so
+    // nothing arrives and only its own one-second timeout can end it.
+    #[cfg(unix)]
+    {
+        let dir = std::env::temp_dir().join(format!("lajush_read_timer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+        let start = Instant::now();
+        let o = s.run(
+            "mkfifo p; sleep 5 >p & while :; do :; done & read -t 1 x <p; echo done-$?",
+            Some(dir.to_str().unwrap()),
+            Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+            None,
+        );
+        assert!(o.stdout.starts_with("done-"), "{o:?}");
+        assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+        assert!(start.elapsed() >= Duration::from_millis(800), "the read did not wait for its timeout: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(5), "the read timer was starved: {:?}", start.elapsed());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
