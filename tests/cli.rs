@@ -471,3 +471,66 @@ fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "141\n141\n");
 }
+
+/// `lajush run` on Linux starts its worker by forking this process: with
+/// startup tracing on, the trace names the fork. This asserts the backend
+/// that actually ran — spawning the binary only makes the fork likely, and
+/// a silent fallback to executing the worker would pass every other test
+/// here while losing the startup saving. It also shows tracing does not
+/// hang the run (the child prints its marks under locks this process holds).
+#[test]
+#[cfg(target_os = "linux")]
+fn run_starts_its_worker_by_forking() {
+    let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", "true"]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.contains("session-forked"), "no fork mark in trace: {err}");
+    assert!(err.contains("worker-ready"), "no worker-ready mark in trace: {err}");
+}
+
+/// `lajush run` twenty times in a row: every run succeeds. Before the
+/// sync pipe, the assignment read this process's session before the
+/// forked child had started one of its own, and the run failed with exit
+/// 125 whenever the parent won that race — nearly always on a loaded
+/// machine.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_true_twenty_times_all_succeed() {
+    for i in 0..20 {
+        let out = run_with(&["run", "true"], None);
+        assert_eq!(out.status.code(), Some(0), "run {i}: {}", text(&out.stderr));
+    }
+}
+
+/// A descendant that starts a session of its own must not survive the
+/// run. The descendant is a direct child of the worker (it calls setsid
+/// itself, then execs `sleep`), so the teardown scan must run while the
+/// worker is still there to find it through its parent — ending the
+/// worker first would reparent it to init, out of reach. The run is
+/// ended by a timeout (the sleep would run 30 s); the descendant's pid
+/// is recorded before teardown, and it must be gone afterwards.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_kills_a_nested_session_descendant() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_nested_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("desc.pid");
+    let command = format!(
+        "python3 -c 'import os; open(\"{}\", \"w\").write(str(os.getpid())); os.setsid(); os.execvp(\"sleep\", [\"sleep\", \"30\"])'",
+        pid_file.display()
+    );
+    let out = run_with(&["run", "--timeout-ms", "500", &command], None);
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out.stderr));
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().expect("descendant pid recorded");
+    // The descendant must be gone: poll briefly for init to reap it.
+    let gone = (0..30).any(|_| {
+        if !std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(gone, "nested-session descendant {pid} survived the run");
+    let _ = std::fs::remove_dir_all(dir);
+}

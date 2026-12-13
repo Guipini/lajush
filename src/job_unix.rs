@@ -240,38 +240,82 @@ pub fn watch_parent(every: Duration) {
 fn end_session(session: i32) {
     // SAFETY: no preconditions.
     let (me, my_group) = unsafe { (libc::getpid(), libc::getpgid(0)) };
-    // The session's leader is the worker that owns it: end it first, so
-    // the first scan below already finds an empty session when nothing
-    // else was left behind (one scan, no sleep). Without this the first
-    // scan always finds the waiting worker, forcing a second scan after
-    // a 200 µs sleep on every single shutdown. The leader is one of our
-    // own processes (see `Job::assign`); ending it here is what the group
-    // kill below does anyway. Never the caller itself.
-    if session != me {
-        // SAFETY: plain argument; a leader already gone gives an error.
-        unsafe { libc::kill(session, libc::SIGKILL) };
-    }
     let until = Instant::now() + TERMINATE_FOR;
-    let mut wait = FIRST_LOOK;
+    // Looked at before anything is killed: a process whose parent dies
+    // first moves to init and could no longer be found below the session.
+    // Ending the leader first broke this — its nested-session descendants
+    // were reparented out of reach before the scan ran — so the scan
+    // comes first, and only processes it saw are ever ended.
+    let mut left: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
+    if left.is_empty() {
+        return;
+    }
+    kill_session(session, my_group, &left);
+    // The kills end what the scan saw. Confirm by those pids alone: a
+    // signalled process dies within microseconds, so a brief spin
+    // usually confirms it, and the clean case costs one scan and a few
+    // stat reads — no second scan, no sleep.
+    let spin_until = Instant::now() + Duration::from_micros(100);
     loop {
-        // Looked at before anything is killed: a process whose parent dies
-        // first moves to init and could no longer be found below the session.
-        let left: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
-        // The session's first group at once, unless this process is in it
-        // (it would end before the rest).
-        if my_group != session {
-            // SAFETY: plain arguments; a group that is gone gives an error.
-            unsafe { libc::kill(-session, libc::SIGKILL) };
-        }
-        if left.is_empty() || Instant::now() >= until {
+        if left.iter().all(|&pid| pid_gone(pid)) {
             return;
         }
-        for pid in left {
-            // SAFETY: plain arguments.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        if Instant::now() >= spin_until {
+            break;
+        }
+        std::hint::spin_loop();
+    }
+    // One of them may still be alive: sleep, then one bounded rescan, to
+    // catch anything created after the first scan or reparented since.
+    // What it finds is ended the same way; afterwards the known pids are
+    // checked again until they are gone or the deadline passes.
+    let mut wait = FIRST_LOOK;
+    let mut rescanned = false;
+    loop {
+        if Instant::now() >= until {
+            return;
         }
         pause(&mut wait);
+        if left.iter().all(|&pid| pid_gone(pid)) {
+            return;
+        }
+        if !rescanned {
+            rescanned = true;
+            let again: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
+            if again.is_empty() {
+                return;
+            }
+            kill_session(session, my_group, &again);
+            left.extend(again.iter().copied());
+        }
     }
+}
+
+/// Ends the session's first group (unless this process is in it) and
+/// every process `pids` names. Only processes a scan saw while the tree
+/// was intact are ended: a leader already ended, whose id may since have
+/// been reused by another process, is not among them, so it is never
+/// ended here.
+fn kill_session(session: i32, my_group: i32, pids: &[u32]) {
+    // The session's first group at once, unless this process is in it
+    // (it would end before the rest).
+    if my_group != session {
+        // SAFETY: plain arguments; a group that is gone gives an error.
+        unsafe { libc::kill(-session, libc::SIGKILL) };
+    }
+    for &pid in pids {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+}
+
+/// Whether `pid` is gone: no such process, or ended and not yet waited
+/// for. A zombie is gone for our purpose — it holds nothing and runs
+/// nothing; its parent reaps it. (A pid since reused by another process
+/// reads as alive here; the rescan in [`end_session`], which only counts
+/// processes below this session, is the arbiter then.)
+fn pid_gone(pid: u32) -> bool {
+    proc_stat(pid).is_none_or(|s| s.zombie)
 }
 
 /// One process as `/proc/<pid>/stat` describes it.

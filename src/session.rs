@@ -155,11 +155,27 @@ impl Session {
     }
 
     /// A session for one call whose worker starts by forking this process
-    /// instead of executing it again: `lajush run`. The caller must be
-    /// single-threaded — the CLI's one-shot run is; `run_batch` (scoped
-    /// threads) and the MCP server are not, and keep [`Session::single`].
+    /// instead of executing it again — and starts at once, in the
+    /// constructor, before the output locks are taken ([`Session::single`]
+    /// waits for the call). Forking under those locks would hand the
+    /// child mutexes locked by this process; the child could still use
+    /// them (they are reentrant and the owner is this thread), but the
+    /// boundary is fragile, so the fork happens before any lock is held.
+    /// The caller must be single-threaded — the CLI's one-shot run is;
+    /// `run_batch` (scoped threads) and the MCP server are not, and keep
+    /// [`Session::single`]. A worker that does not start here is started
+    /// again with the call, as [`Session::cold`] does.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
-        Self { fork: true, ..Self::single(config, program) }
+        let current = match Worker::spawn(&program, config.frame_limit, true) {
+            Ok(worker) => Some(worker),
+            // As in `new`: a worker that never starts is reported, and
+            // the first call starts one instead of failing at once.
+            Err(e) => {
+                crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
+                None
+            }
+        };
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true }
     }
 
     /// Whether a worker is started for the next call.
@@ -475,7 +491,10 @@ impl Worker {
     /// Starts the worker process and hands back its handle and the two
     /// frame pipes (the parent's ends): requests to write, replies to read.
     fn start(program: &WorkerProgram, fork: bool) -> Result<(WorkerProcess, File, File), String> {
-        #[cfg(unix)]
+        // Linux only: the fork start leans on `/proc` (see
+        // `job::single_threaded`) and `pipe2`, and other Unix targets
+        // are not verified — they execute the worker, as before.
+        #[cfg(target_os = "linux")]
         if fork && crate::job::single_threaded() {
             match Self::start_forked(program) {
                 Ok(started) => return Ok(started),
@@ -512,22 +531,15 @@ impl Worker {
         Ok((WorkerProcess::Spawned(child), into_file(requests), into_file(replies)))
     }
 
-    /// Starts the worker by forking this process (Unix): the child runs
+    /// Starts the worker by forking this process (Linux): the child runs
     /// the worker in this process's image, so no second dynamic load
     /// happens. Only called single-threaded (see [`Self::start`]): after
     /// the fork the child must not touch anything another thread could hold.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn start_forked(program: &WorkerProgram) -> Result<(WorkerProcess, File, File), String> {
         let (req_r, req_w) = pipe().map_err(|e| format!("cannot create the worker requests pipe: {e}"))?;
         let (rep_r, rep_w) = pipe().map_err(|e| format!("cannot create the worker replies pipe: {e}"))?;
-        // The input the worker passes on to its commands, if any: the
-        // number is set in the child's environment (see `forked_child`).
-        let stdin_fd = program
-            .envs
-            .iter()
-            .find(|(k, _)| k == crate::worker::STDIN_VAR)
-            .and_then(|(_, v)| v.to_str())
-            .and_then(|v| v.parse::<i32>().ok());
+        let (sync_r, sync_w) = pipe().map_err(|e| format!("cannot create the worker sync pipe: {e}"))?;
         // SAFETY: forking a single-threaded process; the child runs the
         // worker and never returns here.
         let pid = unsafe { libc::fork() };
@@ -535,12 +547,81 @@ impl Worker {
             return Err(format!("cannot fork a worker: {}", std::io::Error::last_os_error()));
         }
         if pid == 0 {
-            forked_child(req_r, rep_w, stdin_fd);
+            forked_child(req_r, rep_w, sync_w, &program.envs);
         }
         // The parent: the child's ends are closed; ours stay.
         drop(req_r);
         drop(rep_w);
+        drop(sync_w);
+        // Wait for the child's setsid: it writes one byte once its
+        // session is started. Without this the assignment below could
+        // read this process's session before the child has started one
+        // of its own, and refuse the worker — a race the parent wins
+        // nearly always on a loaded machine (it is already running; the
+        // child still waits to be scheduled). A child that never
+        // signals has failed: end it and reap it, so no worker is left
+        // behind, and the caller falls back to executing the worker.
+        if let Err(e) = Self::wait_for_setsid(&sync_r, pid) {
+            // SAFETY: plain argument.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            Self::reap_child(pid);
+            return Err(e);
+        }
+        drop(sync_r);
+        crate::startup_trace::mark("session-forked");
         Ok((WorkerProcess::Forked { pid: pid as u32 }, req_w, rep_r))
+    }
+
+    /// Waits until the forked child `pid` has started its own session: it
+    /// writes one byte to `sync` right after `setsid()`. An end-of-stream
+    /// means the child ended without signalling; a timeout means it
+    /// stalled. Either way the caller ends and reaps it and falls back to
+    /// executing the worker.
+    #[cfg(target_os = "linux")]
+    fn wait_for_setsid(sync: &File, pid: i32) -> Result<(), String> {
+        use std::os::unix::io::AsRawFd;
+        let mut sync = sync;
+        let start = Instant::now();
+        let deadline = Duration::from_secs(1);
+        loop {
+            let remaining = deadline.saturating_sub(start.elapsed());
+            let ms = i32::try_from(remaining.as_millis()).unwrap_or(i32::MAX);
+            let mut pfd = libc::pollfd { fd: sync.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: plain arguments; pfd is a local the call fills in.
+            let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+            if ready == -1 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(format!("cannot wait for the forked worker's session: {e}"));
+            }
+            if ready == 0 {
+                return Err(format!("the forked worker (pid {pid}) did not start a session of its own within 1 s"));
+            }
+            let mut byte = [0u8; 1];
+            match std::io::Read::read(&mut sync, &mut byte) {
+                Ok(1) => return Ok(()),
+                Ok(_) => return Err("the forked worker ended before starting a session of its own".to_string()),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(format!("cannot read the forked worker's session signal: {e}")),
+            }
+        }
+    }
+
+    /// Reaps child `pid`, waiting until it has ended (retrying
+    /// interruption): every failure after a successful fork must leave no
+    /// worker behind.
+    #[cfg(target_os = "linux")]
+    fn reap_child(pid: i32) {
+        let mut status = 0;
+        loop {
+            // SAFETY: plain arguments; the status is written by waitpid.
+            let done = unsafe { libc::waitpid(pid, &mut status, 0) };
+            if done != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+                return;
+            }
+        }
     }
 
     /// Waits until `by` for the worker to say it is ready.
@@ -583,7 +664,7 @@ impl Worker {
 /// A pipe as two files (read, write), both close-on-exec: the parent's
 /// ends stay its own, and a child that keeps one by mistake cannot hold
 /// the frames open past the other end's close.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn pipe() -> std::io::Result<(File, File)> {
     let mut fds = [0; 2];
     // SAFETY: plain arguments; both descriptors are checked.
@@ -614,14 +695,24 @@ fn into_file(stream: impl IntoRawHandle) -> File {
 /// here ends the child at once: it must never return to the parent's code,
 /// and must never run the parent's destructors (hence `_exit`, not a
 /// return or an exit through the runtime).
-#[cfg(unix)]
-fn forked_child(requests: File, replies: File, stdin_fd: Option<i32>) -> ! {
+///
+/// `envs` are the variables set for the worker on top of this process's
+/// environment, exactly as an executed worker gets them: the child sets
+/// every one of them (the input passed on among them), so the fork start
+/// and the exec start see the same environment.
+#[cfg(target_os = "linux")]
+fn forked_child(requests: File, replies: File, sync: File, envs: &[(OsString, OsString)]) -> ! {
     use std::os::unix::io::AsRawFd;
     let fail = |message: String| -> ! {
         eprintln!("lajush worker: {message}");
         // SAFETY: ends the child without running the parent's destructors.
         unsafe { libc::_exit(1) };
     };
+    // The input the worker passes on to its commands, if any: the number
+    // is set in the child's environment, and its descriptor is the one
+    // descriptor the close below keeps.
+    let stdin_fd =
+        envs.iter().find(|(k, _)| k == crate::worker::STDIN_VAR).and_then(|(_, v)| v.to_str()).and_then(|v| v.parse::<i32>().ok());
     // The frame pipes become the standard streams.
     // SAFETY: plain arguments on open descriptors.
     if unsafe { libc::dup2(requests.as_raw_fd(), 0) } == -1 {
@@ -635,6 +726,14 @@ fn forked_child(requests: File, replies: File, stdin_fd: Option<i32>) -> ! {
     // SAFETY: no preconditions; a fresh fork is never a group leader.
     if unsafe { libc::setsid() } == -1 {
         fail(format!("cannot start a session of its own: {}", std::io::Error::last_os_error()));
+    }
+    // Tell the parent the session is started, so its assignment reads
+    // this process's session, not the parent's. The byte is written
+    // before the descriptors are closed (the sync pipe is one of them).
+    // SAFETY: plain arguments on an open descriptor.
+    let byte = [1u8];
+    if unsafe { libc::write(sync.as_raw_fd(), byte.as_ptr().cast(), 1) } != 1 {
+        fail(format!("cannot signal the parent that the session is started: {}", std::io::Error::last_os_error()));
     }
     // Nothing of the parent's stays open: a pipe end it kept would hold
     // the frames open past the other end's close, and the worker would
@@ -655,11 +754,11 @@ fn forked_child(requests: File, replies: File, stdin_fd: Option<i32>) -> ! {
             Err(e) => fail(format!("cannot open the null device: {e}")),
         }
     }
-    // The input passed on, named by its descriptor number.
-    if let Some(fd) = stdin_fd {
-        // SAFETY: the child is single-threaded (just forked), so no other
-        // thread reads the environment.
-        unsafe { std::env::set_var(crate::worker::STDIN_VAR, fd.to_string()) };
+    // The worker's variables, on top of the environment it inherits.
+    // SAFETY: the child is single-threaded (just forked), so no other
+    // thread reads the environment.
+    for (k, v) in envs {
+        unsafe { std::env::set_var(k, v) };
     }
     // SAFETY: ends the child without running the parent's destructors.
     unsafe { libc::_exit(crate::worker::main() as i32) };
