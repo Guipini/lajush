@@ -350,3 +350,100 @@ fn a_single_forked_session_requested_from_another_thread_still_works() {
         assert_eq!((o.stdout.as_str(), &o.status), ("from-thread\n", &Status::Done { exit: 0 }));
     });
 }
+
+/// The state field of `/proc/{pid}/stat`: `None` when the entry is gone
+/// (the process was reaped), otherwise the state letter. This reads
+/// `/proc` directly: a zombie must not count as dead, so a plain is-alive
+/// check cannot tell a reaped worker from one left behind as a zombie.
+#[cfg(target_os = "linux")]
+fn proc_state(pid: u32) -> Option<String> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next().map(str::to_owned)))
+}
+
+/// The parent pid of `/proc/{pid}/stat`, or `None` when the entry is gone.
+#[cfg(target_os = "linux")]
+fn proc_ppid(pid: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)?.parse().ok()))
+}
+
+/// A batch slot that finished must have its worker reaped while another
+/// slot is still running — not left as a zombie until the batch exits.
+/// Regression test for the `run_batch` zombie defect: dropping a session
+/// never waits for its worker (`Job::drop` only ends it), so a finished
+/// slot's worker stayed a zombie until the whole batch exited. Batch slots
+/// now call `Session::shutdown` before dropping the session, which stops
+/// and waits for the worker (current and retired alike) at once.
+///
+/// The first command writes its own worker pid (`$$` is the worker: the
+/// shell runs inside the worker process) and then sleeps 2 s, so the
+/// test can confirm the pid really is a child of the batch process
+/// before the slot ends. The second command sleeps 8 s, so the batch
+/// process is still alive for the whole check. The check reads
+/// `/proc/{pid}/stat` directly: a missing entry means reaped, state `Z`
+/// means the defect is back. Linux-only: `/proc` does not exist on macOS,
+/// where the check could not tell a reaped worker from a zombie.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_finished_batch_slot_worker_is_reaped_while_another_slot_runs() {
+    let dir = std::env::temp_dir().join(format!("lajush_batch_reap_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pidfile = dir.join("worker.pid");
+    let first = format!("echo $$ > {} ; sleep 2", pidfile.display());
+    let mut batch = std::process::Command::new(env!("CARGO_BIN_EXE_lajush"))
+        .args(["run_batch", &first, "sleep 8"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let batch_pid = batch.id();
+    // The fast slot writes its worker pid; wait for it, but fail honestly
+    // if the batch ends first — a finished batch cannot show the defect.
+    let start = Instant::now();
+    while !pidfile.exists() {
+        assert!(batch.try_wait().unwrap().is_none(), "the batch ended before its fast slot wrote a pid");
+        assert!(start.elapsed() < Duration::from_secs(10), "the fast batch slot never wrote its worker pid");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The file exists once created, but may still be empty for a moment
+    // between its creation and the write landing; retry the read briefly.
+    let mut pid: u32 = 0;
+    let start = Instant::now();
+    while pid == 0 {
+        if let Ok(text) = std::fs::read_to_string(&pidfile) {
+            pid = text.trim().parse().unwrap_or(0);
+        }
+        assert!(start.elapsed() < Duration::from_secs(2), "the worker pid file stayed unreadable");
+        if pid == 0 {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    // Confirm the observed pid is the batch's own worker (a direct child
+    // of the batch process) while it is still alive to be seen.
+    if let Some(ppid) = proc_ppid(pid) {
+        assert_eq!(ppid, batch_pid, "the observed pid {pid} is not a child of the batch process {batch_pid}");
+    }
+    // Now the slot ends; the worker must be reaped while the batch lives
+    // on (the second slot sleeps 8 s). A zombie here is the defect.
+    let start = Instant::now();
+    loop {
+        match proc_state(pid) {
+            None => break,
+            Some(state) if state == "Z" => {
+                panic!("worker {pid} is a zombie while the batch is still running")
+            }
+            Some(_) => {
+                assert!(start.elapsed() < Duration::from_secs(5), "worker {pid} was neither reaped nor a zombie after 5 s");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    assert!(batch.try_wait().unwrap().is_none(), "the batch ended before the reap check — the check is vacuous");
+    let status = batch.wait().unwrap();
+    assert!(status.success(), "the batch itself failed: {status}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

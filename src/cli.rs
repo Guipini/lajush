@@ -474,6 +474,13 @@ pub fn run_batch(args: &[&str]) -> u8 {
                     let (config, program, outcomes, cwd) = (config.clone(), program.clone(), &outcomes, args.cwd.as_deref());
                     let mut session = Session::single(config, program);
                     let outcome = session.run_capped(&commands[i], cwd, timeout, None, share);
+                    // Always stop-and-wait here: this process lives on
+                    // until every slot ends, so a worker left unreaped
+                    // would stay a zombie until the whole batch exits.
+                    // Dropping the session alone does not wait (it only
+                    // ends the workers via their jobs), so stop and wait
+                    // explicitly first.
+                    session.shutdown();
                     drop(session);
                     let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                     outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = Some(outcome);
