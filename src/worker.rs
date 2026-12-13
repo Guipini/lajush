@@ -59,6 +59,7 @@ impl Replies {
 
 /// Serves requests until the request stream ends; returns the exit status.
 pub fn main() -> u8 {
+    crate::startup_trace::mark("worker-main");
     // Taken first, while this is the only thread: the variable is not for
     // the commands to see.
     let stdin = passed_stdin();
@@ -71,6 +72,7 @@ pub fn main() -> u8 {
             return 2;
         }
     };
+    crate::startup_trace::mark("worker-config");
     // Unix has no kill-on-close job: the worker ends its own tree once the
     // server that owned it is gone.
     #[cfg(unix)]
@@ -82,6 +84,7 @@ pub fn main() -> u8 {
             return 2;
         }
     };
+    crate::startup_trace::mark("worker-streams");
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -89,6 +92,7 @@ pub fn main() -> u8 {
             return 2;
         }
     };
+    crate::startup_trace::mark("worker-runtime");
     let template = match runtime.block_on(crate::engine::new_shell()) {
         Ok(s) => s,
         Err(e) => {
@@ -96,16 +100,20 @@ pub fn main() -> u8 {
             return 2;
         }
     };
+    crate::startup_trace::mark("worker-shell");
     let limit = config.frame_limit;
     let replies = Replies { frames: Arc::new(Mutex::new(frames)), limit };
     let readers = Readers::new(replies.clone(), chunk_capacity(limit).min(64 * 1024));
     let mut next = Prepared::new(&template, stdin.as_ref()).ok();
+    crate::startup_trace::mark("worker-prepared");
     // The processes of this worker's job before any command ran. The worker
     // is a fresh session leader and has started nothing yet, so the only
     // process in its job is itself: no /proc scan is needed to know that.
     // (A scan here cost a full walk of /proc on every worker start.)
     let baseline: Vec<u32> = vec![std::process::id()];
     replies.send(Reply::Ready);
+    crate::startup_trace::mark("worker-ready");
+    let mut first = true;
     loop {
         let request = match read_frame(&mut requests, limit) {
             Ok(Some(frame)) => Request::decode(&frame),
@@ -122,6 +130,10 @@ pub fn main() -> u8 {
         let prepared = next.take().map_or_else(|| Prepared::new(&template, stdin.as_ref()), Ok);
         let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
         runtime.block_on(run_one(prepared, &config, &replies, &readers, call));
+        if first {
+            crate::startup_trace::mark("worker-first-done");
+            first = false;
+        }
         next = Prepared::new(&template, stdin.as_ref()).ok();
     }
 }

@@ -262,3 +262,91 @@ fn a_process_holding_stdout_still_returns_within_the_drain_wait() {
     assert!(matches!(o.status, Status::Background { .. }), "{o:?}");
     assert!(start.elapsed() < Duration::from_secs(2), "waited {:?} for a pipe held by ping", start.elapsed());
 }
+
+/// A one-shot session whose worker starts by forking this process instead
+/// of executing the program again (F20 deep rework): the child already
+/// holds the loaded binary, so the second dynamic load is skipped.
+///
+/// Honest label: these tests run in the libtest harness, which is
+/// multi-threaded, so `single_threaded()` is false here and they exercise
+/// the exec fallback, NOT the fork backend. They still verify the
+/// `single_forked` session works; the fork backend itself is covered by
+/// the CLI tests in `tests/cli.rs`, which spawn the real (single-threaded)
+/// binary.
+fn single_forked(vars: &[(&str, &str)]) -> Session {
+    Session::single_forked(config(vars), program())
+}
+
+#[test]
+fn a_single_forked_session_round_trips() {
+    let mut s = single_forked(&[]);
+    let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
+    assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
+}
+
+#[test]
+fn a_single_forked_session_is_isolated_from_a_shell_kill() {
+    // A command that ends its own shell ends the worker, not the session:
+    // the call reports the worker died, and a fresh session works.
+    let mut s = single_forked(&[]);
+    let o = s.run(if cfg!(windows) { "taskkill /F /PID $$ >/dev/null" } else { "kill -9 $$" }, None, None, None);
+    assert_eq!(o.status, Status::WorkerDied, "{o:?}");
+    let mut s = single_forked(&[]);
+    let o = s.run("echo ok-after-kill", None, None, None);
+    assert_eq!((o.stdout.as_str(), &o.status), ("ok-after-kill\n", &Status::Done { exit: 0 }));
+}
+
+#[test]
+fn a_single_forked_session_times_out_a_busy_loop() {
+    // The C1 guard: the worker's runtime must still time out a busy
+    // loop on time — the runtime is multi-threaded, not current-thread.
+    let mut s = single_forked(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run("echo before; while :; do :; done", None, Some(CallTimeout::from_millis("timeout_ms", 1000).unwrap()), None);
+    assert_eq!((o.stdout.as_str(), &o.status), ("before\n", &Status::Timeout));
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    let mut s = single_forked(&[]);
+    let o = s.run("echo ok-after-busy", None, None, None);
+    assert_eq!((o.stdout.as_str(), &o.status), ("ok-after-busy\n", &Status::Done { exit: 0 }));
+}
+
+#[test]
+fn a_single_forked_session_kills_detached_work_at_teardown() {
+    let dir = std::env::temp_dir().join(format!("lajush_forked_detached_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = single_forked(&[]);
+    let o = s.run("sh -c '(sleep 2; echo late > late.txt) & echo started'", Some(dir.to_str().unwrap()), None, None);
+    // The detached sleeper is work left behind, so the call is Background
+    // and the worker is retired — the same contract as
+    // `background_work_retires_the_worker` on an executed worker. The
+    // point of this test is the teardown below: the sleeper must not
+    // survive the session.
+    //
+    // The status itself is not asserted exactly: whether the worker
+    // reports Done or Background for a detached subshell depends on the
+    // drain/reader timing (the subshell holds an output pipe, and the
+    // worker's check for other processes running races its exit), and it
+    // flips under load. Either way the command completed with exit 0 and
+    // the session ends below.
+    assert_eq!(o.stdout.as_str(), "started\n");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    drop(s);
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!dir.join("late.txt").exists(), "detached work must not survive the session");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_single_forked_session_requested_from_another_thread_still_works() {
+    // Forking is only safe single-threaded: a request from a scoped thread
+    // must fall back to executing the worker, not deadlock or fail.
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let mut s = single_forked(&[]);
+            s.run("echo from-thread", None, None, None)
+        });
+        let o = handle.join().unwrap();
+        assert_eq!((o.stdout.as_str(), &o.status), ("from-thread\n", &Status::Done { exit: 0 }));
+    });
+}

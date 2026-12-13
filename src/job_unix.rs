@@ -58,7 +58,14 @@ impl Job {
     /// Puts `child`, started from a command [`prepare`]d for it, and its
     /// session in the job.
     pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
-        let pid = i32::try_from(child.id()).map_err(io::Error::other)?;
+        self.assign_pid(child.id())
+    }
+
+    /// Puts the process `pid` (a session leader of its own) in the job:
+    /// for a worker started without executing it again (see
+    /// [`crate::session`]'s fork start), which has no `Child` to hand over.
+    pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
+        let pid = i32::try_from(pid).map_err(io::Error::other)?;
         // SAFETY: plain argument.
         let session = unsafe { libc::getsid(pid) };
         if session != pid {
@@ -138,6 +145,40 @@ impl Job {
     }
 }
 
+/// Whether this process has only its own thread: forking a worker is only
+/// safe then. A forked child of a multi-threaded process can deadlock on
+/// a lock another thread holds, so the check fails closed (unknown counts
+/// as multi-threaded) and the caller falls back to executing the worker.
+/// The check itself cannot close the race — a thread could spawn after
+/// it — so it is a guard against misuse, not the guarantee: the guarantee
+/// is the caller's construction (the CLI's one-shot run, single-threaded).
+pub fn single_threaded() -> bool {
+    std::fs::read_dir("/proc/self/task").map(|entries| entries.count() <= 1).unwrap_or(false)
+}
+
+/// Closes every open descriptor from `first` up, except `keep`: for a
+/// forked worker, which must not hold the parent's pipe ends or files
+/// (one it kept would hold the frames open forever). The descriptors
+/// are listed before any is closed.
+pub fn close_fds_except(first: i32, keep: Option<i32>) -> io::Result<()> {
+    let mut fds: Vec<i32> = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let entry = entry?;
+        if let Some(name) = entry.file_name().to_str()
+            && let Ok(fd) = name.parse::<i32>()
+            && fd >= first
+            && Some(fd) != keep
+        {
+            fds.push(fd);
+        }
+    }
+    for fd in fds {
+        // SAFETY: plain argument; a descriptor already closed gives an error.
+        unsafe { libc::close(fd) };
+    }
+    Ok(())
+}
+
 /// Makes this process the first of a session of its own, the job that
 /// [`Job::adopt`] names by this process's id. A process that already leads
 /// its process group (the shell may start a program so) cannot start a
@@ -200,26 +241,81 @@ fn end_session(session: i32) {
     // SAFETY: no preconditions.
     let (me, my_group) = unsafe { (libc::getpid(), libc::getpgid(0)) };
     let until = Instant::now() + TERMINATE_FOR;
-    let mut wait = FIRST_LOOK;
+    // Looked at before anything is killed: a process whose parent dies
+    // first moves to init and could no longer be found below the session.
+    // Ending the leader first broke this — its nested-session descendants
+    // were reparented out of reach before the scan ran — so the scan
+    // comes first, and only processes it saw are ever ended.
+    let mut left: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
+    if left.is_empty() {
+        return;
+    }
+    kill_session(session, my_group, &left);
+    // The kills end what the scan saw. Confirm by those pids alone: a
+    // signalled process dies within microseconds, so a brief spin
+    // usually confirms it, and the clean case costs one scan and a few
+    // stat reads — no second scan, no sleep.
+    let spin_until = Instant::now() + Duration::from_micros(100);
     loop {
-        // Looked at before anything is killed: a process whose parent dies
-        // first moves to init and could no longer be found below the session.
-        let left: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
-        // The session's first group at once, unless this process is in it
-        // (it would end before the rest).
-        if my_group != session {
-            // SAFETY: plain arguments; a group that is gone gives an error.
-            unsafe { libc::kill(-session, libc::SIGKILL) };
-        }
-        if left.is_empty() || Instant::now() >= until {
+        if left.iter().all(|&pid| pid_gone(pid)) {
             return;
         }
-        for pid in left {
-            // SAFETY: plain arguments.
-            unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        if Instant::now() >= spin_until {
+            break;
+        }
+        std::hint::spin_loop();
+    }
+    // One of them may still be alive: sleep, then one bounded rescan, to
+    // catch anything created after the first scan or reparented since.
+    // What it finds is ended the same way; afterwards the known pids are
+    // checked again until they are gone or the deadline passes.
+    let mut wait = FIRST_LOOK;
+    let mut rescanned = false;
+    loop {
+        if Instant::now() >= until {
+            return;
         }
         pause(&mut wait);
+        if left.iter().all(|&pid| pid_gone(pid)) {
+            return;
+        }
+        if !rescanned {
+            rescanned = true;
+            let again: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
+            if again.is_empty() {
+                return;
+            }
+            kill_session(session, my_group, &again);
+            left.extend(again.iter().copied());
+        }
     }
+}
+
+/// Ends the session's first group (unless this process is in it) and
+/// every process `pids` names. Only processes a scan saw while the tree
+/// was intact are ended: a leader already ended, whose id may since have
+/// been reused by another process, is not among them, so it is never
+/// ended here.
+fn kill_session(session: i32, my_group: i32, pids: &[u32]) {
+    // The session's first group at once, unless this process is in it
+    // (it would end before the rest).
+    if my_group != session {
+        // SAFETY: plain arguments; a group that is gone gives an error.
+        unsafe { libc::kill(-session, libc::SIGKILL) };
+    }
+    for &pid in pids {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
+}
+
+/// Whether `pid` is gone: no such process, or ended and not yet waited
+/// for. A zombie is gone for our purpose — it holds nothing and runs
+/// nothing; its parent reaps it. (A pid since reused by another process
+/// reads as alive here; the rescan in [`end_session`], which only counts
+/// processes below this session, is the arbiter then.)
+fn pid_gone(pid: u32) -> bool {
+    proc_stat(pid).is_none_or(|s| s.zombie)
 }
 
 /// One process as `/proc/<pid>/stat` describes it.
