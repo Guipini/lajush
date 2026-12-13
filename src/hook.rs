@@ -73,13 +73,21 @@ pub fn main(args: &[&str]) -> u8 {
         eprintln!("lajush hook: expected one client id (usage: lajush hook <client>, payload on stdin); not denying");
         return 0;
     };
+    // Classify the client before draining stdin: a client with no hook
+    // needs no payload, and an unknown client is never denied, so neither
+    // waits for stdin — an open stdin must never hold the answer hostage.
+    // Only a client with a hook to run is drained, and only within the
+    // grace period, never to EOF.
+    let Some(deny) = deny_for(client) else {
+        match crate::install::no_hook_reason(client) {
+            Some(why) => eprintln!("lajush hook: {client} has no hook: {why}; not denying"),
+            None => eprintln!("lajush hook: unknown client {client:?}; not denying"),
+        }
+        return 0;
+    };
     // Drain what the client sends, so it is never left writing to a closed
     // pipe — but only within the grace period, never to EOF.
     let _ = drain_stdin();
-    let Some(deny) = deny_for(client) else {
-        eprintln!("lajush hook: unknown client {client:?}; not denying");
-        return 0;
-    };
     let out = match deny {
         Deny::Exit2 => {
             eprintln!("{REASON}");

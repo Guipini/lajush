@@ -276,8 +276,10 @@ struct Client {
     /// Where the client reads instructions for every project from, if
     /// anywhere lajush knows; an error says why the rule is left out.
     rules: Option<RulesAt>,
-    /// Why lajush has no hook for a client with a shell of its own: said on
-    /// install, so the user knows that shell stays on.
+    /// Why lajush has no hook for this client: said on install, so the user
+    /// knows the client's own shell stays on — or that there is no shell
+    /// for a hook to deny. `lajush hook <client>` says the same instead of
+    /// calling a client it knows unknown.
     no_hook: Option<&'static str>,
     /// The hook that denies the client's own shell tool, if lajush has one for it.
     hook: Option<Hook>,
@@ -362,7 +364,7 @@ const CLIENTS: &[Client] = &[
         },
         fields: json_fields,
         rules: None,
-        no_hook: None,
+        no_hook: Some("Claude Desktop runs no shell, so there is no shell tool for a hook to deny"),
         hook: None,
     },
     Client {
@@ -652,6 +654,15 @@ fn opencode_dir(places: &Places) -> PathBuf {
 /// The ids of every client, for messages.
 fn ids() -> String {
     CLIENTS.iter().map(|c| c.id).collect::<Vec<_>>().join(", ")
+}
+
+/// Why lajush has no hook for a client it knows, if it has none: the
+/// single source of truth for that answer, shared by `install` (which
+/// says it) and `lajush hook <client>` (which says it instead of calling
+/// the client unknown). `None` for a client lajush does not know, and for
+/// one that has a hook.
+pub fn no_hook_reason(id: &str) -> Option<&'static str> {
+    CLIENTS.iter().find(|c| c.id == id).and_then(|c| c.no_hook)
 }
 
 /// `<file>` with `suffix` added to its name.
@@ -1317,5 +1328,17 @@ mod tests {
             assert_eq!(hook_command("lajush", "codex"), None);
             assert!(!is_lajush_exe("/a/lajush.exe"));
         }
+    }
+
+    #[test]
+    fn no_hook_reason_comes_from_the_clients_table() {
+        // Known clients with no hook: the table's own reason, word for word.
+        assert!(no_hook_reason("pi").is_some_and(|r| r.contains("TypeScript")));
+        assert!(no_hook_reason("omp").is_some_and(|r| r.contains("TypeScript")));
+        assert!(no_hook_reason("opencode").is_some_and(|r| r.contains("plugin")));
+        assert!(no_hook_reason("claude-desktop").is_some_and(|r| r.contains("no shell")));
+        // A client with a hook, and one lajush does not know at all: none.
+        assert_eq!(no_hook_reason("claude-code"), None);
+        assert_eq!(no_hook_reason("nobody"), None);
     }
 }
