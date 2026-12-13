@@ -330,25 +330,25 @@ fn a_single_forked_session_times_out_a_busy_loop() {
     assert_eq!((o.stdout.as_str(), &o.status), ("ok-after-busy\n", &Status::Done { exit: 0 }));
 }
 
-/// The worker runtime has one thread now (every worker: MCP, `run_batch`
-/// and `run`), so a background task that never yields could hold that
-/// thread and starve a foreground wait that needs the runtime's timer or
-/// child-wait driver. The parent timeout cannot show this — it ends the
-/// call either way, as `a_single_forked_session_times_out_a_busy_loop`
-/// proves — so these calls must finish by themselves, well inside the
-/// parent deadline: a foreground `sleep 1` beside a background busy loop,
-/// and (Unix) a `read -t 1` whose input stays open with nothing to read.
-/// If either only ends at the parent deadline, the one-thread runtime is
-/// starving it and the audit's fallback is `worker_threads(2)`.
+/// Regression only — NOT timer evidence (audit A-1). A foreground
+/// `sleep 1` beside a background busy loop, and (Unix) a `read -t 1`
+/// whose input stays open with nothing to read, must finish by
+/// themselves well inside the parent deadline. But both waits are
+/// synchronous on the shell's own thread (the bundled `sleep` sleeps
+/// the thread; brush's `read -t` polls its input), so neither needs a
+/// worker thread or the runtime's timer driver, and this test would
+/// pass even if both were starved. The waits that do need the runtime
+/// are guarded by
+/// `a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop`.
 #[test]
-fn a_worker_timer_is_not_starved_by_a_background_busy_loop() {
+fn a_foreground_sleep_and_read_finish_beside_a_background_busy_loop() {
     let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
     let start = Instant::now();
     let o = s.run("while :; do :; done & sleep 1; echo done", None, Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()), None);
     assert_eq!(o.stdout.as_str(), "done\n", "{o:?}");
     assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
     assert!(start.elapsed() >= Duration::from_millis(800), "the sleep did not run its second: {:?}", start.elapsed());
-    assert!(start.elapsed() < Duration::from_secs(5), "the foreground sleep was starved: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5), "the foreground sleep did not finish beside the busy loop: {:?}", start.elapsed());
     drop(s);
 
     // The read's input is a fifo a background sleep holds open, so
@@ -369,10 +369,59 @@ fn a_worker_timer_is_not_starved_by_a_background_busy_loop() {
         assert!(o.stdout.starts_with("done-"), "{o:?}");
         assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
         assert!(start.elapsed() >= Duration::from_millis(800), "the read did not wait for its timeout: {:?}", start.elapsed());
-        assert!(start.elapsed() < Duration::from_secs(5), "the read timer was starved: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(5), "the read did not finish beside the busy loop: {:?}", start.elapsed());
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The real D-2 evidence (audit A-1): waits that need the runtime
+/// itself, beside a background busy loop that never yields and so holds
+/// one worker thread for good. A foreground `timeout 1 sleep 5` ends by
+/// its own tokio timer (the `timeout` builtin's), which only a parked
+/// worker thread drives — the thread blocking on the runtime parks
+/// without driving it — so it must finish by itself in about a second
+/// with status 124, far inside the parent deadline; on a one-thread
+/// runtime it would end only at that deadline. And a second background
+/// job beside the loop must actually run and leave its side effect, not
+/// queue behind the loop for ever. Both patterns are cross-platform
+/// (bundled `timeout`/`sleep`/`cat`, a plain redirection), so this runs
+/// on the Windows leg too, with no cfg.
+#[test]
+fn a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop() {
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run(
+        "while :; do :; done & timeout 1 sleep 5; echo done-$?",
+        None,
+        Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+        None,
+    );
+    assert_eq!(o.stdout.as_str(), "done-124\n", "{o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() >= Duration::from_millis(800), "the timeout did not wait its second: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5), "the timeout timer was starved by the busy loop: {:?}", start.elapsed());
+    drop(s);
+
+    // The second background job writes a file while the foreground
+    // waits; the file's contents, read back by the foreground, are the
+    // proof it ran.
+    let dir = std::env::temp_dir().join(format!("lajush_second_job_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run(
+        "while :; do :; done & echo x > f & sleep 1; cat f",
+        Some(dir.to_str().unwrap()),
+        Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+        None,
+    );
+    assert_eq!(o.stdout.as_str(), "x\n", "the second background job did not run beside the busy loop: {o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() < Duration::from_secs(5), "the call did not finish beside the busy loop: {:?}", start.elapsed());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

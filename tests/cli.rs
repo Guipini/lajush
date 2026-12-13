@@ -518,9 +518,37 @@ fn run_uses_the_config_loaded_after_the_fork() {
     assert!(stdout.contains("bytes cut"), "output was not capped: {stdout}");
 }
 
+/// The eager fork's failure path: a broken config is only read after the
+/// worker has forked, so the run must still fail with the old status
+/// (2), print none of the command's output, and not hang on the worker
+/// it started — dropping the session ends that worker.
+#[test]
+fn run_with_a_broken_config_exits_2_without_running_the_command() {
+    let start = std::time::Instant::now();
+    let out = lajush().env("LAJUSH_OUTPUT_CAP", "lots").args(["run", "echo should-not-print"]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "", "the command must not run: {}", text(&out.stdout));
+    assert!(start.elapsed() < std::time::Duration::from_secs(10), "the failed run hung: {:?}", start.elapsed());
+}
+
+/// `--file` is read before the worker forks and before the config is
+/// checked, so an unreadable file keeps its old status (125) even when
+/// the config is broken too.
+#[test]
+fn run_with_an_unreadable_file_exits_125_even_with_a_broken_config() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let missing = dir.join("command.sh");
+    let start = std::time::Instant::now();
+    let out = lajush().env("LAJUSH_OUTPUT_CAP", "lots").args(["run", "--file", missing.to_str().unwrap()]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(125), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "");
+    assert!(start.elapsed() < std::time::Duration::from_secs(10), "the failed run hung: {:?}", start.elapsed());
+}
+
 /// A busy loop still times out on time through the forked worker: the
-/// worker's runtime has one thread now, and a command that never ends
-/// must not stall the timeout. (The session-level guard is
+/// worker's runtime has two threads now (audit D-2), and a command that
+/// never ends must not stall the timeout. (The session-level guard is
 /// `a_single_forked_session_times_out_a_busy_loop`; this one runs the
 /// real single-threaded binary, so the fork backend is exercised too.)
 #[test]
