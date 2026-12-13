@@ -1470,11 +1470,13 @@ fn awk_stdout_stderr_dev_full() {
         "No space left on device\nawk: warning: error writing standard output: reason unknown\n",
     );
     // Closing a pipe flushes plain output first, best effort and
-    // silent: to `/dev/full` it returns the pipe's 0 with no
-    // warning, no `ERRNO` and no final warning, policy or not.
+    // silent. The pipe opens first and plain `x` is printed after
+    // the pipe-open, so the explicit close to `/dev/full` is
+    // silent: it returns the pipe's 0 with no warning, no `ERRNO`
+    // and no final warning, policy or not.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{print "x"; print "y" | "cat > pipe-stdout.txt"; print close("cat > pipe-stdout.txt") > "errno.txt"; print "[" ERRNO "]" > "errno.txt"}' >/dev/full; echo rc=$?; cat errno.txt pipe-stdout.txt"#,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-stdout.txt"; print "x"; print close("cat > pipe-stdout.txt") > "errno.txt"; print "[" ERRNO "]" > "errno.txt"}' >/dev/full; echo rc=$?; cat errno.txt pipe-stdout.txt"#,
         "rc=0\n0\n[]\ny\n",
         "",
     );
