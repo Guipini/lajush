@@ -692,6 +692,105 @@ fn awk_redirected_print_keeps_gawk_answers() {
     assert!(bad.is_empty(), "{} of 17 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A `print` whose arguments are all fields of fixed index (F23)
+/// splits the record once, up to the largest of them, instead of
+/// resuming the split at every argument. Nothing observable may
+/// change: the output order, fields past `NF`, `$0` alone or mixed
+/// in, a record already split part-way, `NF` before and after, a
+/// mutated record, and the redirect target evaluated after the
+/// arguments. Anything that is not a fixed field — a dynamic index,
+/// an assignment, an increment, a call, `NF` — keeps the old
+/// argument-by-argument evaluation. Expected answers are gawk's on
+/// the same files.
+#[test]
+fn awk_fixed_field_print_keeps_gawk_answers() {
+    let d = fresh_dir("awk_fixed_field_print");
+    std::fs::write(d.join("nums.txt"), "1 2 3 4 5 6 7 8 9 10 11 12 13\n10 20 30 40 50 60 70 80 90 100 110 120 130\n").unwrap();
+    std::fs::write(d.join("short.txt"), "a b c\n\nx y\n").unwrap();
+    std::fs::write(d.join("colon.txt"), "p:q:r:s\nt:u:v:w\n").unwrap();
+    std::fs::write(d.join("char.txt"), "1a2A3a4\n5A6a7\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // Rising, falling, repeated and out of order.
+            ("awk '{print $1,$5,$13}' nums.txt", "1 5 13\n10 50 130\n"),
+            ("awk '{print $13,$5,$1}' nums.txt", "13 5 1\n130 50 10\n"),
+            ("awk '{print $1,$13,$1,$13}' nums.txt", "1 13 1 13\n10 130 10 130\n"),
+            // A low field read first, in the same statement or an
+            // earlier print, then a print up to a high one: the
+            // stopped split resumes to the largest field asked for.
+            ("awk '{x=$1; print $2,$13}' nums.txt", "2 13\n20 130\n"),
+            ("awk '{print $1; print $5,$13}' nums.txt", "1\n5 13\n10\n50 130\n"),
+            // Past `NF`: a short record, an empty one, a field that
+            // does not exist, and an index far past the end.
+            ("awk '{print $1,$5,$3}' short.txt", "a  c\n  \nx  \n"),
+            ("awk '{print $99,$1}' short.txt", " a\n \n x\n"),
+            ("awk '{print $2,$1}' short.txt", "b a\n \ny x\n"),
+            ("awk '{print $1,$1000000,$2}' nums.txt", "1  2\n10  20\n"),
+            // A fractional index truncates, `$0.9` being `$0`.
+            ("awk '{print $1.9,$2.9}' nums.txt", "1 2\n10 20\n"),
+            ("awk '{print $0.9,$1}' nums.txt", "1 2 3 4 5 6 7 8 9 10 11 12 13 1\n10 20 30 40 50 60 70 80 90 100 110 120 130 10\n"),
+            // `$0` alone, and mixed with fixed fields either way.
+            ("awk '{print $0}' nums.txt", "1 2 3 4 5 6 7 8 9 10 11 12 13\n10 20 30 40 50 60 70 80 90 100 110 120 130\n"),
+            ("awk '{print $0,$2}' nums.txt", "1 2 3 4 5 6 7 8 9 10 11 12 13 2\n10 20 30 40 50 60 70 80 90 100 110 120 130 20\n"),
+            ("awk '{print $2,$0}' nums.txt", "2 1 2 3 4 5 6 7 8 9 10 11 12 13\n20 10 20 30 40 50 60 70 80 90 100 110 120 130\n"),
+            ("awk '{print $0,$0}' short.txt", "a b c a b c\n \nx y x y\n"),
+            // Not fixed fields: the old evaluation, in order. A
+            // dynamic index, an increment in the index, an assignment
+            // among the fields, a call that changes a field, `NF`.
+            ("awk '{i=2; j=13; print $i,$j}' nums.txt", "2 13\n20 130\n"),
+            ("awk '{i=1; print $(i++),$2,i}' nums.txt", "1 2 2\n10 20 2\n"),
+            ("awk '{print $1,($2=\"x\"),$3}' nums.txt", "1 x 3\n10 x 30\n"),
+            ("awk 'function f(){$2=\"z\"; return $2} {print $1,f(),$2}' nums.txt", "1 z z\n10 z z\n"),
+            ("awk '{print $1,NF,$13}' nums.txt", "1 13 13\n10 13 130\n"),
+            // `NF` after a partial split, after a fixed-field print
+            // that stopped short of the end, and before one.
+            ("awk '{x=$1; print NF,$13}' nums.txt", "13 13\n13 130\n"),
+            ("awk '{print $1,$5; print NF}' nums.txt", "1 5\n13\n10 50\n13\n"),
+            ("awk '{print NF; print $1,$13}' nums.txt", "13\n1 13\n13\n10 130\n"),
+            // The record changed before the print: a set field and
+            // the rebuilt `$0`, a new `$0` (also after a partial
+            // split), `NF` shrunk and grown, a field set past `NF`.
+            (
+                "awk '{$2=\"x y\"; print $1,$2,$3,$0}' nums.txt",
+                "1 x y 3 1 x y 3 4 5 6 7 8 9 10 11 12 13\n10 x y 30 10 x y 30 40 50 60 70 80 90 100 110 120 130\n",
+            ),
+            ("awk '{$0=\"p q r s\"; print $4,$1,$0}' nums.txt", "s p p q r s\ns p p q r s\n"),
+            ("awk '{x=$1; $0=\"p q r\"; print $3,$1}' nums.txt", "r p\nr p\n"),
+            ("awk '{NF=2; print $1,$3,$0}' nums.txt", "1  1 2\n10  10 20\n"),
+            (
+                "awk '{NF=14; print $14,$1,$0}' nums.txt",
+                " 1 1 2 3 4 5 6 7 8 9 10 11 12 13 \n 10 10 20 30 40 50 60 70 80 90 100 110 120 130 \n",
+            ),
+            ("awk '{$15=\"z\"; print $13,$15,$14}' nums.txt", "13 z \n130 z \n"),
+            // Redirected: a literal target reused record after
+            // record, the same output appended to, and a target
+            // computed per record.
+            ("awk '{print $13,$1 > \"fx.txt\"}' nums.txt; cat fx.txt", "13 1\n130 10\n"),
+            ("awk '{print $5,$1 > \"fx2.txt\"; print $13,$2 >> \"fx2.txt\"}' nums.txt; cat fx2.txt", "5 1\n13 2\n50 10\n130 20\n"),
+            ("awk '{print $13,$1 > (\"fx\" NR \".txt\")}' nums.txt; cat fx1.txt fx2.txt", "13 1\n130 10\n"),
+            // `OFS` and `ORS` as they stand for the print.
+            ("awk 'BEGIN{OFS=\"-\"; ORS=\";\\n\"} {print $3,$1,$2}' nums.txt", "3-1-2;\n30-10-20;\n"),
+            // Other separators: one character, each character, and a
+            // regular expression, whose split is made whole.
+            ("awk 'BEGIN{FS=\":\"} {print $3,$1,$4}' colon.txt", "r p s\nv t w\n"),
+            ("awk 'BEGIN{FS=\"\"} {print $5,$1,$3}' short.txt", "c a b\n  \n x y\n"),
+            ("awk 'BEGIN{FS=\"[a]\"} {print $4,$1}' char.txt", " 1\n 5A6\n"),
+            // Grouped, signed and string indices are not the fixed
+            // form, and `printf` is not this print: all as before.
+            ("awk '{print ($1),($13)}' nums.txt", "1 13\n10 130\n"),
+            ("awk '{print $+1,$2}' nums.txt", "1 2\n10 20\n"),
+            ("awk '{print $\"2\",$1}' nums.txt", "2 1\n20 10\n"),
+            ("awk '{printf \"%s %s\\n\",$13,$1}' nums.txt", "13 1\n130 10\n"),
+            // A raw byte in a printed field, and in a plain string,
+            // reaches the redirect file as that byte.
+            ("awk 'BEGIN{$0=\"a\\xffb c\"; print $1,$2 > \"sb.txt\"}'; od -An -tx1 sb.txt", " 61 ff 62 20 63 0a\n"),
+            ("awk 'BEGIN{print \"a\\xffb\" > \"sb2.txt\"}'; od -An -tx1 sb2.txt", " 61 ff 62 0a\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 42 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
 /// A started program can read `<(…)`: it gets the path of a temporary file
 /// holding the command's whole output, removed once the program ends, as
 /// Windows programs cannot open `/dev/fd/N`; and `/dev/null` reaches it as

@@ -1695,6 +1695,18 @@ impl<'p> Interp<'p> {
                 text.push_str(&self.record);
             } else {
                 let ofs = self.gstr(OFS);
+                // Fields of fixed index only: split once, up to the
+                // largest of them, instead of resuming the split at
+                // every argument (F23). No argument can then change
+                // the record, `OFS` or anything else between fields,
+                // so the output order and the `ORS` and redirect
+                // evaluation after the arguments are as they were;
+                // anything else keeps the argument-by-argument path.
+                if let Some(max) = Self::fixed_field_max(args)
+                    && max > 0
+                {
+                    self.ensure_split_upto(max)?;
+                }
                 for (i, a) in args.iter().enumerate() {
                     if i > 0 {
                         text.push_str(&ofs);
@@ -1721,6 +1733,30 @@ impl<'p> Interp<'p> {
         }
         let bytes = rawbytes::encode(text);
         self.write(redirect, &bytes)
+    }
+
+    /// The largest field index a `print` asks for, when every argument
+    /// is a field of fixed index (`$1`, `$5`, `$13`, `$0`): the one
+    /// split such a print needs before its arguments are written.
+    /// `None` for anything else — a dynamic index, `NF`, an assignment,
+    /// a call, any other expression — whose evaluation must stay in
+    /// argument order. A negative constant is `None` too, so its fatal
+    /// still happens where the argument stands, after the fields
+    /// before it; a fraction truncates and a huge index saturates,
+    /// exactly as `field_index` reads them. No allocation: the
+    /// arguments themselves are only inspected.
+    fn fixed_field_max(args: &[Expr]) -> Option<usize> {
+        let mut max = 0;
+        for arg in args {
+            let Expr::Field(index) = arg else { return None };
+            let Expr::Num(n) = **index else { return None };
+            let n = n.trunc();
+            if n < 0.0 || n.is_nan() {
+                return None;
+            }
+            max = max.max(n as usize);
+        }
+        Some(max)
     }
 
     /// A field as `print` writes it, straight from the record when it
@@ -3180,6 +3216,32 @@ mod tests {
         assert_eq!(spans("aAb", Split::Char('a'), false), Some(vec!["", "Ab"]), "a letter separator is literal, case and all");
         assert_eq!(spans("a:b\nc", Split::Char(':'), true), None, "paragraph mode splits at newlines too");
         assert_eq!(spans("a,b", Split::Regex(Rc::from(",+")), false), None);
+    }
+
+    #[test]
+    fn fixed_field_print_splits_once_to_its_largest_field() {
+        let field = |n: f64| Expr::Field(Box::new(Expr::Num(n)));
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), field(5.0), field(13.0)]), Some(13));
+        assert_eq!(Interp::fixed_field_max(&[field(13.0), field(1.0), field(13.0)]), Some(13));
+        assert_eq!(Interp::fixed_field_max(&[field(0.0), field(2.0)]), Some(2));
+        assert_eq!(Interp::fixed_field_max(&[field(0.0)]), Some(0));
+        assert_eq!(Interp::fixed_field_max(&[field(1.9), field(2.9)]), Some(2), "a fraction truncates, as `field_index` reads it");
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), field(1e30)]), Some(usize::MAX), "a huge index saturates, as there");
+        assert_eq!(Interp::fixed_field_max(&[field(f64::INFINITY)]), Some(usize::MAX), "an infinite index saturates, as there");
+        assert_eq!(Interp::fixed_field_max(&[field(-0.9)]), Some(0), "a fraction above -1 truncates to `$0`");
+        // Anything whose evaluation belongs in argument order, and a
+        // negative constant whose fatal belongs where it stands.
+        assert_eq!(Interp::fixed_field_max(&[field(f64::NAN)]), None, "NaN is not a fixed field");
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), field(-1.0)]), None);
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), Expr::Var(Var::Global(NF))]), None, "`NF` is not a fixed field");
+        assert_eq!(Interp::fixed_field_max(&[Expr::Field(Box::new(Expr::Var(Var::Global(30))))]), None, "a dynamic index");
+        assert_eq!(Interp::fixed_field_max(&[Expr::Field(Box::new(Expr::Neg(Box::new(Expr::Num(1.0)))))]), None, "`$-1`");
+        assert_eq!(Interp::fixed_field_max(&[Expr::Group(Box::new(field(1.0)))]), None, "a grouped field keeps the old path");
+        let assign = Expr::Assign(None, Box::new(field(2.0)), Box::new(Expr::Num(9.0)));
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), assign]), None, "an assignment");
+        assert_eq!(Interp::fixed_field_max(&[field(1.0), Expr::Call(0, Vec::new())]), None, "a call");
+        let incr = Expr::Incr { pre: false, delta: 1.0, target: Box::new(Expr::Var(Var::Global(30))) };
+        assert_eq!(Interp::fixed_field_max(&[Expr::Field(Box::new(incr))]), None, "an increment in the index");
     }
 
     #[test]
