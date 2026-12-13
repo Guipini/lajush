@@ -44,24 +44,30 @@ fn start() -> Instant {
 }
 
 /// Prints one trace line for `stage` when tracing is on, nothing otherwise.
-/// The line goes out in a single `write`, so in the usual case (a short
-/// line to a pipe, atomic up to `PIPE_BUF`) the marks of two processes
-/// sharing one standard error do not interleave mid-line, as split
-/// `eprintln!` writes once garbled them. Best-effort only: a partial
+/// On Unix the line goes out in a single `write`, so in the usual case (a
+/// short line to a pipe, atomic up to `PIPE_BUF`) the marks of two
+/// processes sharing one standard error do not interleave mid-line, as
+/// split `eprintln!` writes once garbled them. Best-effort only: a partial
 /// write or `EINTR` drops the rest of the line without a retry, and the
-/// `PIPE_BUF` guarantee does not cover a file or a terminal — this is
-/// diagnostics, never output a caller may rely on.
-// The count cast is the platform's: `size_t` on Unix, `c_uint` for the
-// Windows CRT `_write`, so it is only redundant on some platforms.
-#[allow(clippy::unnecessary_cast)]
+/// `PIPE_BUF` guarantee does not cover a file or a terminal. Off Unix
+/// there is no `libc` to write with (it is a `cfg(unix)` dependency), so
+/// the line goes through the standard error stream as it did before the
+/// single-write change, garble and all — this is diagnostics, never output
+/// a caller may rely on.
+// The count cast is to the platform's `size_t`, so it is only redundant
+// where that is `usize` itself.
+#[cfg_attr(unix, allow(clippy::unnecessary_cast))]
 pub fn mark(stage: &str) {
     if enabled() {
         let line = format!("lajush-trace {:.3} {stage}\n", start().elapsed().as_secs_f64() * 1000.0);
+        #[cfg(unix)]
         // SAFETY: plain arguments; the write is one call, and a failure
         // here is diagnostic only.
         unsafe {
             libc::write(2, line.as_ptr().cast(), line.len() as _);
         }
+        #[cfg(not(unix))]
+        eprint!("{line}");
     }
 }
 
