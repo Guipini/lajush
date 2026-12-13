@@ -85,14 +85,30 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-streams");
-    // Multi-thread on purpose: the shell runs background jobs as spawned
-    // tasks, and one of those may never yield (a busy loop, as in
-    // `while :; do :; done &` inside a substitution) — on a current-thread
-    // runtime that one task would freeze the only thread, so the worker
-    // could never answer again (see
-    // `a_substitution_does_not_wait_for_a_job_that_redirected_its_output`).
-    // A current-thread runtime was tried for F20 and reverted for this.
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    // Two worker threads, for every worker (MCP, `run_batch` and `run`
+    // alike), not the default one per processor: a thread spawn costs
+    // tens of microseconds at startup, and a short run never uses a pool
+    // sized by processors. Two, not one (audit D-2): background jobs run
+    // as spawned tasks on this pool, and a busy loop (`while :; do :;
+    // done &`) never yields, so it holds its thread for good; the thread
+    // that blocks on the runtime only parks and does not drive the
+    // timer/I/O driver, so with one thread that loop would starve the
+    // foreground's tokio timers (the `timeout` builtin's, for one) and
+    // any second background job, which would queue behind it and never
+    // run. The second thread, parked, drives the timer and takes the
+    // next job. That costs one more spawn than a single thread —
+    // roughly 0.02–0.04 ms of the saving given back. Residual risk,
+    // accepted: two background busy loops at once can still starve a
+    // timer or a third job; any bounded pool can be starved that way,
+    // and two covers the common pattern (one CPU-bound background job
+    // beside a waiting foreground) without paying for the full pool.
+    // (A current-thread runtime was tried for F20 and reverted: the same
+    // never-yielding job inside a substitution would freeze the only
+    // thread and the worker could never answer again — see
+    // `a_substitution_does_not_wait_for_a_job_that_redirected_its_output`.)
+    // Guarded by
+    // `a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop`.
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("lajush worker: cannot start runtime: {e}");

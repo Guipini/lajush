@@ -285,6 +285,26 @@ fn a_single_forked_session_round_trips() {
 }
 
 #[test]
+fn a_single_forked_early_session_runs_once_its_config_is_attached() {
+    // The eager fork: the worker starts before the config is read, and the
+    // config is attached after. The attached config differs from the
+    // placeholder's defaults where the call can see it — a 10-byte output
+    // cap against the placeholder's 4096 — so the capped output below
+    // proves the attach, not just the wiring. As with `single_forked`
+    // above, this runs the exec fallback under the multi-threaded
+    // harness, not the fork backend; the fork backend is covered by the
+    // CLI tests.
+    let mut s = Session::single_forked_early(config(&[]).frame_limit, program());
+    s.set_config(config(&[("LAJUSH_OUTPUT_CAP", "10")]));
+    let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
+    assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
+    let o = s.run("seq 1 20", None, None, None);
+    assert_eq!(o.status, Status::Done { exit: 0 }, "{o:?}");
+    assert!(o.stdout.contains("cut"), "the attached 10-byte cap must cut this, not the placeholder's 4096: {}", o.stdout);
+    assert!(o.made > 10, "the command made more than the cap: {o:?}");
+}
+
+#[test]
 fn a_single_forked_session_is_isolated_from_a_shell_kill() {
     // A command that ends its own shell ends the worker, not the session:
     // the call reports the worker died, and a fresh session works.
@@ -308,6 +328,100 @@ fn a_single_forked_session_times_out_a_busy_loop() {
     let mut s = single_forked(&[]);
     let o = s.run("echo ok-after-busy", None, None, None);
     assert_eq!((o.stdout.as_str(), &o.status), ("ok-after-busy\n", &Status::Done { exit: 0 }));
+}
+
+/// Regression only — NOT timer evidence (audit A-1). A foreground
+/// `sleep 1` beside a background busy loop, and (Unix) a `read -t 1`
+/// whose input stays open with nothing to read, must finish by
+/// themselves well inside the parent deadline. But both waits are
+/// synchronous on the shell's own thread (the bundled `sleep` sleeps
+/// the thread; brush's `read -t` polls its input), so neither needs a
+/// worker thread or the runtime's timer driver, and this test would
+/// pass even if both were starved. The waits that do need the runtime
+/// are guarded by
+/// `a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop`.
+#[test]
+fn a_foreground_sleep_and_read_finish_beside_a_background_busy_loop() {
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run("while :; do :; done & sleep 1; echo done", None, Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()), None);
+    assert_eq!(o.stdout.as_str(), "done\n", "{o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() >= Duration::from_millis(800), "the sleep did not run its second: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5), "the foreground sleep did not finish beside the busy loop: {:?}", start.elapsed());
+    drop(s);
+
+    // The read's input is a fifo a background sleep holds open, so
+    // nothing arrives and only its own one-second timeout can end it.
+    #[cfg(unix)]
+    {
+        let dir = std::env::temp_dir().join(format!("lajush_read_timer_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+        let start = Instant::now();
+        let o = s.run(
+            "mkfifo p; sleep 5 >p & while :; do :; done & read -t 1 x <p; echo done-$?",
+            Some(dir.to_str().unwrap()),
+            Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+            None,
+        );
+        assert!(o.stdout.starts_with("done-"), "{o:?}");
+        assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+        assert!(start.elapsed() >= Duration::from_millis(800), "the read did not wait for its timeout: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(5), "the read did not finish beside the busy loop: {:?}", start.elapsed());
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The real D-2 evidence (audit A-1): waits that need the runtime
+/// itself, beside a background busy loop that never yields and so holds
+/// one worker thread for good. A foreground `timeout 1 sleep 5` ends by
+/// its own tokio timer (the `timeout` builtin's), which only a parked
+/// worker thread drives — the thread blocking on the runtime parks
+/// without driving it — so it must finish by itself in about a second
+/// with status 124, far inside the parent deadline; on a one-thread
+/// runtime it would end only at that deadline. And a second background
+/// job beside the loop must actually run and leave its side effect, not
+/// queue behind the loop for ever. Both patterns are cross-platform
+/// (bundled `timeout`/`sleep`/`cat`, a plain redirection), so this runs
+/// on the Windows leg too, with no cfg.
+#[test]
+fn a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop() {
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run(
+        "while :; do :; done & timeout 1 sleep 5; echo done-$?",
+        None,
+        Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+        None,
+    );
+    assert_eq!(o.stdout.as_str(), "done-124\n", "{o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() >= Duration::from_millis(800), "the timeout did not wait its second: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(5), "the timeout timer was starved by the busy loop: {:?}", start.elapsed());
+    drop(s);
+
+    // The second background job writes a file while the foreground
+    // waits; the file's contents, read back by the foreground, are the
+    // proof it ran.
+    let dir = std::env::temp_dir().join(format!("lajush_second_job_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    let start = Instant::now();
+    let o = s.run(
+        "while :; do :; done & echo x > f & sleep 1; cat f",
+        Some(dir.to_str().unwrap()),
+        Some(CallTimeout::from_millis("timeout_ms", 8000).unwrap()),
+        None,
+    );
+    assert_eq!(o.stdout.as_str(), "x\n", "the second background job did not run beside the busy loop: {o:?}");
+    assert!(matches!(o.status, Status::Done { exit: 0 } | Status::Background { exit: 0 }), "{o:?}");
+    assert!(start.elapsed() < Duration::from_secs(5), "the call did not finish beside the busy loop: {:?}", start.elapsed());
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

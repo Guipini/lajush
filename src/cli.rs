@@ -165,18 +165,29 @@ fn read_file(path: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))
 }
 
-/// The settings, the worker program and the output folder swept, or the
-/// status to exit with.
-fn prepare() -> Result<(Config, WorkerProgram), u8> {
+/// The settings and the output folder swept, or the status to exit with.
+fn load_config() -> Result<Config, u8> {
     let config = Config::from_env().map_err(|e| {
         eprintln!("lajush: {}", e.0);
         2
     })?;
-    let program = WorkerProgram::this_exe().map_err(|e| {
+    output::sweep(&config.output_files.dir);
+    Ok(config)
+}
+
+/// The worker program, or the status to exit with.
+fn load_program() -> Result<WorkerProgram, u8> {
+    WorkerProgram::this_exe().map_err(|e| {
         eprintln!("lajush: cannot find this program: {e}");
         125
-    })?;
-    output::sweep(&config.output_files.dir);
+    })
+}
+
+/// The settings, the worker program and the output folder swept, or the
+/// status to exit with.
+fn prepare() -> Result<(Config, WorkerProgram), u8> {
+    let config = load_config()?;
+    let program = load_program()?;
     Ok((config, program))
 }
 
@@ -198,6 +209,10 @@ pub fn run(args: &[&str]) -> u8 {
     if args.fail_fast || !args.after.is_empty() {
         return usage("--fail-fast and --after are run_batch options", RUN_HELP);
     }
+    // The command is settled before the worker starts: a `--file` is read
+    // first, as it was before the eager fork, so an unreadable file fails
+    // before any worker starts (and before a config error is reported).
+    // Only the config load below overlaps the worker's start.
     let command = match (&args.file, args.commands.as_slice()) {
         (Some(path), []) => match read_file(path) {
             Ok(text) => text,
@@ -209,20 +224,39 @@ pub fn run(args: &[&str]) -> u8 {
         (None, [command]) => command.clone(),
         _ => return usage("give one command, or --file", RUN_HELP),
     };
-    let (config, mut program) = match prepare() {
+    let mut program = match load_program() {
         Ok(p) => p,
         Err(code) => return code,
     };
-    crate::startup_trace::mark("cli-prepared");
-    let cap = args.cap.unwrap_or(config.output_cap);
-    let files = config.output_files.clone();
     // Standard input is passed on unless --file - has read it.
     let stdin = if args.file.as_deref() == Some("-") { None } else { crate::job::inheritable_stdin().ok() };
     if let Some((_, raw)) = &stdin {
         program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
     }
-    let mut session = Session::single_forked(config, program);
+    let frame_limit = match Config::frame_limit_from_env() {
+        Ok(limit) => limit,
+        Err(e) => {
+            eprintln!("lajush: {}", e.0);
+            return 2;
+        }
+    };
+    // Fork first: the worker starts while the config below still loads, so
+    // the load overlaps the worker's start instead of preceding it.
+    // Dropping the session ends the worker, so a failure below leaves none
+    // behind. Known change from before the eager fork: the worker (and its
+    // shell build) now starts even when the config then fails, and a
+    // program/frame-limit failure is reported before the rest of the
+    // config is checked — each single failure keeps its old exit status.
+    let mut session = Session::single_forked_early(frame_limit, program);
     crate::startup_trace::mark("cli-session");
+    let config = match load_config() {
+        Ok(c) => c,
+        Err(code) => return code,
+    };
+    let cap = args.cap.unwrap_or(config.output_cap);
+    let files = config.output_files.clone();
+    session.set_config(config);
+    crate::startup_trace::mark("cli-prepared");
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     if args.cap == Some(0) {
         // No cap: the bytes go out unchanged as they come, still from the

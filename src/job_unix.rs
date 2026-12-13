@@ -254,7 +254,9 @@ fn end_session(session: i32) {
     // first moves to init and could no longer be found below the session.
     // Ending the leader first broke this — its nested-session descendants
     // were reparented out of reach before the scan ran — so the scan
-    // comes first, and only processes it saw are ever ended.
+    // comes first, and only processes it saw are ended by name (the group
+    // kill may also end a process that joined the group after the scan —
+    // see `kill_session`).
     let mut left: Vec<u32> = in_session(session).unwrap_or_default().into_iter().filter(|&p| p as i32 != me).collect();
     if left.is_empty() {
         return;
@@ -301,10 +303,12 @@ fn end_session(session: i32) {
 }
 
 /// Ends the session's first group (unless this process is in it) and
-/// every process `pids` names. Only processes a scan saw while the tree
-/// was intact are ended: a leader already ended, whose id may since have
-/// been reused by another process, is not among them, so it is never
-/// ended here.
+/// every process `pids` names. The named pids are only ones a scan saw
+/// while the tree was intact: a leader already ended, whose id may since
+/// have been reused by another process, is not among them, so it is never
+/// ended by name. The group kill is the exception to "only what the scan
+/// saw": it also ends a process that joined the group after the scan —
+/// that process is in the session's group, so it is in the job either way.
 fn kill_session(session: i32, my_group: i32, pids: &[u32]) {
     // The session's first group at once, unless this process is in it
     // (it would end before the rest).
@@ -324,7 +328,7 @@ fn kill_session(session: i32, my_group: i32, pids: &[u32]) {
 /// reads as alive here; the rescan in [`end_session`], which only counts
 /// processes below this session, is the arbiter then.)
 fn pid_gone(pid: u32) -> bool {
-    proc_stat(pid).is_none_or(|s| s.zombie)
+    proc_stat_light(pid).is_none_or(|s| s.zombie)
 }
 
 /// One process as `/proc/<pid>/stat` describes it.
@@ -350,6 +354,113 @@ fn proc_stat(pid: u32) -> Option<ProcStat> {
     Some(ProcStat { parent, session, zombie: state == "Z" || state == "X", name })
 }
 
+/// The fields of `/proc/<pid>/stat` the job scan needs: the parent, the
+/// session, and whether the process has ended. The name is NOT read: it
+/// costs an allocation per process and neither the scan nor the
+/// gone-checks use it (see [`proc_stat`] for the full read).
+struct ProcStatLight {
+    parent: u32,
+    session: i32,
+    /// Ended, not yet waited for.
+    zombie: bool,
+}
+
+/// Reads those fields for `pid` without allocating: the path is built in a
+/// stack buffer and the line is read into one too, and only the fields up
+/// to the session are parsed. For a real `/proc` line the fields are
+/// [`proc_stat`]'s; the two can differ only on a line `/proc` does not
+/// produce (a name that is not UTF-8 parses here and fails the full read).
+/// A line that does not parse falls back to the full read; a file that
+/// cannot be opened does not — the process is gone or unreadable either
+/// way, and a second failed open would only cost the scan it serves.
+fn proc_stat_light(pid: u32) -> Option<ProcStatLight> {
+    match light_stat(pid) {
+        LightStat::Parsed(stat) => Some(stat),
+        LightStat::Unreadable => None,
+        LightStat::Unparsed => proc_stat(pid).map(|s| ProcStatLight { parent: s.parent, session: s.session, zombie: s.zombie }),
+    }
+}
+
+/// How the allocation-free read [`proc_stat_light`] tries first ended.
+enum LightStat {
+    Parsed(ProcStatLight),
+    /// The stat file could not be opened: gone or unreadable, no fallback.
+    Unreadable,
+    /// The line was read but did not parse: the full read decides.
+    Unparsed,
+}
+
+/// The allocation-free read [`proc_stat_light`] tries first.
+fn light_stat(pid: u32) -> LightStat {
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStrExt;
+    // "/proc/<pid>/stat": 6 + up to 10 digits + 5.
+    let mut path = [0u8; 24];
+    let mut len = 0;
+    for &b in b"/proc/" {
+        path[len] = b;
+        len += 1;
+    }
+    let mut digits = [0u8; 10];
+    let mut n = 0;
+    let mut p = pid;
+    if p == 0 {
+        digits[n] = b'0';
+        n += 1;
+    }
+    while p > 0 {
+        digits[n] = b'0' + (p % 10) as u8;
+        n += 1;
+        p /= 10;
+    }
+    for i in (0..n).rev() {
+        path[len] = digits[i];
+        len += 1;
+    }
+    for &b in b"/stat" {
+        path[len] = b;
+        len += 1;
+    }
+    let Ok(mut file) = std::fs::File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(&path[..len]))) else {
+        return LightStat::Unreadable;
+    };
+    let mut buf = [0u8; 256];
+    let Ok(read) = file.read(&mut buf) else { return LightStat::Unparsed };
+    match buf.get(..read).and_then(parse_stat_light) {
+        Some(stat) => LightStat::Parsed(stat),
+        None => LightStat::Unparsed,
+    }
+}
+
+/// Parses the fields [`ProcStatLight`] holds from one `/proc/<pid>/stat`
+/// line: the state, parent, group and session after the name, which is in
+/// parentheses and may hold spaces or parentheses itself. Only the fields
+/// up to the session are read, so a line cut short after them still parses.
+fn parse_stat_light(line: &[u8]) -> Option<ProcStatLight> {
+    let close = line.iter().rposition(|&b| b == b')')?;
+    // The name's opening parenthesis, as the full read requires one.
+    if !line.get(..close)?.contains(&b'(') {
+        return None;
+    }
+    let rest = line.get(close + 1..)?;
+    let mut fields = rest.split(|&b| b == b' ' || b == b'\t' || b == b'\n').filter(|t| !t.is_empty());
+    let state = fields.next()?;
+    let parent = parse_stat_u32(fields.next()?)?;
+    let _group = parse_stat_i32(fields.next()?)?;
+    let session = parse_stat_i32(fields.next()?)?;
+    Some(ProcStatLight { parent, session, zombie: matches!(state, b"Z" | b"X") })
+}
+
+/// The whole number in `bytes`, or `None` when it is not one.
+fn parse_stat_u32(bytes: &[u8]) -> Option<u32> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// The whole number in `bytes`, or `None` when it is not one.
+fn parse_stat_i32(bytes: &[u8]) -> Option<i32> {
+    std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
 /// The ids of every process `/proc` lists.
 fn all_pids() -> io::Result<Vec<u32>> {
     Ok(std::fs::read_dir("/proc")?.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
@@ -359,7 +470,7 @@ fn all_pids() -> io::Result<Vec<u32>> {
 /// started that began a session of their own (a nested `timeout` does), and
 /// theirs: everything below the session while the parent is still there.
 fn in_session(session: i32) -> io::Result<Vec<u32>> {
-    let all: Vec<(u32, ProcStat)> = all_pids()?.into_iter().filter_map(|pid| Some((pid, proc_stat(pid)?))).collect();
+    let all: Vec<(u32, ProcStatLight)> = all_pids()?.into_iter().filter_map(|pid| Some((pid, proc_stat_light(pid)?))).collect();
     let mut tree: std::collections::HashSet<u32> = all.iter().filter(|(_, s)| s.session == session).map(|&(pid, _)| pid).collect();
     loop {
         let before = tree.len();
@@ -384,7 +495,7 @@ pub fn terminate_process(pid: u32, _exit_code: u32) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let mut wait = FIRST_LOOK;
-    while proc_stat(pid).is_some_and(|s| !s.zombie) {
+    while proc_stat_light(pid).is_some_and(|s| !s.zombie) {
         pause(&mut wait);
     }
     Ok(())
@@ -396,7 +507,7 @@ pub fn process_alive(pid: u32) -> bool {
     let Ok(id) = i32::try_from(pid) else { return false };
     // SAFETY: signal 0 only checks.
     if unsafe { libc::kill(id, 0) } == 0 {
-        return proc_stat(pid).is_none_or(|s| !s.zombie);
+        return proc_stat_light(pid).is_none_or(|s| !s.zombie);
     }
     io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
@@ -593,5 +704,31 @@ mod tests {
         assert!(!pipe_reader_gone(writer.as_raw_fd()));
         drop(reader);
         assert!(pipe_reader_gone(writer.as_raw_fd()));
+    }
+
+    #[test]
+    fn stat_fields_parse_without_the_name() {
+        // A name with spaces and parentheses, as a real /proc/<pid>/stat has.
+        let line = b"1234 (my prog (x)) S 100 200 300 0 -1 4194304 100 0 0 0 0 0 0 0 20 0 1 0 123456 1000000 100 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
+        let s = parse_stat_light(line).expect("parses");
+        assert_eq!((s.parent, s.session, s.zombie), (100, 300, false));
+        let zombie =
+            b"1234 (sh) Z 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 1 1 1 18446744073709551615 1 1 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0";
+        assert!(parse_stat_light(zombie).expect("parses").zombie);
+        assert!(parse_stat_light(b"").is_none(), "empty");
+        assert!(parse_stat_light(b"1234 (sh) S 1").is_none(), "cut short before the session");
+        assert!(parse_stat_light(b"1234 (sh) S one 2 3").is_none(), "not a number");
+        assert!(parse_stat_light(b"1234 (sh) S 1 group 3").is_none(), "the group is not a number");
+        assert!(parse_stat_light(b"1234 sh) S 1 2 3").is_none(), "no opening parenthesis");
+    }
+
+    #[test]
+    fn the_light_stat_agrees_with_the_full_one() {
+        // On this process itself and its parent: the fields must match.
+        for pid in [std::process::id(), std::os::unix::process::parent_id()] {
+            let (light, full) = (proc_stat_light(pid).expect("light"), proc_stat(pid).expect("full"));
+            assert_eq!((light.parent, light.session, light.zombie), (full.parent, full.session, full.zombie));
+        }
+        assert!(proc_stat_light(u32::MAX).is_none(), "no such process");
     }
 }
