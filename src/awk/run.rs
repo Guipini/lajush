@@ -470,12 +470,13 @@ impl OutBuf {
 /// A stream's unresolved error indicator, kept apart from its
 /// buffer: when a write or flush fails, the buffered bytes are
 /// discarded at once, but the indicator stands until a successful
-/// print, a `close`, or finalisation resolves it under the
-/// `PROCINFO["NONFATAL"]` policy of that moment. Discarding the
-/// buffer alone resolves nothing: with the policy deleted since, the
-/// next print, an explicit `close` and finalisation are fatal with
-/// `reason unknown`, while `fflush`, `fflush()`, `system()` and
-/// closing a pipe still run and leave the indicator for the end.
+/// print (a nonfatal indicator only), a `close`, or finalisation
+/// resolves it under the `PROCINFO["NONFATAL"]` policy of that
+/// moment. Discarding the buffer alone resolves nothing: with the
+/// policy deleted since, the next print, an explicit `close` and
+/// finalisation are fatal with `reason unknown`, while `fflush`,
+/// `fflush()`, `system()` and closing a pipe still run and leave
+/// the indicator for the end.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pending {
     No,
@@ -2184,8 +2185,18 @@ impl<'p> Interp<'p> {
                 let was = f.pending;
                 match f.writer.write_all(bytes) {
                     Ok(()) => {
-                        f.pending = Pending::No;
-                        if was == Pending::Nonfatal { Wrote::ClearedErrno } else { Wrote::Done }
+                        // A successful write resolves only a nonfatal
+                        // indicator, empty or merely buffered as it may
+                        // be, as plain output does. A broken-pipe
+                        // indicator stands for `close`, finalisation or
+                        // `NONFATAL` to resolve: `printf ""` to the
+                        // entry must not erase the deferred status 141.
+                        if was == Pending::Nonfatal {
+                            f.pending = Pending::No;
+                            Wrote::ClearedErrno
+                        } else {
+                            Wrote::Done
+                        }
                     }
                     Err(e) => {
                         f.writer.discard();
@@ -2399,8 +2410,16 @@ impl<'p> Interp<'p> {
     /// message. An entry whose indicator already stands has no
     /// buffer to flush and succeeds here whatever the policy now
     /// says, leaving `ERRNO` and the indicator standing for a print,
-    /// a `close` or finalisation to resolve.
+    /// a `close` or finalisation to resolve — except a named
+    /// `fflush` on a standard-output entry whose broken-pipe
+    /// indicator already stands, which reports `Broken` (so the
+    /// `fflush` returns -1) while still leaving `ERRNO` and the
+    /// indicator standing, deferring status 141 to the end. A
+    /// nonfatal or fatal indicator still succeeds here.
     fn flush_entry(&mut self, i: usize, ctx: FlushCtx, warn_nonfatal: bool) -> FlushOutcome {
+        if ctx == FlushCtx::FflushNamed && matches!(&self.outputs[i].output, Output::File(f) if f.pending == Pending::Broken) {
+            return FlushOutcome::Broken;
+        }
         let failed = match &mut self.outputs[i].output {
             Output::File(f) if f.pending == Pending::No => f.writer.flush().err(),
             _ => None,
@@ -2635,9 +2654,13 @@ impl<'p> Interp<'p> {
     /// or -1 when the flush failed nonfatally (or met a broken pipe
     /// through a standard-output entry) or there is nothing of that
     /// name to flush. An indicator already standing returns 0 and
-    /// leaves `ERRNO` and the indicator for later. Plain standard
-    /// output failing nonfatally under its own name warns and
-    /// returns 1; under `fflush()` it warns and the result is -1. A
+    /// leaves `ERRNO` and the indicator for later, except a named
+    /// `fflush` on a standard-output entry whose broken-pipe
+    /// indicator already stands, which returns -1 and still leaves
+    /// both standing, so finalisation defers to status 141. Plain
+    /// standard output failing nonfatally under its own name warns
+    /// and returns 1; under `fflush()` it warns and the result is
+    /// -1. A
     /// named standard stream flushes only itself, never the
     /// redirections, unless a redirection of that name is open,
     /// which is then the file flushed; `-` and the `/dev/fd` names
@@ -3126,11 +3149,7 @@ impl<'p> Interp<'p> {
     /// gawk names them in a message prefix.
     fn record_prefix(&self) -> String {
         let file = self.gstr(FILENAME);
-        if self.fnr > 0.0 && !file.is_empty() {
-            format!("(FILENAME={file} FNR={}) ", self.fnr)
-        } else {
-            String::new()
-        }
+        if self.fnr > 0.0 && !file.is_empty() { format!("(FILENAME={file} FNR={}) ", self.fnr) } else { String::new() }
     }
 
     /// Finalisation's prefix: no program location, but the input
@@ -4264,7 +4283,7 @@ mod tests {
             end_file: Vec::new(),
             rules: Vec::new(),
             funcs: Vec::new(),
-            globals: super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
+            globals: super::super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
             regexes: Vec::new(),
             warnings: Vec::new(),
         };
@@ -4543,6 +4562,9 @@ mod tests {
                 Err(Jump::Fatal(m)) => assert!(m.starts_with("fflush: cannot flush file `bad': "), "{m}"),
                 other => panic!("fflush gave {other:?}"),
             }
+            // The fatal indicator stands, but a second named
+            // `fflush` still returns 0.
+            assert_eq!(interp.fflush(Some("bad")).expect("already fatal"), 0.0);
             assert_eq!(interp.fflush(Some("/nope")).expect("missing"), -1.0);
             assert_eq!(interp.close("/nope").expect("missing"), -1.0);
             assert_eq!(&*interp.gstr(ERRNO), "close of redirection that was never opened");
@@ -4719,8 +4741,12 @@ mod tests {
     }
 
     /// A standard-output entry on a broken pipe defers: a plain
-    /// print after it still runs, and finalisation ends with 141
-    /// and no fatal. An explicit close turns it fatal `reason
+    /// print after it still runs, an empty `printf` to the entry
+    /// itself does not erase it, and finalisation ends with 141
+    /// and no fatal. A named `fflush` after a large write already
+    /// met the broken pipe returns -1 without resolving the
+    /// indicator or `ERRNO`, and an empty `printf` after it still
+    /// defers to 141. An explicit close turns it fatal `reason
     /// unknown`, or resolves it under `NONFATAL` with `ERRNO`
     /// cleared.
     #[test]
@@ -4729,6 +4755,36 @@ mod tests {
             pending(interp, "/dev/stdout", Box::new(BrokenWrite), b"x\n");
             assert_eq!(interp.fflush(Some("/dev/stdout")).expect("deferred"), -1.0);
             interp.write_stdout(b"plain\n", false).expect("plain print runs");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("finish gave {other:?}"),
+            }
+            assert_eq!(interp.exit_code, 141);
+        });
+        // `printf ""` to the entry succeeds trivially, writing
+        // nothing: it must not clear the broken-pipe indicator.
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stdout", Box::new(BrokenWrite), b"x\n");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("deferred"), -1.0);
+            interp.write(Some(&redirect("/dev/stdout")), b"", true).expect("empty printf runs");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("finish gave {other:?}"),
+            }
+            assert_eq!(interp.exit_code, 141);
+        });
+        // A large write meets the broken pipe at once and leaves
+        // the indicator standing: a named `fflush` then returns
+        // -1, not 0, without resolving the indicator or `ERRNO`,
+        // and an empty `printf` after it still defers to 141.
+        with_interp(Box::new(io::sink()), Box::new(io::sink()), |interp| {
+            pending(interp, "/dev/stdout", Box::new(BrokenWrite), b"");
+            interp.write(Some(&redirect("/dev/stdout")), &vec![b'x'; OUT_CAP], false).expect("large write defers");
+            interp.set_errno("prev", Some(28));
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("already broken"), -1.0);
+            assert_eq!(&*interp.gstr(ERRNO), "prev");
+            assert_eq!(procinfo_errno(interp), 28.0);
+            interp.write(Some(&redirect("/dev/stdout")), b"", true).expect("empty printf runs");
             match interp.finish() {
                 Err(Jump::Exit) => {}
                 other => panic!("finish gave {other:?}"),
