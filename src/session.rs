@@ -152,7 +152,9 @@ impl Session {
 
     /// A session for one call: its worker starts with the call. Dropping
     /// the session alone neither stops nor waits for the worker — the
-    /// caller must stop and wait first (see [`Session::shutdown`]).
+    /// caller must stop and wait first (see [`Session::shutdown`]),
+    /// unless it exits at once and releases a clean worker instead (see
+    /// [`Session::release_clean`]).
     pub fn single(config: Config, program: WorkerProgram) -> Self {
         Self { spare: false, ..Self::cold(config, program) }
     }
@@ -212,6 +214,27 @@ impl Session {
         for worker in self.retired.drain(..) {
             worker.stop();
         }
+    }
+
+    /// Lets the current worker go after a clean call (see
+    /// `Worker::release`), and ends retired workers as before. Only for a
+    /// call that ended clean (`Status::Done`): nothing the command started
+    /// is left running that the session knows of, and the worker is only
+    /// released when it is alone in its job — otherwise it is stopped as
+    /// before. Only use where the caller exits at once: `lajush run`
+    /// returns right after this, so the released worker's zombie is
+    /// reaped when the process exits. Never use from `run_batch` — the
+    /// batch process lives on until every slot ends, so a released
+    /// worker there would stay a zombie for the rest of the batch; batch
+    /// slots call `Session::shutdown` instead, which stops and waits for
+    /// each worker (current and retired alike) before the session is
+    /// dropped. Never use from a long-lived server.
+    pub fn release_clean(self) {
+        let Self { current, retired, .. } = self;
+        if let Some(worker) = current {
+            worker.release();
+        }
+        drop(retired);
     }
 
     /// Runs `command` in `cwd` (the worker's own when `None`), stopping it
@@ -673,6 +696,32 @@ impl Worker {
     fn has_new_processes(&self) -> bool {
         let (Ok(ids), Some(baseline)) = (self.job.process_ids(), &self.baseline) else { return true };
         ids.iter().any(|id| baseline.binary_search(id).is_err())
+    }
+
+    /// Lets this worker go without stopping it: only when it is alone in
+    /// its job, so nothing it started is left running. Closes the request
+    /// stream, so the worker leaves by itself once its requests end, and
+    /// disarms the job so dropping it does not end the worker. Otherwise
+    /// stops the worker and everything it started, as before.
+    ///
+    /// The child is not waited for: the caller is `lajush run`, which
+    /// exits right after, so no zombie is left behind in a long-lived
+    /// process. Only use where the caller exits at once (see
+    /// [`Session::release_clean`]).
+    fn release(mut self) {
+        // Alone means the job holds only the worker itself. An unreadable
+        // list counts as not alone: stopping a worker needlessly is
+        // cheaper than letting work it started outlive the call.
+        let alone = self.job.process_ids().is_ok_and(|ids| ids.iter().all(|&id| id == self.child.id()));
+        if !alone {
+            self.stop();
+            return;
+        }
+        if self.job.disarm().is_err() {
+            self.stop();
+            return;
+        }
+        self.requests = None;
     }
 
     /// Stops the worker and everything it started.
