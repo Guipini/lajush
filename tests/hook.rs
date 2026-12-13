@@ -98,10 +98,24 @@ fn grok_and_antigravity_are_denied_by_decision_deny() {
 
 #[test]
 fn an_unknown_or_missing_client_is_never_denied() {
-    for args in [&["nobody"][..], &[], &["claude-code", "extra"], &["claude-desktop"]] {
+    for args in [&["nobody"][..], &[], &["claude-code", "extra"]] {
         let out = hook(args);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {}", text(&out.stderr));
         assert!(out.stdout.is_empty(), "{args:?}: {}", text(&out.stdout));
+    }
+}
+
+/// A client lajush knows but writes no hook for is told why, not called
+/// unknown — and is never denied.
+#[test]
+fn a_known_client_with_no_hook_is_told_why_and_never_denied() {
+    for (id, why) in [("pi", "extension"), ("omp", "extension"), ("opencode", "plugin"), ("claude-desktop", "no shell")] {
+        let out = hook(&[id]);
+        assert_eq!(out.status.code(), Some(0), "{id}");
+        assert!(out.stdout.is_empty(), "{id}: {}", text(&out.stdout));
+        let err = text(&out.stderr);
+        assert!(err.contains("has no hook") && err.contains(why), "{id}: {err}");
+        assert!(!err.contains("unknown client"), "{id}: {err}");
     }
 }
 
@@ -304,6 +318,42 @@ fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
         if std::time::Instant::now() > deadline {
             let _ = child.kill();
             panic!("hook for grok did not exit within 10 s with stdin open");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// `hook pi` with stdin left open answers at once: a client with no hook
+/// needs no payload, so the answer must not wait for stdin EOF — or even
+/// for the payload grace period.
+#[test]
+fn a_hook_for_a_client_with_no_hook_exits_while_stdin_is_open() {
+    use std::io::BufRead;
+    let mut child =
+        Command::new(EXE).arg("hook").arg("pi").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(EVENT.as_bytes()).unwrap();
+    stdin.flush().unwrap();
+    // stdin stays open: `stdin` is kept alive until the process exits.
+    let stderr = child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufReader::new(stderr).read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("no answer while stdin was open");
+    assert!(line.contains("has no hook") && line.contains("extension"), "{line}");
+    drop(stdin);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert_eq!(status.code(), Some(0));
+            return;
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("hook for pi did not exit within 10 s with stdin open");
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
