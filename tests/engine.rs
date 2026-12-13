@@ -534,7 +534,7 @@ fn awk_partial_split_keeps_gawk_answers() {
             // reused print buffer must not carry a longer line over.
             ("awk '{print $13, $1}' nums.txt", "13 1\n130 10\n7 -5\n13.5 1.5\n"),
             // A redirected non-ASCII print goes through the encode path.
-            ("awk '{print $2 > \"o.txt\"} utf8.txt; cat o.txt", "bé\ne\n"),
+            ("awk '{print $2 > \"o.txt\"}' utf8.txt; cat o.txt", "bé\ne\n"),
             // A print inside a function, between two prints: the reused
             // buffer belongs to the outer print, not the inner one.
             ("awk 'function f(){print \"in\"} {print $1; f(); print $2}' nums.txt", "1\nin\n2\n10\nin\n20\n-5\nin\n-4\n1.5\nin\n2.5\n"),
