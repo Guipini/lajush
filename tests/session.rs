@@ -310,7 +310,12 @@ fn a_forked_worker_kills_detached_work_at_teardown() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = single_forked(&[]);
     let o = s.run("sh -c '(sleep 2; echo late > late.txt) & echo started'", Some(dir.to_str().unwrap()), None, None);
-    assert_eq!((o.stdout.as_str(), &o.status), ("started\n", &Status::Done { exit: 0 }));
+    // The detached sleeper is work left behind, so the call is Background
+    // and the worker is retired — the same contract as
+    // `background_work_retires_the_worker` on an executed worker. The
+    // point of this test is the teardown below: the sleeper must not
+    // survive the session.
+    assert_eq!((o.stdout.as_str(), &o.status), ("started\n", &Status::Background { exit: 0 }));
     drop(s);
     std::thread::sleep(Duration::from_secs(3));
     assert!(!dir.join("late.txt").exists(), "detached work must not survive the session");
