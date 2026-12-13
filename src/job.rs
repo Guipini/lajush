@@ -86,6 +86,28 @@ impl Job {
         check(unsafe { TerminateJobObject(self.0, exit_code) })
     }
 
+    /// Stops dropping this job from ending its processes: the processes
+    /// leave by themselves (their requests end, or their parent ends).
+    /// Only for a job whose processes are known to be leaving already
+    /// (see `Worker::release` in [`crate::session`]).
+    pub fn disarm(&mut self) -> io::Result<()> {
+        // SAFETY: an all-zero JOBOBJECT_EXTENDED_LIMIT_INFORMATION is valid.
+        // No `mut`: nothing writes to `info` here (unlike `Job::new`), and
+        // an unused `mut` fails clippy with `-D warnings` on Windows.
+        let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        // LimitFlags 0 clears the kill-on-close limit set in `Job::new`.
+        // SAFETY: `info` lives across the call and the size matches its type.
+        let ok = unsafe {
+            SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        check(ok)
+    }
+
     /// The ids of the processes in the job that are still running.
     pub fn process_ids(&self) -> io::Result<Vec<u32>> {
         ids_in(self.0)

@@ -351,10 +351,69 @@ fn a_single_forked_session_requested_from_another_thread_still_works() {
     });
 }
 
+/// Running: listed in `tasklist`.
+#[cfg(windows)]
+fn alive(pid: u32) -> bool {
+    let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).split_whitespace().any(|w| w == pid.to_string())
+}
+
+/// Running: listed in `/proc` and not ended (a zombie is ended).
+#[cfg(unix)]
+fn alive(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .is_ok_and(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|state| state != "Z"))
+}
+
+/// `Session::release_clean` after a clean call: the worker leaves by itself
+/// once its request stream closes, and no worker process is left behind.
+#[test]
+fn release_clean_after_a_clean_call_leaves_no_worker() {
+    let mut s = Session::single(config(&[]), program());
+    let pid: u32 = s.run("echo $$", None, None, None).stdout.trim().parse().expect("worker pid");
+    let o = s.run("true", None, None, None);
+    assert!(matches!(o.status, Status::Done { .. }), "{o:?}");
+    s.release_clean();
+    let start = Instant::now();
+    while alive(pid) && start.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!alive(pid), "worker {pid} outlived a clean release");
+}
+
+/// `Session::release_clean` after a call that left a detached sleeper
+/// running still ends that work: the worker is not alone in its job, so it
+/// is stopped as before instead of released. The sleeper is left by an
+/// external `sh`, not by a shell background job: a `&` job leaves a live
+/// task behind, so that call reports Background instead of Done and never
+/// reaches `release_clean`. The `sh` form leaves no task and holds no pipe,
+/// so the call reports Done with work still in the job — the one shape
+/// that exercises the not-alone fallback.
+#[cfg(unix)]
+#[test]
+fn release_clean_after_a_detached_call_still_ends_the_work() {
+    let dir = std::env::temp_dir().join(format!("lajush_session_release_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let late = dir.join("late.txt");
+    let mut s = Session::single(config(&[]), program());
+    // Foreground `sh` for the shell: it forks the sleeper in the
+    // background and exits at once, so the call is Done while the sleeper
+    // is still in the worker's job.
+    let command = format!("sh -c '(sleep 2; echo late > \"{}\") >/dev/null 2>&1 & echo started'", late.display());
+    let o = s.run(&command, None, None, None);
+    assert_eq!(o.stdout, "started\n", "{o:?}");
+    assert!(matches!(o.status, Status::Done { .. }), "{o:?}");
+    s.release_clean();
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(!late.exists(), "work left running outlived a release");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The state field of `/proc/{pid}/stat`: `None` when the entry is gone
-/// (the process was reaped), otherwise the state letter. This reads
-/// `/proc` directly: a zombie must not count as dead, so a plain is-alive
-/// check cannot tell a reaped worker from one left behind as a zombie.
+/// (the process was reaped), otherwise the state letter. This deliberately
+/// does NOT use `alive()`: `alive()` counts a zombie as dead, so it cannot
+/// tell a reaped worker from one left behind as a zombie.
 #[cfg(target_os = "linux")]
 fn proc_state(pid: u32) -> Option<String> {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -372,10 +431,10 @@ fn proc_ppid(pid: u32) -> Option<u32> {
 
 /// A batch slot that finished must have its worker reaped while another
 /// slot is still running — not left as a zombie until the batch exits.
-/// Regression test for the `run_batch` zombie defect: dropping a session
-/// never waits for its worker (`Job::drop` only ends it), so a finished
-/// slot's worker stayed a zombie until the whole batch exited. Batch slots
-/// now call `Session::shutdown` before dropping the session, which stops
+/// Regression test for the `run_batch` + `release_clean` zombie defect:
+/// `Worker::release` never waits for the child, so releasing a worker
+/// from a batch slot (whose process lives on) left one zombie per clean
+/// slot. Batch slots now call `Session::shutdown` instead, which stops
 /// and waits for the worker (current and retired alike) at once.
 ///
 /// The first command writes its own worker pid (`$$` is the worker: the

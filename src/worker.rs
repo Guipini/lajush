@@ -85,6 +85,13 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-streams");
+    // Multi-thread on purpose: the shell runs background jobs as spawned
+    // tasks, and one of those may never yield (a busy loop, as in
+    // `while :; do :; done &` inside a substitution) — on a current-thread
+    // runtime that one task would freeze the only thread, so the worker
+    // could never answer again (see
+    // `a_substitution_does_not_wait_for_a_job_that_redirected_its_output`).
+    // A current-thread runtime was tried for F20 and reverted for this.
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {

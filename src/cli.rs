@@ -238,7 +238,14 @@ pub fn run(args: &[&str]) -> u8 {
             let _ = w.write_all(bytes).and_then(|()| w.flush());
         });
         crate::startup_trace::mark("cli-run-raw-done");
-        drop(session);
+        // A clean call leaves nothing running, so the worker is let go
+        // instead of stopped: it exits by itself once its requests end.
+        // Anything else is stopped as before.
+        if matches!(status, Status::Done { .. }) {
+            session.release_clean();
+        } else {
+            drop(session);
+        }
         drop(stdin);
         crate::startup_trace::mark("cli-dropped");
         return exit_status(&status, start.elapsed().as_millis(), &mut err);
@@ -250,8 +257,14 @@ pub fn run(args: &[&str]) -> u8 {
         Stream::Stderr => err.push(bytes),
     });
     crate::startup_trace::mark("cli-run-raw-done");
-    // Ends everything the command left running.
-    drop(session);
+    // A clean call leaves nothing running, so the worker is let go
+    // instead of stopped: it exits by itself once its requests end.
+    // Anything else ends everything the command left running, as before.
+    if matches!(status, Status::Done { .. }) {
+        session.release_clean();
+    } else {
+        drop(session);
+    }
     drop(stdin);
     crate::startup_trace::mark("cli-dropped");
     drop(out.finish());
@@ -479,7 +492,9 @@ pub fn run_batch(args: &[&str]) -> u8 {
                     // would stay a zombie until the whole batch exits.
                     // Dropping the session alone does not wait (it only
                     // ends the workers via their jobs), so stop and wait
-                    // explicitly first.
+                    // explicitly first. Only `lajush run` — which exits
+                    // at once — may release a clean worker without
+                    // waiting (see `Session::release_clean`).
                     session.shutdown();
                     drop(session);
                     let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };

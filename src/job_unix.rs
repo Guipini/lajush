@@ -89,6 +89,15 @@ impl Job {
         Ok(())
     }
 
+    /// Stops dropping this job from ending its processes: the processes
+    /// leave by themselves (their requests end, or their parent ends).
+    /// Only for a job whose processes are known to be leaving already
+    /// (see `Worker::release` in [`crate::session`]).
+    pub fn disarm(&mut self) -> io::Result<()> {
+        self.kill_on_drop = false;
+        Ok(())
+    }
+
     /// The ids of the processes in the job that are still running.
     pub fn process_ids(&self) -> io::Result<Vec<u32>> {
         let mut ids = Vec::new();
