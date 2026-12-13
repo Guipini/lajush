@@ -1,0 +1,353 @@
+# F20-2: fresh-process startup timing of `lajush run "true"` on a GitHub
+# Windows runner, against the native shells started the same way (Git Bash
+# `-c true`, pwsh `-NoProfile -Command $null`). This is the Windows leg of
+# the F20 startup gate; bench.yml measures warm MCP calls, not CLI startup,
+# so it cannot answer F20-2.
+#
+# Pre-registered criterion (closeout plan, unchanged): aggregate median of
+# `lajush run "true"` <= 5.0 ms OR <= 1.5x the Git Bash median measured in
+# the same run (Git Bash is the strictest equivalent native baseline; pwsh
+# is reported alongside). PASS/FAIL is decided on the aggregate of all
+# measured samples; per-block numbers are reported too, never cherry-picked.
+# A FAIL verdict fails the job (after the raw results are uploaded); an
+# invalid measurement (missing binary, non-zero exit, timeout) is BLOCKED
+# and also fails the job. Green therefore means measured PASS, not merely
+# "the harness ran".
+#
+# Protocol: 3 cold rounds discarded per lane, then 3 blocks x 40 rounds =
+# 120 measured fresh processes per lane. Lane order is shuffled every round
+# (fixed seed, recorded) so runner drift hits every lane. Raw timings for
+# every sample land in the f20-2-windows-results artifact as JSON.
+#
+# The binary is the release-profile build from this exact checkout, built
+# the same way ci.yml builds the lajush-windows artifact (`cargo build
+# --release --locked`, no lane stamp, so it is a dev-lane build that never
+# checks for updates). Its SHA-256 and the commit SHAs are recorded with
+# the timings. Re-run on the final release candidate: a result on an older
+# SHA does not close the gate if the measured path changed since.
+name: f20-2
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f20-2-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-startup:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust 1.99.0
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustc --version
+      # Registry cache only, never target/: a restored target could hand the
+      # harness a binary built from another commit, and the whole point is
+      # timing the binary built from this checkout.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-rust-1.99.0-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.0-registry-
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Measure fresh-process startup (F20-2)
+        shell: bash
+        env:
+          F20_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          F20_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python - <<'PYEOF'
+          import ctypes, hashlib, json, math, os, platform, random
+          import shutil, statistics, subprocess, sys, time
+          from pathlib import Path
+
+          SEED = 20261214
+          COLD_ROUNDS = 3
+          BLOCKS = 3
+          ROUNDS_PER_BLOCK = 40
+          TIMEOUT_S = 30
+          ABS_LIMIT_MS = 5.0
+          RATIO_LIMIT = 1.5
+
+          exe = Path("target/release/lajush.exe").resolve()
+          git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
+          if not git_bash.exists():
+              found = shutil.which("bash")
+              # Only a Git for Windows bash counts; System32 bash.exe is WSL.
+              if found and "git" in found.lower():
+                  git_bash = Path(found)
+          pwsh = shutil.which("pwsh")
+
+          lanes = {
+              "lajush": [str(exe), "run", "true"],
+              "git_bash": [str(git_bash), "-c", "true"],
+              "pwsh": [pwsh or "pwsh", "-NoProfile", "-NonInteractive",
+                       "-Command", "$null"],
+          }
+
+          def probe(cmd):
+              try:
+                  p = subprocess.run(cmd, capture_output=True, text=True,
+                                     timeout=TIMEOUT_S)
+                  lines = (p.stdout or p.stderr).strip().splitlines()
+                  return {"exit": p.returncode,
+                          "first_line": lines[0] if lines else ""}
+              except Exception as e:
+                  return {"exit": None, "first_line": f"probe failed: {e}"}
+
+          def cpu_times():
+              # (idle, kernel, user) in 100ns units; kernel includes idle.
+              if os.name != "nt":
+                  return None
+              class FT(ctypes.Structure):
+                  _fields_ = [("lo", ctypes.c_uint32), ("hi", ctypes.c_uint32)]
+              idle, kernel, user = FT(), FT(), FT()
+              try:
+                  ok = ctypes.windll.kernel32.GetSystemTimes(
+                      ctypes.byref(idle), ctypes.byref(kernel),
+                      ctypes.byref(user))
+              except Exception:
+                  return None
+              if not ok:
+                  return None
+              conv = lambda f: (f.hi << 32) | f.lo
+              return conv(idle), conv(kernel), conv(user)
+
+          def busy_fraction(before, after):
+              if not before or not after:
+                  return None
+              idle = after[0] - before[0]
+              total = (after[1] - before[1]) + (after[2] - before[2])
+              return round(1.0 - idle / total, 4) if total > 0 else None
+
+          def stats(values):
+              s = sorted(values)
+              n = len(s)
+              return {
+                  "n": n,
+                  "median_ms": round(statistics.median(s), 3),
+                  "p90_ms": round(s[math.ceil(0.90 * n) - 1], 3),
+                  "min_ms": round(s[0], 3),
+                  "max_ms": round(s[-1], 3),
+                  "mean_ms": round(statistics.fmean(s), 3),
+                  "stdev_ms": round(statistics.stdev(s), 3) if n > 1 else 0.0,
+              }
+
+          def verdict(lajush_med, git_bash_med):
+              ratio = lajush_med / git_bash_med if git_bash_med > 0 else None
+              ok = lajush_med <= ABS_LIMIT_MS or (
+                  ratio is not None and ratio <= RATIO_LIMIT)
+              return ("PASS" if ok else "FAIL"), (
+                  round(ratio, 4) if ratio is not None else None)
+
+          result = {
+              "gate": "F20-2",
+              "criterion": ("median lajush run true <= 5.0 ms OR "
+                            "<= 1.5x Git Bash median, same run"),
+              "protocol": {
+                  "cold_rounds_discarded_per_lane": COLD_ROUNDS,
+                  "blocks": BLOCKS,
+                  "rounds_per_block": ROUNDS_PER_BLOCK,
+                  "measured_per_lane": BLOCKS * ROUNDS_PER_BLOCK,
+                  "order": "lane order shuffled every round",
+                  "seed": SEED,
+                  "timing": ("time.perf_counter around subprocess.run, "
+                             "fresh process per sample, stdin/stdout/stderr "
+                             "to DEVNULL, exit code checked"),
+              },
+              "github": {
+                  "sha": os.environ.get("GITHUB_SHA"),
+                  "head_sha": os.environ.get("F20_HEAD_SHA") or None,
+                  "base_sha": os.environ.get("F20_BASE_SHA") or None,
+                  "ref": os.environ.get("GITHUB_REF"),
+                  "event": os.environ.get("GITHUB_EVENT_NAME"),
+                  "run_id": os.environ.get("GITHUB_RUN_ID"),
+                  "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+              },
+              "runner": {
+                  "os": os.environ.get("RUNNER_OS"),
+                  "image_os": os.environ.get("ImageOS"),
+                  "image_version": os.environ.get("ImageVersion"),
+                  "platform": platform.platform(),
+                  "processor": os.environ.get("PROCESSOR_IDENTIFIER"),
+                  "processors": os.environ.get("NUMBER_OF_PROCESSORS"),
+                  "python": sys.version.split()[0],
+              },
+              "lanes": {name: {"command": cmd} for name, cmd in lanes.items()},
+          }
+
+          problems = []
+          if not exe.exists():
+              problems.append(f"release binary missing: {exe}")
+          if not git_bash.exists():
+              problems.append(f"Git Bash missing: {git_bash}")
+          if not pwsh:
+              problems.append("pwsh not on PATH")
+
+          if not problems:
+              digest = hashlib.sha256(exe.read_bytes()).hexdigest()
+              result["binary"] = {
+                  "path": str(exe),
+                  "bytes": exe.stat().st_size,
+                  "sha256": digest,
+                  "build": "cargo build --release --locked (no lane stamp)",
+                  "version": probe([str(exe), "--version"]),
+              }
+              result["lanes"]["git_bash"]["version"] = probe(
+                  [str(git_bash), "--version"])
+              result["lanes"]["pwsh"]["version"] = probe([pwsh, "--version"])
+              head = probe(["git", "rev-parse", "HEAD"])
+              result["github"]["checkout_head"] = head["first_line"]
+
+          samples = []
+          failures = []
+          if not problems:
+              devnull_in = open(os.devnull, "rb")
+              devnull_out = open(os.devnull, "wb")
+              rng = random.Random(SEED)
+
+              def timed(lane, block, rnd, position, cold):
+                  t0 = time.perf_counter()
+                  try:
+                      p = subprocess.run(
+                          lanes[lane], stdin=devnull_in, stdout=devnull_out,
+                          stderr=devnull_out, timeout=TIMEOUT_S)
+                      code = p.returncode
+                  except subprocess.TimeoutExpired:
+                      code = None
+                  ms = (time.perf_counter() - t0) * 1000.0
+                  rec = {"lane": lane, "block": block, "round": rnd,
+                         "position": position, "cold": cold,
+                         "ms": round(ms, 3), "exit": code}
+                  samples.append(rec)
+                  if code != 0:
+                      failures.append(rec)
+
+              def run_round(block, rnd, cold):
+                  order = list(lanes)
+                  rng.shuffle(order)
+                  for position, lane in enumerate(order):
+                      timed(lane, block, rnd, position, cold)
+
+              cpu_start = cpu_times()
+              for rnd in range(1, COLD_ROUNDS + 1):
+                  run_round(0, rnd, True)
+              for block in range(1, BLOCKS + 1):
+                  for rnd in range(1, ROUNDS_PER_BLOCK + 1):
+                      run_round(block, rnd, False)
+                  done = [s for s in samples
+                          if not s["cold"] and s["block"] == block]
+                  print(f"block {block} done: " + ", ".join(
+                      f"{lane} median "
+                      f"{statistics.median([s['ms'] for s in done if s['lane'] == lane]):.3f} ms"
+                      for lane in lanes), flush=True)
+              cpu_end = cpu_times()
+              result["runner"]["cpu_busy_fraction_during_measurement"] = \
+                  busy_fraction(cpu_start, cpu_end)
+
+          result["samples"] = samples
+          result["failures"] = failures
+          result["problems"] = problems
+
+          measured = [s for s in samples if not s["cold"]]
+          summary_lines = ["## F20-2 Windows fresh-process startup", ""]
+          exit_code = 2
+          if problems or failures or len(measured) != \
+                  BLOCKS * ROUNDS_PER_BLOCK * len(lanes):
+              result["verdict"] = "BLOCKED"
+              summary_lines.append(
+                  f"**BLOCKED** — measurement invalid: problems={problems} "
+                  f"failures={len(failures)} measured={len(measured)}")
+          else:
+              agg = {}
+              for lane in lanes:
+                  agg[lane] = stats([s["ms"] for s in measured
+                                     if s["lane"] == lane])
+              blocks = []
+              for block in range(1, BLOCKS + 1):
+                  per = {lane: stats([s["ms"] for s in measured
+                                      if s["lane"] == lane
+                                      and s["block"] == block])
+                         for lane in lanes}
+                  bverdict, bratio = verdict(per["lajush"]["median_ms"],
+                                             per["git_bash"]["median_ms"])
+                  blocks.append({"block": block, "lanes": per,
+                                 "ratio_lajush_over_git_bash": bratio,
+                                 "ratio_lajush_over_pwsh": round(
+                                     per["lajush"]["median_ms"]
+                                     / per["pwsh"]["median_ms"], 4),
+                                 "verdict": bverdict})
+              final, ratio = verdict(agg["lajush"]["median_ms"],
+                                     agg["git_bash"]["median_ms"])
+              result["aggregate"] = agg
+              result["blocks"] = blocks
+              result["ratio_lajush_over_git_bash"] = ratio
+              result["ratio_lajush_over_pwsh"] = round(
+                  agg["lajush"]["median_ms"] / agg["pwsh"]["median_ms"], 4)
+              result["verdict"] = final
+              exit_code = 0 if final == "PASS" else 1
+              summary_lines += [
+                  f"**{final}** — lajush median {agg['lajush']['median_ms']} ms "
+                  f"(limit 5.0 ms), ratio vs Git Bash {ratio} (limit 1.5), "
+                  f"ratio vs pwsh {result['ratio_lajush_over_pwsh']}.",
+                  "",
+                  "| lane | n | median ms | p90 ms | min | max |",
+                  "|---|---|---|---|---|---|",
+              ]
+              for lane in lanes:
+                  a = agg[lane]
+                  summary_lines.append(
+                      f"| {lane} | {a['n']} | {a['median_ms']} | "
+                      f"{a['p90_ms']} | {a['min_ms']} | {a['max_ms']} |")
+              summary_lines += ["", "| block | lajush median | Git Bash median "
+                                "| pwsh median | ratio vs Git Bash | verdict |",
+                                "|---|---|---|---|---|---|"]
+              for b in blocks:
+                  summary_lines.append(
+                      f"| {b['block']} | {b['lanes']['lajush']['median_ms']} | "
+                      f"{b['lanes']['git_bash']['median_ms']} | "
+                      f"{b['lanes']['pwsh']['median_ms']} | "
+                      f"{b['ratio_lajush_over_git_bash']} | {b['verdict']} |")
+          summary_lines += [
+              "",
+              f"SHA {result['github']['sha']} head "
+              f"{result['github']['head_sha']} binary sha256 "
+              f"{result.get('binary', {}).get('sha256')} runner "
+              f"{result['runner']['image_os']} "
+              f"{result['runner']['image_version']} CPU busy "
+              f"{result['runner'].get('cpu_busy_fraction_during_measurement')}",
+              "Raw samples: f20-2-windows-results artifact (JSON).",
+          ]
+          summary = "\n".join(summary_lines) + "\n"
+          Path("f20-2-results.json").write_text(
+              json.dumps(result, indent=1), encoding="utf-8")
+          Path("f20-2-summary.md").write_text(summary, encoding="utf-8")
+          print(summary)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as f:
+                  f.write(summary)
+          sys.exit(exit_code)
+          PYEOF
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() }}
+        with:
+          name: f20-2-windows-results
+          path: |
+            f20-2-results.json
+            f20-2-summary.md
+          if-no-files-found: warn
