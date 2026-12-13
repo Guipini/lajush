@@ -85,14 +85,16 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-streams");
-    // Multi-thread on purpose: the shell runs background jobs as spawned
-    // tasks, and one of those may never yield (a busy loop, as in
-    // `while :; do :; done &` inside a substitution) — on a current-thread
-    // runtime that one task would freeze the only thread, so the worker
-    // could never answer again (see
-    // `a_substitution_does_not_wait_for_a_job_that_redirected_its_output`).
-    // A current-thread runtime was tried for F20 and reverted for this.
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    // One worker thread: the runtime's work here runs either on the thread
+    // that blocks on it (this one), on tasks that yield (async I/O), or on
+    // the blocking pool (`spawn_blocking`); external commands are child
+    // processes, not pool threads, and call timeouts are enforced by the
+    // parent. The default (one thread per processor) paid a thread spawn
+    // each at startup — a thread spawn costs tens of microseconds — for
+    // threads a short run never uses. The busy-loop test
+    // (`a_single_forked_session_times_out_a_busy_loop`) guards the timeout
+    // behaviour this relies on.
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(1).build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("lajush worker: cannot start runtime: {e}");

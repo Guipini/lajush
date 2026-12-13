@@ -132,17 +132,22 @@ pub struct Session {
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
-        let current = match Worker::spawn(&program, config.frame_limit, false) {
+        let current = Self::spawn_first(&program, config.frame_limit, false);
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false }
+    }
+
+    /// Starts a worker, or reports when it never starts instead of failing
+    /// at once: the first call then starts one instead, as [`Session::cold`]
+    /// does. A worker that never starts used to vanish in `.ok()`: the
+    /// first call then silently paid for a cold start, and nothing said why.
+    fn spawn_first(program: &WorkerProgram, frame_limit: u32, fork: bool) -> Option<Worker> {
+        match Worker::spawn(program, frame_limit, fork) {
             Ok(worker) => Some(worker),
-            // A worker that never starts used to vanish in `.ok()`: the
-            // first call then silently paid for a cold start, and nothing
-            // said why.
             Err(e) => {
                 crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
                 None
             }
-        };
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false }
+        }
     }
 
     /// A session with no worker yet: one starts with the first call.
@@ -171,16 +176,28 @@ impl Session {
     /// [`Session::single`]. A worker that does not start here is started
     /// again with the call, as [`Session::cold`] does.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
-        let current = match Worker::spawn(&program, config.frame_limit, true) {
-            Ok(worker) => Some(worker),
-            // As in `new`: a worker that never starts is reported, and
-            // the first call starts one instead of failing at once.
-            Err(e) => {
-                crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
-                None
-            }
-        };
+        let current = Self::spawn_first(&program, config.frame_limit, true);
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true }
+    }
+
+    /// Like [`Session::single_forked`], but the worker starts before the
+    /// caller has a config: it runs with a placeholder ([`Config::default`]
+    /// with the frame limit given) until [`Session::set_config`] attaches
+    /// the real one. `lajush run` forks first so the worker's start
+    /// overlaps the config load instead of waiting for it; no call may run
+    /// before the config is attached. The placeholder's frame limit is the
+    /// real one (see [`Config::frame_limit_from_env`]), so the frames the
+    /// worker is sent are sized right from the start.
+    pub fn single_forked_early(frame_limit: u32, program: WorkerProgram) -> Self {
+        let config = Config { frame_limit, ..Config::default() };
+        let current = Self::spawn_first(&program, frame_limit, true);
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true }
+    }
+
+    /// Attaches the config a [`Session::single_forked_early`] session runs
+    /// with. Must be called before the first call.
+    pub fn set_config(&mut self, config: Config) {
+        self.config = config;
     }
 
     /// Whether a worker is started for the next call.
@@ -452,21 +469,30 @@ impl WorkerProcess {
     }
 
     /// Waits until the process has ended. Already reaped counts as waited.
+    /// An interruption is tried again, as [`Worker::reap_child`] does: the
+    /// CLI installs no signal handler, so one is practically impossible,
+    /// but a wait cut short must not report the child as failed to wait for.
     fn wait(&mut self) -> std::io::Result<()> {
         match self {
             Self::Spawned(child) => child.wait().map(|_| ()),
             #[cfg(unix)]
             Self::Forked { pid } => {
                 let mut status = 0;
-                // SAFETY: plain arguments; the status is written by waitpid.
-                let done = unsafe { libc::waitpid(*pid as i32, &mut status, 0) };
-                if done == -1 {
+                loop {
+                    // SAFETY: plain arguments; the status is written by waitpid.
+                    let done = unsafe { libc::waitpid(*pid as i32, &mut status, 0) };
+                    if done != -1 {
+                        return Ok(());
+                    }
                     let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
                     if e.raw_os_error() != Some(libc::ECHILD) {
                         return Err(e);
                     }
+                    return Ok(());
                 }
-                Ok(())
             }
         }
     }
@@ -800,10 +826,19 @@ fn forked_child(requests: File, replies: File, sync: File, envs: &[(OsString, Os
     // Tell the parent the session is started, so its assignment reads
     // this process's session, not the parent's. The byte is written
     // before the descriptors are closed (the sync pipe is one of them).
+    // A write cut short by a signal is tried again; anything else fails
+    // the child, which the parent then ends and reaps before falling back
+    // to executing the worker.
     // SAFETY: plain arguments on an open descriptor.
     let byte = [1u8];
-    if unsafe { libc::write(sync.as_raw_fd(), byte.as_ptr().cast(), 1) } != 1 {
-        fail(format!("cannot signal the parent that the session is started: {}", std::io::Error::last_os_error()));
+    loop {
+        let written = unsafe { libc::write(sync.as_raw_fd(), byte.as_ptr().cast(), 1) };
+        if written == 1 {
+            break;
+        }
+        if written != -1 || std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            fail(format!("cannot signal the parent that the session is started: {}", std::io::Error::last_os_error()));
+        }
     }
     // Nothing of the parent's stays open: a pipe end it kept would hold
     // the frames open past the other end's close, and the worker would

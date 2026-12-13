@@ -285,6 +285,19 @@ fn a_single_forked_session_round_trips() {
 }
 
 #[test]
+fn a_single_forked_early_session_runs_once_its_config_is_attached() {
+    // The eager fork: the worker starts before the config is read, and the
+    // config is attached after. The call must see the attached config, not
+    // the placeholder's defaults. As with `single_forked` above, this runs
+    // the exec fallback under the multi-threaded harness, not the fork
+    // backend; the fork backend is covered by the CLI tests.
+    let mut s = Session::single_forked_early(config(&[]).frame_limit, program());
+    s.set_config(config(&[]));
+    let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
+    assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
+}
+
+#[test]
 fn a_single_forked_session_is_isolated_from_a_shell_kill() {
     // A command that ends its own shell ends the worker, not the session:
     // the call reports the worker died, and a fresh session works.

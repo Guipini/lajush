@@ -126,10 +126,13 @@ pub const MIN_FRAME_LIMIT: u32 = 64 * 1024;
 /// Most accepted commands at once.
 pub const MAX_CALLS: usize = 1024;
 
+/// The frame limit when `LAJUSH_FRAME_LIMIT` is unset.
+pub const DEFAULT_FRAME_LIMIT: u32 = 16 * 1024 * 1024;
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            frame_limit: 16 * 1024 * 1024,
+            frame_limit: DEFAULT_FRAME_LIMIT,
             timeout: CallTimeout(Duration::from_secs(120)),
             output_cap: 4 * 1024,
             output_files: OutputFiles {
@@ -157,12 +160,25 @@ impl Config {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
+    /// The frame limit from the environment alone (`LAJUSH_FRAME_LIMIT`),
+    /// for a caller that needs it before the whole config is read: `lajush
+    /// run` forks its worker first, and the frame limit is the one setting
+    /// the spawn needs. Same validation as [`Config::from_env`].
+    pub fn frame_limit_from_env() -> Result<u32, ConfigError> {
+        Self::frame_limit_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// [`Config::frame_limit_from_env`] through `lookup`, for tests.
+    pub fn frame_limit_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<u32, ConfigError> {
+        let frame_limit = number(&lookup, "LAJUSH_FRAME_LIMIT", u64::from(DEFAULT_FRAME_LIMIT), u64::from(MIN_FRAME_LIMIT), u64::MAX)?;
+        u32::try_from(frame_limit)
+            .map_err(|_| ConfigError(format!("LAJUSH_FRAME_LIMIT={frame_limit} is too large; the most is {}", u32::MAX)))
+    }
+
     /// Reads the settings through `lookup`, which returns a variable's value.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let d = Self::default();
-        let frame_limit = number(&lookup, "LAJUSH_FRAME_LIMIT", u64::from(d.frame_limit), u64::from(MIN_FRAME_LIMIT), u64::MAX)?;
-        let frame_limit = u32::try_from(frame_limit)
-            .map_err(|_| ConfigError(format!("LAJUSH_FRAME_LIMIT={frame_limit} is too large; the most is {}", u32::MAX)))?;
+        let frame_limit = Self::frame_limit_from_lookup(&lookup)?;
         let ms = |d: Duration| d.as_millis() as u64;
         Ok(Self {
             frame_limit,
@@ -268,6 +284,18 @@ mod tests {
         assert_eq!(with(&[]), Ok(Config::default()));
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         assert_eq!(Config::default().max_calls, cores.min(MAX_CALLS));
+    }
+
+    #[test]
+    fn frame_limit_reads_alone_with_the_same_validation() {
+        let with_limit = |vars: &[(&str, &str)]| {
+            Config::frame_limit_from_lookup(|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(with_limit(&[]), Ok(DEFAULT_FRAME_LIMIT));
+        assert_eq!(with_limit(&[("LAJUSH_FRAME_LIMIT", "1048576")]), Ok(1_048_576));
+        for bad in ["1024", "99999999999", "lots", ""] {
+            assert!(with_limit(&[("LAJUSH_FRAME_LIMIT", bad)]).is_err(), "{bad}");
+        }
     }
 
     #[test]

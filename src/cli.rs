@@ -165,18 +165,29 @@ fn read_file(path: &str) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| format!("{path} is not UTF-8 text"))
 }
 
-/// The settings, the worker program and the output folder swept, or the
-/// status to exit with.
-fn prepare() -> Result<(Config, WorkerProgram), u8> {
+/// The settings and the output folder swept, or the status to exit with.
+fn load_config() -> Result<Config, u8> {
     let config = Config::from_env().map_err(|e| {
         eprintln!("lajush: {}", e.0);
         2
     })?;
-    let program = WorkerProgram::this_exe().map_err(|e| {
+    output::sweep(&config.output_files.dir);
+    Ok(config)
+}
+
+/// The worker program, or the status to exit with.
+fn load_program() -> Result<WorkerProgram, u8> {
+    WorkerProgram::this_exe().map_err(|e| {
         eprintln!("lajush: cannot find this program: {e}");
         125
-    })?;
-    output::sweep(&config.output_files.dir);
+    })
+}
+
+/// The settings, the worker program and the output folder swept, or the
+/// status to exit with.
+fn prepare() -> Result<(Config, WorkerProgram), u8> {
+    let config = load_config()?;
+    let program = load_program()?;
     Ok((config, program))
 }
 
@@ -198,31 +209,55 @@ pub fn run(args: &[&str]) -> u8 {
     if args.fail_fast || !args.after.is_empty() {
         return usage("--fail-fast and --after are run_batch options", RUN_HELP);
     }
-    let command = match (&args.file, args.commands.as_slice()) {
-        (Some(path), []) => match read_file(path) {
+    // The command's shape is checked before the worker starts; a file's
+    // contents are read after it, while the worker starts.
+    let (file, command) = match (&args.file, args.commands.as_slice()) {
+        (Some(path), []) => (Some(path.clone()), None),
+        (None, [command]) => (None, Some(command.clone())),
+        _ => return usage("give one command, or --file", RUN_HELP),
+    };
+    let mut program = match load_program() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    // Standard input is passed on unless --file - has read it.
+    let stdin = if args.file.as_deref() == Some("-") { None } else { crate::job::inheritable_stdin().ok() };
+    if let Some((_, raw)) = &stdin {
+        program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
+    }
+    let frame_limit = match Config::frame_limit_from_env() {
+        Ok(limit) => limit,
+        Err(e) => {
+            eprintln!("lajush: {}", e.0);
+            return 2;
+        }
+    };
+    // Fork first: the worker starts while the config below still loads, so
+    // the load overlaps the worker's start instead of preceding it.
+    // Dropping the session ends the worker, so a failure below leaves none
+    // behind.
+    let mut session = Session::single_forked_early(frame_limit, program);
+    crate::startup_trace::mark("cli-session");
+    let command = match (file, command) {
+        (Some(path), None) => match read_file(&path) {
             Ok(text) => text,
             Err(e) => {
                 eprintln!("lajush: {e}");
                 return 125;
             }
         },
-        (None, [command]) => command.clone(),
-        _ => return usage("give one command, or --file", RUN_HELP),
+        (None, Some(command)) => command,
+        // The shape was checked above.
+        _ => unreachable!(),
     };
-    let (config, mut program) = match prepare() {
-        Ok(p) => p,
+    let config = match load_config() {
+        Ok(c) => c,
         Err(code) => return code,
     };
-    crate::startup_trace::mark("cli-prepared");
     let cap = args.cap.unwrap_or(config.output_cap);
     let files = config.output_files.clone();
-    // Standard input is passed on unless --file - has read it.
-    let stdin = if args.file.as_deref() == Some("-") { None } else { crate::job::inheritable_stdin().ok() };
-    if let Some((_, raw)) = &stdin {
-        program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
-    }
-    let mut session = Session::single_forked(config, program);
-    crate::startup_trace::mark("cli-session");
+    session.set_config(config);
+    crate::startup_trace::mark("cli-prepared");
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     if args.cap == Some(0) {
         // No cap: the bytes go out unchanged as they come, still from the

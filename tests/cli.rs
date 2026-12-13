@@ -477,7 +477,8 @@ fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
 /// that actually ran — spawning the binary only makes the fork likely, and
 /// a silent fallback to executing the worker would pass every other test
 /// here while losing the startup saving. It also shows tracing does not
-/// hang the run (the child prints its marks under locks this process holds).
+/// hang the run: the fork happens before any output lock is taken, so the
+/// child never prints its marks under a lock this process holds.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_starts_its_worker_by_forking() {
@@ -492,14 +493,44 @@ fn run_starts_its_worker_by_forking() {
 /// sync pipe, the assignment read this process's session before the
 /// forked child had started one of its own, and the run failed with exit
 /// 125 whenever the parent won that race — nearly always on a loaded
-/// machine.
+/// machine. With tracing on, every run must also name the fork: a run
+/// that fell back to executing the worker would still exit 0 here while
+/// losing the startup saving, so success alone does not prove the backend.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_true_twenty_times_all_succeed() {
     for i in 0..20 {
-        let out = run_with(&["run", "true"], None);
+        let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", "true"]).output().expect("run lajush");
         assert_eq!(out.status.code(), Some(0), "run {i}: {}", text(&out.stderr));
+        assert!(text(&out.stderr).contains("session-forked"), "run {i} did not fork its worker: {}", text(&out.stderr));
     }
+}
+
+/// The config `lajush run` loads after forking its worker is the one the
+/// run uses: a small output cap from the environment must cap the output,
+/// not the placeholder's default. (Guards the eager fork: without the
+/// attach, the default cap would let this through whole.)
+#[test]
+fn run_uses_the_config_loaded_after_the_fork() {
+    let out = lajush().env("LAJUSH_OUTPUT_CAP", "10").args(["run", "seq 1 20"]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(stdout.contains("bytes cut"), "output was not capped: {stdout}");
+}
+
+/// A busy loop still times out on time through the forked worker: the
+/// worker's runtime has one thread now, and a command that never ends
+/// must not stall the timeout. (The session-level guard is
+/// `a_single_forked_session_times_out_a_busy_loop`; this one runs the
+/// real single-threaded binary, so the fork backend is exercised too.)
+#[test]
+#[cfg(target_os = "linux")]
+fn run_times_out_a_busy_loop_through_the_forked_worker() {
+    let start = std::time::Instant::now();
+    let out = run_with(&["run", "--timeout-ms", "1000", "echo before; while :; do :; done"], None);
+    assert_eq!(out.status.code(), Some(124), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "before\n");
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
 }
 
 /// A descendant that starts a session of its own must not survive the

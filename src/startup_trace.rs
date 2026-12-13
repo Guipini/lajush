@@ -44,9 +44,18 @@ fn start() -> Instant {
 }
 
 /// Prints one trace line for `stage` when tracing is on, nothing otherwise.
+/// The line goes out in a single `write`, so the marks of two processes
+/// sharing one standard error cannot interleave mid-line: a short write to
+/// a pipe is atomic up to `PIPE_BUF`, while `eprintln!` could split the
+/// line and garble it, as two marks printed at once did.
 pub fn mark(stage: &str) {
     if enabled() {
-        eprintln!("lajush-trace {:.3} {stage}", start().elapsed().as_secs_f64() * 1000.0);
+        let line = format!("lajush-trace {:.3} {stage}\n", start().elapsed().as_secs_f64() * 1000.0);
+        // SAFETY: plain arguments; the write is one call, and a failure
+        // here is diagnostic only.
+        unsafe {
+            libc::write(2, line.as_ptr().cast(), line.len());
+        }
     }
 }
 
