@@ -15,7 +15,9 @@
 //! replacement starts at once, so it is usually ready for the next call.
 //!
 //! Dropping the session closes every job: all workers and everything they
-//! started end with it.
+//! started end with it. Dropping alone does not wait for (reap) the
+//! workers — a caller that lives on must stop and wait first (see
+//! [`Session::shutdown`]).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -148,8 +150,9 @@ impl Session {
         Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false }
     }
 
-    /// A session for one call: its worker starts with the call, and none
-    /// waits after it (`lajush run`).
+    /// A session for one call: its worker starts with the call. Dropping
+    /// the session alone neither stops nor waits for the worker — the
+    /// caller must stop and wait first (see [`Session::shutdown`]).
     pub fn single(config: Config, program: WorkerProgram) -> Self {
         Self { spare: false, ..Self::cold(config, program) }
     }
@@ -191,6 +194,24 @@ impl Session {
             worker.stop();
         }
         self.reap();
+    }
+
+    /// Stops every worker this session still holds — the current one and
+    /// all retired ones — and waits for each to be reaped, so none is
+    /// left as a zombie. Dropping the session alone does neither: it only
+    /// ends the workers (via their jobs) without waiting for them. Use
+    /// before dropping a session in a process that lives on, such as
+    /// `run_batch`. Retired workers are stopped even when their work is
+    /// still running: that work was going to end with the session anyway
+    /// (their jobs close on drop), so stopping it here only adds the
+    /// wait — it changes nothing about what lives or dies.
+    pub fn shutdown(&mut self) {
+        if let Some(worker) = self.current.take() {
+            worker.stop();
+        }
+        for worker in self.retired.drain(..) {
+            worker.stop();
+        }
     }
 
     /// Runs `command` in `cwd` (the worker's own when `None`), stopping it
