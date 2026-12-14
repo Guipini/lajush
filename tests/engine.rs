@@ -1325,6 +1325,150 @@ fn awk_same_name_file_and_pipe_coexist() {
     }
 }
 
+/// An output pipe streams (#15): the command starts when the pipe
+/// opens, a bounded buffer feeds it, `fflush` (named, of everything,
+/// and before `system()`) makes data available and reports write
+/// errors, and `close` flushes, gives the command EOF, waits for it
+/// and returns its status, the write error and the status kept
+/// apart. A reader that exits early is a fatal `Broken pipe` in the
+/// print, or `-1` and `ERRNO` under `NONFATAL` with the close still
+/// returning the command's status. Expected answers are gawk
+/// 5.2.1's, apart from the buffer boundary. Unix only for the exact
+/// wording and file side effects; the portable core below runs
+/// everywhere.
+#[cfg(unix)]
+#[test]
+fn awk_pipe_output_streams_and_reports_broken_pipe() {
+    let d = fresh_dir("awk_pipe_stream");
+    // The reproducer: fatal during the print, marker never runs.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{for(i=0;i<20000;i++) print i | "head -c 10"; print "close=" close("head -c 10"); print "marker"}'; echo rc=$?"#,
+        "0\n1\n2\n3\n4\nrc=2\n",
+        "awk: cmd. line:1: fatal: print to \"head -c 10\" failed: Broken pipe\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{for(i=0;i<20000;i++) printf "%d\n", i | "head -c 10"; print "marker"}'; echo rc=$?"#,
+        "0\n1\n2\n3\n4\nrc=2\n",
+        "awk: cmd. line:1: fatal: printf to \"head -c 10\" failed: Broken pipe\n",
+    );
+    // Under `NONFATAL` the flush reports the error and the close
+    // still returns the command's own status, `ERRNO` cleared.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "fflush=" fflush("head -c 10"), "ERRNO=" ERRNO; print "close=" close("head -c 10"), "ERRNO2=" ERRNO; print "marker"}'"#,
+        "0\n1\n2\n3\n4\nfflush=-1 ERRNO=Broken pipe\nclose=0 ERRNO2=\nmarker\n",
+        "",
+    );
+    // `fflush()` flushes pipes too, wording the failure a pipe
+    // flush; a standing indicator with nothing buffered is left
+    // for finalisation, which is fatal once the policy is gone.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "ffall=" fflush(), ERRNO; print "close=" close("head -c 10"), ERRNO}'"#,
+        "0\n1\n2\n3\n4\nffall=-1 Broken pipe\nclose=0 \n",
+        "awk: cmd. line:1: warning: pipe flush of `head -c 10' failed: Broken pipe\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "ff=" fflush("head -c 10"), ERRNO; delete PROCINFO["NONFATAL"]; print "ffall=" fflush(); print "marker"}'; echo rc=$?"#,
+        "0\n1\n2\n3\n4\nff=-1 Broken pipe\nffall=0\nmarker\nrc=2\n",
+        "awk: fatal: flush to \"head -c 10\" failed: reason unknown\n",
+    );
+    // Closing with the policy gone and nothing buffered is fatal
+    // `reason unknown`; closing with bytes still buffered meets
+    // the real error, nonfatally or not.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "ff=" fflush("head -c 10"), ERRNO; delete PROCINFO["NONFATAL"]; print "close=" close("head -c 10"); print "marker"}'; echo rc=$?"#,
+        "0\n1\n2\n3\n4\nff=-1 Broken pipe\nrc=2\n",
+        "awk: cmd. line:1: fatal: flush to \"head -c 10\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "close=" close("head -c 10"), ERRNO}'"#,
+        "0\n1\n2\n3\n4\nclose=0 Broken pipe\n",
+        "",
+    );
+    // The command runs from the first print: its side effect is
+    // there before the close, and a named flush, `fflush()` and
+    // `system()` each make the data itself available.
+    awk_case_exact(
+        &d,
+        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; system("sleep 0.2; ls side.txt"); print "close=" close("cat > side.txt")}'; cat side.txt"#,
+        "side.txt\nclose=0\nx\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f side.txt; awk 'BEGIN{print "hello" | "cat > side.txt"; print "ff=" fflush("cat > side.txt"); system("cat side.txt"); close("cat > side.txt")}'"#,
+        "ff=0\nhello\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; print "ff=" fflush(); system("cat side.txt"); print "close=" close("cat > side.txt")}'"#,
+        "ff=0\nx\nclose=0\n",
+        "",
+    );
+    // The child's status is its own channel, an EOF-waiting child
+    // closes without deadlock, several pipes stay open together,
+    // and a closed pipe reopens as a new command.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" | "cat >/dev/null; exit 7"; print "close=" close("cat >/dev/null; exit 7")}'"#,
+        "close=7\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f eof.txt; awk 'BEGIN{print "x" | "cat > eof.txt"; print "close=" close("cat > eof.txt")}'; cat eof.txt"#,
+        "close=0\nx\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f m1.txt m2.txt; awk 'BEGIN{print "a" | "cat > m1.txt"; print "b" | "cat > m2.txt"; print close("cat > m1.txt"), close("cat > m2.txt")}'; cat m1.txt m2.txt"#,
+        "0 0\na\nb\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f r.txt; awk 'BEGIN{print "a" | "cat > r.txt"; close("cat > r.txt"); print "b" | "cat > r.txt"; close("cat > r.txt")}'; cat r.txt"#,
+        "b\n",
+        "",
+    );
+    // Implicit finish flushes, gives EOF and waits, status ignored.
+    awk_case_exact(&d, r#"rm -f fin.txt; awk 'BEGIN{print "x" | "cat > fin.txt"}'; cat fin.txt"#, "x\n", "");
+}
+
+/// The portable core of #15, Windows included: a reader that exits
+/// early makes the print fatal with `Broken pipe` normalised, and
+/// under `NONFATAL` the named flush is `-1` with `ERRNO` set while
+/// the close returns the command's status.
+#[test]
+fn awk_pipe_broken_pipe_is_reported_everywhere() {
+    let d = fresh_dir("awk_pipe_broken");
+    let o = lajush_in(
+        &d,
+        &["run", r#"awk 'BEGIN{for(i=0;i<20000;i++) print i | "head -c 10"; print "marker"}'; echo rc=$?"#],
+    );
+    assert_eq!(o.code, Some(0), "stdout: {:?}\nstderr: {:?}", o.stdout, o.stderr);
+    assert_eq!(o.stdout, "0\n1\n2\n3\n4\nrc=2\n", "stderr: {:?}", o.stderr);
+    assert!(o.stderr.contains("fatal: print to \"head -c 10\" failed: Broken pipe"), "stderr: {:?}", o.stderr);
+    let o = lajush_in(
+        &d,
+        &[
+            "run",
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; for(i=0;i<20000;i++) print i | "head -c 10"; print "fflush=" fflush("head -c 10"), "ERRNO=" ERRNO; print "close=" close("head -c 10"); print "marker"}'"#,
+        ],
+    );
+    assert_eq!(o.code, Some(0), "stdout: {:?}\nstderr: {:?}", o.stdout, o.stderr);
+    assert_eq!(o.stdout, "0\n1\n2\n3\n4\nfflush=-1 ERRNO=Broken pipe\nclose=0\nmarker\n", "stderr: {:?}", o.stderr);
+    assert_eq!(o.stderr, "");
+}
+
 /// A redirected print that cannot be flushed to `/dev/full` is fatal
 /// however the flush is reached. Opening a pipe flushes everything
 /// already open first, so a pipe behind a fatal flush is never
