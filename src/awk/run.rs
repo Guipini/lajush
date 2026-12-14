@@ -4884,9 +4884,7 @@ mod tests {
         let path = |name: &str| PathBuf::from(name);
         let device = |_: &str| -> Option<OpenFile> { None };
         let exec = |_: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> { Ok((0, Vec::new())) };
-        let spawn = |_: &str| -> Result<PipeChild, String> {
-            Ok(PipeChild { writer: Box::new(io::sink()), wait: Box::new(|| Ok(0)) })
-        };
+        let spawn = |_: &str| -> Result<PipeChild, String> { Ok(PipeChild { writer: Box::new(io::sink()), wait: Box::new(|| Ok(0)) }) };
         let place = |_: usize| "cmd. line:1".to_string();
         let host =
             Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, spawn: &spawn, place: &place, tz: None };
