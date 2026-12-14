@@ -1,0 +1,61 @@
+# Runs the whole seamless_e2e suite 20 times in a row on Linux, with the
+# suite's ordinary parallelism, whenever the harness or the seamless-update
+# code it exercises changes. This is the standing evidence for the
+# recurring ETXTBSY race in the test harness (a spawn that forked mid-copy
+# inherited the copy's writable descriptor, and starting the destination
+# failed with "Text file busy"): one green run proves little about a race,
+# twenty consecutive green runs on the same commit are the acceptance bar.
+# Any failed round fails the run; rounds are never cherry-picked.
+name: seamless-repeat
+
+on:
+  push:
+    paths:
+      - tests/seamless_e2e.rs
+      - src/update.rs
+      - src/relay.rs
+      - src/install.rs
+      - .github/workflows/seamless-repeat.yml
+  pull_request:
+    paths:
+      - tests/seamless_e2e.rs
+      - src/update.rs
+      - src/relay.rs
+      - src/install.rs
+      - .github/workflows/seamless-repeat.yml
+
+permissions:
+  contents: read
+
+jobs:
+  linux-20x:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust 1.99.0
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustc --version
+          echo "commit $GITHUB_SHA on $RUNNER_OS ($RUNNER_ARCH)"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.0-
+      - name: Build the suite once
+        run: cargo test --locked --no-run --test seamless_e2e
+      - name: Run seamless_e2e 20 times
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 20); do
+            echo "seamless_e2e iteration ${i}/20"
+            cargo test --locked --test seamless_e2e
+          done
+          echo "seamless_e2e 20/20 PASS on $GITHUB_SHA"

@@ -103,8 +103,10 @@ jobs:
   # (version + commit), so the swap has a visible before/after. Cargo does
   # not track LAJUSH_* env vars in its fingerprint, so the second build
   # cleans just the lajush package first, or it would reuse the first
-  # build's stamp. The version bump changes the lockfile, so the second
-  # build runs without --locked (cargo updates the lock for the package).
+  # build's stamp. The tree carries the new version (0.0.9), so the old
+  # build first stamps Cargo.toml back to 0.0.8 and the new build restores
+  # 0.0.9. Each version change also changes the lockfile entry, so both
+  # builds run without --locked (cargo updates the lock for the package).
   shim:
     strategy:
       matrix:
@@ -134,7 +136,10 @@ jobs:
         env:
           LAJUSH_LANE: release
           LAJUSH_COMMIT: "1111111111111111111111111111111111111111"
-        run: cargo build --locked
+        run: |
+          sed -i 's/^version = "0.0.9"/version = "0.0.8"/' Cargo.toml
+          grep -m1 '^version = "0.0.8"' Cargo.toml
+          cargo build
       - name: Keep the old binary
         run: |
           mkdir -p shim-old
@@ -145,6 +150,7 @@ jobs:
           LAJUSH_COMMIT: "2222222222222222222222222222222222222222"
         run: |
           sed -i 's/^version = "0.0.8"/version = "0.0.9"/' Cargo.toml
+          grep -m1 '^version = "0.0.9"' Cargo.toml
           cargo clean -p lajush
           cargo build
       - name: Keep the new binary
