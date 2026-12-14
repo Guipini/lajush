@@ -120,11 +120,18 @@ name = "stages"
 harness = false
 
 [profile.release]
-# opt-level "s" was measured for #26 P1-E (f20-2 run 49298944817):
-# binary 25,235,968 -> 18,962,432 bytes, but same-runner head/base
-# 0.9757 did not beat the opt-level 3 release-fix session's 0.9689, so
-# no reproducible startup win was shown and speed stays at 3.
-opt-level = 3
+# A1 (#26 speed-up stack, Brian-approved A/B): opt-level "s" re-measured
+# on the b1ce3bc base against the approved gate (median, p95, Git Bash
+# and empty2 ratios, 3/3 Windows CI sessions n=120/lane). Earlier
+# measurement for #26 P1-E (f20-2 run 49298944817): binary
+# 25,235,968 -> 18,962,432 bytes, but same-runner head/base 0.9757 did
+# not beat the opt-level 3 release-fix session's 0.9689, so no
+# reproducible startup win was shown then. This stage re-tests "s" as
+# the base of the A2 delay-load / B stack-reserve stack, where the
+# smaller image (25.3 MB -> ~19 MB) is the dominant load cost; keep
+# only if the stacked measurements beat the gate without a throughput
+# or correctness regression.
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
