@@ -120,7 +120,12 @@ name = "stages"
 harness = false
 
 [profile.release]
-opt-level = 3
+# Size over speed (#26 P1-E experiment): the Windows startup trace puts
+# the dominant cost in loading this 25MB image twice (parent + worker)
+# before main, so a smaller image is measured against opt-level 3 in the
+# f20-2 same-runner A/B. Kept only on a measured win with no material
+# warm-path regression.
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = true
