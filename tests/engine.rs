@@ -1443,6 +1443,18 @@ fn awk_pipe_output_streams_and_reports_broken_pipe() {
     );
     // Implicit finish flushes, gives EOF and waits, status ignored.
     awk_case_exact(&d, r#"rm -f fin.txt; awk 'BEGIN{print "x" | "cat > fin.txt"}'; cat fin.txt"#, "x\n", "");
+    // Pipe output is unbuffered, as gawk's `RED_NOBUF` has it: the
+    // data is with the command before any flush, `system()` or
+    // close, so a small print to a command that exits at once is
+    // already in the pipe when it goes and the close returns its
+    // status instead of meeting a buffered flush's broken pipe.
+    awk_case_exact(
+        &d,
+        r#": > vis.txt; awk 'BEGIN{printf "hello" | "cat > vis.txt"; for(i=0;i<3000000;i++); n=(getline line < "vis.txt"); print "n=" n, "line=" line; close("cat > vis.txt")}'"#,
+        "n=1 line=hello\n",
+        "",
+    );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "exit 3"; print "close=" close("exit 3")}'"#, "close=3\n", "");
 }
 
 /// The portable core of #15, Windows included: a reader that exits
