@@ -575,10 +575,11 @@ fn awk_partial_split_keeps_gawk_answers() {
 /// neither changes its fields nor splits the record again when toggled
 /// — before the first field, or after a partial split has stopped at
 /// `$1`. A separator gawk reaches through its regex path — a multibyte
-/// character, or any character in paragraph mode, where the separator
-/// is `(c)|\n` — obeys `IGNORECASE` as a regex separator does; those
-/// splits are made whole at the first field access and never resumed,
-/// so a later toggle cannot redo or duplicate them. The ASCII toggle
+/// character, or an ASCII character in paragraph mode, where the
+/// separator is `(c)|\n` — obeys `IGNORECASE` as a regex separator
+/// does; those splits are made whole at the first field access and
+/// never resumed, so a later toggle cannot redo or duplicate them.
+/// The ASCII toggle
 /// cases are the regression test for the duplicated fields a resumed
 /// split once produced (`NF` 5 where gawk says 3). Expected answers
 /// are gawk's on the same files (`LC_CTYPE=C.UTF-8` for the multibyte
@@ -656,6 +657,55 @@ fn awk_one_character_separator_case_follows_gawk() {
         ],
     );
     assert!(bad.is_empty(), "{} of 27 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Paragraph mode's extra newline separator (#19) applies only to a
+/// one-ASCII-character `FS`, as gawk 5.2.1 actually behaves: a
+/// multibyte character separator and any regexp separator (multibyte
+/// or ASCII) split only where they match, so a newline inside a field
+/// stays in that field. The gawk manual states the rule for a single
+/// character against a null or regexp `FS`; the multibyte literal is
+/// gawk's observed behaviour (`LC_CTYPE=C.UTF-8`). `IGNORECASE` still
+/// governs the multibyte and regexp separators, and the ASCII
+/// paragraph separator still splits at newlines and obeys it too.
+#[test]
+fn awk_paragraph_newline_separator_follows_gawk() {
+    let d = fresh_dir("awk_para_fs");
+    std::fs::write(d.join("para.txt"), "aéb\ncÉd\n\neé\nf\n").unwrap();
+    std::fs::write(d.join("ascii.txt"), "axb\ncxd\n\n").unwrap();
+    std::fs::write(d.join("xy.txt"), "axyb\ncxyd\n\n").unwrap();
+    std::fs::write(d.join("a.txt"), "1a2\n3A4\n\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // A multibyte character separator: no newline split, with
+            // `IGNORECASE` off or on, either case of separator.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"} {print NR,NF,$1,$2,$3}' para.txt", "1 2 a b\ncÉd \n2 2 e \nf \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"É\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            // A regexp separator naming the multibyte character: the
+            // same, `IGNORECASE` included.
+            ("awk 'BEGIN{RS=\"\"; FS=\"[é]\"} {print NR,NF,$1,$2,$3}' para.txt", "1 2 a b\ncÉd \n2 2 e \nf \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[é]\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            // A one-ASCII-character separator keeps the newline split.
+            ("awk 'BEGIN{RS=\"\"; FS=\"x\"} {print NR,NF,$1,$2,$3,$4}' ascii.txt", "1 4 a b c d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"} {print NR,NF,$1,$2,$3}' a.txt", "1 3 1 2 3A4\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' a.txt", "1 4 1 2 3 4\n"),
+            // An ASCII regexp separator gets no newline split either.
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"} {print NR,NF,$1,$2,$3}' ascii.txt", "1 3 a b\nc d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"xy\"} {print NR,NF,$1,$2,$3}' xy.txt", "1 3 a b\nc d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[a]\"} {print NR,NF,$1,$2}' a.txt", "1 2 1 2\n3A4\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[a]\"; IGNORECASE=1} {print NR,NF,$1,$2,$3}' a.txt", "1 3 1 2\n3 4\n"),
+            // A set field rebuilds `$0` from the fields as split: the
+            // newline that stayed inside `$2` goes with it.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"} {$2=\"Z\"; print $0,NF}' para.txt", "a Z 2\ne Z 2\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"} {$2=\"Z\"; print $0,NF}' ascii.txt", "a Z d 3\n"),
+            // Paragraph mode does not leak into `split`.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"; n=split(\"aéb\\ncéd\",b); print n,b[2]}'", "3 b\nc\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"; n=split(\"axb\\ncxd\",b); print n,b[2]}'", "3 b\nc\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// A redirected print (F23) keeps gawk's answers: an ASCII line is written
