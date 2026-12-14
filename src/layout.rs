@@ -200,7 +200,7 @@ pub(crate) fn sweep_stale_pointer_tmps(root: &Path) {
 /// share one and interleave their writes.
 fn write_tag_file(path: &Path, tag: &str) -> std::io::Result<()> {
     sweep_stale_tag_tmps(path);
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
