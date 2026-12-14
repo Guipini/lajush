@@ -575,6 +575,10 @@ struct State {
     places: usize,
     /// Calls read while every place was taken.
     queue: VecDeque<(Value, Value)>,
+    /// Calls given a place by a batch giving its places back, waiting for
+    /// a free thread to run them: a waiting thread is woken for one
+    /// instead of a new permanent thread being spawned per call.
+    work: VecDeque<(Value, Value)>,
     /// The id and cancel flag of every running call.
     running: Vec<(Value, Arc<AtomicBool>)>,
     /// Stdin has ended.
@@ -645,8 +649,27 @@ impl Server {
         self.track(std::thread::spawn(move || server.serve()));
     }
 
+    /// Keeps a thread's handle, pruning and joining the finished ones
+    /// first (joined with the lock dropped), so the list cannot grow for
+    /// the server's life.
     fn track(&self, thread: JoinHandle<()>) {
-        self.threads.lock().unwrap_or_else(PoisonError::into_inner).push(thread);
+        let finished = {
+            let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+            threads.push(thread);
+            let mut finished = Vec::new();
+            let mut i = 0;
+            while i < threads.len() {
+                if threads[i].is_finished() {
+                    finished.push(threads.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            finished
+        };
+        for thread in finished {
+            let _ = thread.join();
+        }
     }
 
     /// Waits for every other thread; none starts once stdin has ended.
@@ -662,17 +685,31 @@ impl Server {
         }
     }
 
-    /// One serving thread: waits for the reader's turn, reads one message,
-    /// gives the turn away, and acts on the message itself.
+    /// One serving thread: takes a call waiting for a thread if there is
+    /// one, else waits for the reader's turn, reads one message, gives
+    /// the turn away, and acts on the message itself.
     fn serve(self: &Arc<Self>) {
         let mut line = Vec::new();
-        loop {
+        'serve: loop {
             let mut state = self.state();
-            while state.reading && !state.gone {
+            loop {
+                if state.gone {
+                    return;
+                }
+                if let Some((id, params)) = state.work.pop_front() {
+                    state.free_threads -= 1;
+                    // Someone must go on reading while this thread runs the call.
+                    if state.free_threads == 0 {
+                        self.spawn_follower(&mut state);
+                    }
+                    drop(state);
+                    self.run_calls(id, params);
+                    continue 'serve;
+                }
+                if !state.reading {
+                    break;
+                }
                 state = self.turn.wait(state).unwrap_or_else(PoisonError::into_inner);
-            }
-            if state.gone {
-                return;
             }
             state.reading = true;
             drop(state);
@@ -688,6 +725,7 @@ impl Server {
             if matches!(read, Ok(0) | Err(_)) {
                 state.gone = true;
                 state.queue.clear();
+                state.work.clear();
                 for (_, flag) in &state.running {
                     flag.store(true, Ordering::Release);
                 }
@@ -721,7 +759,16 @@ impl Server {
                 }
                 Message::Cancel(id) => match state.running.iter().find(|(running, _)| *running == id) {
                     Some((_, flag)) => flag.store(true, Ordering::Release),
-                    None => state.queue.retain(|(queued, _)| *queued != id),
+                    None => {
+                        state.queue.retain(|(queued, _)| *queued != id);
+                        if let Some(place) = state.work.iter().position(|(waiting, _)| *waiting == id) {
+                            state.work.remove(place);
+                            state.places -= 1;
+                            let spawns = self.promote(&mut state);
+                            drop(state);
+                            self.start_work_threads(spawns);
+                        }
+                    }
                 },
                 Message::Request(id, method, params) => {
                     drop(state);
@@ -760,19 +807,50 @@ impl Server {
         got
     }
 
-    /// Gives back places a batch took; queued calls start in them at once.
+    /// Gives back places a batch took; queued calls start in them at once,
+    /// on a free thread woken for the work where one waits.
     fn give_places(self: &Arc<Self>, count: usize) {
-        let mut state = self.state();
-        state.places -= count;
+        let spawns = {
+            let mut state = self.state();
+            state.places -= count;
+            self.promote(&mut state)
+        };
+        self.start_work_threads(spawns);
+    }
+
+    /// Moves queued calls into free places as work for a free thread,
+    /// deciding under the state lock how many new threads must start so
+    /// no wakeup is lost: a thread is spawned only when no waiting free
+    /// thread can take the work (the reader does not count, and work
+    /// already waiting claims a thread each). Returns that count; the
+    /// caller starts them with the lock dropped and wakes the waiters.
+    fn promote(&self, state: &mut State) -> usize {
+        let mut spawns = 0;
         while state.places < self.max_calls
-            && let Some((id, params)) = state.queue.pop_front()
+            && let Some(call) = state.queue.pop_front()
         {
             state.places += 1;
+            let waiting = state.free_threads.saturating_sub(usize::from(state.reading)).saturating_sub(state.work.len());
+            if waiting == 0 {
+                // Counted free now, so the next decision sees it coming;
+                // it stops being free when it takes the work.
+                state.free_threads += 1;
+                spawns += 1;
+            }
+            state.work.push_back(call);
+        }
+        if !state.work.is_empty() {
+            self.turn.notify_all();
+        }
+        spawns
+    }
+
+    /// Starts the threads [`Server::promote`] decided on; each serves, so
+    /// it takes waiting work first and then reads like any other thread.
+    fn start_work_threads(self: &Arc<Self>, spawns: usize) {
+        for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::spawn(move || {
-                server.run_calls(id, params);
-                server.serve();
-            }));
+            self.track(std::thread::spawn(move || server.serve()));
         }
     }
 
