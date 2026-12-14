@@ -754,10 +754,12 @@ impl Worker {
     /// process. Only use where the caller exits at once (see
     /// [`Session::release_clean`]).
     fn release(mut self) {
+        crate::startup_trace::mark("session-release-begin");
         // Alone means the job holds only the worker itself. An unreadable
         // list counts as not alone: stopping a worker needlessly is
         // cheaper than letting work it started outlive the call.
         let alone = self.job.process_ids().is_ok_and(|ids| ids.iter().all(|&id| id == self.child.id()));
+        crate::startup_trace::mark("session-release-alone-checked");
         if !alone {
             self.stop();
             return;
@@ -766,7 +768,9 @@ impl Worker {
             self.stop();
             return;
         }
+        crate::startup_trace::mark("session-release-disarmed");
         self.requests = None;
+        crate::startup_trace::mark("session-release-done");
     }
 
     /// Stops the worker and everything it started.
