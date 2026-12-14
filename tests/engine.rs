@@ -1206,10 +1206,12 @@ fn awk_same_name_file_and_pipe_coexist() {
     );
     // Closing the pipe and reopening it puts the new pipe on top;
     // printing to the still-open file does not move the file.
+    // The pipe writes to a file, as above, so its output cannot
+    // race the close prints.
     awk_case_exact(
         &d,
-        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
-        "y1\n3\ny2\n3\n0\nx\nx2\n",
+        r#"rm -f 'cat >> pipe-out.txt; exit 3' pipe-out.txt; awk 'BEGIN{n="cat >> pipe-out.txt; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat >> pipe-out.txt; exit 3' pipe-out.txt"#,
+        "3\n3\n0\nx\nx2\ny1\ny2\n",
         "",
     );
     // Finalisation runs and flushes both, in either opening order.
@@ -1270,9 +1272,9 @@ fn awk_same_name_file_and_pipe_coexist() {
     // `fflush` and `close`, even at EOF: EOF is not a close.
     awk_case_exact(
         &d,
-        r#"printf 'in\n' > 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'"#,
-        "0\n-1\n0\ny\n3\n",
-        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat; exit 3' opened for reading, not writing\n",
+        r#"printf 'in\n' > 'cat > pipe-out.txt; exit 3'; rm -f pipe-out.txt; awk 'BEGIN{n="cat > pipe-out.txt; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'; cat pipe-out.txt"#,
+        "0\n-1\n0\n3\ny\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat > pipe-out.txt; exit 3' opened for reading, not writing\n",
     );
     // A file that cannot be opened leaves no entry behind to
     // shadow the pipe of the same name.
@@ -1329,15 +1331,15 @@ fn awk_same_name_file_and_pipe_coexist() {
 }
 
 /// An output pipe streams (#15): the command starts when the pipe
-/// opens, a bounded buffer feeds it, `fflush` (named, of everything,
-/// and before `system()`) makes data available and reports write
-/// errors, and `close` flushes, gives the command EOF, waits for it
-/// and returns its status, the write error and the status kept
-/// apart. A reader that exits early is a fatal `Broken pipe` in the
-/// print, or `-1` and `ERRNO` under `NONFATAL` with the close still
-/// returning the command's status. Expected answers are gawk
-/// 5.2.1's, apart from the buffer boundary. Unix only for the exact
-/// wording and file side effects; the portable core below runs
+/// opens, prints write through unbuffered as gawk's `RED_NOBUF`
+/// has it, `fflush` (named, of everything, and before `system()`)
+/// reports write errors, and `close` gives the command EOF, waits
+/// for it and returns its status, the write error and the status
+/// kept apart. A reader that exits early is a fatal `Broken pipe`
+/// in the print, or `-1` and `ERRNO` under `NONFATAL` with the
+/// close still returning the command's status. Expected answers
+/// are gawk 5.2.1's. Unix only for the exact wording and file
+/// side effects; the portable core below runs
 /// everywhere.
 #[cfg(unix)]
 #[test]
