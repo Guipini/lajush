@@ -154,7 +154,7 @@ pub fn run(command: &str) -> u8 {
                 return 1;
             }
         };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         let mut shell = match new_shell_with_spawner(crate::spawner::ShellTaskSpawner::new(cap)).await {
             Ok(s) => s,
             Err(e) => {
@@ -171,5 +171,7 @@ pub fn run(command: &str) -> u8 {
                 2
             }
         }
-    })
+    });
+    crate::spawner::shutdown_runtime(runtime);
+    code
 }

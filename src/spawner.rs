@@ -146,6 +146,19 @@ impl ShellTaskSpawner {
     }
 }
 
+/// Ends a runtime that ran a shell without waiting for shell tasks
+/// still running on its blocking pool. A running blocking task cannot
+/// be aborted, so dropping the runtime would wait for it: a shell that
+/// left a background job behind would not exit until the job ended, and
+/// a busy loop would hold it for good. The foreground is already done
+/// when this is called; what is left is background or detached work,
+/// whose threads end with the process and whose child processes stay in
+/// the worker's job or session for the parent to end. This is not
+/// cancellation, and it must not be used to cut short foreground work.
+pub fn shutdown_runtime(runtime: tokio::runtime::Runtime) {
+    runtime.shutdown_timeout(std::time::Duration::ZERO);
+}
+
 fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
     brush_core::ErrorKind::TaskError(Box::new(err)).into()
 }

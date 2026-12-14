@@ -50,7 +50,9 @@ pub(crate) fn run<SE: ShellExtensions>(
                     .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
                     .build()
                     .map_err(|e| e.to_string())?;
-                runtime.block_on(run_in_new_shell(vars, cwd, Streams { stdin, stdout, stderr }, command))
+                let result = runtime.block_on(run_in_new_shell(vars, cwd, Streams { stdin, stdout, stderr }, command));
+                crate::spawner::shutdown_runtime(runtime);
+                result
             })
             .join()
             .unwrap_or_else(|_| Err("the command's thread stopped".into()))

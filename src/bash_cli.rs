@@ -204,7 +204,7 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
                 return 2;
             }
         };
-    runtime.block_on(async {
+    let code = runtime.block_on(async {
         let name = invocation.name.clone().or_else(|| Some(shell_name.to_owned()));
         let spawner = crate::spawner::ShellTaskSpawner::new(cap);
         let mut shell = match crate::engine::new_named_shell_with_spawner(name, invocation.args.clone(), spawner).await {
@@ -243,7 +243,9 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
                 2
             }
         }
-    })
+    });
+    crate::spawner::shutdown_runtime(runtime);
+    code
 }
 
 /// `word` single-quoted for the shell.
