@@ -501,10 +501,7 @@ fn relay_swaps_to_staged_release_mid_session() {
     let new_exe_path = loop {
         let cores: Vec<(u32, String, Vec<String>)> =
             children_named(relay_pid, "core").into_iter().filter(|(_, exe, _)| exe.contains(".core-")).collect();
-        if let Some((_, exe, _)) = cores
-            .iter()
-            .find(|(_, exe, _)| std::fs::metadata(exe).is_ok_and(|m| m.len() == staged_len))
-        {
+        if let Some((_, exe, _)) = cores.iter().find(|(_, exe, _)| std::fs::metadata(exe).is_ok_and(|m| m.len() == staged_len)) {
             break exe.clone();
         }
         assert!(
@@ -518,11 +515,7 @@ fn relay_swaps_to_staged_release_mid_session() {
         std::thread::sleep(Duration::from_millis(50));
     };
     assert_ne!(new_exe_path, relay_bin.to_string_lossy(), "new core still runs the old binary");
-    assert_eq!(
-        std::fs::metadata(&new_exe_path).unwrap().len(),
-        staged_len,
-        "the .core- copy is not a copy of the staged update"
-    );
+    assert_eq!(std::fs::metadata(&new_exe_path).unwrap().len(), staged_len, "the .core- copy is not a copy of the staged update");
     println!("relay: new core exe {new_exe_path}");
 
     let out = client.run("echo hello-from-new-core");
