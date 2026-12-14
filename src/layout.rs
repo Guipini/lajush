@@ -1611,7 +1611,7 @@ mod tests {
         std::thread::spawn(move || {
             let _ = tx.send(swap_to(&swap_root, "v0.0.9").is_err());
         });
-        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("the missing current errors without the lock"), true);
+        assert!(rx.recv_timeout(Duration::from_secs(5)).expect("the missing current errors without the lock"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
