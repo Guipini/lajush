@@ -506,8 +506,9 @@ fn relay_swaps_to_staged_release_mid_session() {
         }
         assert!(
             Instant::now() < deadline,
-            "no .core- copy of the staged update ({staged_len} bytes) among the relay's cores after the swap; observed: {:?}",
-            cores.iter().map(|(pid, exe, _)| (*pid, exe.clone(), std::fs::metadata(exe).map(|m| m.len()).ok())).collect::<Vec<_>>()
+            "no .core- copy of the staged update ({staged_len} bytes) among the relay's cores after the swap; observed: {:?}; relay stderr: {}",
+            cores.iter().map(|(pid, exe, _)| (*pid, exe.clone(), std::fs::metadata(exe).map(|m| m.len()).ok())).collect::<Vec<_>>(),
+            client.stderr.lock().unwrap()
         );
         std::thread::sleep(Duration::from_millis(50));
     };
