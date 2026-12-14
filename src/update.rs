@@ -46,7 +46,7 @@ use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -145,7 +145,7 @@ fn curl_args(url: &str, to: Option<&Path>) -> Vec<std::ffi::OsString> {
     let flags = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "30"];
     let mut args: Vec<std::ffi::OsString> = flags.iter().map(Into::into).collect();
     // A connection that crawls is dropped after 10 s below 100 KB/s, and a
-    // new one takes over; no overall limit (`fetch` goes on while it moves).
+    // new one takes over; `fetch` bounds the whole download overall.
     args.extend(["--speed-limit", "102400", "--speed-time", "10", "--retry", "5"].iter().map(Into::into));
     if let Some(to) = to {
         // Each retry goes on from the bytes already there.
@@ -156,21 +156,83 @@ fn curl_args(url: &str, to: Option<&Path>) -> Vec<std::ffi::OsString> {
     args
 }
 
+/// The overall bound on one fetch (#25): a file download gets 30
+/// minutes and 20 curl invocations, a body fetch (the release list,
+/// the sums) 60 seconds and one invocation. Growth alone never
+/// extends either: a download that keeps growing a little per try
+/// used to retry without limit.
+fn fetch_limits(to_file: bool) -> (Duration, u32) {
+    if to_file { (Duration::from_secs(30 * 60), 20) } else { (Duration::from_secs(60), 1) }
+}
+
+/// Whether a failed fetch may go on: its file grew (see [`grew`])
+/// and neither overall bound is reached yet.
+fn fetch_may_retry(to_file: bool, attempts_done: u32, elapsed: Duration, grew: bool) -> bool {
+    let (limit, attempts) = fetch_limits(to_file);
+    grew && attempts_done < attempts && elapsed < limit
+}
+
 /// Fetches `url` over HTTPS: its body, or into `to` if given.
+/// Bounded overall (see [`fetch_limits`]): the deadline is enforced
+/// on the curl subprocess itself, so curl's own retries cannot run
+/// past it, and a file fetch goes on from where it stopped while it
+/// grows, up to the invocation bound.
 fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
+    let (limit, max_attempts) = fetch_limits(to.is_some());
+    let started = Instant::now();
+    let deadline = started + limit;
     let mut size_before = None;
+    let mut attempts = 0;
     loop {
+        attempts += 1;
         let mut cmd = Command::new(curl());
-        let out =
-            cmd.args(curl_args(url, to)).stdin(Stdio::null()).output().map_err(|e| format!("cannot run {}: {e}", curl().display()))?;
-        if out.status.success() {
-            return Ok(out.stdout);
+        cmd.args(curl_args(url, to)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", curl().display()))?;
+        let mut out_pipe = child.stdout.take().expect("stdout is piped");
+        let mut err_pipe = child.stderr.take().expect("stderr is piped");
+        let out_thread = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut buf = Vec::new();
+            let _ = out_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let err_thread = std::thread::spawn(move || {
+            use std::io::Read as _;
+            let mut buf = Vec::new();
+            let _ = err_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                Err(e) => return Err(format!("cannot fetch {url}: {e}")),
+            }
+        };
+        let stdout = out_thread.join().unwrap_or_default();
+        let stderr = err_thread.join().unwrap_or_default();
+        let Some(status) = status else {
+            return Err(format!("cannot fetch {url}: the {} second overall limit was reached", limit.as_secs()));
+        };
+        if status.success() {
+            return Ok(stdout);
         }
-        // A link slower than curl's floor uses up its retries while the
-        // file still grows: go on from where it is for as long as it does.
+        // A link slower than curl's floor uses up its retries while
+        // the file still grows: go on from where it is, inside the
+        // overall bound.
         let size = to.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
-        if !grew(size_before, size) {
-            return Err(format!("cannot fetch {url}: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        if !fetch_may_retry(to.is_some(), attempts, started.elapsed(), grew(size_before, size)) {
+            let why = if attempts >= max_attempts && to.is_some() {
+                format!("the {max_attempts} attempt overall limit was reached: ")
+            } else {
+                String::new()
+            };
+            return Err(format!("cannot fetch {url}: {why}{}", String::from_utf8_lossy(&stderr).trim()));
         }
         size_before = size;
     }
@@ -271,7 +333,26 @@ fn staged_good(root: &Path, release: &Release, want: &str) -> bool {
 /// shell keeps its meaning). A directory already holding a binary with
 /// that checksum is left as it is (already staged).
 fn stage_version(root: &Path, release: &Release, url: &str, want: &str) -> Result<(), String> {
+    stage_version_wait(root, release, url, want, Duration::from_secs(35 * 60))
+}
+
+/// [`stage_version`] with the stage-lock wait given, for tests. The
+/// stage lock is held across the download (#25): two processes
+/// staging the same release no longer both download it — the second
+/// waits, then finds the version staged and downloads nothing. The
+/// lock order is stage, then swap (placement), never the reverse,
+/// and the swap lock is never held across a download. A holder that
+/// dies releases the OS lock at once; a live holder is waited for up
+/// to the bound, never stolen from.
+fn stage_version_wait(root: &Path, release: &Release, url: &str, want: &str, wait: Duration) -> Result<(), String> {
     let tag = release.tag();
+    if crate::layout::read_pointer(root).as_deref() == Some(tag.as_str()) {
+        return Err(format!("{tag} is already the current version"));
+    }
+    if staged_good(root, release, want) {
+        return Ok(());
+    }
+    let _stage = crate::layout::lock_file(&root.join(format!("{tag}.stage.lock")), wait, &format!("the staging of {tag}"))?;
     if crate::layout::read_pointer(root).as_deref() == Some(tag.as_str()) {
         return Err(format!("{tag} is already the current version"));
     }
@@ -320,6 +401,39 @@ fn stage_version(root: &Path, release: &Release, url: &str, want: &str) -> Resul
     Ok(())
 }
 
+/// Stages a checked download beside a single-file install, under a
+/// stage lock beside the program (#25): two processes staging the
+/// same release do not both download it, and each downloads into its
+/// own part file, never a shared one. A staged file already holding
+/// the wanted checksum is left as it is.
+fn stage_single(exe: &Path, url: &str, want: &str, tag: &str) -> Result<(), String> {
+    let _stage = crate::layout::lock_file(&beside(exe, ".stage.lock"), Duration::from_secs(35 * 60), &format!("the staging of {tag}"))?;
+    if std::fs::read(staged(exe)).is_ok_and(|bytes| sha256_hex(&bytes) == want) {
+        return Ok(());
+    }
+    // Parts left by a crashed stager are taken away (a live stager
+    // keeps its own), as is the shared part name an earlier version
+    // wrote.
+    let part_prefix = format!("{}.part-", exe.file_name().unwrap_or_default().to_string_lossy());
+    if let Some(dir) = exe.parent()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(pid) = name.strip_prefix(&part_prefix).and_then(|p| p.parse::<u32>().ok())
+                && !crate::job::process_alive(pid)
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let _ = std::fs::remove_file(beside(exe, ".part"));
+    let part = beside(exe, &format!(".part-{}", std::process::id()));
+    download_checked(url, &part, want, tag)?;
+    std::fs::rename(&part, staged(exe)).map_err(|e| format!("cannot keep the update: {e}"))
+}
+
 /// Looks for a later release of `current`'s lane and, if there is one,
 /// downloads and checks it, leaving it beside `exe` as `<exe>.update`,
 /// or in its version directory when `exe` is in the versioned layout.
@@ -333,32 +447,39 @@ fn check_and_stage(exe: &Path, current: &Release) -> Result<Option<Release>, Str
     if let Some(root) = crate::layout::root_for(exe) {
         stage_version(&root, &found.release, &found.program, &want)?;
     } else {
-        let part = beside(exe, ".part");
-        // A part left by an earlier run may be of another release.
-        let _ = std::fs::remove_file(&part);
-        download_checked(&found.program, &part, &want, &found.release.tag())?;
-        std::fs::rename(&part, staged(exe)).map_err(|e| format!("cannot keep the update: {e}"))?;
+        stage_single(exe, &found.program, &want, &found.release.tag())?;
     }
     Ok(Some(found.release))
 }
 
-/// The staged versions in `root` that are later than the pointer's
-/// version on its lane (or than nothing, when the pointer is missing),
-/// newest first: the order [`apply_staged`] tries them in. A directory
-/// whose binary is missing or empty does not count, nor one whose name
-/// is no release tag. Ties on (version, build) break on the tag, so the
-/// order is deterministic; with no pointer the lane filter is off, so
-/// across lanes the pick is newest-by-version, which is best effort in
-/// an already degraded manual state.
-fn staged_tags_newest_first(root: &Path) -> Vec<String> {
-    let current = crate::layout::read_pointer(root).and_then(|t| Release::from_tag(&t));
+/// The staged versions in `root` that are later than the floor, on
+/// the floor's lane, newest first: the order [`apply_staged`] tries
+/// them in. The floor is the pointer's version when the pointer
+/// names one; with no pointer (#25) it is the running version — the
+/// version directory `exe` sits in, else this build's stamped
+/// release — and with no floor at all only the release lane counts,
+/// newest first. Never another lane, never below the floor, and no
+/// cross-lane fallback when nothing qualifies. A directory whose
+/// binary is missing or empty does not count, nor one whose name is
+/// no release tag. Ties on (version, build) break on the tag, so the
+/// order is deterministic.
+fn staged_tags_newest_first(root: &Path, exe: &Path) -> Vec<String> {
+    let floor = crate::layout::read_pointer(root)
+        .and_then(|t| Release::from_tag(&t))
+        .or_else(|| {
+            let tag = exe.parent()?.file_name()?.to_str()?;
+            (exe == crate::layout::version_exe(root, tag)).then(|| Release::from_tag(tag)).flatten()
+        })
+        .or_else(crate::stamp::this_release);
     let mut found: Vec<(Release, String)> = crate::layout::staged_tags(root)
         .into_iter()
         .filter_map(|tag| {
             let release = Release::from_tag(&tag)?;
-            if let Some(current) = &current
-                && (release.lane != current.lane || !current.is_older_than(&release))
-            {
+            let qualifies = match &floor {
+                Some(floor) => floor.is_older_than(&release),
+                None => release.lane == Lane::Release,
+            };
+            if !qualifies {
                 return None;
             }
             if !crate::layout::version_exe(root, &tag).metadata().is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -371,16 +492,14 @@ fn staged_tags_newest_first(root: &Path) -> Vec<String> {
     found.into_iter().map(|(_, tag)| tag).collect()
 }
 
-/// The newest version with a staged directory in `root` that is later
-/// than the pointer's version on its lane (or than nothing, when the
-/// pointer is missing): the first [`staged_tags_newest_first`] would try.
+/// The newest staged version [`staged_tags_newest_first`] would try.
 ///
 /// Unix tests only: its callers are `#[cfg(unix)]`, so compiling it on
 /// Windows leaves it with no caller and Clippy's `dead_code` (denied by
 /// `-D warnings`) fires.
 #[cfg(all(test, unix))]
-fn newest_staged_tag(root: &Path) -> Option<String> {
-    staged_tags_newest_first(root).into_iter().next()
+fn newest_staged_tag(root: &Path, exe: &Path) -> Option<String> {
+    staged_tags_newest_first(root, exe).into_iter().next()
 }
 
 /// Puts a downloaded update in `exe`'s place, unless there is none or
@@ -396,7 +515,7 @@ fn newest_staged_tag(root: &Path) -> Option<String> {
 /// is still an error. `Ok(false)` when no staged version applies.
 fn apply_staged(exe: &Path) -> Result<bool, String> {
     if let Some(root) = crate::layout::root_for(exe) {
-        for tag in staged_tags_newest_first(&root) {
+        for tag in staged_tags_newest_first(&root, exe) {
             match crate::layout::swap_to(&root, &tag) {
                 Ok((changed, _)) => {
                     if changed {
@@ -884,7 +1003,7 @@ mod tests {
     /// A connection to GitHub's download host can crawl at 23 KB/s while a
     /// new one runs at 2.3 MB/s: a download that slows below 100 KB/s for
     /// 10 s is dropped and taken up again where it stopped, over a new
-    /// connection, and no overall time limit cuts a slow but moving one.
+    /// connection; the overall bound is `fetch`'s, not curl's.
     #[test]
     fn a_stalled_download_starts_again_where_it_stopped() {
         let args = curl_args("https://example.invalid/x", Some(Path::new("x.part")));
@@ -955,6 +1074,74 @@ mod tests {
         assert!(!grew(Some(10), Some(9)));
         assert!(!grew(None, None), "no file: a body fetch, or nothing came");
         assert!(!grew(Some(10), None));
+    }
+
+    /// A download is bounded overall (#25): a file fetch gets 30
+    /// minutes and 20 curl invocations, a body fetch 60 seconds and
+    /// one invocation, and growth alone never extends either.
+    #[test]
+    fn a_download_is_bounded_overall() {
+        assert_eq!(fetch_limits(true), (Duration::from_secs(30 * 60), 20));
+        assert_eq!(fetch_limits(false), (Duration::from_secs(60), 1));
+        assert!(fetch_may_retry(true, 1, Duration::from_secs(60), true), "growing, inside both bounds");
+        assert!(!fetch_may_retry(true, 20, Duration::from_secs(60), true), "the invocation bound stops it");
+        assert!(!fetch_may_retry(true, 1, Duration::from_secs(30 * 60), true), "the time bound stops it");
+        assert!(!fetch_may_retry(true, 1, Duration::from_secs(60), false), "no growth stops it");
+        assert!(!fetch_may_retry(false, 1, Duration::from_secs(1), true), "a body fetch is one invocation");
+    }
+
+    /// Two processes staging the same release do not both download
+    /// it (#25): the stage lock is held across the download, a second
+    /// stager waits, and once the first has placed the version the
+    /// second finds it staged and downloads nothing.
+    #[test]
+    fn staging_the_same_release_twice_downloads_once() {
+        let (_dir, root) = layout_prefix("stage_lock");
+        let release = tag("v0.0.9");
+        let want = sha256_hex(b"new");
+        let held = crate::layout::lock_file(&root.join("v0.0.9.stage.lock"), Duration::from_secs(5), "the stage lock").unwrap();
+        let waited = stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_millis(300));
+        assert!(waited.is_err(), "a second stager waits for the stage lock: {waited:?}");
+        // The first stager places the version, then releases.
+        let target = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"new").unwrap();
+        let dir = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
+        std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
+        drop(held);
+        assert_eq!(
+            stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5)),
+            Ok(()),
+            "staged by the first: no second download"
+        );
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// With no pointer, staged versions are picked by the running
+    /// version's lane and floor, never across lanes or below it
+    /// (#25); with no floor at all, the release lane alone.
+    #[test]
+    #[cfg(unix)]
+    fn a_missing_pointer_picks_by_lane_and_floor() {
+        let (_dir, root) = layout_prefix("missing_pointer_floor");
+        for staged in ["v0.0.8", "v0.0.10", "v0.0.11-alpha.1"] {
+            stand_in(&crate::layout::version_dir(&root, staged));
+        }
+        let exe = crate::layout::version_exe(&root, "v0.0.9");
+        assert_eq!(staged_tags_newest_first(&root, &exe), vec!["v0.0.10".to_owned()], "same lane, above the floor only");
+        // No floor at all (a launcher and an unstamped build): the
+        // release lane alone. A stamped build has its own floor, so
+        // this half only runs unstamped, as the unit tests build.
+        if crate::stamp::this_release().is_none() {
+            let launcher = _dir.join("bin").join(crate::layout::program_name());
+            assert_eq!(
+                staged_tags_newest_first(&root, &launcher),
+                vec!["v0.0.10".to_owned(), "v0.0.8".to_owned()],
+                "no floor: the release lane alone, newest first"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&_dir);
     }
 
     #[test]
@@ -1147,7 +1334,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.10"), b"").unwrap();
         stand_in(&crate::layout::version_dir(&root, "notes"));
-        assert_eq!(newest_staged_tag(&root), Some("v0.0.9".to_owned()));
+        assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.9".to_owned()));
         let exe = crate::layout::version_exe(&root, "v0.0.8");
         assert_eq!(apply_staged(&exe), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
@@ -1158,7 +1345,7 @@ mod tests {
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
-        assert_eq!(newest_staged_tag(&root), Some("v0.0.11".to_owned()));
+        assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.11".to_owned()));
         assert_eq!(apply_staged(&exe), Ok(false), "the refused version blocks nothing; it just does not apply");
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -1176,7 +1363,8 @@ mod tests {
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
-        assert_eq!(staged_tags_newest_first(&root), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
+        let exe8 = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(staged_tags_newest_first(&root, &exe8), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
         let exe = crate::layout::version_exe(&root, "v0.0.8");
         assert_eq!(apply_staged(&exe), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.10".to_owned()));

@@ -96,7 +96,16 @@ fn main() -> ExitCode {
             std::process::exit(lajush::mcp::main())
         }
         ["mcp", "--help"] => ExitCode::from(lajush::cli::print_stdout_line("lajush", lajush::mcp::MCP_HELP)),
-        ["mcp", "--http", address] => ExitCode::from(lajush::mcp::http_main(address)),
+        ["mcp", "--http", address] => {
+            // The server-start update step runs for HTTP too (#25),
+            // with the whole argv, so a staged update re-executes
+            // this server on the same address instead of serving the
+            // version it started from until restarted.
+            if let Some(code) = lajush::update::at_server_start(&args) {
+                std::process::exit(code);
+            }
+            std::process::exit(lajush::mcp::http_main(address))
+        }
         ["hook", rest @ ..] => ExitCode::from(lajush::hook::main(rest)),
         ["install", rest @ ..] => ExitCode::from(lajush::install::main(lajush::install::Action::Install, rest)),
         ["uninstall", rest @ ..] => ExitCode::from(lajush::install::main(lajush::install::Action::Uninstall, rest)),

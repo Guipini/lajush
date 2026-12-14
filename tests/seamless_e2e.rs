@@ -751,6 +751,7 @@ fn http_new_session_uses_current_install() {
         let _gate = exe_gate();
         Command::new(&v8)
             .args(["mcp", "--http", &addr])
+            .env("LAJUSH_UPDATE", "off")
             .env("LAJUSH_HTTP_TOKEN", token)
             .env("LAJUSH_RELAY", "off")
             .env("LAJUSH_SHARED", "off")
@@ -803,6 +804,7 @@ fn http_new_session_uses_current_install() {
         let _gate = exe_gate();
         Command::new(&plain)
             .args(["mcp", "--http", &addr2])
+            .env("LAJUSH_UPDATE", "off")
             .env("LAJUSH_HTTP_TOKEN", token)
             .env("LAJUSH_RELAY", "off")
             .env("LAJUSH_SHARED", "off")

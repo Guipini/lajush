@@ -105,7 +105,7 @@ mod http;
 
 /// `lajush mcp --http <address>`: serves MCP over Streamable HTTP at
 /// `address`, every session over one core (see [`http`]).
-pub fn http_main(address: &str) -> u8 {
+pub fn http_main(address: &str) -> i32 {
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -115,7 +115,7 @@ pub fn http_main(address: &str) -> u8 {
     };
     crate::job::keep_std_handles_private();
     output::sweep(&config.output_files.dir);
-    http::main(config, address)
+    i32::from(http::main(config, address))
 }
 
 pub fn main() -> i32 {
