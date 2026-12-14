@@ -1020,8 +1020,18 @@ fn awk_same_name_file_and_pipe_coexist() {
         "",
     );
     // Finalisation runs and flushes both, in either opening order.
-    awk_case_exact(&d, r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n}'; cat 'cat; exit 3'"#, "y\nx\n", "");
-    awk_case_exact(&d, r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n}'; cat 'cat; exit 3'"#, "y\nx\n", "");
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
     // The standard names are the file side: a pipe of the same
     // name is a command the shell cannot run (126, or 127 for
     // `-`), and the entry closes with 0, in LIFO order.
@@ -1037,7 +1047,12 @@ fn awk_same_name_file_and_pipe_coexist() {
         "a\n0\n126\n",
         &["Permission denied"],
     );
-    awk_case(&d, r#"awk 'BEGIN{print "a" > "-"; print "b" | "-"; print close("-"); print close("-")}'"#, "a\n127\n0\n", &["command not found"]);
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "-"; print "b" | "-"; print close("-"); print close("-")}'"#,
+        "a\n127\n0\n",
+        &["command not found"],
+    );
     awk_case(
         &d,
         r#"awk 'BEGIN{print "a" > "/dev/stderr"; print "b" | "/dev/stderr"; print close("/dev/stderr"); print close("/dev/stderr")}'"#,
