@@ -4571,6 +4571,72 @@ mod tests {
         }
     }
 
+    /// A reader on a descriptor that is not open, as standard
+    /// input is after `0<&-`: every read fails `EBADF` (#36).
+    struct BadFdRead;
+
+    impl Read for BadFdRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(9))
+        }
+    }
+
+    /// An interpreter with no program whose standard input is
+    /// [`BadFdRead`], as after `0<&-`.
+    fn with_interp_bad_stdin(run: impl FnOnce(&mut Interp)) {
+        let prog = Program {
+            begin: Vec::new(),
+            end: Vec::new(),
+            begin_file: Vec::new(),
+            end_file: Vec::new(),
+            rules: Vec::new(),
+            funcs: Vec::new(),
+            globals: super::super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
+            regexes: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let stdin = || Box::new(BadFdRead) as Box<dyn Read>;
+        let path = |name: &str| PathBuf::from(name);
+        let device = |_: &str| -> Option<OpenFile> { None };
+        let exec = |_: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> { Ok((0, Vec::new())) };
+        let place = |_: usize| "cmd. line:1".to_string();
+        let host = Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, place: &place, tz: None };
+        run(&mut Interp::new(&prog, &host, Box::new(io::sink()), Box::new(io::sink()), false));
+    }
+
+    /// `getline` on a closed standard input (#36): each alias
+    /// and plain `getline` return -1 with `ERRNO` the `EBADF`
+    /// text and `PROCINFO["errno"]` 9; the same name again is
+    /// EOF 0 with `ERRNO` standing, and closing the failed
+    /// entry succeeds, after which it reads as EOF.
+    #[test]
+    fn getline_closed_stdin_ebadf_then_eof() {
+        let num = |v: Value| match v {
+            Value::Num(n) => n,
+            other => panic!("getline gave {other:?}"),
+        };
+        for name in ["/dev/stdin", "-", "/dev/fd/0"] {
+            with_interp_bad_stdin(|interp| {
+                let source = || Source::File(Box::new(Expr::Str(Rc::from(name))));
+                assert_eq!(num(interp.getline(&source(), None).expect("getline is not fatal")), -1.0, "{name}");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name}");
+                assert_eq!(procinfo_errno(interp), 9.0, "{name}");
+                assert_eq!(num(interp.getline(&source(), None).expect("second getline")), 0.0, "{name} again");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name} ERRNO stands");
+                assert_eq!(interp.close(name).expect("close"), 0.0, "{name} close");
+                assert_eq!(num(interp.getline(&source(), None).expect("getline after close")), 0.0, "{name} after close");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name} ERRNO after close");
+            });
+        }
+        with_interp_bad_stdin(|interp| {
+            assert_eq!(num(interp.getline(&Source::Main, None).expect("plain getline is not fatal")), -1.0);
+            assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor");
+            assert_eq!(procinfo_errno(interp), 9.0);
+            assert_eq!(num(interp.getline(&Source::Main, None).expect("second plain getline")), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor");
+        });
+    }
+
     /// A writer whose bytes the test can read back.
     #[derive(Clone, Default)]
     struct Shared(Rc<RefCell<Vec<u8>>>);
