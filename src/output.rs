@@ -551,12 +551,8 @@ fn spread(quotes: Vec<Quote>, cut: Option<(u64, u64)>, limit: usize) -> Vec<Quot
     for step in 0..limit {
         // A limit of 1 takes the middle candidate.
         let target = if limit == 1 { first + (last - first) / 2 } else { first + (last - first) * step as u64 / (limit - 1) as u64 };
-        let nearest = pool
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !chosen.contains(i))
-            .min_by_key(|&(_, q)| (q.0.abs_diff(target), q.0))
-            .map(|(i, _)| i);
+        let nearest =
+            pool.iter().enumerate().filter(|(i, _)| !chosen.contains(i)).min_by_key(|&(_, q)| (q.0.abs_diff(target), q.0)).map(|(i, _)| i);
         if let Some(i) = nearest {
             chosen.push(i);
         }
@@ -631,8 +627,10 @@ fn has_level(line: &[u8], level: &[u8]) -> bool {
                 None => true,
                 Some(b) if word(b) => false,
                 // A counter reading zero is a count, not a report.
-                Some(b'=') => !(line.get(i + level.len() + 1) == Some(&b'0')
-                    && line.get(i + level.len() + 2).is_none_or(|&b| !b.is_ascii_digit() && b != b'.')),
+                Some(b'=') => {
+                    !(line.get(i + level.len() + 1) == Some(&b'0')
+                        && line.get(i + level.len() + 2).is_none_or(|&b| !b.is_ascii_digit() && b != b'.'))
+                }
                 Some(_) => true,
             }
     })
