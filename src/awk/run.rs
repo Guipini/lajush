@@ -2813,8 +2813,14 @@ impl<'p> Interp<'p> {
     /// before or between pipes, or only plain output stands in
     /// the buffer, it is flushed after the pipes instead, with
     /// any deferred entries then resolving it in reverse
-    /// opening order. A fault already standing is resolved by
-    /// every standard-output and standard-error entry as it
+    /// opening order. In cleanup after a fatal error, and when
+    /// finalisation itself has met a fatal, that deferred
+    /// buffer is flushed silently before the pipes instead, as
+    /// gawk puts pending standard output before a pipe on a
+    /// fatal, in the program and at the end alike; the files
+    /// above have already flushed by then, so a pipe reading
+    /// one reads its pending bytes too. A fault already
+    /// standing is resolved by every standard-output and standard-error entry as it
     /// closes, under that entry's exact policy. The first fatal
     /// met in that order stands, worded for the end, and
     /// replaces any `exit` code; a broken pipe met flushing the
@@ -2889,6 +2895,19 @@ impl<'p> Interp<'p> {
                     }
                 },
                 Output::Pipe(_) => pipes.push(entry),
+            }
+        }
+        if !stdout_done && (cleanup_after_fatal || outcome.new_fatal.is_some()) {
+            // Fatal cleanup: pending standard output goes out
+            // before the pipes, silently, whichever side wrote
+            // it and wherever its entry stood among them.
+            stdout_done = true;
+            if deferred_stdout.is_empty() {
+                self.finish_stdout(entry_name.as_deref(), &mut outcome, cleanup_after_fatal);
+            } else {
+                for name in &deferred_stdout {
+                    self.finish_stdout(Some(name), &mut outcome, cleanup_after_fatal);
+                }
             }
         }
         while let Some(entry) = pipes.pop() {
@@ -5358,11 +5377,7 @@ mod tests {
     impl Write for OrderWrite {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
             self.0.borrow_mut().push(format!("{}:{}", self.1, String::from_utf8_lossy(bytes).trim_end()));
-            if self.2 {
-                Err(io::Error::from_raw_os_error(28))
-            } else {
-                Ok(bytes.len())
-            }
+            if self.2 { Err(io::Error::from_raw_os_error(28)) } else { Ok(bytes.len()) }
         }
 
         fn flush(&mut self) -> io::Result<()> {
