@@ -491,17 +491,36 @@ fn relay_swaps_to_staged_release_mid_session() {
     copy_exe(&new, &update);
     println!("relay: staged update {} ({} bytes)", update.display(), std::fs::metadata(&update).unwrap().len());
 
-    // The next request must move to the new core.
+    // The next request must move to the new core. The earlier core stays
+    // idle by design and /proc enumeration is unordered, so poll for the
+    // exact .core- child running a copy of the staged update instead of
+    // sleeping a fixed time and taking the first .core- child seen.
     client.tools_list();
-    std::thread::sleep(Duration::from_millis(500));
-    let new_cores: Vec<(u32, String, Vec<String>)> =
-        children_named(relay_pid, "core").into_iter().filter(|(_, exe, _)| exe.contains(".core-")).collect();
-    assert!(!new_cores.is_empty(), "no .core- copy among the relay's cores after the swap");
-    let new_exe_path = new_cores[0].1.clone();
+    let staged_len = std::fs::metadata(&new).unwrap().len();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let new_exe_path = loop {
+        let cores: Vec<(u32, String, Vec<String>)> =
+            children_named(relay_pid, "core").into_iter().filter(|(_, exe, _)| exe.contains(".core-")).collect();
+        if let Some((_, exe, _)) = cores
+            .iter()
+            .find(|(_, exe, _)| std::fs::metadata(exe).is_ok_and(|m| m.len() == staged_len))
+        {
+            break exe.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no .core- copy of the staged update ({staged_len} bytes) among the relay's cores after the swap; observed: {:?}",
+            cores
+                .iter()
+                .map(|(pid, exe, _)| (*pid, exe.clone(), std::fs::metadata(exe).map(|m| m.len()).ok()))
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
     assert_ne!(new_exe_path, relay_bin.to_string_lossy(), "new core still runs the old binary");
     assert_eq!(
         std::fs::metadata(&new_exe_path).unwrap().len(),
-        std::fs::metadata(&new).unwrap().len(),
+        staged_len,
         "the .core- copy is not a copy of the staged update"
     );
     println!("relay: new core exe {new_exe_path}");
