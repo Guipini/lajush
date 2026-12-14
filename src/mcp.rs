@@ -4,8 +4,9 @@
 //!
 //! Calls run side by side, each in its own session, up to
 //! [`Config::max_calls`] commands at once; a call read past that waits in a
-//! queue. A batch holds one place for itself and takes more while they are
-//! free, so it never waits on itself.
+//! queue of at most four times `max_calls` calls, and a call past that is
+//! refused with an error at once. A batch holds one place for itself and
+//! takes more while they are free, so it never waits on itself.
 //!
 //! Speed: threads take turns as the reader of stdin (the Leader/Followers
 //! pattern). The thread that reads a call gives the reader's turn to a
@@ -18,8 +19,10 @@
 //! stopped, queued calls are dropped, and the server exits once those calls
 //! have ended, which closes every worker's job.
 //!
-//! Sessions not in use are kept for the next calls; only one of them keeps a
-//! warm worker, so a burst of calls leaves one idle worker, not one per call.
+//! Sessions not in use are kept for the next calls, at most four of them
+//! (a further one is shut down, ending any background work it still held);
+//! only one of them keeps a warm worker, so a burst of calls leaves one
+//! idle worker, not one per call.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -95,6 +98,14 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const SERVER_ERROR: i64 = -32000;
+
+/// Calls that may wait for a place, per place (`max_calls`): past this a
+/// call is refused instead of queued.
+const QUEUE_PER_PLACE: usize = 4;
+
+/// Idle sessions kept for the next calls; extras are shut down.
+const IDLE_CAP: usize = 4;
 
 /// Least output kept per command of a batch, whatever its size.
 pub(crate) const MIN_BATCH_SHARE: usize = 2048;
@@ -461,9 +472,18 @@ impl Core {
     }
 
     /// Keeps a session for later; its worker is stopped when another idle
-    /// session already has one.
+    /// session already has one. At most [`IDLE_CAP`] sessions are kept: a
+    /// further one is shut down (stopped and waited for, background work
+    /// it still held included) instead of pooled, so the pool cannot grow
+    /// to peak concurrency and stay there. The cap decision is made under
+    /// the lock; the shutdown itself waits with no lock held.
     fn give_session(&self, mut session: Session) {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.len() >= IDLE_CAP {
+            drop(idle);
+            session.shutdown();
+            return;
+        }
         if session.is_warm() && idle.iter().any(Session::is_warm) {
             session.cool();
         }
@@ -678,6 +698,11 @@ impl Server {
             match classify(&line) {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
+                        if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
+                            drop(state);
+                            self.send(&error(&id, SERVER_ERROR, "too many calls waiting for a place; try again once some have finished"));
+                            continue;
+                        }
                         state.queue.push_back((id, params));
                         continue;
                     }
@@ -1354,6 +1379,19 @@ mod tests {
         assert!(check_after(vec![vec![1]], 2).unwrap_err().contains("entry 1 may name only earlier commands (1 to 0), not 1"));
         assert!(check_after(vec![vec![], vec![2]], 2).unwrap_err().contains("entry 2 may name only earlier commands (1 to 1), not 2"));
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
+    }
+
+    /// Idle sessions are capped: extras are shut down instead of pooled,
+    /// so the pool (and any retired workers it holds) cannot grow to peak
+    /// concurrency and stay there for the process's life.
+    #[test]
+    fn the_idle_session_pool_is_capped_at_four() {
+        let core = Core::cold(Config::default(), WorkerProgram::this_exe().unwrap());
+        for _ in 0..7 {
+            core.give_session(Session::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+            assert!(core.idle.lock().unwrap().len() <= 4, "idle pool past the cap");
+        }
+        assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
     #[test]
