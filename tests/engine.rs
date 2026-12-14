@@ -1187,12 +1187,7 @@ fn awk_dev_full_flush_failures_are_fatal() {
     // bad file opened; a bad file between two pipes leaves
     // both pipes first at the end. All gawk 5.2.1's answers
     // with standard output redirected to a file.
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{print "y" | "cat"; print "after"; print "x" > "/dev/full"}'; echo rc=$?"#,
-        "after\ny\nrc=2\n",
-        flush,
-    );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "after"; print "x" > "/dev/full"}'; echo rc=$?"#, "after\ny\nrc=2\n", flush);
     awk_case_exact(
         &d,
         r#"awk 'BEGIN{printf "" > "/dev/full"; print "y" | "cat"; print "after"; printf "%70000s", "" > "/dev/full"}'; echo rc=$?"#,
