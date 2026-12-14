@@ -489,6 +489,51 @@ fn run_starts_its_worker_by_forking() {
     assert!(err.contains("worker-ready"), "no worker-ready mark in trace: {err}");
 }
 
+/// Startup trace v2 (#26 P0): every line carries pid and epoch_ms with
+/// the stage last, and the parent and worker marks share one epoch
+/// timeline, so a Windows trace (executed worker, own monotonic zero)
+/// can be merged. The stage boundaries P0 measures must all be present.
+#[test]
+fn startup_trace_lines_carry_pid_epoch_and_stage_last() {
+    let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", "true"]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    let mut stages: Vec<&str> = Vec::new();
+    let mut pids: Vec<&str> = Vec::new();
+    for line in err.lines().filter(|l| l.starts_with("lajush-trace ")) {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(fields.len(), 5, "trace line is not v2: {line}");
+        assert!(fields[1].parse::<f64>().is_ok(), "monotonic ms: {line}");
+        assert!(fields[2].starts_with("pid="), "pid field: {line}");
+        let epoch: f64 = fields[3].strip_prefix("epoch_ms=").and_then(|v| v.parse().ok()).unwrap_or_else(|| panic!("epoch field: {line}"));
+        assert!(epoch > 1_700_000_000_000.0, "epoch is a wall clock: {line}");
+        pids.push(fields[2]);
+        stages.push(fields[4]);
+    }
+    for stage in [
+        "main",
+        "cli-command-settled",
+        "cli-program-loaded",
+        "session-spawn-begin",
+        "session-job-assigned",
+        "session-ready",
+        "session-request-sent",
+        "session-done-received",
+        "worker-main",
+        "worker-ready",
+        "worker-request-received",
+        "worker-readers-ready",
+        "worker-done-sent",
+        "cli-dropped",
+    ] {
+        assert!(stages.contains(&stage), "missing {stage} in trace: {err}");
+    }
+    // Parent and worker are two processes: at least two pids appear.
+    pids.sort_unstable();
+    pids.dedup();
+    assert!(pids.len() >= 2, "trace shows one process only: {err}");
+}
+
 /// `lajush run` twenty times in a row: every run succeeds. Before the
 /// sync pipe, the assignment read this process's session before the
 /// forked child had started one of its own, and the run failed with exit

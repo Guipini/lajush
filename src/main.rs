@@ -100,7 +100,12 @@ fn main() -> ExitCode {
         ["uninstall", rest @ ..] => ExitCode::from(lajush::install::main(lajush::install::Action::Uninstall, rest)),
         ["update", rest @ ..] => ExitCode::from(lajush::update::update_now(rest)),
         ["usage", rest @ ..] => ExitCode::from(lajush::usage::main(rest)),
-        ["worker"] => ExitCode::from(lajush::worker::main()),
+        ["worker"] => {
+            // The gap from "main" to here is the worker process's own
+            // entry cost (shim, remember, dispatch) before worker init.
+            lajush::startup_trace::mark("worker-dispatch");
+            ExitCode::from(lajush::worker::main())
+        }
         // Internal: the core of its own `lajush mcp` relays to (LAJUSH_RELAY, on by default).
         // Relays of earlier releases start later ones this way: keep its meaning.
         ["core"] => ExitCode::from(lajush::mcp::relayed()),
