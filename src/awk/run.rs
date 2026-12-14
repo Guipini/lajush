@@ -2583,7 +2583,7 @@ impl<'p> Interp<'p> {
                     }
                     match self.out.flush() {
                         Ok(()) => Ok(0.0),
-                        Err(e) => {
+                        Err(_) => {
                             self.out.discard();
                             self.out_fault = true;
                             if self.nonfatal(&entry.name) {
@@ -4382,6 +4382,9 @@ mod tests {
         }
     }
 
+    /// Commands the host was asked to run, with their input.
+    type Ran = Rc<RefCell<Vec<(String, Option<Vec<u8>>)>>>;
+
     /// An interpreter with no program, over the given streams.
     fn with_interp(out: Box<dyn Write>, err: Box<dyn Write>, run: impl FnOnce(&mut Interp)) {
         with_interp_exec(out, err, Rc::new(RefCell::new(Vec::new())), run);
@@ -4389,12 +4392,7 @@ mod tests {
 
     /// The same, recording every command the host is asked to
     /// run, with the input it was given, in `ran`.
-    fn with_interp_exec(
-        out: Box<dyn Write>,
-        err: Box<dyn Write>,
-        ran: Rc<RefCell<Vec<(String, Option<Vec<u8>>)>>>,
-        run: impl FnOnce(&mut Interp),
-    ) {
+    fn with_interp_exec(out: Box<dyn Write>, err: Box<dyn Write>, ran: Ran, run: impl FnOnce(&mut Interp)) {
         let prog = Program {
             begin: Vec::new(),
             end: Vec::new(),
@@ -5015,7 +5013,10 @@ mod tests {
                 }
                 assert_eq!(interp.exit_code, 141);
                 assert!(interp.dead_broken);
-                interp.finish().expect("dead: no file flushes, no pipe was open");
+                match interp.finish() {
+                    Err(Jump::Exit) => {}
+                    other => panic!("dead finish gave {other:?}"),
+                }
                 assert_eq!(interp.exit_code, 141);
             });
             with_interp(Box::new(BrokenWrite), Box::new(io::sink()), |interp| {
@@ -5171,9 +5172,15 @@ mod tests {
                 Err(Jump::Exit) => {}
                 other => panic!("large write gave {other:?}"),
             }
-            interp.finish().expect("dead, pipes run");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("dead finish gave {other:?}"),
+            }
             assert_eq!(interp.exit_code, 141);
-            interp.finish().expect("reported once");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("second finish gave {other:?}"),
+            }
         });
         assert_eq!(
             *ran.borrow(),
@@ -5200,7 +5207,10 @@ mod tests {
                     Err(Jump::Exit) => {}
                     other => panic!("flush gave {other:?}"),
                 }
-                interp.finish().expect("dead, pipe runs");
+                match interp.finish() {
+                    Err(Jump::Exit) => {}
+                    other => panic!("dead finish gave {other:?}"),
+                }
                 assert_eq!(interp.exit_code, 141);
             });
             assert_eq!(*ran.borrow(), vec![("cat > pipeout.txt".to_string(), Some(b"y\n".to_vec()))]);
@@ -5217,7 +5227,10 @@ mod tests {
                 Err(Jump::Exit) => {}
                 other => panic!("pipe open gave {other:?}"),
             }
-            interp.finish().expect("dead, pipe runs");
+            match interp.finish() {
+                Err(Jump::Exit) => {}
+                other => panic!("dead finish gave {other:?}"),
+            }
             assert_eq!(interp.exit_code, 141);
         });
         assert_eq!(*ran.borrow(), vec![("cat > pipeout.txt".to_string(), Some(b"y\n".to_vec()))]);

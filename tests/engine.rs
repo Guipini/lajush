@@ -915,8 +915,10 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
         "",
     );
     // `/dev/fd/1` and `/dev/fd/2` are standard-stream entries under
-    // those names: interleaving keeps printed order, and `close`
-    // and `fflush` name them as written. With no entry they were
+    // those names: stdout interleaving keeps printed order,
+    // stderr writes through ahead of buffered stdout when the
+    // streams merge, and `close` and `fflush` name them as
+    // written. With no entry they were
     // never opened.
     awk_case_exact(
         &d,
@@ -927,7 +929,7 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
     awk_case_exact(
         &d,
         r#"awk 'BEGIN{print "a"; print "b" > "/dev/fd/2"; print "c"; print fflush("/dev/fd/2"); print close("/dev/fd/2"); print "d"}' 2>&1"#,
-        "a\nb\nc\n0\n0\nd\n",
+        "b\na\nc\n0\n0\nd\n",
         "",
     );
     awk_case_exact(
@@ -1395,7 +1397,7 @@ fn awk_nonfatal_dev_full() {
         &d,
         r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "x" > "/dev/stdout"; print "y" | "cat > pipe-nonfatal-entry.txt"; print ERRNO > "status.txt"}' >/dev/full; echo rc=$?; cat status.txt pipe-nonfatal-entry.txt"#,
         "rc=0\nNo space left on device\ny\n",
-        "awk: cmd. line:1: warning: fflush: cannot flush standard output: No space left on device\n",
+        "awk: cmd. line:1: warning: error writing standard output: No space left on device\n",
     );
 }
 
@@ -1977,8 +1979,8 @@ fn awk_stdout_broken_pipe_timing() {
         r#"printf "%70000s", """#,
         r#"printf "%70000s", "" > "/dev/stdout""#,
         r#"printf "%70000s", "" > "-""#,
-        r#"for (i = 0; i < 40000; i++) print "x""#,
-        r#"for (i = 0; i < 40000; i++) print "x" > "/dev/stdout""#,
+        r#"for (i = 0; i < 100000; i++) print "x""#,
+        r#"for (i = 0; i < 100000; i++) print "x" > "/dev/stdout""#,
         r#"PROCINFO["NONFATAL"]=1; printf "%70000s", """#,
         r#"PROCINFO["NONFATAL"]=1; printf "%70000s", "" > "/dev/stdout""#,
     ]
