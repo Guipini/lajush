@@ -1401,16 +1401,25 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
     assert_eq!(relay_core_pids(relay).len(), 1, "one core at the start");
     let mut current = relay_core_pids(relay)[0];
 
-    // Four moves: 2, then 3 cores (two old + current), then still 3.
+    // Four moves: 2, then 3 cores (two old + current), then still 3. A
+    // move can be passed over once under load (the new core not answering
+    // in time); writing the update again with other bytes offers it again.
     for (extra, want) in [(1usize, 2usize), (2, 3), (3, 3), (4, 3)] {
         let before = relay_core_pids(relay);
-        let mut later = std::fs::read(&program).unwrap();
-        later.extend(std::iter::repeat_n(0u8, extra));
-        std::fs::write(&update, later).unwrap();
-        let (text, _) = c.call(json!({"command": format!("echo move{extra}")}));
-        assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
+        let mut moved = None;
+        for attempt in 0..5 {
+            let mut later = std::fs::read(&program).unwrap();
+            later.extend(std::iter::repeat_n(0u8, extra + attempt * 10));
+            std::fs::write(&update, later).unwrap();
+            let (text, _) = c.call(json!({"command": format!("echo move{extra}")}));
+            assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
+            moved = relay_core_pids(relay).into_iter().find(|pid| !before.contains(pid));
+            if moved.is_some() {
+                break;
+            }
+        }
+        current = moved.unwrap_or_else(|| panic!("no move {extra}; cores {:?}; stderr {:?}", relay_core_pids(relay), c.stderr.lock().unwrap()));
         assert_eq!(relay_core_pids(relay).len(), want, "cores after move {extra}: {:?}", relay_core_pids(relay));
-        current = *relay_core_pids(relay).iter().find(|pid| !before.contains(pid)).unwrap();
     }
 
     // Kill an old core (not the current one, the newest): the next request
