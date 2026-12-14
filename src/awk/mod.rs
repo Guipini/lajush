@@ -272,8 +272,15 @@ impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
             let stdout = if capture { None } else { context.try_fd(OpenFiles::STDOUT_FD) };
             crate::popen::run(shell, command, input, stdout, context.try_fd(OpenFiles::STDERR_FD))
         };
+        let spawn = |command: &str| {
+            let child = crate::popen::spawn(shell, command, context.try_fd(OpenFiles::STDOUT_FD), context.try_fd(OpenFiles::STDERR_FD))?;
+            Ok(run::PipeChild {
+                writer: Box::new(child.writer),
+                wait: Box::new(move || child.join.join().unwrap_or_else(|_| Err("the command's thread stopped".into()))),
+            })
+        };
         let tz = shell.env_str("TZ").map(std::borrow::Cow::into_owned);
-        let shell_io = ShellIo { stdin: &stdin, path: &path, device: &device, env, exec: &exec, tz };
+        let shell_io = ShellIo { stdin: &stdin, path: &path, device: &device, env, exec: &exec, spawn: &spawn, tz };
         let out: Box<dyn Write> = Box::new(context.stdout());
         let err: Box<dyn Write> = Box::new(context.stderr());
         // A standard stream whose descriptor is closed (`1>&-`,
@@ -299,6 +306,7 @@ struct ShellIo<'h> {
     device: &'h dyn Fn(&str) -> Option<OpenFile>,
     env: Vec<(String, String)>,
     exec: &'h run::Exec<'h>,
+    spawn: &'h run::Spawn<'h>,
     tz: Option<String>,
 }
 
@@ -703,7 +711,8 @@ fn awk_main(args: &[String], io: ShellIo<'_>, mut out: Box<dyn Write>, mut err: 
         }
     }
     let place = |at: usize| sources.place(at);
-    let host = Host { stdin: io.stdin, path: io.path, device: io.device, env: io.env, exec: io.exec, place: &place, tz: io.tz };
+    let host =
+        Host { stdin: io.stdin, path: io.path, device: io.device, env: io.env, exec: io.exec, spawn: io.spawn, place: &place, tz: io.tz };
     let mut interp = Interp::new(&prog, &host, out, err, o.csv);
     if diagnostic_failed {
         interp.note_diagnostic_failure();
