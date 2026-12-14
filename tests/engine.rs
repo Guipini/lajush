@@ -1393,22 +1393,24 @@ fn awk_pipe_output_streams_and_reports_broken_pipe() {
     );
     // The command runs from the first print: its side effect is
     // there before the close, and a named flush, `fflush()` and
-    // `system()` each make the data itself available.
+    // `system()` each make the data itself available. The poll
+    // only allows the command its scheduling; the close is still
+    // after the data is seen.
     awk_case_exact(
         &d,
-        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; system("sleep 0.2; ls side.txt"); print "close=" close("cat > side.txt")}'; cat side.txt"#,
+        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; system("i=0; while [ $i -lt 50 ] && [ ! -f side.txt ]; do i=$((i+1)); sleep 0.1; done; ls side.txt"); print "close=" close("cat > side.txt")}'; cat side.txt"#,
         "side.txt\nclose=0\nx\n",
         "",
     );
     awk_case_exact(
         &d,
-        r#"rm -f side.txt; awk 'BEGIN{print "hello" | "cat > side.txt"; print "ff=" fflush("cat > side.txt"); system("cat side.txt"); close("cat > side.txt")}'"#,
+        r#"rm -f side.txt; awk 'BEGIN{print "hello" | "cat > side.txt"; print "ff=" fflush("cat > side.txt"); system("i=0; while [ $i -lt 50 ] && ! grep -q hello side.txt 2>/dev/null; do i=$((i+1)); sleep 0.1; done; cat side.txt"); close("cat > side.txt")}'"#,
         "ff=0\nhello\n",
         "",
     );
     awk_case_exact(
         &d,
-        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; print "ff=" fflush(); system("cat side.txt"); print "close=" close("cat > side.txt")}'"#,
+        r#"rm -f side.txt; awk 'BEGIN{print "x" | "cat > side.txt"; print "ff=" fflush(); system("i=0; while [ $i -lt 50 ] && ! grep -q x side.txt 2>/dev/null; do i=$((i+1)); sleep 0.1; done; cat side.txt"); print "close=" close("cat > side.txt")}'"#,
         "ff=0\nx\nclose=0\n",
         "",
     );
