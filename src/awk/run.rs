@@ -2820,8 +2820,9 @@ impl<'p> Interp<'p> {
     /// fatal, in the program and at the end alike; the files
     /// above have already flushed by then, so a pipe reading
     /// one reads its pending bytes too. A fault already
-    /// standing is resolved by every standard-output and standard-error entry as it
-    /// closes, under that entry's exact policy. The first fatal
+    /// standing is resolved by every standard-output and
+    /// standard-error entry as it closes, under that entry's
+    /// exact policy. The first fatal
     /// met in that order stands, worded for the end, and
     /// replaces any `exit` code; a broken pipe met flushing the
     /// shared buffer ends the program with status 141 where it
