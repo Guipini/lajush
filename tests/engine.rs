@@ -575,10 +575,11 @@ fn awk_partial_split_keeps_gawk_answers() {
 /// neither changes its fields nor splits the record again when toggled
 /// — before the first field, or after a partial split has stopped at
 /// `$1`. A separator gawk reaches through its regex path — a multibyte
-/// character, or any character in paragraph mode, where the separator
-/// is `(c)|\n` — obeys `IGNORECASE` as a regex separator does; those
-/// splits are made whole at the first field access and never resumed,
-/// so a later toggle cannot redo or duplicate them. The ASCII toggle
+/// character, or an ASCII character in paragraph mode, where the
+/// separator is `(c)|\n` — obeys `IGNORECASE` as a regex separator
+/// does; those splits are made whole at the first field access and
+/// never resumed, so a later toggle cannot redo or duplicate them.
+/// The ASCII toggle
 /// cases are the regression test for the duplicated fields a resumed
 /// split once produced (`NF` 5 where gawk says 3). Expected answers
 /// are gawk's on the same files (`LC_CTYPE=C.UTF-8` for the multibyte
