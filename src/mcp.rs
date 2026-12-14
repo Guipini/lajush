@@ -114,7 +114,7 @@ pub fn http_main(address: &str) -> i32 {
         }
     };
     crate::job::keep_std_handles_private();
-    output::sweep(&config.output_files.dir);
+    output::sweep(&config.output_files);
     i32::from(http::main(config, address))
 }
 
@@ -153,15 +153,15 @@ fn main_as(relaying: bool) -> i32 {
             return 1;
         }
     };
-    output::sweep(&config.output_files.dir);
+    output::sweep(&config.output_files);
     let input: ReadLine = Box::new(|line: &mut Vec<u8>| io::stdin().lock().read_until(b'\n', line));
     let core = Arc::new(Core::new(config, program));
     let server = Arc::new(Server::new(core.clone(), input, Box::new(io::stdout())));
     server.spawn_follower(&mut server.state());
     server.serve();
     server.join_threads();
-    // Replies named these files; nobody can ask for them once stdin has ended.
-    output::remove_kept_files();
+    // Files replies named stay (#54): a later session may still read a
+    // pointer from this one. A later sweep bounds them.
     // Nobody may be reading stderr any more.
     let _ = writeln!(io::stderr(), "lajush: {}", core.stats.line());
     // Dropping the last handle drops every session, which closes every job.
@@ -296,7 +296,7 @@ pub fn core_main(name: &str) -> u8 {
             return 1;
         }
     };
-    output::sweep(&config.output_files.dir);
+    output::sweep(&config.output_files);
     let idle = config.core_idle;
     let core = Arc::new(Core::new(config, program));
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -335,7 +335,7 @@ pub fn core_main(name: &str) -> u8 {
         }
     }
     drop(listener);
-    output::remove_kept_files();
+    // Kept files stay for later readers (#54); a later sweep bounds them.
     0
 }
 
@@ -1128,7 +1128,13 @@ fn timeout(arguments: &Map<String, Value>) -> Result<Option<CallTimeout>, String
 /// exits non-zero is not an error: its status is in the text. A `note`
 /// stands in place of output sent before.
 pub(crate) fn render(outcome: &Outcome, note: Option<&Note>) -> (String, bool) {
-    let mut text = note.map_or_else(|| outcome.stdout.clone(), |n| n.text.clone());
+    // A prepend note (#54) stands above the cut output; any other note
+    // stands in its place.
+    let mut text = match note {
+        Some(n) if n.prepend => format!("{}\n{}", n.text, outcome.stdout),
+        Some(n) => n.text.clone(),
+        None => outcome.stdout.clone(),
+    };
     if note.is_none_or(|n| !n.covers_stderr) && !outcome.stderr.is_empty() {
         end_line(&mut text);
         text.push_str("[stderr]\n");

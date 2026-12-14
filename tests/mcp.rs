@@ -866,11 +866,10 @@ fn a_repeated_output_is_named_not_sent_again() {
 }
 
 /// When the same command in the same folder gives a different stdout, of at
-/// least `LAJUSH_SAME_MIN` bytes and cut neither time, the reply holds only
-/// the lines that changed, as unified-diff hunks with two lines around each,
-/// under a line naming a file that holds all of it. Where the hunks would
-/// not be under half the output, it is sent whole. `LAJUSH_DELTA=off` sends
-/// it whole always.
+/// least `LAJUSH_SAME_MIN` bytes, the reply holds only the lines that
+/// changed, as unified-diff hunks with two lines around each, under a line
+/// naming a file that holds all of it. Where the hunks would not be under
+/// half the output, it is sent whole. `LAJUSH_DELTA=off` sends it whole.
 #[test]
 fn a_changed_output_is_sent_as_the_lines_that_changed() {
     let dir = scratch("delta");
