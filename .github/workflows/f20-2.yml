@@ -79,6 +79,37 @@ jobs:
             ${{ runner.os }}-rust-1.99.0-registry-
       - name: Build release binary
         run: cargo build --release --locked
+      # PE delay-import hard gate: mixed-case delay descriptors (the advapi32/ADVAPI32 A2b failure) can
+      # produce a negative delayimp index layout. Refuse to smoke or
+      # measure unless the PE layout is exactly the safe shape.
+      - name: Check PE delay-import layout (#26)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/test_pe_delay_check.py
+          python tools/pe_delay_check.py target/release/lajush.exe \
+            --expect-delay winhttp.dll,ws2_32.dll,user32.dll,version.dll,mpr.dll,userenv.dll \
+            | tee pe-delay-check.json
+      - name: Smoke security/randomness first calls (#26)
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=./target/release/lajush.exe
+          for i in 1 2; do
+            "$exe" run "true"
+            whoami_out=$("$exe" run "whoami")
+            test -n "$whoami_out"
+            ls_out=$("$exe" run "ls -l .")
+            test -n "$ls_out"
+            random_out=$("$exe" run 'echo $RANDOM')
+            case "$random_out" in
+              ''|*[!0-9]*) echo "bad RANDOM output: $random_out" >&2; exit 1 ;;
+            esac
+            shuf_out=$("$exe" run "printf 'a\nb\nc\n' | shuf")
+            test "$(printf '%s\n' "$shuf_out" | sort | tr '\n' ' ')" = "a b c "
+            mktemp_out=$("$exe" run "mktemp")
+            test -n "$mktemp_out"
+          done
       # P0 empty baselines: a rustc -O empty main, and an empty parent
       # that launches it directly (no shell) and waits for its exit.
       - name: Build empty baseline binaries
@@ -148,6 +179,12 @@ jobs:
               "pwsh": [pwsh or "pwsh", "-NoProfile", "-NonInteractive",
                        "-Command", "$null"],
               "empty1": [str(empty_exe)],
+              # Parent-only diagnostic (#26 C1/C2): the full-size parent
+              # image with no worker spawn. lajush_version - empty1 bounds
+              # what a tiny launcher (C1) could save; lajush -
+              # lajush_version bounds what removing the worker process
+              # (C2) could save. Diagnostic only, never part of the gate.
+              "lajush_version": [str(exe), "--version"],
               "empty2": [str(empty_parent_exe), str(empty_exe)],
           }
           if have_base:
@@ -391,6 +428,12 @@ jobs:
                       - agg["lajush_base"]["median_ms"], 3)
               result["lajush_minus_empty2_median_ms"] = round(
                   agg["lajush"]["median_ms"] - agg["empty2"]["median_ms"], 3)
+              result["parent_excess_over_empty1_median_ms"] = round(
+                  agg["lajush_version"]["median_ms"]
+                  - agg["empty1"]["median_ms"], 3)
+              result["worker_spawn_excess_median_ms"] = round(
+                  agg["lajush"]["median_ms"]
+                  - agg["lajush_version"]["median_ms"], 3)
               result["verdict"] = final
               exit_code = 0 if final == "PASS" else 1
               summary_lines += [
@@ -405,6 +448,11 @@ jobs:
                   f"empty2 (empirical two-process baseline) median "
                   f"{agg['empty2']['median_ms']} ms, lajush-empty2 "
                   f"{result['lajush_minus_empty2_median_ms']} ms."
+                  + f" Parent-only lajush_version median "
+                  f"{agg['lajush_version']['median_ms']} ms; parent excess "
+                  f"over empty1 {result['parent_excess_over_empty1_median_ms']} ms "
+                  f"(C1 upper bound); worker spawn excess "
+                  f"{result['worker_spawn_excess_median_ms']} ms (C2 upper bound)."
                   + (f" Head/base median ratio "
                      f"{result['ratio_head_over_base']} "
                      f"({result['head_minus_base_median_ms']} ms)."

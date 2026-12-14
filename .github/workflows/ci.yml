@@ -54,8 +54,38 @@ jobs:
       - name: Build release binary
         if: ${{ !cancelled() }}
         run: cargo build --release --locked
-      - uses: actions/upload-artifact@v7
+      # PE delay-import hard gate before the Windows artifact can be used: the PE
+      # delay-import layout must be safe, then security/randomness first calls
+      # (token/security and SystemFunction036) must work twice.
+      - name: Check PE delay-import layout and security/randomness first calls (#26)
         if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/test_pe_delay_check.py
+          python tools/pe_delay_check.py target/release/lajush.exe \
+            --expect-delay winhttp.dll,ws2_32.dll,user32.dll,version.dll,mpr.dll,userenv.dll \
+            | tee pe-delay-check.json
+          exe=./target/release/lajush.exe
+          for i in 1 2; do
+            "$exe" run "true"
+            whoami_out=$("$exe" run "whoami")
+            test -n "$whoami_out"
+            ls_out=$("$exe" run "ls -l .")
+            test -n "$ls_out"
+            random_out=$("$exe" run 'echo $RANDOM')
+            case "$random_out" in
+              ''|*[!0-9]*) echo "bad RANDOM output: $random_out" >&2; exit 1 ;;
+            esac
+            shuf_out=$("$exe" run "printf 'a\nb\nc\n' | shuf")
+            test "$(printf '%s\n' "$shuf_out" | sort | tr '\n' ' ')" = "a b c "
+            mktemp_out=$("$exe" run "mktemp")
+            test -n "$mktemp_out"
+          done
+      # Upload only when every earlier step succeeded: a binary that
+      # failed the PE gate must not become a downloadable artifact.
+      - uses: actions/upload-artifact@v7
+        if: ${{ success() }}
         with:
           name: lajush-windows
           path: target/release/lajush.exe
