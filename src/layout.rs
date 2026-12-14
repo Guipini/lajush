@@ -725,14 +725,15 @@ fn lock_trash_path(path: &Path, kind: &str) -> PathBuf {
     PathBuf::from(trash)
 }
 
-/// Moves the lock file at `path` aside and deletes it only when it
-/// still holds `expected`; a lock that changed hands between the
-/// read and the rename is put back instead of deleted, so a stealer
-/// or a releaser never deletes a successor's lock. When putting it
-/// back is impossible because a third lock already stands at `path`,
-/// the displaced lock is deleted and its holder's ownership check
-/// (see [`SwapLock::owned`]) fails, so it aborts before committing.
-/// Returns whether the way is clear to try acquiring again.
+/// Moves the token lock file at `path` aside and deletes it only when
+/// it still holds `expected`; a lock that changed hands between the
+/// read and the rename is put back instead of deleted. Only ever
+/// called for a token whose owner is proven dead (or unknown and
+/// untouched for over a minute), or for this guard's own token while
+/// the OS lock below serializes every current release: displacing a
+/// live successor's token could let a third process in while the
+/// successor still held it (#25), so a live holder is waited for,
+/// never displaced. Returns whether the way is clear to try again.
 fn displace_lock(path: &Path, expected: &str, kind: &str) -> bool {
     let trash = lock_trash_path(path, kind);
     if std::fs::rename(path, &trash).is_err() {
@@ -748,27 +749,77 @@ fn displace_lock(path: &Path, expected: &str, kind: &str) -> bool {
     true
 }
 
-/// The swap lock for `root`: `<root>/swap.lock`, holding the holder's
-/// process id and a token unique to the acquisition (see [`SwapLock`]),
-/// so two concurrent swaps cannot interleave: without it, one swap's
-/// prune could delete the other swap's target directory, leaving the
-/// pointer naming a version that no longer exists, and the previous
-/// chain could skip a version. Removed when the guard drops; a lock
-/// left by a crashed holder is stolen by the next acquirer (a dead
-/// or zombie owner at once, an owner that cannot be told apart from
-/// a live process only once the lock is untouched for over a minute;
-/// a proven-live holder is never stolen from, however long it holds).
+/// An OS advisory lock on a stable file that is never deleted
+/// (`flock` on Unix, `LockFileEx` on Windows, through
+/// `std::fs::File::try_lock`): the kernel releases it when the
+/// holder's handle closes, however the holder ends — crash, kill, or
+/// a zombie whose descriptors are already gone — so it can neither
+/// go stale nor be stolen, and no rename dance can admit a second
+/// holder beside the first (#25). Released when the guard drops.
+pub(crate) struct FileLock {
+    _file: std::fs::File,
+}
+
+/// Takes the OS lock on `path`, creating the file if needed and
+/// waiting up to `wait` for another holder. `what` names the lock in
+/// the timeout error. The file is left in place on release: deleting
+/// it would let a waiter lock a fresh inode beside a holder of the
+/// old one.
+pub(crate) fn lock_file(path: &Path, wait: Duration, what: &str) -> Result<FileLock, String> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
+    let deadline = Instant::now() + wait;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(FileLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => {
+                return Err(format!("cannot lock {}: {e}", path.display()));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("another update holds {what} for over {} s; try again", wait.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())));
+    }
+}
+
+/// The swap lock for `root`, so two concurrent swaps cannot
+/// interleave: without it, one swap's prune could delete the other
+/// swap's target directory, leaving the pointer naming a version
+/// that no longer exists, and the previous chain could skip a
+/// version. Two locks are held together, in this order:
+///
+/// - the OS lock on `<root>/swap.oslock` (see [`FileLock`]), which
+///   serializes every current release and is released by the kernel
+///   however the holder ends, a zombie included (#25);
+/// - the token file `<root>/swap.lock` holding `pid-token`, which
+///   earlier releases take alone: holding it too keeps an earlier
+///   release mid-swap and a current one from interleaving across an
+///   upgrade. A token left by a dead (or zombie) earlier holder is
+///   taken away at once, one whose owner cannot be told apart from
+///   a live process only once untouched for over a minute, and a
+///   proven-live holder is waited for, never displaced.
+///
+/// The token is removed when the guard drops, before the OS lock is
+/// released, so no acquirer can see the token free while this guard
+/// still counts as the holder.
 pub(crate) struct SwapLock {
     path: PathBuf,
     pid: u32,
-    /// Unique to this acquisition (a process-wide counter): the lock
+    /// Unique to this acquisition (a process-wide counter): the token
     /// file holds `pid-token`, and drop removes it only when it still
     /// holds this token. A pid alone is not enough — two threads of
     /// one process share a pid, so a holder's drop could otherwise
-    /// delete a successor thread's lock file, leaving the successor
-    /// holding a guard with no file on disk and a third process free
-    /// to acquire concurrently.
+    /// delete a successor thread's token.
     token: u64,
+    /// The OS lock, released after the token on drop. `None` only in
+    /// the test that builds a foreign guard by hand.
+    os: Option<FileLock>,
 }
 
 impl SwapLock {
@@ -776,34 +827,44 @@ impl SwapLock {
         format!("{}-{}", self.pid, self.token)
     }
 
-    /// Whether the lock file still holds this acquisition: the
-    /// fencing check before a swap commits, so a holder displaced
-    /// by a steal aborts instead of publishing over its successor.
+    /// Whether this acquisition still holds the swap lock: the OS
+    /// lock cannot be taken over while the guard lives, and the
+    /// token file still names this acquisition. The fencing check
+    /// before a swap commits.
     pub(crate) fn owned(&self) -> bool {
-        std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == self.held())
+        self.os.is_some()
+            && std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == self.held())
     }
 }
 
 impl Drop for SwapLock {
     fn drop(&mut self) {
-        // Only remove it when it is still ours: a stale lock may have
-        // been stolen and re-taken by another process since. The
-        // rename-aside check keeps a successor's lock safe from the
-        // read-then-delete race.
+        // Only remove the token when it is still ours, and do it
+        // while the OS lock is still held, so the next acquirer
+        // (serialized by that lock) cannot claim the token and then
+        // find this guard still counted as holder.
         displace_lock(&self.path, &self.held(), "release");
+        drop(self.os.take());
     }
 }
 
 /// Takes the swap lock for `root`, waiting up to 30 s for another
-/// swap to finish. A lock whose owner is dead (a zombie included)
-/// is stolen at once; one whose owner cannot be told apart from a
-/// live process is stolen once untouched for over a minute.
+/// swap to finish.
 pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
+    lock_swap_wait(root, Duration::from_secs(30))
+}
+
+/// [`lock_swap`] with the wait given, for tests.
+pub(crate) fn lock_swap_wait(root: &Path, wait: Duration) -> Result<SwapLock, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = root.join("swap.lock");
     let pid = std::process::id();
     let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + wait;
+    // The OS lock first: it serializes every current release, so the
+    // token claim below races only an earlier release, whose live
+    // holder is waited for and whose dead one is taken away.
+    let os = lock_file(&root.join("swap.oslock"), wait, &path.display().to_string())?;
     loop {
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(mut file) => {
@@ -814,7 +875,7 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
                     displace_lock(&path, held.trim(), "release");
                     return Err(format!("cannot lock {}: {e}", path.display()));
                 }
-                return Ok(SwapLock { path, pid, token });
+                return Ok(SwapLock { path, pid, token, os: Some(os) });
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
@@ -834,9 +895,9 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
             continue;
         }
         if Instant::now() >= deadline {
-            return Err(format!("another update holds {} for over 30 s; try again", path.display()));
+            return Err(format!("another update holds {} for over {} s; try again", path.display(), wait.as_secs()));
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -1313,7 +1374,7 @@ mod tests {
         let path = root.join("swap.lock");
         let guard = lock_swap(&root).unwrap();
         assert!(path.exists());
-        let foreign = SwapLock { path: path.clone(), pid: std::process::id(), token: guard.token + 1000 };
+        let foreign = SwapLock { path: path.clone(), pid: std::process::id(), token: guard.token + 1000, os: None };
         drop(foreign);
         assert!(path.exists(), "a foreign drop leaves the lock in place");
         drop(guard);
