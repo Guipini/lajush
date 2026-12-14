@@ -98,9 +98,9 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 - **Scheduler starvation (D-2):** under heavy parallel load a queued job
   can be starved longer than intended before it runs.
 - awk edge cases still differ from gawk: pipe output streaming and
-  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16),
-  a multibyte character field separator in paragraph mode (#19), and
-  `BEGINFILE` before a cannot-open fatal (#20).
+  `Broken pipe` reporting (#15), a multibyte character field
+  separator in paragraph mode (#19), and `BEGINFILE` before a
+  cannot-open fatal (#20).
 - Performance: the F20-2 fresh-process startup ratio gate passed
   (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
   was not met and is not claimed; the F20-1 startup result is a

@@ -2900,9 +2900,20 @@ impl<'p> Interp<'p> {
     /// before or between pipes, or only plain output stands in
     /// the buffer, it is flushed after the pipes instead, with
     /// any deferred entries then resolving it in reverse
-    /// opening order. A fault already standing is resolved by
-    /// every standard-output and standard-error entry as it
-    /// closes, under that entry's exact policy. The first fatal
+    /// opening order. In cleanup after a fatal error that
+    /// deferred buffer is flushed silently before the pipes
+    /// instead, as gawk puts pending standard output before a
+    /// pipe on a fatal in the program; when finalisation
+    /// itself meets the fatal, it does so only when the entry
+    /// that failed opened after every pipe, so the fatal is
+    /// met before any pipe is collected in the order above,
+    /// while a fatal entry opened before or between pipes
+    /// leaves the pipes first, as gawk leaves them. The files
+    /// above have already flushed by then, so a pipe reading
+    /// one reads its pending bytes too. A fault already
+    /// standing is resolved by every standard-output and
+    /// standard-error entry as it closes, under that entry's
+    /// exact policy. The first fatal
     /// met in that order stands, worded for the end, and
     /// replaces any `exit` code; a broken pipe met flushing the
     /// shared buffer ends the program with status 141 where it
@@ -2928,6 +2939,11 @@ impl<'p> Interp<'p> {
         let mut outcome = FinishOutcome::default();
         let entry_name = self.stdout_entry_name();
         let mut stdout_done = false;
+        // Pending standard output goes before the pipes in
+        // cleanup after a fatal, and when finalisation's own
+        // fatal is met before any pipe is collected (its entry
+        // opened after every pipe); see the ordering above.
+        let mut stdout_before_pipes = cleanup_after_fatal;
         let mut deferred_stdout: Vec<String> = Vec::new();
         let mut pipes: Vec<OutEntry> = Vec::new();
         while let Some(entry) = self.outputs.pop() {
@@ -2976,6 +2992,22 @@ impl<'p> Interp<'p> {
                     }
                 },
                 Output::Pipe(_) => pipes.push(entry),
+            }
+            if outcome.new_fatal.is_some() && pipes.is_empty() {
+                stdout_before_pipes = true;
+            }
+        }
+        if !stdout_done && stdout_before_pipes {
+            // Fatal cleanup: pending standard output goes out
+            // before the pipes, silently, whichever side wrote
+            // it and wherever its entry stood among them.
+            stdout_done = true;
+            if deferred_stdout.is_empty() {
+                self.finish_stdout(entry_name.as_deref(), &mut outcome, cleanup_after_fatal);
+            } else {
+                for name in &deferred_stdout {
+                    self.finish_stdout(Some(name), &mut outcome, cleanup_after_fatal);
+                }
             }
         }
         while let Some(entry) = pipes.pop() {
@@ -5644,5 +5676,195 @@ mod tests {
             assert_eq!(interp.exit_code, 0);
         });
         assert_eq!(err.text(), "");
+    }
+
+    /// A writer that records each write it receives, in order,
+    /// into a shared log, optionally failing as `/dev/full` does:
+    /// finalisation's ordering made observable.
+    struct OrderWrite(Rc<RefCell<Vec<String>>>, &'static str, bool);
+
+    impl Write for OrderWrite {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().push(format!("{}:{}", self.1, String::from_utf8_lossy(bytes).trim_end()));
+            if self.2 { Err(io::Error::from_raw_os_error(28)) } else { Ok(bytes.len()) }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.2 { Err(io::Error::from_raw_os_error(28)) } else { Ok(()) }
+        }
+    }
+
+    /// An interpreter whose standard output and pipe commands
+    /// record into one ordered log: `stdout:<bytes>` for a flush
+    /// of the shared buffer, `pipe:<command>` for a pipe run.
+    fn with_interp_ordered(log: Rc<RefCell<Vec<String>>>, run: impl FnOnce(&mut Interp)) {
+        let prog = Program {
+            begin: Vec::new(),
+            end: Vec::new(),
+            begin_file: Vec::new(),
+            end_file: Vec::new(),
+            rules: Vec::new(),
+            funcs: Vec::new(),
+            globals: super::super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
+            regexes: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let stdin = || Box::new(io::empty()) as Box<dyn Read>;
+        let path = |name: &str| PathBuf::from(name);
+        let device = |_: &str| -> Option<OpenFile> { None };
+        let exec_log = log.clone();
+        let exec = move |name: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> {
+            exec_log.borrow_mut().push(format!("pipe:{name}"));
+            Ok((0, Vec::new()))
+        };
+        let place = |_: usize| "cmd. line:1".to_string();
+        let host = Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, place: &place, tz: None };
+        let out = OrderWrite(log, "stdout", false);
+        run(&mut Interp::new(&prog, &host, Box::new(out), Box::new(io::sink()), false));
+    }
+
+    /// Fatal cleanup ordering (#16), gawk 5.2.1's answers with
+    /// standard output redirected to a file: on a fatal in the
+    /// program, and on a fatal finalisation itself meets, pending
+    /// plain standard output goes out before every pipe still
+    /// open, and a file's pending bytes are flushed before the
+    /// pipe runs, so the pipe reads them. A normal finish and a
+    /// `NONFATAL` finish keep the pipe before pending plain
+    /// output, and a standard-output entry opened after every
+    /// pipe still flushes before it.
+    #[test]
+    fn fatal_cleanup_flushes_stdout_and_files_before_pipes() {
+        // Fatal in the program: stdout, then both pipes in
+        // opening order, the good file flushed before them too.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            pending(interp, "good.txt", Box::new(OrderWrite(kept, "file", false)), b"b\n");
+            pipe_entry(interp, "cat2", b"p2\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            let outcome = interp.finish_inner(true);
+            assert!(outcome.new_fatal.is_none(), "cleanup reports nothing again");
+        });
+        assert_eq!(*log.borrow(), vec!["file:b", "stdout:z", "pipe:cat", "pipe:cat2"]);
+        // Fatal met at finalisation, flushing a bad file:
+        // promoted to the same ordering, its message standing.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            pending(interp, "bad", Box::new(OrderWrite(kept, "badfile", true)), b"x\n");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("flush to \"bad\" failed: "), "{m}"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        assert_eq!(*log.borrow(), vec!["badfile:x", "stdout:z", "pipe:cat"]);
+        // A pending fatal indicator promotes the same way, and
+        // the first fatal in reverse opening order stands.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            pending(interp, "older-bad", Box::new(OrderWrite(kept.clone(), "older", true)), b"x\n");
+            pending(interp, "newer-bad", Box::new(OrderWrite(kept, "newer", true)), b"x\n");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("flush to \"newer-bad\" failed: "), "{m}"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        assert_eq!(*log.borrow(), vec!["newer:x", "older:x", "stdout:z", "pipe:cat"]);
+        // A standard-error entry's standing fault, fatal at the
+        // end, promotes it too.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            stderr_entry(interp, "/dev/stderr");
+            interp.err_fault = true;
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"/dev/stderr\" failed: reason unknown"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        assert_eq!(*log.borrow(), vec!["stdout:z", "pipe:cat"]);
+        // Normal finish: the pipe still runs before pending
+        // plain output.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            interp.finish().expect("normal finish");
+        });
+        assert_eq!(*log.borrow(), vec!["pipe:cat", "stdout:z"]);
+        // `NONFATAL` finish: no promotion, the same order.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            pending(interp, "bad", Box::new(OrderWrite(kept, "badfile", true)), b"x\n");
+            interp.finish().expect("nonfatal finish");
+            assert_eq!(interp.exit_code, 0);
+        });
+        assert_eq!(*log.borrow(), vec!["badfile:x", "pipe:cat", "stdout:z"]);
+        // A standard-output entry opened before the pipe is
+        // deferred normally, but not in fatal cleanup.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        with_interp_ordered(log.clone(), |interp| {
+            stdout_entry(interp, "/dev/stdout", b"z\n");
+            pipe_entry(interp, "cat", b"y\n");
+            interp.finish().expect("normal finish");
+        });
+        assert_eq!(*log.borrow(), vec!["pipe:cat", "stdout:z"]);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        with_interp_ordered(log.clone(), |interp| {
+            stdout_entry(interp, "/dev/stdout", b"z\n");
+            pipe_entry(interp, "cat", b"y\n");
+            interp.finish_inner(true);
+        });
+        assert_eq!(*log.borrow(), vec!["stdout:z", "pipe:cat"]);
+        // A fatal entry opened before the pipe, met at
+        // finalisation after the pipe is collected, leaves the
+        // pipe first: gawk's `y,after` for a bad file opened
+        // empty before the pipe and written after it. The same
+        // between two pipes: both pipes first.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            pending(interp, "bad", Box::new(OrderWrite(kept, "badfile", true)), b"x\n");
+            pipe_entry(interp, "cat", b"y\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("flush to \"bad\" failed: "), "{m}"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        assert_eq!(*log.borrow(), vec!["badfile:x", "pipe:cat", "stdout:z"]);
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let kept = log.clone();
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y1\n");
+            pending(interp, "bad", Box::new(OrderWrite(kept, "badfile", true)), b"x\n");
+            pipe_entry(interp, "cat2", b"y2\n");
+            interp.write_shared(None, b"z\n", false).expect("buffered");
+            match interp.finish() {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("flush to \"bad\" failed: "), "{m}"),
+                other => panic!("finish gave {other:?}"),
+            }
+        });
+        assert_eq!(*log.borrow(), vec!["badfile:x", "pipe:cat", "pipe:cat2", "stdout:z"]);
+        // An entry opened after every pipe flushes before it,
+        // fatal or not, exactly once.
+        let log = Rc::new(RefCell::new(Vec::new()));
+        with_interp_ordered(log.clone(), |interp| {
+            pipe_entry(interp, "cat", b"y\n");
+            stdout_entry(interp, "/dev/stdout", b"z\n");
+            interp.finish().expect("normal finish");
+        });
+        assert_eq!(*log.borrow(), vec!["stdout:z", "pipe:cat"]);
     }
 }
