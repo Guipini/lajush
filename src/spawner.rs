@@ -82,10 +82,7 @@ impl ShellTaskSpawner {
 
     /// Takes a permit if one is free; never waits.
     fn try_acquire(&self) -> Option<Permit> {
-        self.inner
-            .active
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |active| (active < self.inner.cap).then_some(active + 1))
-            .ok()?;
+        self.inner.active.try_update(Ordering::AcqRel, Ordering::Acquire, |active| (active < self.inner.cap).then_some(active + 1)).ok()?;
         Some(Permit { admission: Arc::clone(&self.inner) })
     }
 
@@ -120,11 +117,16 @@ impl ShellTaskSpawner {
     /// The handle for a rejected task: an error as soon as it is awaited,
     /// which for a background job is when it is waited for.
     fn rejected<T>(cap: usize) -> TaskHandle<T> {
-        let error = std::io::Error::new(
-            std::io::ErrorKind::ResourceBusy,
-            format!("lajush: too many concurrent shell tasks (limit: {cap}); task not started"),
-        );
-        TaskHandle::from_future(std::future::ready(Err(brush_core::ErrorKind::TaskError(Box::new(error)).into())))
+        // The future captures only the cap, so it is `Sync` whatever `T`
+        // is; a ready `Err` value would need `T: Sync`, which `spawn`
+        // does not promise.
+        TaskHandle::from_future(async move {
+            let error = std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                format!("lajush: too many concurrent shell tasks (limit: {cap}); task not started"),
+            );
+            Err(brush_core::ErrorKind::TaskError(Box::new(error)).into())
+        })
     }
 
     /// Dispatches a shell future to the blocking pool, driving it there
@@ -157,7 +159,7 @@ impl TaskSpawner for ShellTaskSpawner {
         self.dispatch_future(future)
     }
 
-    fn spawn_blocking<F>(&self, future: F) -> impl Future<Output = TaskHandle<F::Output>> + Send + use<Self, F>
+    fn spawn_blocking<F>(&self, future: F) -> impl Future<Output = TaskHandle<F::Output>> + Send + use<F>
     where
         F: Future + Send + 'static,
         F::Output: Send + Sync + 'static,
