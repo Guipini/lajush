@@ -2173,7 +2173,8 @@ impl<'p> Interp<'p> {
         // print finds only the pipe entry of that name, a file or
         // append print only the file side (a standard entry
         // included), so the two coexist (#17).
-        let i = match self.outputs.iter().position(|entry| entry.name.as_str() == &*name && matches!(entry.output, Output::Pipe(_)) == pipe) {
+        let i = match self.outputs.iter().position(|entry| entry.name.as_str() == &*name && matches!(entry.output, Output::Pipe(_)) == pipe)
+        {
             Some(i) => {
                 // A file's unresolved nonfatal indicator whose
                 // policy has been deleted since: this print is
