@@ -658,6 +658,139 @@ fn awk_one_character_separator_case_follows_gawk() {
     assert!(bad.is_empty(), "{} of 27 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// `BEGINFILE` runs for every command-line input file, opened or not
+/// (#20): gawk 5.2.1 attempts the open first, sets `ERRNO` and
+/// `PROCINFO["errno"]` from the result (clearing both on success,
+/// whether or not a `BEGINFILE` rule exists), clears `$0` and the
+/// fields, then runs `BEGINFILE`. `nextfile` there skips the file:
+/// a file that opened still gets its `ENDFILE`, a file that did not
+/// gets neither `ENDFILE` nor the fatal or directory warning.
+/// Without `nextfile`, a cannot-open file is the usual fatal after
+/// `BEGINFILE`, and a directory is warned about and skipped; the
+/// decision rests on the saved open result, not on `ERRNO` as
+/// `BEGINFILE` may have left it. Unix only: the cases lean on POSIX
+/// error texts and errno values. Expected answers are gawk's.
+#[cfg(unix)]
+#[test]
+fn awk_beginfile_runs_before_cannot_open_fatal() {
+    let d = fresh_dir("awk_beginfile");
+    std::fs::write(d.join("ok.txt"), "hello\n").unwrap();
+    std::fs::write(d.join("ok2.txt"), "a b c\n").unwrap();
+    std::fs::create_dir(d.join("dir")).unwrap();
+    // A missing file: `BEGINFILE` first, with `ERRNO` set, then the
+    // fatal; no `ENDFILE`, no `END`.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO,PROCINFO["errno"]} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory 2\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // `nextfile` in `BEGINFILE` skips a missing file and a directory
+    // alike: no fatal, no warning, no `ENDFILE` for either.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO; if (ERRNO != "") nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' missing.txt ok.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &[],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO; if (ERRNO != "") nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' dir ok.txt; echo rc=$?"#,
+        "BF dir Is a directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &[],
+    );
+    // A directory without `nextfile`: `BEGINFILE`, then the warning,
+    // and the next file runs; no `ENDFILE` for the directory.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' dir ok.txt; echo rc=$?"#,
+        "BF dir Is a directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &["warning: command line argument `dir' is a directory: skipped"],
+    );
+    // A directory alone leaves its `ERRNO` standing into `END`.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{ERRNO="s"} {print} END{print "END",ERRNO,PROCINFO["errno"]}' dir; echo rc=$?"#,
+        "END Is a directory 21\nrc=0\n",
+        &["warning: command line argument `dir' is a directory: skipped"],
+    );
+    // `exit` in `BEGINFILE` of a missing file: `END` runs, no fatal.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",ERRNO; exit 7} {print} END{print "END"}' missing.txt ok.txt; echo rc=$?"#,
+        "BF No such file or directory\nEND\nrc=7\n",
+        &[],
+    );
+    // `nextfile` in `BEGINFILE` of a file that opened: its
+    // `ENDFILE` runs and the next file is processed, stdin included.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME; nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' ok.txt ok2.txt; echo rc=$?"#,
+        "BF ok.txt\nEF ok.txt\nBF ok2.txt\nEF ok2.txt\nEND\nrc=0\n",
+        &[],
+    );
+    awk_case(
+        &d,
+        r#"printf 'hi\n' | awk 'BEGINFILE{print "BF",FILENAME; nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}'; echo rc=$?"#,
+        "BF -\nEF -\nEND\nrc=0\n",
+        &[],
+    );
+    // A successful open clears a preset `ERRNO` and errno even with
+    // no `BEGINFILE` rule at all.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{ERRNO="sentinel"; PROCINFO["errno"]=99} {print "["ERRNO"]",PROCINFO["errno"]}' ok.txt; echo rc=$?"#,
+        "[] 0\nrc=0\n",
+        &[],
+    );
+    // `$0`, the fields and `ERRNO` are cleared before `BEGINFILE`
+    // of the second file too; `ENDFILE` still sees the last record.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,"["$0"]",NF,"["ERRNO"]"} {print} ENDFILE{print "EF",FILENAME,NF}' ok2.txt ok.txt; echo rc=$?"#,
+        "BF ok2.txt [] 0 []\na b c\nEF ok2.txt 3\nBF ok.txt [] 0 []\nhello\nEF ok.txt 1\nrc=0\n",
+        &[],
+    );
+    // Assignments between files take effect before the next
+    // `BEGINFILE`, which still runs for the missing file after one.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,x,ERRNO} {print x,$0} ENDFILE{print "EF",FILENAME}' x=1 ok.txt x=2 missing.txt; echo rc=$?"#,
+        "BF ok.txt 1 \n1 hello\nEF ok.txt\nBF missing.txt 2 No such file or directory\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // Clearing `ERRNO` in `BEGINFILE` does not save the file: the
+    // saved open result decides, and the fatal still follows.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{ERRNO=""; print "BF cleared"} {print} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF cleared\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // A main-input `getline` in `BEGIN` reaches the same
+    // `BEGINFILE`-then-fatal path.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print getline; print "after"} BEGINFILE{print "BF",FILENAME,ERRNO} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // An empty argument is not a file: no `BEGINFILE` for it.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME} {print} ENDFILE{print "EF",FILENAME}' '' ok.txt; echo rc=$?"#,
+        "BF ok.txt\nhello\nEF ok.txt\nrc=0\n",
+        &[],
+    );
+    // `nextfile` is not allowed in `ENDFILE` at all.
+    awk_case(
+        &d,
+        r#"awk '{print} ENDFILE{print "EF"; nextfile} END{print "END"}' ok.txt; echo rc=$?"#,
+        "rc=1\n",
+        &["`nextfile' used in ENDFILE action"],
+    );
+}
+
 /// A redirected print (F23) keeps gawk's answers: an ASCII line is written
 /// without the raw-bytes encode, a repeated target is found without a
 /// fresh name string, and the redirect file is buffered like standard
