@@ -193,6 +193,46 @@ fn a_retired_worker_is_reaped_once_its_work_ends() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// Retired workers are capped: past 16 the oldest is stopped (FIFO), so its
+/// background work ends instead of workers piling up for the session's life.
+#[test]
+fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
+    let file = std::env::temp_dir().join(format!("lajush_session_retired_cap_{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let path = file.to_str().unwrap().replace('\\', "/");
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    // The oldest background job would write the file after 5 s if left alone.
+    let o = s.run(&format!("(sleep 5; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
+    assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
+    for _ in 0..16 {
+        let o = s.run("sleep 30 >/dev/null 2>&1 &", None, None, None);
+        assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
+        assert!(s.retired() <= 16, "retired workers grew past the cap: {}", s.retired());
+    }
+    assert_eq!(s.retired(), 16);
+    // Long enough for the oldest job to have written, had it not been stopped.
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(!file.exists(), "the oldest background work was not stopped at the cap");
+    s.shutdown();
+    #[cfg(unix)]
+    {
+        // No zombie child of this process is left behind.
+        let me = std::process::id();
+        let mut zombies = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+            let mut fields = rest.split_whitespace();
+            let (Some(state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
+            if state == "Z" && ppid.parse::<u32>() == Ok(me) {
+                zombies.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        assert!(zombies.is_empty(), "zombie children left: {zombies:?}");
+    }
+    let _ = std::fs::remove_file(&file);
+}
+
 #[test]
 fn steady_output_does_not_hold_off_cancel_or_the_deadline() {
     let mut s = session(&[]);
