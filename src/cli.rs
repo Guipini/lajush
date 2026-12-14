@@ -227,6 +227,7 @@ pub fn run(args: &[&str]) -> u8 {
         (None, [command]) => command.clone(),
         _ => return usage("give one command, or --file", RUN_HELP),
     };
+    crate::startup_trace::mark("cli-command-settled");
     let mut program = match load_program() {
         Ok(p) => p,
         Err(code) => return code,
@@ -243,6 +244,7 @@ pub fn run(args: &[&str]) -> u8 {
             return 2;
         }
     };
+    crate::startup_trace::mark("cli-program-loaded");
     // Fork first: the worker starts while the config below still loads, so
     // the load overlaps the worker's start instead of preceding it.
     // Dropping the session ends the worker, so a failure below leaves none

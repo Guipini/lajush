@@ -343,6 +343,9 @@ impl Session {
         }
         crate::startup_trace::mark("session-ready");
         let sent = worker.requests.as_mut().is_some_and(|r| write_frame(r, &request, limit).is_ok());
+        if sent {
+            crate::startup_trace::mark("session-request-sent");
+        }
         if !sent {
             worker.stop();
             self.replace();
@@ -366,6 +369,7 @@ impl Session {
                 Ok(Event::Reply(Reply::Stdout { id: i, bytes })) if i == id => sink(Stream::Stdout, &bytes),
                 Ok(Event::Reply(Reply::Stderr { id: i, bytes })) if i == id => sink(Stream::Stderr, &bytes),
                 Ok(Event::Reply(Reply::Done { id: i, exit, pipes_closed, background })) if i == id => {
+                    crate::startup_trace::mark("session-done-received");
                     // A single session drops its worker after the call: what it left
                     // running ends then, so its job need not be looked at.
                     let clean = pipes_closed && background == 0 && !(self.spare && worker.has_new_processes());
@@ -528,6 +532,7 @@ impl Worker {
     /// platform, another thread, a fork that fails — falls back to
     /// executing the program again, so the caller never sees the choice.
     fn spawn(program: &WorkerProgram, frame_limit: u32, fork: bool) -> Result<Self, String> {
+        crate::startup_trace::mark("session-spawn-begin");
         let (child, requests, mut frames) = Self::start(program, fork)?;
         crate::startup_trace::mark("session-spawned");
         let job = match Job::new().and_then(|job| Self::assign(&job, &child).map(|()| job)) {
@@ -539,6 +544,7 @@ impl Worker {
                 return Err(format!("cannot put the worker in a job: {e}"));
             }
         };
+        crate::startup_trace::mark("session-job-assigned");
         let (events, receiver) = sync_channel(EVENT_QUEUE);
         std::thread::spawn(move || {
             let mut listening = true;
@@ -608,6 +614,7 @@ impl Worker {
         #[cfg(unix)]
         crate::job::prepare(&mut command);
         let mut child = command.spawn().map_err(|e| format!("cannot start a worker ({}): {e}", program.program.display()))?;
+        crate::startup_trace::mark("session-spawn-returned");
         let requests = child.stdin.take().expect("stdin is piped");
         let replies = child.stdout.take().expect("stdout is piped");
         Ok((WorkerProcess::Spawned(child), into_file(requests), into_file(replies)))

@@ -25,6 +25,21 @@
 # checks for updates). Its SHA-256 and the commit SHAs are recorded with
 # the timings. Re-run on the final release candidate: a result on an older
 # SHA does not close the gate if the measured path changed since.
+#
+# P0 (#26): three extra lanes answer different questions, interleaved in
+# the same shuffled rounds so runner drift hits every lane. `empty1` is a
+# rustc -O empty main (one process); `empty2` is an empty parent that
+# CreateProcesses the empty child and waits (the empirical two-process
+# baseline `lajush run` pays before any lajush code, not a mathematical
+# lower bound); `lajush_base` is the release build of the PR base SHA,
+# built the same way in an isolated target dir, so head-vs-base is a
+# same-runner A/B speedup measurement. A separate traced session (n=30,
+# never part of the gate samples) parses LAJUSH_STARTUP_TRACE epoch marks
+# into per-invocation stage segments, median+p95. The gate verdict above
+# is unchanged; ratio_pass, absolute_pass and issue_close_eligible
+# (absolute AND ratio, the #26 close rule) are reported separately and
+# never conflated. Three blocks on one runner are three measurement
+# blocks, not three independent sessions.
 name: f20-2
 
 on:
@@ -64,6 +79,37 @@ jobs:
             ${{ runner.os }}-rust-1.99.0-registry-
       - name: Build release binary
         run: cargo build --release --locked
+      # P0 empty baselines: a rustc -O empty main, and an empty parent
+      # that launches it directly (no shell) and waits for its exit.
+      - name: Build empty baseline binaries
+        shell: bash
+        run: |
+          cat > empty.rs <<'EOF'
+          fn main() {}
+          EOF
+          cat > empty_parent.rs <<'EOF'
+          fn main() {
+              let child = std::env::args().nth(1).expect("child path");
+              let status = std::process::Command::new(child).status().expect("spawn empty child");
+              std::process::exit(status.code().unwrap_or(1));
+          }
+          EOF
+          rustc -O -o empty.exe empty.rs
+          rustc -O -o empty_parent.exe empty_parent.rs
+      # P0 same-runner A/B: the PR base, built identically (same toolchain
+      # and release settings) in an isolated target directory.
+      - name: Check out PR base for the A/B lane
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base-src
+      - name: Build PR base release binary
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: base-target
+        run: cargo build --release --locked --manifest-path base-src/Cargo.toml
       - name: Measure fresh-process startup (F20-2)
         shell: bash
         env:
@@ -84,6 +130,10 @@ jobs:
           RATIO_LIMIT = 1.5
 
           exe = Path("target/release/lajush.exe").resolve()
+          base_exe = Path("base-target/release/lajush.exe").resolve()
+          empty_exe = Path("empty.exe").resolve()
+          empty_parent_exe = Path("empty_parent.exe").resolve()
+          have_base = bool(os.environ.get("F20_BASE_SHA"))
           git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
           if not git_bash.exists():
               found = shutil.which("bash")
@@ -97,7 +147,11 @@ jobs:
               "git_bash": [str(git_bash), "-c", "true"],
               "pwsh": [pwsh or "pwsh", "-NoProfile", "-NonInteractive",
                        "-Command", "$null"],
+              "empty1": [str(empty_exe)],
+              "empty2": [str(empty_parent_exe), str(empty_exe)],
           }
+          if have_base:
+              lanes["lajush_base"] = [str(base_exe), "run", "true"]
 
           def probe(cmd):
               try:
@@ -141,6 +195,7 @@ jobs:
                   "n": n,
                   "median_ms": round(statistics.median(s), 3),
                   "p90_ms": round(s[math.ceil(0.90 * n) - 1], 3),
+                  "p95_ms": round(s[math.ceil(0.95 * n) - 1], 3),
                   "min_ms": round(s[0], 3),
                   "max_ms": round(s[-1], 3),
                   "mean_ms": round(statistics.fmean(s), 3),
@@ -197,6 +252,10 @@ jobs:
               problems.append(f"Git Bash missing: {git_bash}")
           if not pwsh:
               problems.append("pwsh not on PATH")
+          if not empty_exe.exists() or not empty_parent_exe.exists():
+              problems.append("empty baseline binaries missing")
+          if have_base and not base_exe.exists():
+              problems.append(f"base release binary missing: {base_exe}")
 
           if not problems:
               digest = hashlib.sha256(exe.read_bytes()).hexdigest()
@@ -207,6 +266,19 @@ jobs:
                   "build": "cargo build --release --locked (no lane stamp)",
                   "version": probe([str(exe), "--version"]),
               }
+              result["empty_binaries"] = {
+                  name: {"bytes": path.stat().st_size,
+                         "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                  for name, path in [("empty1", empty_exe),
+                                     ("empty2_parent", empty_parent_exe)]}
+              if have_base:
+                  result["base_binary"] = {
+                      "path": str(base_exe),
+                      "bytes": base_exe.stat().st_size,
+                      "sha256": hashlib.sha256(base_exe.read_bytes()).hexdigest(),
+                      "build": "cargo build --release --locked (PR base, isolated target dir)",
+                      "version": probe([str(base_exe), "--version"]),
+                  }
               result["lanes"]["git_bash"]["version"] = probe(
                   [str(git_bash), "--version"])
               result["lanes"]["pwsh"]["version"] = probe([pwsh, "--version"])
@@ -285,12 +357,17 @@ jobs:
                          for lane in lanes}
                   bverdict, bratio = verdict(per["lajush"]["median_ms"],
                                              per["git_bash"]["median_ms"])
-                  blocks.append({"block": block, "lanes": per,
-                                 "ratio_lajush_over_git_bash": bratio,
-                                 "ratio_lajush_over_pwsh": round(
-                                     per["lajush"]["median_ms"]
-                                     / per["pwsh"]["median_ms"], 4),
-                                 "verdict": bverdict})
+                  entry = {"block": block, "lanes": per,
+                           "ratio_lajush_over_git_bash": bratio,
+                           "ratio_lajush_over_pwsh": round(
+                               per["lajush"]["median_ms"]
+                               / per["pwsh"]["median_ms"], 4),
+                           "verdict": bverdict}
+                  if have_base:
+                      entry["ratio_head_over_base"] = round(
+                          per["lajush"]["median_ms"]
+                          / per["lajush_base"]["median_ms"], 4)
+                  blocks.append(entry)
               final, ratio = verdict(agg["lajush"]["median_ms"],
                                      agg["git_bash"]["median_ms"])
               result["aggregate"] = agg
@@ -298,12 +375,40 @@ jobs:
               result["ratio_lajush_over_git_bash"] = ratio
               result["ratio_lajush_over_pwsh"] = round(
                   agg["lajush"]["median_ms"] / agg["pwsh"]["median_ms"], 4)
+              # The workflow gate (absolute OR ratio) and the #26 close
+              # rule (absolute AND ratio) are different predicates; report
+              # both, never conflated.
+              result["absolute_pass"] = agg["lajush"]["median_ms"] <= ABS_LIMIT_MS
+              result["ratio_pass"] = ratio is not None and ratio <= RATIO_LIMIT
+              result["issue_close_eligible"] = bool(
+                  result["absolute_pass"] and result["ratio_pass"])
+              if have_base:
+                  result["ratio_head_over_base"] = round(
+                      agg["lajush"]["median_ms"]
+                      / agg["lajush_base"]["median_ms"], 4)
+                  result["head_minus_base_median_ms"] = round(
+                      agg["lajush"]["median_ms"]
+                      - agg["lajush_base"]["median_ms"], 3)
+              result["lajush_minus_empty2_median_ms"] = round(
+                  agg["lajush"]["median_ms"] - agg["empty2"]["median_ms"], 3)
               result["verdict"] = final
               exit_code = 0 if final == "PASS" else 1
               summary_lines += [
                   f"**{final}** — lajush median {agg['lajush']['median_ms']} ms "
                   f"(limit 5.0 ms), ratio vs Git Bash {ratio} (limit 1.5), "
                   f"ratio vs pwsh {result['ratio_lajush_over_pwsh']}.",
+                  f"absolute_pass={result['absolute_pass']} "
+                  f"ratio_pass={result['ratio_pass']} "
+                  f"issue_close_eligible={result['issue_close_eligible']} "
+                  f"(close needs absolute AND ratio).",
+                  f"empty1 median {agg['empty1']['median_ms']} ms, "
+                  f"empty2 (empirical two-process baseline) median "
+                  f"{agg['empty2']['median_ms']} ms, lajush-empty2 "
+                  f"{result['lajush_minus_empty2_median_ms']} ms."
+                  + (f" Head/base median ratio "
+                     f"{result['ratio_head_over_base']} "
+                     f"({result['head_minus_base_median_ms']} ms)."
+                     if have_base else ""),
                   "",
                   "| lane | n | median ms | p90 ms | min | max |",
                   "|---|---|---|---|---|---|",
@@ -322,6 +427,144 @@ jobs:
                       f"{b['lanes']['git_bash']['median_ms']} | "
                       f"{b['lanes']['pwsh']['median_ms']} | "
                       f"{b['ratio_lajush_over_git_bash']} | {b['verdict']} |")
+
+          # P0 traced session: separate from the gate samples, never mixed
+          # in. Per-invocation stage deltas first (epoch common clock),
+          # then median/p95; a negative or missing interval is counted
+          # invalid, never clamped.
+          TRACE_N = 30
+          SEGMENTS = [
+              ("parent main->shim-done", "main", "shim-done", "parent"),
+              ("parent shim-done->run-dispatch", "shim-done",
+               "run-dispatch", "parent"),
+              ("parent run-dispatch->cli-command-settled", "run-dispatch",
+               "cli-command-settled", "parent"),
+              ("parent cli-command-settled->cli-program-loaded",
+               "cli-command-settled", "cli-program-loaded", "parent"),
+              ("parent cli-program-loaded->session-spawn-begin",
+               "cli-program-loaded", "session-spawn-begin", "parent"),
+              ("parent session-spawn-begin->session-spawn-returned",
+               "session-spawn-begin", "session-spawn-returned", "parent"),
+              ("parent session-spawn-returned->session-job-assigned",
+               "session-spawn-returned", "session-job-assigned", "parent"),
+              ("parent session-job-assigned->cli-prepared",
+               "session-job-assigned", "cli-prepared", "parent"),
+              ("cross session-spawn-begin->worker-main",
+               "session-spawn-begin", "worker-main", "cross"),
+              ("worker main->worker-dispatch", "main",
+               "worker-dispatch", "worker"),
+              ("worker worker-dispatch->worker-main", "worker-dispatch",
+               "worker-main", "worker"),
+              ("worker worker-main->worker-config", "worker-main",
+               "worker-config", "worker"),
+              ("worker worker-config->worker-streams", "worker-config",
+               "worker-streams", "worker"),
+              ("worker worker-streams->worker-runtime", "worker-streams",
+               "worker-runtime", "worker"),
+              ("worker worker-runtime->shell-brush-built", "worker-runtime",
+               "shell-brush-built", "worker"),
+              ("worker shell-brush-built->shell-registered",
+               "shell-brush-built", "shell-registered", "worker"),
+              ("worker shell-registered->worker-prepared",
+               "shell-registered", "worker-prepared", "worker"),
+              ("worker worker-prepared->worker-ready", "worker-prepared",
+               "worker-ready", "worker"),
+              ("worker worker-ready->worker-request-received",
+               "worker-ready", "worker-request-received", "worker"),
+              ("worker worker-request-received->worker-readers-ready",
+               "worker-request-received", "worker-readers-ready", "worker"),
+              ("worker worker-request-received->worker-first-done",
+               "worker-request-received", "worker-first-done", "worker"),
+              ("cross worker-done-sent->session-done-received",
+               "worker-done-sent", "session-done-received", "cross"),
+              ("parent session-done-received->cli-dropped",
+               "session-done-received", "cli-dropped", "parent"),
+              ("parent main->cli-dropped (traced total)", "main",
+               "cli-dropped", "parent"),
+          ]
+          trace_runs = []
+          if not problems:
+              env = dict(os.environ, LAJUSH_STARTUP_TRACE="1")
+              for _ in range(TRACE_N):
+                  try:
+                      p = subprocess.run([str(exe), "run", "true"], env=env,
+                                         stdin=subprocess.DEVNULL,
+                                         stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.PIPE, text=True,
+                                         timeout=TIMEOUT_S)
+                      marks = []
+                      for line in p.stderr.splitlines():
+                          f = line.split()
+                          if len(f) == 5 and f[0] == "lajush-trace" \
+                                  and f[2].startswith("pid=") \
+                                  and f[3].startswith("epoch_ms="):
+                              marks.append({
+                                  "ms": float(f[1]),
+                                  "pid": int(f[2][4:]),
+                                  "epoch_ms": float(f[3][9:]),
+                                  "stage": f[4]})
+                      trace_runs.append({"exit": p.returncode,
+                                         "marks": marks})
+                  except Exception as e:
+                      trace_runs.append({"exit": None, "marks": [],
+                                         "error": str(e)})
+          seg_values = {name: [] for name, *_ in SEGMENTS}
+          seg_invalid = {name: 0 for name, *_ in SEGMENTS}
+          for run in trace_runs:
+              by_stage_pid = {}
+              for m in run["marks"]:
+                  by_stage_pid.setdefault(m["stage"], {})[m["pid"]] = m
+              parent_pid = next(iter(by_stage_pid.get("cli-dropped", {})),
+                                None)
+              worker_pid = next(iter(by_stage_pid.get("worker-ready", {})),
+                                None)
+              for name, a, b, who in SEGMENTS:
+                  if who == "parent":
+                      pa = pb = parent_pid
+                  elif who == "worker":
+                      pa = pb = worker_pid
+                  elif a.startswith("worker"):
+                      pa, pb = worker_pid, parent_pid
+                  else:
+                      pa, pb = parent_pid, worker_pid
+                  ma = by_stage_pid.get(a, {}).get(pa)
+                  mb = by_stage_pid.get(b, {}).get(pb)
+                  if ma is None or mb is None:
+                      seg_invalid[name] += 1
+                      continue
+                  delta = mb["epoch_ms"] - ma["epoch_ms"]
+                  if delta < 0:
+                      seg_invalid[name] += 1
+                      continue
+                  seg_values[name].append(round(delta, 3))
+          result["trace"] = {
+              "n": TRACE_N,
+              "note": ("traced session separate from gate samples; "
+                       "per-invocation epoch deltas, segments may "
+                       "overlap, do not sum"),
+              "runs": trace_runs,
+              "segments": {
+                  name: (dict(stats(vals), invalid=seg_invalid[name])
+                         if vals else {"n": 0,
+                                       "invalid": seg_invalid[name]})
+                  for name, vals in seg_values.items()},
+          }
+          if trace_runs:
+              summary_lines += ["", "### Traced stage segments "
+                                f"(n={TRACE_N}, separate from gate)", "",
+                                "| segment | median ms | p95 ms | valid n "
+                                "| invalid |",
+                                "|---|---|---|---|---|"]
+              for name, *_ in SEGMENTS:
+                  seg = result["trace"]["segments"][name]
+                  if seg["n"]:
+                      summary_lines.append(
+                          f"| {name} | {seg['median_ms']} | "
+                          f"{seg.get('p95_ms')} | {seg['n']} | "
+                          f"{seg['invalid']} |")
+                  else:
+                      summary_lines.append(
+                          f"| {name} | - | - | 0 | {seg['invalid']} |")
           summary_lines += [
               "",
               f"SHA {result['github']['sha']} head "

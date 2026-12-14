@@ -150,6 +150,7 @@ pub fn main() -> u8 {
             Err(_) => return 1,
         };
         let Ok(Request::Run { id, cwd, command }) = request else { return 1 };
+        crate::startup_trace::mark("worker-request-received");
         let prepared = next.take().map_or_else(|| Prepared::new(&template, stdin.as_ref()), Ok);
         let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
         runtime.block_on(run_one(prepared, &config, &replies, &readers, call));
@@ -322,6 +323,7 @@ async fn run_one(prepared: Result<Prepared, String>, config: &Config, replies: &
     // subshell is in the subshell's table, which is gone by now.
     let background = u32::try_from(tokio::runtime::Handle::current().metrics().num_alive_tasks()).unwrap_or(u32::MAX);
     replies.send(Reply::Done { id, exit, pipes_closed: pipes_closed == 2, background });
+    crate::startup_trace::mark("worker-done-sent");
 }
 
 /// One pipe to read to its end for request `id`.
@@ -343,6 +345,9 @@ struct Readers {
     idle: Arc<AtomicUsize>,
     /// Jobs handed out and not yet read to their end.
     busy: Arc<AtomicUsize>,
+    /// Reader threads started so far; the second one is the startup
+    /// trace's `worker-readers-ready` boundary (#26 P0).
+    spawned: AtomicUsize,
     replies: Replies,
     chunk: usize,
 }
@@ -351,7 +356,7 @@ impl Readers {
     fn new(replies: Replies, chunk: usize) -> Self {
         let (jobs, queue) = channel();
         let (idle, busy) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        Self { jobs, queue: Arc::new(Mutex::new(queue)), idle, busy, replies, chunk }
+        Self { jobs, queue: Arc::new(Mutex::new(queue)), idle, busy, spawned: AtomicUsize::new(0), replies, chunk }
     }
 
     /// Pipes still being read: some process still holds them open.
@@ -378,6 +383,9 @@ impl Readers {
                     idle.fetch_add(1, Ordering::AcqRel);
                 }
             });
+            if self.spawned.fetch_add(1, Ordering::AcqRel) == 1 {
+                crate::startup_trace::mark("worker-readers-ready");
+            }
         }
         // The receiving side lives as long as any reader thread does.
         let _ = self.jobs.send(job);
