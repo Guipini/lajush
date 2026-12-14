@@ -149,17 +149,58 @@ pub fn read_previous(root: &Path) -> Option<String> {
     read_tag_file(&previous_path(root))
 }
 
+/// Takes away stale `<path>.tmp-<pid>-<n>` files left by crashed
+/// writers of `path`: a dead writer's tmp is removed, a live writer's
+/// is kept however old it is (age alone is no proof a suspended or
+/// slow writer is gone), and one whose writer cannot be told apart
+/// from a live process is removed only once it is over an hour old.
+/// Only the exact tmp pattern is touched, only plain files, and never
+/// this process's own tmps. Best effort: a failure here never fails
+/// the write that follows.
+fn sweep_stale_tag_tmps(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) else { return };
+    let prefix = format!("{name}.tmp-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(rest) = file_name.to_str().and_then(|name| name.strip_prefix(&prefix)) else { continue };
+        let Some((pid, n)) = rest.split_once('-') else { continue };
+        let (Ok(pid), Ok(_n)) = (pid.parse::<u32>(), n.parse::<u64>()) else { continue };
+        if pid == std::process::id() || !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let stale = match owner_state(pid) {
+            OwnerState::Dead => true,
+            OwnerState::Alive => false,
+            OwnerState::Unknown => entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified.elapsed().is_ok_and(|age| age > Duration::from_secs(3600))),
+        };
+        if stale {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Sweeps the stale pointer and previous-version tmp files in `root`
+/// (see [`sweep_stale_tag_tmps`]).
+pub(crate) fn sweep_stale_pointer_tmps(root: &Path) {
+    sweep_stale_tag_tmps(&pointer_path(root));
+    sweep_stale_tag_tmps(&previous_path(root));
+}
+
 /// Writes `tag` to `path` atomically: a new file in the same directory
 /// takes the path's place by rename, so a reader never sees a half-written
 /// or missing file. The write is flushed to disk before the rename, so
-/// the new pointer survives a power cut, not just a process crash. A
-/// stale `<path>.tmp-<pid>-<n>` left by a crashed writer is harmless (the
-/// pointer itself is intact) and is not cleaned up here: removing
-/// another process's tmp file would race its rename. The tmp name is
-/// unique per call (pid plus a process-wide counter), so two threads
-/// of one process never share one and interleave their writes.
+/// the new pointer survives a power cut, not just a process crash.
+/// Stale tmp files from crashed writers are swept first (see
+/// [`sweep_stale_tag_tmps`]). The tmp name is unique per call (pid
+/// plus a process-wide counter), so two threads of one process never
+/// share one and interleave their writes.
 fn write_tag_file(path: &Path, tag: &str) -> std::io::Result<()> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    sweep_stale_tag_tmps(path);
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let tmp = PathBuf::from(tmp);
@@ -254,11 +295,21 @@ pub fn shim_target(exe: &Path, shell: Option<&str>) -> Option<(PathBuf, Option<S
     Some((program, shell.map(str::to_owned)))
 }
 
+/// The exit status to report for a child: its whole status, however
+/// wide the platform makes it (a Windows child may end with a code
+/// over 255, or a negative-looking one whose bits are the status),
+/// or 1 when the child ended with no code (a signal on Unix).
+#[cfg(any(not(unix), test))]
+fn child_status(code: Option<i32>) -> i32 {
+    code.unwrap_or(1)
+}
+
 /// The launcher's job: run `target` with `args` (and `shell` first, when
 /// the launcher was invoked under a shell's name), in this process's place
 /// on Unix, or as a child whose exit status is returned on Windows (which
-/// has no `exec`). Returns that status, or 1 when the target cannot start.
-fn run_as(target: &Path, args: &[OsString], shell: Option<&str>) -> u8 {
+/// has no `exec`). Returns that status whole (see [`child_status`]), or
+/// 1 when the target cannot start.
+fn run_as(target: &Path, args: &[OsString], shell: Option<&str>) -> i32 {
     let mut command = Command::new(target);
     if let Some(shell) = shell {
         command.arg(shell);
@@ -275,7 +326,7 @@ fn run_as(target: &Path, args: &[OsString], shell: Option<&str>) -> u8 {
     {
         match command.spawn() {
             Ok(mut child) => match child.wait() {
-                Ok(status) => status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1),
+                Ok(status) => child_status(status.code()),
                 Err(_) => 1,
             },
             Err(e) => {
@@ -294,7 +345,7 @@ fn run_as(target: &Path, args: &[OsString], shell: Option<&str>) -> u8 {
 /// that shell when its directory holds no copy under that name. Returns
 /// `None` when this process already is the current version, or when there
 /// is no versioned install to follow.
-pub fn shim(args: &[OsString], shell: Option<&str>) -> Option<u8> {
+pub fn shim(args: &[OsString], shell: Option<&str>) -> Option<i32> {
     let exe = std::env::current_exe().ok()?;
     let (target, shell) = shim_target(&exe, shell)?;
     Some(run_as(&target, args, shell.as_deref()))
@@ -328,22 +379,19 @@ fn remove_stale_probe_dirs() {
     }
 }
 
-/// Whether a probe directory left by `pid` may be swept away: on Unix
-/// its owner is dead, so the directory is abandoned; elsewhere there
-/// is no cheap liveness check, so a directory untouched for over an
-/// hour counts as stale instead — a probe lasts seconds at most (the
-/// `--version` call caps at 10 s), so an hour-old directory cannot be
-/// in flight. A directory whose age cannot be read is kept, not swept.
+/// Whether a probe directory left by `pid` may be swept away: its
+/// owner is dead, so the directory is abandoned; or its owner cannot
+/// be told apart from a live process and the directory is untouched
+/// for over an hour — a probe lasts seconds at most (the `--version`
+/// call caps at 10 s), so an hour-old directory cannot be in flight.
+/// A directory whose age cannot be read is kept, not swept.
 fn probe_dir_is_stale(path: &Path, pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        let _ = path;
-        !lock_owner_alive(pid)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(3600)))
+    match owner_state(pid) {
+        OwnerState::Dead => true,
+        OwnerState::Alive => false,
+        OwnerState::Unknown => {
+            std::fs::metadata(path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(3600)))
+        }
     }
 }
 
@@ -361,6 +409,49 @@ impl From<ProbeError> for String {
         match error {
             ProbeError::Refused(message) | ProbeError::Infra(message) => message,
         }
+    }
+}
+
+/// Why a swap did not move the pointer, classified where it failed
+/// so the caller never probes the candidate a second time to tell a
+/// refusal from a failed write (#25): the candidate does not run
+/// (`Refused`), the probe could not be carried out (`Infra`), the
+/// candidate is not there (`Gone`), or something else failed
+/// (`Other`). The message is the original error text either way.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SwapError {
+    Refused(String),
+    Infra(String),
+    Gone(String),
+    Other(String),
+}
+
+impl SwapError {
+    fn message(&self) -> &str {
+        match self {
+            SwapError::Refused(message) | SwapError::Infra(message) | SwapError::Gone(message) | SwapError::Other(message) => message,
+        }
+    }
+}
+
+impl std::fmt::Display for SwapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<ProbeError> for SwapError {
+    fn from(error: ProbeError) -> Self {
+        match error {
+            ProbeError::Refused(message) => SwapError::Refused(message),
+            ProbeError::Infra(message) => SwapError::Infra(message),
+        }
+    }
+}
+
+impl From<SwapError> for String {
+    fn from(error: SwapError) -> String {
+        error.message().to_owned()
     }
 }
 
@@ -558,15 +649,117 @@ fn spawn_version_probe(command: &mut Command, probe: &Path) -> Result<std::proce
     }
 }
 
+/// Whether a lock or tmp file's owner process is alive, dead, or
+/// cannot be told apart from a live one. Only `Dead` proves the
+/// owner is gone (a zombie counts as dead: it will never run again);
+/// a failure to tell is `Unknown`, never read as death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OwnerState {
+    Alive,
+    Dead,
+    Unknown,
+}
+
+/// The state letter of a `/proc/<pid>/stat` line: the field after
+/// the last `)`, since the command name in parentheses may itself
+/// hold spaces and parentheses.
+#[cfg(any(unix, test))]
+fn proc_stat_state(text: &str) -> Option<char> {
+    text.rsplit_once(") ")?.1.chars().next()
+}
+
+/// The state of process `pid` (see [`OwnerState`]).
+pub(crate) fn owner_state(pid: u32) -> OwnerState {
+    #[cfg(unix)]
+    {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(text) => match proc_stat_state(&text) {
+                Some('Z' | 'X' | 'x') => OwnerState::Dead,
+                Some(_) => OwnerState::Alive,
+                None => OwnerState::Unknown,
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && Path::new("/proc").is_dir() => OwnerState::Dead,
+            Err(_) => OwnerState::Unknown,
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        };
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+        };
+        // SAFETY: plain arguments; the handle is checked.
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };
+        if process.is_null() {
+            return match std::io::Error::last_os_error().raw_os_error() {
+                Some(code) if code == ERROR_ACCESS_DENIED as i32 => OwnerState::Alive,
+                Some(code) if code == ERROR_INVALID_PARAMETER as i32 => OwnerState::Dead,
+                _ => OwnerState::Unknown,
+            };
+        }
+        // SAFETY: `process` is open until it is closed below, once.
+        let waited = unsafe { WaitForSingleObject(process, 0) };
+        // SAFETY: as above.
+        unsafe { CloseHandle(process) };
+        match waited {
+            WAIT_OBJECT_0 => OwnerState::Dead,
+            WAIT_TIMEOUT => OwnerState::Alive,
+            _ => OwnerState::Unknown,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        OwnerState::Unknown
+    }
+}
+
+/// A unique name beside a lock file, for moving it aside: the rename
+/// is atomic, so only one stealer or releaser ever moves a given
+/// lock file, and what was moved can be checked before it is deleted
+/// or put back.
+fn lock_trash_path(path: &Path, kind: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut trash = path.as_os_str().to_owned();
+    trash.push(format!(".{kind}-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    PathBuf::from(trash)
+}
+
+/// Moves the lock file at `path` aside and deletes it only when it
+/// still holds `expected`; a lock that changed hands between the
+/// read and the rename is put back instead of deleted, so a stealer
+/// or a releaser never deletes a successor's lock. When putting it
+/// back is impossible because a third lock already stands at `path`,
+/// the displaced lock is deleted and its holder's ownership check
+/// (see [`SwapLock::owned`]) fails, so it aborts before committing.
+/// Returns whether the way is clear to try acquiring again.
+fn displace_lock(path: &Path, expected: &str, kind: &str) -> bool {
+    let trash = lock_trash_path(path, kind);
+    if std::fs::rename(path, &trash).is_err() {
+        return false;
+    }
+    let held = std::fs::read_to_string(&trash).unwrap_or_default();
+    if held.trim() != expected {
+        // Not the lock that was read: put it back when the way is
+        // free, and never delete it as if it were the stale one.
+        let _ = std::fs::hard_link(&trash, path);
+    }
+    let _ = std::fs::remove_file(&trash);
+    true
+}
+
 /// The swap lock for `root`: `<root>/swap.lock`, holding the holder's
-/// process id and a token unique to the acquisition (see [`SwapLock`]).
+/// process id and a token unique to the acquisition (see [`SwapLock`]),
 /// so two concurrent swaps cannot interleave: without it, one swap's
 /// prune could delete the other swap's target directory, leaving the
 /// pointer naming a version that no longer exists, and the previous
 /// chain could skip a version. Removed when the guard drops; a lock
 /// left by a crashed holder is stolen by the next acquirer (a dead
-/// owner, or a lock untouched for over a minute — a swap takes seconds
-/// at most, the `--version` probe caps at 10 s).
+/// or zombie owner at once, an owner that cannot be told apart from
+/// a live process only once the lock is untouched for over a minute;
+/// a proven-live holder is never stolen from, however long it holds).
 pub(crate) struct SwapLock {
     path: PathBuf,
     pid: u32,
@@ -574,41 +767,39 @@ pub(crate) struct SwapLock {
     /// file holds `pid-token`, and drop removes it only when it still
     /// holds this token. A pid alone is not enough — two threads of
     /// one process share a pid, so a holder's drop could otherwise
-    /// delete a successor thread's lock file between its read and its
-    /// remove, leaving the successor holding a guard with no file on
-    /// disk and a third process free to acquire concurrently.
+    /// delete a successor thread's lock file, leaving the successor
+    /// holding a guard with no file on disk and a third process free
+    /// to acquire concurrently.
     token: u64,
+}
+
+impl SwapLock {
+    fn held(&self) -> String {
+        format!("{}-{}", self.pid, self.token)
+    }
+
+    /// Whether the lock file still holds this acquisition: the
+    /// fencing check before a swap commits, so a holder displaced
+    /// by a steal aborts instead of publishing over its successor.
+    pub(crate) fn owned(&self) -> bool {
+        std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == self.held())
+    }
 }
 
 impl Drop for SwapLock {
     fn drop(&mut self) {
         // Only remove it when it is still ours: a stale lock may have
-        // been stolen and re-taken by another process since.
-        let mine = std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == format!("{}-{}", self.pid, self.token));
-        if mine {
-            let _ = std::fs::remove_file(&self.path);
-        }
-    }
-}
-
-/// Whether the process `pid` is still alive: on Unix its /proc entry
-/// says so; elsewhere there is no cheap check, so it counts as alive
-/// and only the lock's age can prove it stale.
-fn lock_owner_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        std::path::Path::new("/proc").join(pid.to_string()).exists()
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
+        // been stolen and re-taken by another process since. The
+        // rename-aside check keeps a successor's lock safe from the
+        // read-then-delete race.
+        displace_lock(&self.path, &self.held(), "release");
     }
 }
 
 /// Takes the swap lock for `root`, waiting up to 30 s for another
-/// swap to finish. A lock whose owner is dead, or untouched for over a
-/// minute, is stolen.
+/// swap to finish. A lock whose owner is dead (a zombie included)
+/// is stolen at once; one whose owner cannot be told apart from a
+/// live process is stolen once untouched for over a minute.
 pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path = root.join("swap.lock");
@@ -620,7 +811,9 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
             Ok(mut file) => {
                 use std::io::Write as _;
                 if let Err(e) = file.write_all(format!("{pid}-{token}").as_bytes()) {
-                    let _ = std::fs::remove_file(&path);
+                    drop(file);
+                    let held = std::fs::read_to_string(&path).unwrap_or_default();
+                    displace_lock(&path, held.trim(), "release");
                     return Err(format!("cannot lock {}: {e}", path.display()));
                 }
                 return Ok(SwapLock { path, pid, token });
@@ -628,15 +821,18 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
         }
-        let stale = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|held| held.trim().split('-').next()?.parse::<u32>().ok())
-            .is_some_and(|owner| !lock_owner_alive(owner))
-            || std::fs::metadata(&path)
+        let held = std::fs::read_to_string(&path).unwrap_or_default();
+        let owner = held.trim().split('-').next().and_then(|owner| owner.parse::<u32>().ok());
+        let stale = match owner.map(owner_state) {
+            Some(OwnerState::Dead) => true,
+            Some(OwnerState::Alive) => false,
+            // No owner to read, or one that cannot be told apart
+            // from a live process: only age proves it stale.
+            _ => std::fs::metadata(&path)
                 .and_then(|m| m.modified())
-                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(60)));
-        if stale {
-            let _ = std::fs::remove_file(&path);
+                .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > Duration::from_secs(60))),
+        };
+        if stale && displace_lock(&path, held.trim(), "steal") {
             continue;
         }
         if Instant::now() >= deadline {
@@ -652,7 +848,9 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
 /// A version whose binary is missing, empty, or does not answer
 /// `--version` is refused and the pointer is left as it was.
 ///
-/// Swaps are serialized by the swap lock, and the target is re-validated
+/// A swap to the version already current returns at once without
+/// the lock and without a probe. Other swaps are serialized by the
+/// swap lock, and the target is re-validated
 /// just before the pointer moves, so a concurrent swap or prune cannot
 /// leave the pointer naming a deleted version. The pointer is written
 /// before the previous file: if the process dies between the two, the
@@ -663,27 +861,43 @@ pub(crate) fn lock_swap(root: &Path) -> Result<SwapLock, String> {
 /// the swap itself has happened. A losing swap to a different version
 /// fails cleanly ("no installed binary": the winner's prune took its
 /// target) and the version is re-staged on the next check.
-pub fn swap_to(root: &Path, tag: &str) -> Result<(bool, Option<String>), String> {
+pub(crate) fn swap_to(root: &Path, tag: &str) -> Result<(bool, Option<String>), SwapError> {
     if !valid_tag(tag) {
-        return Err(format!("{tag:?} is not a version tag"));
+        return Err(SwapError::Other(format!("{tag:?} is not a version tag")));
     }
-    let _lock = lock_swap(root)?;
     let target = version_exe(root, tag);
-    let usable = std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0);
-    if !usable {
-        return Err(format!("no installed binary for {tag} in {}", root.display()));
+    let usable = || std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0);
+    // Already current: return without taking the swap lock (#25). A
+    // current version with no usable binary still errors, as it did
+    // under the lock, and no probe runs either way.
+    if read_pointer(root).as_deref() == Some(tag) {
+        if usable() {
+            return Ok((false, Some(tag.to_owned())));
+        }
+        return Err(SwapError::Gone(format!("no installed binary for {tag} in {}", root.display())));
+    }
+    let lock = lock_swap(root).map_err(SwapError::Other)?;
+    if !usable() {
+        return Err(SwapError::Gone(format!("no installed binary for {tag} in {}", root.display())));
     }
     let old = read_pointer(root);
     if old.as_deref() == Some(tag) {
+        // Another swap moved the pointer here while this one waited
+        // for the lock: the move wanted is already done.
         return Ok((false, old));
     }
     runs_version(&target)?;
     // Re-validate just before the pointer moves: a concurrent prune or
-    // delete may have taken the target away since the probe.
-    if !std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        return Err(format!("{tag} disappeared from {} before the swap", root.display()));
+    // delete may have taken the target away since the probe, and a
+    // holder displaced by a steal must not commit over its successor.
+    if !usable() {
+        return Err(SwapError::Gone(format!("{tag} disappeared from {} before the swap", root.display())));
     }
-    write_tag_file(&pointer_path(root), tag).map_err(|e| format!("cannot point {} at {tag}: {e}", root.display()))?;
+    if !lock.owned() {
+        return Err(SwapError::Other(format!("the swap lock in {} was taken over; try again", root.display())));
+    }
+    write_tag_file(&pointer_path(root), tag)
+        .map_err(|e| SwapError::Other(format!("cannot point {} at {tag}: {e}", root.display())))?;
     match &old {
         Some(old) => {
             if let Err(e) = write_tag_file(&previous_path(root), old) {
@@ -696,7 +910,11 @@ pub fn swap_to(root: &Path, tag: &str) -> Result<(bool, Option<String>), String>
             let _ = std::fs::remove_file(previous_path(root));
         }
     }
-    prune(root);
+    // Prune only while the lock is still this swap's: a successor
+    // that took it over prunes for itself.
+    if lock.owned() {
+        prune(root);
+    }
     Ok((true, old))
 }
 
@@ -714,7 +932,7 @@ pub fn rollback(root: &Path) -> Result<String, String> {
     };
     // `swap_to` reports whether the pointer moved; an already-current
     // target is a success, not an error — see above.
-    let (_changed, _) = swap_to(root, &previous)?;
+    let (_changed, _) = swap_to(root, &previous).map_err(String::from)?;
     Ok(previous)
 }
 
@@ -759,6 +977,7 @@ fn is_plain_number(text: &str) -> bool {
 /// removed when the pointer cannot be read, since then nothing is
 /// known to be safe to delete.
 pub fn prune(root: &Path) {
+    sweep_stale_pointer_tmps(root);
     let Some(pointer) = read_pointer(root) else { return };
     let keep: Vec<String> = [Some(pointer), read_previous(root)].into_iter().flatten().collect();
     let Ok(entries) = std::fs::read_dir(root) else { return };
@@ -1345,8 +1564,9 @@ mod tests {
         let stat = format!("/proc/{pid}/stat");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let state =
-                std::fs::read_to_string(&stat).ok().and_then(|text| text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()));
+            let state = std::fs::read_to_string(&stat).ok().and_then(|text| {
+                text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
+            });
             if state == Some('Z') {
                 break;
             }
@@ -1424,6 +1644,29 @@ mod tests {
         assert!(unrelated.exists(), "a file that is no pointer tmp is left alone");
         assert!(dead_dir.exists(), "a directory is left alone");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A child's whole exit status is reported, over 255 and
+    /// negative-looking codes included; no code (a signal) is 1.
+    #[test]
+    fn a_child_status_is_reported_whole() {
+        for code in [0, 1, 127, 255, 256, 300, -1, i32::MIN] {
+            assert_eq!(child_status(Some(code)), code);
+        }
+        assert_eq!(child_status(None), 1);
+    }
+
+    /// The `/proc` state letter is read after the last `)`, so a
+    /// command name holding spaces and parentheses cannot hide a
+    /// zombie.
+    #[test]
+    fn a_proc_stat_state_is_read_after_the_last_paren() {
+        assert_eq!(proc_stat_state("123 (lajush) Z 1 2 3"), Some('Z'));
+        assert_eq!(proc_stat_state("123 (weird ) name) R 1 2 3"), Some('R'));
+        assert_eq!(proc_stat_state("123 (weird ) name) Z 1 2 3"), Some('Z'));
+        assert_eq!(proc_stat_state("no parens here"), None);
+        assert_eq!(owner_state(std::process::id()), OwnerState::Alive);
+        assert_eq!(owner_state(3999999999), OwnerState::Dead);
     }
 
     #[test]

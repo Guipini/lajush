@@ -406,34 +406,25 @@ fn apply_staged(exe: &Path) -> Result<bool, String> {
                     }
                     return Ok(changed);
                 }
-                Err(e) => {
-                    let target = crate::layout::version_exe(&root, &tag);
-                    // A target a concurrent swap pruned is gone, not
-                    // refused: the re-probe below would fail on the
-                    // missing copy and mislabel it. Skip it; the
-                    // version is re-staged on the next check.
-                    if !target.is_file() {
-                        eprintln!("lajush: staged {tag} is gone (pruned by another swap); skipping");
-                        continue;
-                    }
-                    // Only a probe that fails because the binary does
-                    // not run is a refusal. A probe that could not be
-                    // carried out (a temp-dir or copy failure) says
-                    // nothing about the candidate: it is an error, not
-                    // a reason to skip the version silently. A probe
-                    // that passes means the swap failed for another
-                    // reason, and that error stands.
-                    match crate::layout::runs_version(&target) {
-                        Err(crate::layout::ProbeError::Refused(message)) => {
-                            eprintln!("lajush: refusing staged {tag}: {message}");
-                            continue;
-                        }
-                        Err(crate::layout::ProbeError::Infra(message)) => {
-                            return Err(format!("cannot probe staged {tag}: {message}"));
-                        }
-                        Ok(()) => return Err(e),
-                    }
+                // The swap classified its own failure, so the
+                // candidate is probed once in all (#25): a refusal
+                // or a version pruned by a concurrent swap is
+                // skipped for an older staged one, a probe that
+                // could not be carried out says nothing about the
+                // candidate and is an error, and any other failure
+                // stands as it is.
+                Err(crate::layout::SwapError::Refused(message)) => {
+                    eprintln!("lajush: refusing staged {tag}: {message}");
+                    continue;
                 }
+                Err(crate::layout::SwapError::Gone(_)) => {
+                    eprintln!("lajush: staged {tag} is gone (pruned by another swap); skipping");
+                    continue;
+                }
+                Err(crate::layout::SwapError::Infra(message)) => {
+                    return Err(format!("cannot probe staged {tag}: {message}"));
+                }
+                Err(error) => return Err(error.to_string()),
             }
         }
         return Ok(false);
@@ -765,7 +756,7 @@ pub fn update_now(args: &[&str]) -> u8 {
 /// At the MCP server's start: puts a downloaded update in place and runs it
 /// with `args` in this process's place, returning its exit status; otherwise
 /// starts the update check in the background and returns `None`.
-pub fn at_server_start(args: &[&str]) -> Option<u8> {
+pub fn at_server_start(args: &[&str]) -> Option<i32> {
     let current = crate::stamp::this_release()?;
     match enabled(|name| std::env::var(name).ok()) {
         Ok(true) => {}
@@ -863,7 +854,7 @@ fn next_check_in(since: Option<Result<Duration, std::time::SystemTimeError>>, ev
 
 /// Runs `exe` with `args` and this process's standard streams, tied to this
 /// process's life; returns its exit status.
-fn run_in_place(exe: &Path, args: &[&str]) -> u8 {
+fn run_in_place(exe: &Path, args: &[&str]) -> i32 {
     let job = crate::job::Job::new();
     let mut command = Command::new(exe);
     command.args(args);
@@ -880,7 +871,7 @@ fn run_in_place(exe: &Path, args: &[&str]) -> u8 {
         let _ = job.assign(&child);
     }
     match child.wait() {
-        Ok(status) => status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1),
+        Ok(status) => status.code().unwrap_or(1),
         Err(_) => 1,
     }
 }
