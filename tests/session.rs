@@ -214,13 +214,19 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
     }
     assert_eq!(s.retired(), 16);
     assert!(!file.exists(), "the oldest background work was not stopped at the cap");
-    #[cfg(unix)]
     {
         // The oldest worker was stopped and waited for at the cap: it is
-        // gone, not running and not a zombie. (Other tests in this process
-        // may leave zombies of their own, so only this worker is checked.)
-        let stat = std::fs::read_to_string(format!("/proc/{_oldest_worker}/stat")).unwrap_or_default();
-        assert!(stat.is_empty(), "oldest worker {_oldest_worker} still there after the cap: {stat}");
+        // gone, not running and not a zombie, on either platform. (Other
+        // tests in this process may leave zombies of their own, so only
+        // this worker is checked.)
+        #[cfg(unix)]
+        let alive = std::path::Path::new(&format!("/proc/{_oldest_worker}")).exists();
+        #[cfg(windows)]
+        let alive = {
+            let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {_oldest_worker}"), "/NH"]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).contains(&_oldest_worker.to_string())
+        };
+        assert!(!alive, "oldest worker {_oldest_worker} still there after the cap");
     }
     s.shutdown();
     let _ = std::fs::remove_file(&file);
