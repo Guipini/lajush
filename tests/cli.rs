@@ -723,10 +723,14 @@ fn host_broken_pipe_ends_with_141_and_stops_the_worker_early() {
     assert_eq!((code, err.as_str()), (Some(141), ""));
     let (code, err, _) = closed_stdout(&["run", "--cap", "200000", "seq 1 100000"]);
     assert_eq!((code, err.as_str()), (Some(141), ""));
+    // Small outputs race the drop: the child may write into the
+    // pipe buffer and exit 0 before the read end closes, or meet
+    // the closed pipe and exit 141. Either is correct; anything
+    // else is not. The large cases above pin 141 deterministically.
     let (code, _, _) = closed_stdout(&["run_batch", "echo hi"]);
-    assert_eq!(code, Some(141));
+    assert!(matches!(code, Some(0) | Some(141)), "run_batch: {code:?}");
     let (code, _, _) = closed_stdout(&["--version"]);
-    assert_eq!(code, Some(141));
+    assert!(matches!(code, Some(0) | Some(141)), "--version: {code:?}");
     // Early stop: 200M lines cannot finish in the bound if the worker is
     // left running behind the closed pipe, on either cap path.
     for args in [&["run", "--cap", "0", "seq 1 200000000"][..], &["run", "seq 1 200000000"][..]] {

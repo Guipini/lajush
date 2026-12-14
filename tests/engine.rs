@@ -1539,6 +1539,25 @@ fn awk_dev_full_flush_failures_are_fatal() {
         "y\nafter\nrc=2\n",
         flush,
     );
+    // Fatal cleanup ordering (#16): a bad file opened after
+    // the pipe puts pending standard output before it at the
+    // end, and a fatal in the program does so wherever the
+    // bad file opened; a bad file between two pipes leaves
+    // both pipes first at the end. All gawk 5.2.1's answers
+    // with standard output redirected to a file.
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "after"; print "x" > "/dev/full"}'; echo rc=$?"#, "after\ny\nrc=2\n", flush);
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{printf "" > "/dev/full"; print "y" | "cat"; print "after"; printf "%70000s", "" > "/dev/full"}'; echo rc=$?"#,
+        "after\ny\nrc=2\n",
+        "awk: cmd. line:1: fatal: printf to \"/dev/full\" failed: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y1" | "cat"; printf "" > "/dev/full"; print "y2" | "sed s/y/Y/"; print "x" > "/dev/full"; print "after"}'; echo rc=$?"#,
+        "y1\nY2\nafter\nrc=2\n",
+        flush,
+    );
 }
 
 /// Byte totals around the 64 KiB buffer, written to `/dev/full` in
