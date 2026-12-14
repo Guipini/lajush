@@ -104,8 +104,8 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
   paragraph mode (#19), and `BEGINFILE` before a cannot-open fatal
   (#20).
 - The update/relay limitations in [docs/releases.md](docs/releases.md)
-  still apply (for example, on Windows a child exit code over 255 is
-  reported as 1).
+  still apply (for example, two processes staging the same
+  release at once both download it).
 - Performance: the F20-2 fresh-process startup ratio gate passed
   (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
   was not met and is not claimed; the F20-1 startup result is a
