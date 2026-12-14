@@ -31,14 +31,7 @@ fn main() {
     // user32: keyboard layout / foreground window. version: file
     // version info (update/install). mpr: WNetGetConnectionW (UNC).
     // userenv: profile directory (install).
-    for dll in [
-        "winhttp.dll",
-        "ws2_32.dll",
-        "user32.dll",
-        "version.dll",
-        "mpr.dll",
-        "userenv.dll",
-    ] {
+    for dll in ["winhttp.dll", "ws2_32.dll", "user32.dll", "version.dll", "mpr.dll", "userenv.dll"] {
         println!("cargo::rustc-link-arg-bin=lajush=/DELAYLOAD:{dll}");
     }
     println!("cargo::rustc-link-arg-bin=lajush=delayimp.lib");
