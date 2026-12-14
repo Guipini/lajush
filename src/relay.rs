@@ -98,7 +98,7 @@ struct Relay {
 
 /// Relays this process's stdin and stdout to a core of its own until stdin
 /// ends; returns the status to end with.
-pub fn main(config: &Config) -> u8 {
+pub fn main(config: &Config) -> i32 {
     let program = match crate::self_exe::current_program() {
         Ok(p) => p,
         Err(e) => {
@@ -268,7 +268,7 @@ impl Relay {
 
     /// Ends every core and removes the copies; returns the status of the
     /// core last used.
-    fn end(self) -> u8 {
+    fn end(self) -> i32 {
         let current = {
             let mut state = lock(&self.shared);
             state.ending = true;
@@ -281,7 +281,7 @@ impl Relay {
             let code = process.wait().ok().and_then(|s| s.code());
             let _ = output.join();
             if Some(place) == current {
-                status = code.and_then(|c| u8::try_from(c).ok()).unwrap_or(1);
+                status = code.unwrap_or(1);
             }
             copies.extend(copy);
         }

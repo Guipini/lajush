@@ -113,6 +113,20 @@ impl Job {
     }
 }
 
+/// The file name of process `pid`'s program, if it can be read: how a
+/// job's extra process is told apart from work a command left running
+/// (see `Worker::release` in [`crate::session`]).
+pub fn image_basename(pid: u32) -> Option<String> {
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    Some(exe.file_name()?.to_string_lossy().into_owned())
+}
+
+/// Whether process `pid` is the Windows console host: never on Unix,
+/// where a worker has no console host beside it.
+pub fn is_console_host(_pid: u32) -> bool {
+    false
+}
+
 impl Drop for Job {
     fn drop(&mut self) {
         if self.kill_on_drop {
