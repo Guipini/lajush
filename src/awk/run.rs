@@ -1363,16 +1363,20 @@ impl<'p> Interp<'p> {
                 // governs a regular-expression separator, not this one, so
                 // toggling it can never change (or redo) this split. A
                 // separator gawk reaches through its regex path -- a
-                // multibyte character, or any character in paragraph mode,
-                // where the separator is `(c)|\n` -- obeys `IGNORECASE` as a
-                // regex separator does; those splits are made whole at the
-                // first field access and never resumed, so a later toggle
-                // cannot redo or duplicate them. Paragraph mode still splits
-                // at newlines too.
+                // multibyte character, or an ASCII character in paragraph
+                // mode, where the separator is `(c)|\n` -- obeys
+                // `IGNORECASE` as a regex separator does; those splits are
+                // made whole at the first field access and never resumed,
+                // so a later toggle cannot redo or duplicate them.
+                // Paragraph mode's extra newline separator applies only
+                // to the one-ASCII-character case (#19): a multibyte
+                // separator splits only where it matches, leaving
+                // newlines inside fields, as gawk 5.2.1 does.
                 let icase = self.icase() && c.is_alphabetic() && (!c.is_ascii() || paragraph);
+                let newline = paragraph && c.is_ascii();
                 let mut start = 0;
                 for (i, ch) in text.char_indices() {
-                    let hit = ch == *c || (icase && ch.to_lowercase().eq(c.to_lowercase())) || (paragraph && ch == '\n');
+                    let hit = ch == *c || (icase && ch.to_lowercase().eq(c.to_lowercase())) || (newline && ch == '\n');
                     if hit {
                         fields.push(Rc::from(&text[start..i]));
                         separators.push(Rc::from(&text[i..i + ch.len_utf8()]));
@@ -1388,8 +1392,11 @@ impl<'p> Interp<'p> {
                 }
             }
             Split::Regex(fs) => {
-                let pattern: Rc<str> = if paragraph { Rc::from(format!("({fs})|\n")) } else { fs.clone() };
-                let re = self.regex(&pattern)?;
+                // A regexp separator gets no paragraph-mode newline
+                // separator (#19): the manual's extra-newline feature
+                // applies to a single-character `FS`, not to a regexp,
+                // so the pattern is the separator as written.
+                let re = self.regex(fs)?;
                 let mut start = 0;
                 let mut from = 0;
                 while from <= text.len() {
