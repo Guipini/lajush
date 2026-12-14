@@ -700,11 +700,7 @@ impl Server {
                     if state.places >= self.max_calls {
                         if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
                             drop(state);
-                            self.send(&error(
-                                &id,
-                                SERVER_ERROR,
-                                "too many calls waiting for a place; try again once some have finished",
-                            ));
+                            self.send(&error(&id, SERVER_ERROR, "too many calls waiting for a place; try again once some have finished"));
                             continue;
                         }
                         state.queue.push_back((id, params));
