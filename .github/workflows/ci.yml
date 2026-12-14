@@ -69,18 +69,23 @@ jobs:
           exe=./target/release/lajush.exe
           for i in 1 2; do
             "$exe" run "true"
-            test -n "$("$exe" run "whoami")"
-            test -n "$("$exe" run "ls -l .")"
+            whoami_out=$("$exe" run "whoami")
+            test -n "$whoami_out"
+            ls_out=$("$exe" run "ls -l .")
+            test -n "$ls_out"
             random_out=$("$exe" run 'echo $RANDOM')
             case "$random_out" in
               ''|*[!0-9]*) echo "bad RANDOM output: $random_out" >&2; exit 1 ;;
             esac
             shuf_out=$("$exe" run "printf 'a\nb\nc\n' | shuf")
             test "$(printf '%s\n' "$shuf_out" | sort | tr '\n' ' ')" = "a b c "
-            test -n "$("$exe" run "mktemp")"
+            mktemp_out=$("$exe" run "mktemp")
+            test -n "$mktemp_out"
           done
+      # Upload only when every earlier step succeeded: a binary that
+      # failed the PE gate must not become a downloadable artifact.
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ success() }}
         with:
           name: lajush-windows
           path: target/release/lajush.exe

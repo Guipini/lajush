@@ -13,6 +13,8 @@ merged IAT/INT range. Link order decides which. Zero linker warnings.
 
 This checker therefore refuses (exit 1) unless, for every expected
 delay-loaded DLL:
+  * the delay descriptors are exactly the expected set (no extra
+    delay-loaded DLL, no duplicated expected name);
   * exactly one delay descriptor matches case-insensitively;
   * no eager import descriptor matches case-insensitively;
   * delay IAT and INT have equal, non-zero counts, are contiguous
@@ -310,6 +312,21 @@ def check(path: str, expected_delay):
                     f"{dll}: {len(stray)} unaccounted thunk slot(s) before {label} "
                     f"at relative indices {[s[0] for s in stray]} "
                     "(mixed-case merge / negative delayimp index risk)")
+
+    # Exact-set gate: when an expected set is given, the delay descriptors
+    # must be exactly that set (case-insensitive). An extra delay-loaded
+    # DLL with a clean layout still fails, so a future /DELAYLOAD addition
+    # cannot slip past a gate that claims to expect exactly the A2 six.
+    # A duplicated expected name is a gate misconfiguration: fail closed.
+    expected_ci = [ci(w) for w in expected_delay]
+    for w in sorted(set(expected_ci)):
+        if expected_ci.count(w) > 1:
+            errors.append(f"{w}: duplicate expected delay name in gate list")
+    if expected_ci:
+        for name in sorted(set(delay_by) - set(expected_ci)):
+            errors.append(
+                f"{name}: unexpected delay descriptor not in expected set "
+                f"{sorted(set(expected_ci))}")
 
     for want in expected_delay:
         w = ci(want)

@@ -86,4 +86,16 @@ r=run("both",both,["advapi32.dll"]); assert not r["pass"] and any("BOTH" in e fo
 b=Builder(); dup=b.build([], [("advapi32.dll",["A"],{}),("ADVAPI32.dll",["B"],{})])
 r=run("dup",dup,["advapi32.dll"]); assert not r["pass"] and any("exactly 1" in e for e in r["errors"])
 
+# Exact-set gate: an unexpected extra delay descriptor (clean layout)
+# must fail, so a future /DELAYLOAD addition cannot slip past the gate
+# that claims to expect exactly the A2 six.
+b=Builder(); extra=b.build([("kernel32.dll",["CreateProcessW"])],
+    [("winhttp.dll",["WinHttpOpen"],{}),("advapi32.dll",["OpenProcessToken"],{})])
+r=run("extra",extra,["winhttp.dll"]); assert not r["pass"] and any("unexpected delay" in e for e in r["errors"])
+
+# A duplicated expected name (case-insensitive) is a gate misconfiguration
+# and must fail closed rather than silently dedupe.
+r=run("dupexpect",good,["winhttp.dll","WINHTTP.dll","user32.dll"])
+assert not r["pass"] and any("duplicate expected" in e for e in r["errors"])
+
 print("ALL SYNTHETIC TESTS PASS")
