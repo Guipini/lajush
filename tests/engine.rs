@@ -1001,6 +1001,7 @@ fn awk_same_name_file_and_pipe_coexist() {
         &d,
         r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n; print "x2" > n; print "y2" | n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
         "y\ny2\n3\n0\nx\nx2\n",
+        "",
     );
     // Append is the file side: `>>` before and after the pipe is
     // one file entry, closed after the pipe.
