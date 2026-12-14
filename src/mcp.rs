@@ -1356,6 +1356,19 @@ mod tests {
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
+    /// Idle sessions are capped: extras are shut down instead of pooled,
+    /// so the pool (and any retired workers it holds) cannot grow to peak
+    /// concurrency and stay there for the process's life.
+    #[test]
+    fn the_idle_session_pool_is_capped_at_four() {
+        let core = Core::cold(Config::default(), WorkerProgram::this_exe().unwrap());
+        for _ in 0..7 {
+            core.give_session(Session::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+            assert!(core.idle.lock().unwrap().len() <= 4, "idle pool past the cap");
+        }
+        assert_eq!(core.idle.lock().unwrap().len(), 4);
+    }
+
     #[test]
     fn messages_are_classified() {
         assert!(matches!(classify(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#), Message::Call(..)));
