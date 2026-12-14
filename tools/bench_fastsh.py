@@ -3,21 +3,45 @@
 
 Methodology (Brian gate, 15 Dec 2026):
 - n=1000 per lane, per command, per temperature (warm and process-cold).
-  "Cold" means a fresh process (spawn + initialize + first completed
-  command); it is not filesystem-cache-cold or machine-cold. MCP cold
-  timing ends when the first command reply arrives; teardown (kill) is
-  excluded. Native cold timing ends at process exit.
-- Warm means a persistent initialized process/session after an
-  unmeasured warm-up.
-- Lanes run in counterbalanced batches of 100 (lane order rotates per
-  batch) to reduce runner-drift bias. Outliers are kept; failed samples
-  are counted, never replaced to reach n.
-- Report n, p50, p95, p99, max, failure count per lane/command/
-  temperature. Percentiles are nearest-rank on sorted samples.
-- Raw per-sample measurements and a machine-readable summary are
-  written as artifacts (bench-raw.json, bench-summary.json/.md).
-- Correctness: exit status (where the lane reports one) and expected
-  output text are validated for every sample.
+  "Cold" means a fresh process; it is not filesystem-cache-cold or
+  machine-cold. Warm means one persistent initialized process/session
+  per lane for the whole run (never restarted between batches), after
+  an unmeasured warm-up per command.
+- Timing contract (monotonic time.perf_counter_ns; fixture creation,
+  output comparison and aggregation are outside the interval):
+    warm MCP:    before submitting the request -> complete matching
+                 (request-id) response received.
+    warm shell:  before submitting the command -> complete output and
+                 the unique per-invocation completion marker received.
+                 The marker carries the command exit status captured
+                 before the marker is emitted; marker/framing overhead
+                 is included and never subtracted. This measures the
+                 persistent-shell invocation path, not pure command
+                 execution.
+    cold MCP:    before process creation -> first complete matching
+                 command response (spawn + initialize + initialized
+                 notification + call all inside). Teardown excluded.
+    cold native: before process creation -> process exited and output
+                 captured (exit included; this lifecycle asymmetry
+                 against cold MCP is disclosed, not hidden).
+  The strongest direct comparison is lajush MCP vs fastsh MCP; native
+  lanes are reference baselines over a different interface.
+  Configurations measured: LAJUSH_CACHE=off, LAJUSH_SAME_MIN=off (every
+  lajush call does the work), FASTSH_NO_METRICS=1; not necessarily
+  default user configurations.
+- Counterbalanced batches of 50 (20 rotations per cell, exact ordinal
+  balance for 4 lanes). Outliers kept; failures counted, never
+  replaced. Scheduled = attempted + unattempted; attempted =
+  successful + failed, reported per cell. Percentiles are
+  nearest-rank over successful samples only, with failure counts
+  beside them. Raw samples checkpoint incrementally to
+  bench-raw.jsonl so a timeout still leaves partial evidence; an
+  incomplete cell is not a valid comparative result.
+- Correctness: exit status and expected output validated per sample.
+  grep -n prints "299:line 299"; Select-String prints its formatted
+  match (path/line number/line) - validation requires the line number
+  299 and the matched text in both, the full fixture is searched, and
+  no newline/format normalization is applied beyond that check.
 
 Usage (Windows CI):
   python tools/bench_fastsh.py --lajush target/release/lajush.exe \
@@ -35,7 +59,7 @@ import tempfile
 import time
 from pathlib import Path
 
-MARKER = "@@LAJUSH-BENCH-END@@"
+MARKER = "@@LAJUSH-BENCH-END@@"  # + "-<seq>:<exit-status>" per invocation
 CALL_TIMEOUT_S = 30
 
 # bash command, PowerShell equivalent, expected output substring.
@@ -46,7 +70,7 @@ COMMANDS = [
     ("true", "$null", ""),
     ("echo hello-agent", "Write-Output hello-agent", "hello-agent"),
     ("head -5 f300.txt", "Get-Content f300.txt -TotalCount 5", "line 5"),
-    ("grep -n 'line 29' f300.txt", "Select-String 'line 29' f300.txt", "299"),
+    ("grep -n 'line 29' f300.txt", "Select-String 'line 29' f300.txt", "line 299"),
 ]
 
 
@@ -101,24 +125,53 @@ class Mcp:
 
 
 class WarmShell:
-    """Persistent shell reading one command per line, marker-delimited."""
+    """Persistent shell, one command per line, unique marker per call.
 
-    def __init__(self, argv, cwd, marker_cmd):
-        self.marker_cmd = marker_cmd
+    stderr is merged into stdout so it can never block the pipe; error
+    text lands in the captured output and fails validation. The marker
+    line is "<MARKER>-<seq>:<status>" where status is the command exit
+    status captured before the marker command runs ($? in bash,
+    $LASTEXITCODE/$? in PowerShell). A missing marker, broken pipe or
+    dead process raises, is recorded as a failure, and the lane is
+    marked dead: later samples fail fast instead of silently becoming
+    cold measurements.
+    """
+
+    def __init__(self, argv, cwd, kind):
+        self.kind = kind  # "bash" or "pwsh"
+        self.seq = 0
+        self.dead = False
         self.child = subprocess.Popen(
             argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, bufsize=1)
+            stderr=subprocess.STDOUT, text=True, bufsize=1)
 
     def call(self, cmd):
-        self.child.stdin.write(cmd + "\n" + self.marker_cmd + "\n")
-        self.child.stdin.flush()
+        if self.dead or self.child.poll() is not None:
+            self.dead = True
+            raise RuntimeError("warm shell is dead")
+        self.seq += 1
+        marker = f"{MARKER}-{self.seq}"
+        if self.kind == "bash":
+            marker_cmd = f'echo "{marker}:$?"'
+        else:
+            marker_cmd = (f"Write-Output \"{marker}:"
+                          f"$(if ($?) {{ 0 }} else {{ 1 }})\"")
+        try:
+            self.child.stdin.write(cmd + "\n" + marker_cmd + "\n")
+            self.child.stdin.flush()
+        except (BrokenPipeError, OSError):
+            self.dead = True
+            raise
         text = []
         while True:
             line = self.child.stdout.readline()
             if not line:
-                raise RuntimeError("warm shell ended")
-            if line.strip() == MARKER:
-                return "".join(text), False
+                self.dead = True
+                raise RuntimeError("warm shell ended before marker")
+            stripped = line.strip()
+            if stripped.startswith(marker + ":"):
+                status = stripped[len(marker) + 1:]
+                return "".join(text), status != "0"
             text.append(line)
 
     def close(self):
@@ -160,7 +213,7 @@ def main():
     ap.add_argument("--git-bash", default=r"C:\Program Files\Git\bin\bash.exe")
     ap.add_argument("--pwsh", default="pwsh")
     ap.add_argument("--n", type=int, default=1000)
-    ap.add_argument("--batch", type=int, default=100)
+    ap.add_argument("--batch", type=int, default=50)
     ap.add_argument("--lanes", default="lajush,fastsh,gitbash,pwsh")
     ap.add_argument("--out", default="bench-out")
     ap.add_argument("--lajush-sha", default=os.environ.get("GITHUB_SHA", "unknown"))
@@ -182,10 +235,10 @@ def main():
             return lambda c: m.call(c[0]), m.close
         if lane == "gitbash":
             w = WarmShell([args.git_bash, "--noprofile", "--norc"], work,
-                          f"echo {MARKER}")
+                          "bash")
             return lambda c: w.call(c[0]), w.close
         w = WarmShell([args.pwsh, "-NoProfile", "-NonInteractive",
-                       "-Command", "-"], work, f"'{MARKER}'")
+                       "-Command", "-"], work, "pwsh")
         return lambda c: w.call(c[1]), w.close
 
     def cold_call(lane, cmd):
@@ -207,19 +260,25 @@ def main():
             [args.pwsh, "-NoProfile", "-NonInteractive", "-Command"],
             cmd[1], work)
 
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
     raw = []          # {lane, temperature, command, ms, ok}
     failures = {}     # (lane, temperature, command) -> count
+    checkpoint = open(out_dir / "bench-raw.jsonl", "w")
 
     def record(lane, temperature, cmd, fn):
-        start = time.perf_counter()
+        start = time.perf_counter_ns()
         try:
             text, failed = fn()
             ok = not failed and cmd[2] in text
         except Exception:
             ok = False
-        ms = (time.perf_counter() - start) * 1000.0
-        raw.append({"lane": lane, "temperature": temperature,
-                    "command": cmd[0], "ms": ms, "ok": ok})
+        ms = (time.perf_counter_ns() - start) / 1e6
+        row = {"lane": lane, "temperature": temperature,
+               "command": cmd[0], "ms": ms, "ok": ok}
+        raw.append(row)
+        checkpoint.write(json.dumps(row) + "\n")
+        checkpoint.flush()
         if not ok:
             key = (lane, temperature, cmd[0])
             failures[key] = failures.get(key, 0) + 1
@@ -270,8 +329,13 @@ def main():
                            and r["command"] == cmd[0] and r["ok"]]
                 fails = failures.get((lane, temperature, cmd[0]), 0)
                 key = f"{lane}|{temperature}|{cmd[0]}"
-                summary[key] = (summarize(samples, fails) if samples
-                                else {"n": 0, "failures": fails})
+                attempted = len(samples) + fails
+                entry = (summarize(samples, fails) if samples
+                         else {"n": 0, "failures": fails})
+                entry.update(scheduled=args.n, attempted=attempted,
+                             successful=len(samples),
+                             unattempted=args.n - attempted)
+                summary[key] = entry
 
     env_info = {
         "lajush_source_sha": args.lajush_sha,
@@ -281,13 +345,13 @@ def main():
         "python": platform.python_version(),
         "cpu_count": os.cpu_count(),
         "n_per_lane_command_temperature": args.n,
-        "percentile": "nearest-rank",
+        "percentile": "nearest-rank over successful samples",
         "cold_definition": "fresh process spawn+initialize+first completed "
                            "command; MCP teardown excluded, native ends at "
                            "process exit; not filesystem/machine cold",
     }
-    out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    checkpoint.close()
+    out = out_dir
     (out / "bench-raw.json").write_text(json.dumps(
         {"env": env_info, "samples": raw}, indent=1))
     (out / "bench-summary.json").write_text(json.dumps(

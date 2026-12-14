@@ -6,6 +6,7 @@
 # command, per temperature (warm kept-warm, process-cold fresh process);
 # see tools/bench_fastsh.py for the methodology. Raw samples and the
 # summary are uploaded as artifacts; the table lands in the run summary.
+# Timeout 180 min: 4,000 process-cold pwsh samples dominate the budget.
 # The legacy cargo benches run afterwards as supplementary rows.
 name: bench
 
@@ -18,7 +19,7 @@ permissions:
 jobs:
   bench:
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
       - name: Record environment
