@@ -10,4 +10,23 @@ The MCP server looks for a later release of its own lane at most once an hour (a
 
 By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core of its own (a child `lajush core`) and moves to an update without a restart: once the pointer names a new version, the next request made while no reply is awaited goes to a new core run from that version's binary; a version that waits already when the relay starts is moved to on the client's first request, and a core that does not answer within `LAJUSH_READY_MS` is passed over. The earlier core stays until the relay ends, so files its replies named stay readable and its background work goes on; answers kept in memory start again, and the client keeps the tool list it read first. `LAJUSH_SHARED=on` comes first.
 
-Known limitations: two processes staging the same release at once both download it (each verifies the checksum, and the first placement wins); a download that keeps growing a little per try retries without an overall limit; the relay does not pick up bytes changed under an unchanged tag (tags name immutable releases); with no pointer the newest staged version is picked by version alone, across lanes; on Windows a child exit code over 255 is reported as 1; stale `current.tmp-<pid>-<n>` files from a crashed pointer write are harmless and left alone; `lajush mcp --http` does not run the server-start update step, so it serves the version it started from until restarted; a refused staged version is probed twice per apply (once in the swap, once to tell a refusal from a failed write); a swap to the version already current still takes the swap lock briefly before returning early; a swap-lock holder that is a zombie still counts as alive (its `/proc` entry exists), so the lock is only stolen once it has been untouched for over 60 s.
+## v0.0.9 status: fixed, not fixed, and qualified
+
+- Fixed in v0.0.9: awk flush/finalisation errors on the covered redirect
+  paths are reported (exit code 2) instead of swallowed; see the
+  [v0.0.9 release notes](../release-notes/v0.0.9.md).
+- Not fixed in v0.0.9, tracked as known limitations: #21 outer host
+  `ENOSPC`/`EPIPE` output failures may still go unreported (high
+  priority, first fix planned after v0.0.9); D-2 scheduler starvation;
+  awk #15 pipe streaming/`Broken pipe`, #16 fatal cleanup ordering,
+  #17 file/pipe same name, #18 closed fd 1 `EBADF`, #19 multibyte
+  character field separator in paragraph mode, #20 `BEGINFILE` before
+  cannot-open fatal; and the update/relay limitations listed below.
+  Issues #15–#21 were closed administratively on 14 Dec 2026 and
+  reopened the same day so tracking matches the code; closure was never
+  evidence of a fix.
+- Qualified, not unconditional: F20-1 startup is a qualified pass;
+  F20-2 startup passed its ≤1.50x ratio gate (0.9462x) while the
+  absolute ≤5.0 ms target was not met and is not claimed.
+
+Known limitations (update/relay): two processes staging the same release at once both download it (each verifies the checksum, and the first placement wins); a download that keeps growing a little per try retries without an overall limit; the relay does not pick up bytes changed under an unchanged tag (tags name immutable releases); with no pointer the newest staged version is picked by version alone, across lanes; on Windows a child exit code over 255 is reported as 1; stale `current.tmp-<pid>-<n>` files from a crashed pointer write are harmless and left alone; `lajush mcp --http` does not run the server-start update step, so it serves the version it started from until restarted; a refused staged version is probed twice per apply (once in the swap, once to tell a refusal from a failed write); a swap to the version already current still takes the swap lock briefly before returning early; a swap-lock holder that is a zombie still counts as alive (its `/proc` entry exists), so the lock is only stolen once it has been untouched for over 60 s.

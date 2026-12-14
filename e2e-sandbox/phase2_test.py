@@ -385,6 +385,10 @@ def main():
           "old version directory exists")
     check(pointer() == args.old_tag, "pointer names the OLD tag: %s" % pointer())
     touch_marker(args.old_tag)
+    # The launcher process also runs the background update check, with
+    # its marker beside the launcher; without this it fetches the real
+    # newest release mid-test and swaps the pointer under the test.
+    open(os.path.join(bindir, "lajush" + EXE + ".update-check"), "w").close()
     proc = run_cmd([launcher, "install"], env)
     check(proc.returncode == 0, "install again exits 0: %s%s" % (proc.stdout, proc.stderr))
     check(pointer() == args.old_tag, "re-install leaves the pointer on the OLD tag: %s" % pointer())
