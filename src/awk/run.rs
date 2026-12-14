@@ -550,12 +550,6 @@ fn is_stderr_name(name: &str) -> bool {
     matches!(name, "/dev/stderr" | "/dev/fd/2")
 }
 
-/// Whether `name` is a standard stream a redirection can open as
-/// its own entry.
-fn is_std_name(name: &str) -> bool {
-    is_stdout_name(name) || is_stderr_name(name)
-}
-
 /// What a flush is for, which decides how its failure is worded: gawk
 /// names the same `ENOSPC` differently at the end of the program, in
 /// `close`, in a named `fflush`, and in the flush of everything that
@@ -2138,50 +2132,52 @@ impl<'p> Interp<'p> {
                     self.outputs.push(OutEntry { name: name.to_string(), output: Output::Pipe(Vec::new()) });
                 } else {
                     // A standard-output name is a logical entry
-                    // over the shared buffer, under its own name;
-                    // opening it still asks the shell for the
-                    // descriptor, so a name it cannot give fails
-                    // to open as any other redirection does. A
-                    // standard-error name is likewise a logical
-                    // entry, writing through over the shared
-                    // standard-error stream; the descriptor the
-                    // shell gives either is dropped, not kept.
-                    // Any other device name the shell knows is an
-                    // entry over that descriptor. A redirection
-                    // that cannot be opened leaves no entry and
-                    // no place in
+                    // over the shared buffer, under its own name,
+                    // and a standard-error name likewise over
+                    // the shared standard-error stream, writing
+                    // through. Neither asks the shell for a
+                    // descriptor to open: as in gawk, the entry
+                    // is the stream itself, however its
+                    // descriptor stands, so with fd 1 closed a
+                    // small print is buffered and only the flush
+                    // that meets the stream fails `EBADF`, at
+                    // finalisation or where an explicit flush
+                    // or close stands (#18), and with fd 2
+                    // closed the write-through print fails in
+                    // its statement. Any other device name the
+                    // shell knows is an entry over that
+                    // descriptor. A redirection that cannot be
+                    // opened leaves no entry and no place in
                     // opening order, fatal or not: under
                     // `NONFATAL` the print is dropped and `ERRNO`
                     // set, and the next print tries to open it
                     // again, so a filesystem that has changed
                     // since can let it succeed, and a new failure
                     // reports its own cause.
-                    let opened = if is_std_name(&name) {
-                        let device = if &*name == "-" { "/dev/stdout" } else { &*name };
-                        (self.host.device)(device).ok_or_else(|| io::Error::from_raw_os_error(2))
-                    } else if let Some(file) = (self.host.device)(&name) {
-                        Ok(file)
-                    } else {
-                        let path = (self.host.path)(&name);
-                        let file = if append { File::options().append(true).create(true).open(&path) } else { File::create(&path) };
-                        file.map(OpenFile::from)
-                    };
-                    let file = match opened {
-                        Ok(file) => file,
-                        // The policy is read only here, on the error:
-                        // a successful redirected print never looks
-                        // `PROCINFO` up (F23 hot path).
-                        Err(e) if self.nonfatal(&name) => {
-                            self.set_errno_error(&e);
-                            return Ok(());
-                        }
-                        Err(e) => return fatal(format!("cannot redirect to `{name}': {}", os_error_text(&e))),
-                    };
                     let output = if is_stdout_name(&name) {
                         Output::Stdout
                     } else if is_stderr_name(&name) {
                         Output::Stderr
                     } else {
+                        let opened = if let Some(file) = (self.host.device)(&name) {
+                            Ok(file)
+                        } else {
+                            let path = (self.host.path)(&name);
+                            let file = if append { File::options().append(true).create(true).open(&path) } else { File::create(&path) };
+                            file.map(OpenFile::from)
+                        };
+                        let file = match opened {
+                            Ok(file) => file,
+                            // The policy is read only here, on the
+                            // error: a successful redirected print
+                            // never looks `PROCINFO` up (F23 hot
+                            // path).
+                            Err(e) if self.nonfatal(&name) => {
+                                self.set_errno_error(&e);
+                                return Ok(());
+                            }
+                            Err(e) => return fatal(format!("cannot redirect to `{name}': {}", os_error_text(&e))),
+                        };
                         Output::File(FileOut::new(Box::new(file)))
                     };
                     self.outputs.push(OutEntry { name: name.to_string(), output });
