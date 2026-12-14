@@ -99,9 +99,8 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
   can be starved longer than intended before it runs.
 - awk edge cases still differ from gawk: pipe output streaming and
   `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16),
-  an awk stdout entry whose fd 1 was closed (#18), a multibyte
-  character field separator in paragraph mode (#19), and `BEGINFILE`
-  before a cannot-open fatal (#20).
+  a multibyte character field separator in paragraph mode (#19), and
+  `BEGINFILE` before a cannot-open fatal (#20).
 - The update/relay limitations in [docs/releases.md](docs/releases.md)
   still apply (for example, on Windows a child exit code over 255 is
   reported as 1).

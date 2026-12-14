@@ -1916,6 +1916,140 @@ fn awk_stdout_stderr_dev_full() {
     );
 }
 
+/// Standard output or error with its descriptor closed
+/// (`1>&-`, `2>&-`, #18): a `/dev/stdout`, `-` or `/dev/fd/1`
+/// entry still opens over the stream, so a small print is
+/// buffered, the next statement and `END` run, `ERRNO` stays
+/// empty under `NONFATAL`, and finalisation's flush is fatal
+/// `EBADF` with status 2, replacing an explicit exit; a named
+/// `fflush` or `close` meets it where it stands instead, and
+/// reopening after a nonfatal close buffers again. Plain
+/// output warns `EBADF` at the end with status 1. A
+/// `/dev/stderr` or `/dev/fd/2` entry writes through, so its
+/// print fails in the statement and `ERRNO` is set at once
+/// under `NONFATAL`. Expected answers are gawk 5.2.1's, apart
+/// from the 64 KiB buffer boundary.
+#[cfg(unix)]
+#[test]
+fn awk_stdout_stderr_fd_closed() {
+    let d = fresh_dir("awk_fd_closed");
+    let badfd = "Bad file descriptor";
+    for name in ["/dev/stdout", "-", "/dev/fd/1"] {
+        awk_case_exact(
+            &d,
+            &format!(r#"awk 'BEGIN{{print "x" > "{name}"; print "after" > "/dev/stderr"}}' 1>&-; echo rc=$?"#),
+            "rc=2\n",
+            &format!("after\nawk: fatal: flush to \"{name}\" failed: {badfd}\n"),
+        );
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{PROCINFO["NONFATAL"]=1; print "x" > "{name}"; print "errno=[" ERRNO "]" > "/dev/stderr"}}' 1>&-; echo rc=$?"#
+            ),
+            "rc=0\n",
+            "errno=[]\n",
+        );
+    }
+    // Append opens the same entry as `>`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" >> "/dev/stdout"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("after\nawk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    // `END` runs before the final flush, and the fatal replaces
+    // an explicit exit code.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"} END{print "end" > "/dev/stderr"}' </dev/null 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("end\nawk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; exit 42}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    // A named flush or close meets the closed descriptor where
+    // it stands; under the exact policy the flush returns -1
+    // with `ERRNO` set, the close 0 with it cleared, and the
+    // entry then reopens and buffers again.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print fflush("/dev/stdout") > "/dev/stderr"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: cmd. line:1: fatal: fflush: cannot flush file `/dev/stdout': {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print close("/dev/stdout") > "/dev/stderr"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        "awk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "x" > "/dev/stdout"; print "ff=" fflush("/dev/stdout") " errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("ff=-1 errno=[{badfd}]\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/stdout"; print "close=" close("/dev/stdout") > "/dev/stderr"; print "y" > "/dev/stdout"; print "errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        "close=0\nerrno=[]\n",
+    );
+    // With no entry open, a named flush of plain output with
+    // nothing buffered is 0 and a close is -1, closed or not.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "ff=" fflush("/dev/stdout") > "/dev/stderr"; print "close=" close("/dev/stdout") " errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        "ff=0\nclose=-1 errno=[close of redirection that was never opened]\n",
+    );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "ff=" fflush() > "/dev/stderr"}' 1>&-; echo rc=$?"#, "rc=0\n", "ff=0\n");
+    // Past the buffer, the print itself meets the closed
+    // descriptor and the next statement does not run; under
+    // `NONFATAL` `ERRNO` is set in the statement.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: cmd. line:1: fatal: printf to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", "" > "/dev/stdout"; print "errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("errno=[{badfd}]\n"),
+    );
+    // Plain output: the next statement runs, then the warning
+    // and status 1, `EBADF` named as gawk names it.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=1\n",
+        &format!("after\nawk: warning: error writing standard output: {badfd}\n"),
+    );
+    // Standard error closed writes through: the print fails in
+    // its statement for either name, so `after` never prints
+    // and only the status shows it, the fatal going to the
+    // closed stream. Under `NONFATAL` `ERRNO` is set at once
+    // and the close then succeeds and clears it.
+    for name in ["/dev/stderr", "/dev/fd/2"] {
+        awk_case_exact(&d, &format!(r#"awk 'BEGIN{{print "x" > "{name}"; print "after"}}' 2>&-; echo rc=$?"#), "rc=2\n", "");
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{PROCINFO["{name}","NONFATAL"]=1; print "x" > "{name}"; print "errno=[" ERRNO "]"; print close("{name}"), "[" ERRNO "]"}}' 2>&-; echo rc=$?"#
+            ),
+            &format!("errno=[{badfd}]\n0 []\nrc=0\n"),
+            "",
+        );
+    }
+    awk_case_exact(&d, r#"awk 'BEGIN{print "x" >> "/dev/stderr"; print "after"}' 2>&-; echo rc=$?"#, "rc=2\n", "");
+}
+
 /// A diagnostic that itself fails to write leaves standard
 /// error's indicator standing, whether it was a parse warning
 /// before the program started or the directory warning while
