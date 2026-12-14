@@ -215,6 +215,9 @@ impl Service {
                     let expired = self.prune_locked(&mut sessions, Instant::now());
                     let placed = sessions.len() < MAX_SESSIONS;
                     if placed {
+                        // Counted active under the lock, so no concurrent
+                        // prune can expire it before its first request runs.
+                        session.begin();
                         sessions.insert(id.clone(), session.clone());
                     }
                     (placed, expired)
@@ -234,7 +237,13 @@ impl Service {
                 let (found, expired) = {
                     let mut sessions = self.lock();
                     let expired = self.prune_locked(&mut sessions, Instant::now());
-                    (sessions.get(&id).cloned(), expired)
+                    let found = sessions.get(&id).cloned();
+                    if let Some(session) = &found {
+                        // Counted active under the lock, so no concurrent
+                        // prune can expire it before this request runs.
+                        session.begin();
+                    }
+                    (found, expired)
                 };
                 for old in expired {
                     old.end();
@@ -246,7 +255,6 @@ impl Service {
             }
             (_, None) => return error(400, "Mcp-Session-Id is needed after initialize"),
         };
-        session.begin();
         let answer = self.post_on(&session, &message, method, request, new_id);
         session.finish();
         answer
@@ -295,8 +303,12 @@ impl Service {
     fn prune_locked(&self, sessions: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
         let mut expired = Vec::new();
         sessions.retain(|_, session| {
+            // Active first, then last-seen: `finish` stamps last-seen
+            // before dropping the active count, so reading in this order
+            // can never pair a stale stamp with a finished request.
+            let active = session.active.load(Ordering::Acquire);
             let idle_for = now.checked_duration_since(*session.last_seen.lock().unwrap_or_else(PoisonError::into_inner));
-            let gone = session.active.load(Ordering::Acquire) == 0 && idle_for.is_some_and(|idle| idle > self.idle);
+            let gone = active == 0 && idle_for.is_some_and(|idle| idle > self.idle);
             if gone {
                 expired.push(session.clone());
             }
@@ -503,6 +515,35 @@ mod tests {
         for origin in ["http://example.com", "http://localhost.evil.com", "http://192.168.1.2:80", "null"] {
             assert!(!local_origin(origin), "{origin}");
         }
+    }
+
+    /// Pruning keeps a session with a request running however old its
+    /// last-seen stamp is, keeps it just after that request finishes
+    /// (the idle clock runs from the finish), and removes it once idle
+    /// past the expiry with nothing running.
+    #[test]
+    fn pruning_keeps_active_and_recently_finished_sessions() {
+        let service = Service {
+            config: super::super::Config::default(),
+            token: String::new(),
+            idle: Duration::from_secs(60),
+            sessions: Mutex::new(HashMap::new()),
+        };
+        let old = Instant::now() - Duration::from_secs(3600);
+        let session = Arc::new(Session {
+            input: Mutex::new(None),
+            waiting: Arc::default(),
+            last_seen: Mutex::new(old),
+            active: AtomicUsize::new(1),
+        });
+        let mut sessions = HashMap::from([("s".to_owned(), session.clone())]);
+        assert!(service.prune_locked(&mut sessions, Instant::now()).is_empty(), "active is kept");
+        assert_eq!(sessions.len(), 1);
+        session.finish();
+        assert!(service.prune_locked(&mut sessions, Instant::now()).is_empty(), "recently finished is kept");
+        *session.last_seen.lock().unwrap() = old;
+        assert_eq!(service.prune_locked(&mut sessions, Instant::now()).len(), 1, "idle past expiry goes");
+        assert!(sessions.is_empty());
     }
 
     #[test]
