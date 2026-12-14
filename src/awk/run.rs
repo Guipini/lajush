@@ -407,6 +407,14 @@ impl Reader {
 /// boundary; nothing here claims otherwise.
 const OUT_CAP: usize = 64 * 1024;
 
+/// An output pipe's buffer (#15): far smaller than a file's, so a
+/// reader that exits early is met by a print while the program is
+/// still printing, as gawk's small stdio buffer meets it. A 64 KiB
+/// buffer in front of a 64 KiB OS pipe would hold the whole of a
+/// typical burst and only fail at `close`, after the marker the
+/// program prints next; 8 KiB streams and stays bounded.
+const PIPE_CAP: usize = 8 * 1024;
+
 /// A writer with a 64 KiB buffer of its own (see [`OUT_CAP`] for why
 /// it is not gawk's 4 KiB stdio buffer): a write that would overflow
 /// the buffer flushes it first, and a write of the buffer's size or
@@ -421,19 +429,24 @@ const OUT_CAP: usize = 64 * 1024;
 struct OutBuf {
     inner: Box<dyn Write>,
     buf: Vec<u8>,
+    cap: usize,
 }
 
 impl OutBuf {
     fn new(inner: Box<dyn Write>) -> OutBuf {
-        OutBuf { inner, buf: Vec::with_capacity(OUT_CAP) }
+        OutBuf::with_capacity(inner, OUT_CAP)
+    }
+
+    fn with_capacity(inner: Box<dyn Write>, cap: usize) -> OutBuf {
+        OutBuf { inner, buf: Vec::with_capacity(cap), cap }
     }
 
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        if bytes.len() >= OUT_CAP {
+        if bytes.len() >= self.cap {
             self.flush_buf()?;
             return self.inner.write_all(bytes);
         }
-        if self.buf.len() + bytes.len() > OUT_CAP {
+        if self.buf.len() + bytes.len() > self.cap {
             self.flush_buf()?;
         }
         self.buf.extend_from_slice(bytes);
@@ -583,10 +596,11 @@ impl FileOut {
 }
 
 /// An output pipe and its unresolved error indicator (see
-/// [`Pending`]): the same bounded buffer and indicator a file has,
-/// over the running command's input, with the one wait for its
-/// status kept apart from the writer so closing can flush, drop
-/// the writer (EOF) and only then wait, whatever the flush did.
+/// [`Pending`]): a bounded buffer (see [`PIPE_CAP`]) and the same
+/// indicator a file has, over the running command's input, with
+/// the one wait for its status kept apart from the writer so
+/// closing can flush, drop the writer (EOF) and only then wait,
+/// whatever the flush did.
 struct PipeOut {
     writer: OutBuf,
     pending: Pending,
@@ -595,7 +609,7 @@ struct PipeOut {
 
 impl PipeOut {
     fn new(child: PipeChild) -> PipeOut {
-        PipeOut { writer: OutBuf::new(child.writer), pending: Pending::No, wait: child.wait }
+        PipeOut { writer: OutBuf::with_capacity(child.writer, PIPE_CAP), pending: Pending::No, wait: child.wait }
     }
 
     /// Flushes what is buffered, drops the writer so the command
@@ -603,7 +617,9 @@ impl PipeOut {
     /// failure if it had one, kept apart. The wait runs whatever
     /// the flush did, so no path leaves the command unreaped.
     fn close(mut self) -> (Result<u8, String>, Option<io::Error>) {
-        let failed = self.writer.flush().err();
+        // Only the buffered bytes: an empty buffer has nothing to
+        // fail, whatever a bare flush of the writer would say.
+        let failed = self.writer.flush_buf().err();
         if failed.is_some() {
             self.writer.discard();
         }
@@ -4815,16 +4831,8 @@ mod tests {
             })
         };
         let place = |_: usize| "cmd. line:1".to_string();
-        let host = Host {
-            stdin: &stdin,
-            path: &path,
-            device: &device,
-            env: Vec::new(),
-            exec: &exec,
-            spawn: &spawn,
-            place: &place,
-            tz: None,
-        };
+        let host =
+            Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, spawn: &spawn, place: &place, tz: None };
         run(&mut Interp::new(&prog, &host, out, err, false));
     }
 
@@ -4852,16 +4860,8 @@ mod tests {
         let device = |_: &str| -> Option<OpenFile> { None };
         let exec = |_: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> { Ok((0, Vec::new())) };
         let place = |_: usize| "cmd. line:1".to_string();
-        let host = Host {
-            stdin: &stdin,
-            path: &path,
-            device: &device,
-            env: Vec::new(),
-            exec: &exec,
-            spawn: &spawn,
-            place: &place,
-            tz: None,
-        };
+        let host =
+            Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, spawn: &spawn, place: &place, tz: None };
         run(&mut Interp::new(&prog, &host, out, err, false));
     }
 
@@ -6141,16 +6141,8 @@ mod tests {
             })
         };
         let place = |_: usize| "cmd. line:1".to_string();
-        let host = Host {
-            stdin: &stdin,
-            path: &path,
-            device: &device,
-            env: Vec::new(),
-            exec: &exec,
-            spawn: &spawn,
-            place: &place,
-            tz: None,
-        };
+        let host =
+            Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, spawn: &spawn, place: &place, tz: None };
         let out = OrderWrite(log, "stdout", false);
         run(&mut Interp::new(&prog, &host, Box::new(out), Box::new(io::sink()), false));
     }

@@ -252,12 +252,7 @@ impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
             crate::popen::run(shell, command, input, stdout, context.try_fd(OpenFiles::STDERR_FD))
         };
         let spawn = |command: &str| {
-            let child = crate::popen::spawn(
-                shell,
-                command,
-                context.try_fd(OpenFiles::STDOUT_FD),
-                context.try_fd(OpenFiles::STDERR_FD),
-            )?;
+            let child = crate::popen::spawn(shell, command, context.try_fd(OpenFiles::STDOUT_FD), context.try_fd(OpenFiles::STDERR_FD))?;
             Ok(run::PipeChild {
                 writer: Box::new(child.writer),
                 wait: Box::new(move || child.join.join().unwrap_or_else(|_| Err("the command's thread stopped".into()))),
@@ -695,16 +690,8 @@ fn awk_main(args: &[String], io: ShellIo<'_>, mut out: Box<dyn Write>, mut err: 
         }
     }
     let place = |at: usize| sources.place(at);
-    let host = Host {
-        stdin: io.stdin,
-        path: io.path,
-        device: io.device,
-        env: io.env,
-        exec: io.exec,
-        spawn: io.spawn,
-        place: &place,
-        tz: io.tz,
-    };
+    let host =
+        Host { stdin: io.stdin, path: io.path, device: io.device, env: io.env, exec: io.exec, spawn: io.spawn, place: &place, tz: io.tz };
     let mut interp = Interp::new(&prog, &host, out, err, o.csv);
     if diagnostic_failed {
         interp.note_diagnostic_failure();
