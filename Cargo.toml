@@ -120,12 +120,11 @@ name = "stages"
 harness = false
 
 [profile.release]
-# Size over speed (#26 P1-E experiment): the Windows startup trace puts
-# the dominant cost in loading this 25MB image twice (parent + worker)
-# before main, so a smaller image is measured against opt-level 3 in the
-# f20-2 same-runner A/B. Kept only on a measured win with no material
-# warm-path regression.
-opt-level = "s"
+# opt-level "s" was measured for #26 P1-E (f20-2 run 49298944817):
+# binary 25,235,968 -> 18,962,432 bytes, but same-runner head/base
+# 0.9757 did not beat the opt-level 3 release-fix session's 0.9689, so
+# no reproducible startup win was shown and speed stays at 3.
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
