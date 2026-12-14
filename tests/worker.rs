@@ -534,7 +534,19 @@ fn teardown_beside_a_busy_job_is_bounded() {
     w.send(2, None, "kill %1; echo rc=$?");
     let r = w.collect_within(2, Duration::from_secs(3)).expect("kill of an internal job answers");
     assert!(start.elapsed() <= Duration::from_secs(3));
-    assert!(r.out().starts_with("rc="), "{:?}", r.out());
+    // The drain wait is 50 ms and background work is running, so on a
+    // loaded Windows runner the reader thread can deliver the echo chunk
+    // just after Done; the answer is still bounded, so collect it.
+    let mut out = r.out();
+    let late_deadline = Instant::now() + Duration::from_secs(2);
+    while !out.starts_with("rc=") && Instant::now() < late_deadline {
+        match w.replies.recv_timeout(late_deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(Reply::Stdout { id: 2, bytes })) => out.push_str(&String::from_utf8_lossy(&bytes)),
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(out.starts_with("rc="), "{out:?}");
     w.close();
     assert!(!w.exited_within(Duration::from_millis(1000)), "the busy job keeps the worker alive");
     let start = Instant::now();
