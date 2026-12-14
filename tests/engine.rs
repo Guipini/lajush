@@ -575,10 +575,11 @@ fn awk_partial_split_keeps_gawk_answers() {
 /// neither changes its fields nor splits the record again when toggled
 /// — before the first field, or after a partial split has stopped at
 /// `$1`. A separator gawk reaches through its regex path — a multibyte
-/// character, or any character in paragraph mode, where the separator
-/// is `(c)|\n` — obeys `IGNORECASE` as a regex separator does; those
-/// splits are made whole at the first field access and never resumed,
-/// so a later toggle cannot redo or duplicate them. The ASCII toggle
+/// character, or an ASCII character in paragraph mode, where the
+/// separator is `(c)|\n` — obeys `IGNORECASE` as a regex separator
+/// does; those splits are made whole at the first field access and
+/// never resumed, so a later toggle cannot redo or duplicate them.
+/// The ASCII toggle
 /// cases are the regression test for the duplicated fields a resumed
 /// split once produced (`NF` 5 where gawk says 3). Expected answers
 /// are gawk's on the same files (`LC_CTYPE=C.UTF-8` for the multibyte
@@ -656,6 +657,55 @@ fn awk_one_character_separator_case_follows_gawk() {
         ],
     );
     assert!(bad.is_empty(), "{} of 27 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Paragraph mode's extra newline separator (#19) applies only to a
+/// one-ASCII-character `FS`, as gawk 5.2.1 actually behaves: a
+/// multibyte character separator and any regexp separator (multibyte
+/// or ASCII) split only where they match, so a newline inside a field
+/// stays in that field. The gawk manual states the rule for a single
+/// character against a null or regexp `FS`; the multibyte literal is
+/// gawk's observed behaviour (`LC_CTYPE=C.UTF-8`). `IGNORECASE` still
+/// governs the multibyte and regexp separators, and the ASCII
+/// paragraph separator still splits at newlines and obeys it too.
+#[test]
+fn awk_paragraph_newline_separator_follows_gawk() {
+    let d = fresh_dir("awk_para_fs");
+    std::fs::write(d.join("para.txt"), "aéb\ncÉd\n\neé\nf\n").unwrap();
+    std::fs::write(d.join("ascii.txt"), "axb\ncxd\n\n").unwrap();
+    std::fs::write(d.join("xy.txt"), "axyb\ncxyd\n\n").unwrap();
+    std::fs::write(d.join("a.txt"), "1a2\n3A4\n\n").unwrap();
+    let bad = mismatches(
+        &d,
+        &[
+            // A multibyte character separator: no newline split, with
+            // `IGNORECASE` off or on, either case of separator.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"} {print NR,NF,$1,$2,$3}' para.txt", "1 2 a b\ncÉd \n2 2 e \nf \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"É\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            // A regexp separator naming the multibyte character: the
+            // same, `IGNORECASE` included.
+            ("awk 'BEGIN{RS=\"\"; FS=\"[é]\"} {print NR,NF,$1,$2,$3}' para.txt", "1 2 a b\ncÉd \n2 2 e \nf \n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[é]\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' para.txt", "1 3 a b\nc d \n2 2 e \nf  \n"),
+            // A one-ASCII-character separator keeps the newline split.
+            ("awk 'BEGIN{RS=\"\"; FS=\"x\"} {print NR,NF,$1,$2,$3,$4}' ascii.txt", "1 4 a b c d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"} {print NR,NF,$1,$2,$3}' a.txt", "1 3 1 2 3A4\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"a\"; IGNORECASE=1} {print NR,NF,$1,$2,$3,$4}' a.txt", "1 4 1 2 3 4\n"),
+            // An ASCII regexp separator gets no newline split either.
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"} {print NR,NF,$1,$2,$3}' ascii.txt", "1 3 a b\nc d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"xy\"} {print NR,NF,$1,$2,$3}' xy.txt", "1 3 a b\nc d\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[a]\"} {print NR,NF,$1,$2}' a.txt", "1 2 1 2\n3A4\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[a]\"; IGNORECASE=1} {print NR,NF,$1,$2,$3}' a.txt", "1 3 1 2\n3 4\n"),
+            // A set field rebuilds `$0` from the fields as split: the
+            // newline that stayed inside `$2` goes with it.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"} {$2=\"Z\"; print $0,NF}' para.txt", "a Z 2\ne Z 2\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"} {$2=\"Z\"; print $0,NF}' ascii.txt", "a Z d 3\n"),
+            // Paragraph mode does not leak into `split`.
+            ("awk 'BEGIN{RS=\"\"; FS=\"é\"; n=split(\"aéb\\ncéd\",b); print n,b[2]}'", "3 b\nc\n"),
+            ("awk 'BEGIN{RS=\"\"; FS=\"[x]\"; n=split(\"axb\\ncxd\",b); print n,b[2]}'", "3 b\nc\n"),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// A redirected print (F23) keeps gawk's answers: an ASCII line is written
@@ -1715,6 +1765,140 @@ fn awk_stdout_stderr_dev_full() {
         "rc=2\n",
         "awk: cmd. line:1: fatal: flush to \"/dev/fd/1\" failed: reason unknown\n",
     );
+}
+
+/// Standard output or error with its descriptor closed
+/// (`1>&-`, `2>&-`, #18): a `/dev/stdout`, `-` or `/dev/fd/1`
+/// entry still opens over the stream, so a small print is
+/// buffered, the next statement and `END` run, `ERRNO` stays
+/// empty under `NONFATAL`, and finalisation's flush is fatal
+/// `EBADF` with status 2, replacing an explicit exit; a named
+/// `fflush` or `close` meets it where it stands instead, and
+/// reopening after a nonfatal close buffers again. Plain
+/// output warns `EBADF` at the end with status 1. A
+/// `/dev/stderr` or `/dev/fd/2` entry writes through, so its
+/// print fails in the statement and `ERRNO` is set at once
+/// under `NONFATAL`. Expected answers are gawk 5.2.1's, apart
+/// from the 64 KiB buffer boundary.
+#[cfg(unix)]
+#[test]
+fn awk_stdout_stderr_fd_closed() {
+    let d = fresh_dir("awk_fd_closed");
+    let badfd = "Bad file descriptor";
+    for name in ["/dev/stdout", "-", "/dev/fd/1"] {
+        awk_case_exact(
+            &d,
+            &format!(r#"awk 'BEGIN{{print "x" > "{name}"; print "after" > "/dev/stderr"}}' 1>&-; echo rc=$?"#),
+            "rc=2\n",
+            &format!("after\nawk: fatal: flush to \"{name}\" failed: {badfd}\n"),
+        );
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{PROCINFO["NONFATAL"]=1; print "x" > "{name}"; print "errno=[" ERRNO "]" > "/dev/stderr"}}' 1>&-; echo rc=$?"#
+            ),
+            "rc=0\n",
+            "errno=[]\n",
+        );
+    }
+    // Append opens the same entry as `>`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" >> "/dev/stdout"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("after\nawk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    // `END` runs before the final flush, and the fatal replaces
+    // an explicit exit code.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"} END{print "end" > "/dev/stderr"}' </dev/null 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("end\nawk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; exit 42}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: fatal: flush to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    // A named flush or close meets the closed descriptor where
+    // it stands; under the exact policy the flush returns -1
+    // with `ERRNO` set, the close 0 with it cleared, and the
+    // entry then reopens and buffers again.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print fflush("/dev/stdout") > "/dev/stderr"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: cmd. line:1: fatal: fflush: cannot flush file `/dev/stdout': {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print close("/dev/stdout") > "/dev/stderr"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        "awk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "x" > "/dev/stdout"; print "ff=" fflush("/dev/stdout") " errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("ff=-1 errno=[{badfd}]\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/stdout"; print "close=" close("/dev/stdout") > "/dev/stderr"; print "y" > "/dev/stdout"; print "errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        "close=0\nerrno=[]\n",
+    );
+    // With no entry open, a named flush of plain output with
+    // nothing buffered is 0 and a close is -1, closed or not.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "ff=" fflush("/dev/stdout") > "/dev/stderr"; print "close=" close("/dev/stdout") " errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        "ff=0\nclose=-1 errno=[close of redirection that was never opened]\n",
+    );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "ff=" fflush() > "/dev/stderr"}' 1>&-; echo rc=$?"#, "rc=0\n", "ff=0\n");
+    // Past the buffer, the print itself meets the closed
+    // descriptor and the next statement does not run; under
+    // `NONFATAL` `ERRNO` is set in the statement.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: cmd. line:1: fatal: printf to \"/dev/stdout\" failed: {badfd}\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", "" > "/dev/stdout"; print "errno=[" ERRNO "]" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("errno=[{badfd}]\n"),
+    );
+    // Plain output: the next statement runs, then the warning
+    // and status 1, `EBADF` named as gawk names it.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "after" > "/dev/stderr"}' 1>&-; echo rc=$?"#,
+        "rc=1\n",
+        &format!("after\nawk: warning: error writing standard output: {badfd}\n"),
+    );
+    // Standard error closed writes through: the print fails in
+    // its statement for either name, so `after` never prints
+    // and only the status shows it, the fatal going to the
+    // closed stream. Under `NONFATAL` `ERRNO` is set at once
+    // and the close then succeeds and clears it.
+    for name in ["/dev/stderr", "/dev/fd/2"] {
+        awk_case_exact(&d, &format!(r#"awk 'BEGIN{{print "x" > "{name}"; print "after"}}' 2>&-; echo rc=$?"#), "rc=2\n", "");
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{PROCINFO["{name}","NONFATAL"]=1; print "x" > "{name}"; print "errno=[" ERRNO "]"; print close("{name}"), "[" ERRNO "]"}}' 2>&-; echo rc=$?"#
+            ),
+            &format!("errno=[{badfd}]\n0 []\nrc=0\n"),
+            "",
+        );
+    }
+    awk_case_exact(&d, r#"awk 'BEGIN{print "x" >> "/dev/stderr"; print "after"}' 2>&-; echo rc=$?"#, "rc=2\n", "");
 }
 
 /// A diagnostic that itself fails to write leaves standard
