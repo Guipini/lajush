@@ -3,7 +3,7 @@
 
 use brush_builtins::ShellBuilderExt;
 use brush_core::builtins::Registration;
-use brush_core::extensions::{DefaultErrorFormatter, DefaultTaskSpawner, ShellExtensionsImpl};
+use brush_core::extensions::ShellExtensionsImpl;
 
 use crate::bundled;
 
@@ -11,8 +11,35 @@ use crate::bundled;
 pub type Shell = brush_core::Shell<Extensions>;
 
 /// brush's defaults, but programs start through [`crate::psub::Launcher`], so
-/// they can read `<(…)` and `/dev/null`.
-pub type Extensions = ShellExtensionsImpl<DefaultErrorFormatter, crate::psub::Launcher, DefaultTaskSpawner>;
+/// they can read `<(…)` and `/dev/null`, and tasks start through
+/// [`crate::spawner::ShellTaskSpawner`], so a busy-loop job cannot starve
+/// the runtime's timers (D-2, #24).
+pub type Extensions = ShellExtensionsImpl<LajushErrorFormatter, crate::psub::Launcher, crate::spawner::ShellTaskSpawner>;
+
+/// brush's error formatting, except that a task error keeps its cause:
+/// brush displays `TaskError` as just "task error", which would hide why
+/// a task was rejected at the admission cap (D-2, #24) or why it
+/// panicked. Other errors format exactly as brush's default does.
+#[derive(Clone, Default)]
+pub struct LajushErrorFormatter;
+
+impl brush_core::extensions::ErrorFormatter for LajushErrorFormatter {
+    fn format_error(&self, error: &brush_core::Error, _shell: &brush_core::Shell<impl brush_core::extensions::ShellExtensions>) -> String {
+        if !matches!(error.kind(), brush_core::ErrorKind::TaskError(_)) {
+            return format!("error: {error:#}\n");
+        }
+        // The chain is error -> kind ("task error" again) -> cause; skip
+        // the kind so the cause follows the headline once.
+        let mut message = format!("error: {error}");
+        let mut source = std::error::Error::source(error).and_then(std::error::Error::source);
+        while let Some(cause) = source {
+            message.push_str(&format!(": {cause}"));
+            source = cause.source();
+        }
+        message.push('\n');
+        message
+    }
+}
 
 /// Builds a shell with bash built-ins, the in-process `cat`, `cut`, `head`, `grep`,
 /// `sort`, `ls`, `sed`, `tail`, `tr`, `uniq` and `wc` ([`crate::cat`], [`crate::cut`], [`crate::head`],
@@ -23,13 +50,30 @@ pub async fn new_shell() -> Result<Shell, brush_core::Error> {
     new_named_shell(None, Vec::new()).await
 }
 
+/// Like [`new_shell`], with tasks admitted by `spawner`: a worker passes
+/// the spawner it also reads for background-work accounting, and every
+/// shell cloned from the one built here shares its admission cap.
+pub async fn new_shell_with_spawner(spawner: crate::spawner::ShellTaskSpawner) -> Result<Shell, brush_core::Error> {
+    new_named_shell_with_spawner(None, Vec::new(), spawner).await
+}
+
 /// Like [`new_shell`], with `$0` set to `name` (if given) and the positional
 /// parameters to `args`.
 pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<Shell, brush_core::Error> {
+    new_named_shell_with_spawner(name, args, crate::spawner::ShellTaskSpawner::default()).await
+}
+
+/// Like [`new_named_shell`], with tasks admitted by `spawner`.
+pub async fn new_named_shell_with_spawner(
+    name: Option<String>,
+    args: Vec<String>,
+    spawner: crate::spawner::ShellTaskSpawner,
+) -> Result<Shell, brush_core::Error> {
     let mut shell = brush_core::Shell::builder_with_extensions::<Extensions>()
         .default_builtins(brush_builtins::BuiltinSet::BashMode)
         .maybe_shell_name(name)
         .shell_args(args)
+        .task_spawner(spawner)
         .build()
         .await?;
     crate::startup_trace::mark("shell-brush-built");
@@ -120,15 +164,23 @@ pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<
 /// [`crate::session`]) when the command must not be able to do either, as
 /// `lajush run` does.
 pub fn run(command: &str) -> u8 {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(rt) => rt,
+    let cap = match crate::config::Config::max_shell_tasks_from_env() {
+        Ok(cap) => cap,
         Err(e) => {
-            eprintln!("lajush: cannot start runtime: {e}");
-            return 1;
+            eprintln!("lajush: {e}");
+            return 2;
         }
     };
-    runtime.block_on(async {
-        let mut shell = match new_shell().await {
+    let runtime =
+        match tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(crate::config::MAX_BLOCKING_THREADS).build() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("lajush: cannot start runtime: {e}");
+                return 1;
+            }
+        };
+    let code = runtime.block_on(async {
+        let mut shell = match new_shell_with_spawner(crate::spawner::ShellTaskSpawner::new(cap)).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("lajush: cannot create shell: {e}");
@@ -144,5 +196,7 @@ pub fn run(command: &str) -> u8 {
                 2
             }
         }
-    })
+    });
+    crate::spawner::shutdown_runtime(runtime);
+    code
 }

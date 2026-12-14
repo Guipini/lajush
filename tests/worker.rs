@@ -391,3 +391,166 @@ fn a_closed_worker_stays_while_a_task_runs() {
     w.close();
     assert!(!w.exited_within(Duration::from_millis(1500)));
 }
+
+impl Worker {
+    /// Replies until `Done` for `id`, or `None` if `wait` passes first:
+    /// a starved worker must fail the test, not hang the suite.
+    fn collect_within(&self, id: u64, wait: Duration) -> Option<Run> {
+        let start = Instant::now();
+        let mut run = Run::default();
+        loop {
+            let left = wait.checked_sub(start.elapsed())?;
+            match self.replies.recv_timeout(left) {
+                Ok(Some(Reply::Stdout { id: i, bytes })) if i == id => run.stdout.extend(bytes),
+                Ok(Some(Reply::Stderr { id: i, bytes })) if i == id => run.stderr.extend(bytes),
+                Ok(Some(Reply::Done { id: i, exit, pipes_closed, background })) if i == id => {
+                    run.exit = exit;
+                    run.pipes_closed = pipes_closed;
+                    run.background = background;
+                    return Some(run);
+                }
+                Ok(Some(other)) => run.others.push(other),
+                Ok(None) | Err(RecvTimeoutError::Disconnected) => return None,
+                Err(RecvTimeoutError::Timeout) => return None,
+            }
+        }
+    }
+}
+
+/// D-2 (#24): busy-loop background jobs must not starve the foreground
+/// `timeout` timer or a waiting candidate. Two such jobs used to hold
+/// both async worker threads and starve the timer past 15 s.
+#[test]
+fn busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate() {
+    let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
+    let (mut started, mut id) = (0, 1);
+    for (target, bound) in [(2, 3), (4, 3), (8, 5)] {
+        while started < target {
+            let r = w.run(id, "while :; do :; done >/dev/null 2>&1 &");
+            assert_eq!(r.background as usize, started + 1, "{target} busy jobs counted");
+            started += 1;
+            id += 1;
+        }
+        let start = Instant::now();
+        w.send(id, None, "timeout 1 sleep 5; echo rc=$?");
+        let r = w
+            .collect_within(id, Duration::from_secs(bound + 2))
+            .unwrap_or_else(|| panic!("timeout timer starved beside {target} busy jobs"));
+        assert!(start.elapsed() <= Duration::from_secs(bound), "{target} busy: {:?}", start.elapsed());
+        assert_eq!(r.out(), "rc=124\n", "{target} busy jobs");
+        id += 1;
+    }
+    let start = Instant::now();
+    w.send(id, None, "sleep 1; echo candidate-done");
+    let r = w.collect_within(id, Duration::from_secs(7)).expect("candidate starved beside 8 busy jobs");
+    assert!(start.elapsed() <= Duration::from_secs(5), "candidate: {:?}", start.elapsed());
+    assert_eq!(r.out(), "candidate-done\n");
+}
+
+/// D-2 (#24): a 100 ms heartbeat in the foreground keeps ticking beside
+/// busy-loop background jobs; no gap over a second.
+#[test]
+fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
+    let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
+    for id in 1..=4 {
+        w.run(id, "while :; do :; done >/dev/null 2>&1 &");
+    }
+    w.send(5, None, "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick; sleep 0.1; done");
+    let start = Instant::now();
+    let (mut ticks, mut last, mut worst) = (0, Instant::now(), Duration::ZERO);
+    loop {
+        let left = Duration::from_secs(5).checked_sub(start.elapsed()).expect("heartbeat finished within 5 s");
+        match w.replies.recv_timeout(left) {
+            Ok(Some(Reply::Stdout { id: 5, bytes })) => {
+                for _ in bytes.split(|b| *b == b'\n').filter(|line| *line == b"tick") {
+                    worst = worst.max(last.elapsed());
+                    last = Instant::now();
+                    ticks += 1;
+                }
+            }
+            Ok(Some(Reply::Done { id: 5, .. })) => break,
+            Ok(Some(_)) => {}
+            _ => panic!("worker ended during the heartbeat"),
+        }
+    }
+    assert_eq!(ticks, 10);
+    assert!(worst <= Duration::from_secs(1), "worst heartbeat gap {worst:?}");
+}
+
+/// D-2 (#24): at the admission cap a further shell task is rejected at
+/// once, not queued behind busy jobs, and the foreground stays responsive.
+#[test]
+fn a_task_past_the_admission_cap_is_rejected_not_queued() {
+    let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50"), ("LAJUSH_MAX_SHELL_TASKS", "4")]);
+    for id in 1..=4 {
+        assert_eq!(w.run(id, "while :; do :; done >/dev/null 2>&1 &").background, id as u32);
+    }
+    let start = Instant::now();
+    w.send(5, None, "sleep 0.2 & wait; echo rc=$?");
+    let r = w.collect_within(5, Duration::from_secs(3)).expect("rejection is prompt, not a queue");
+    assert!(start.elapsed() <= Duration::from_secs(3), "{:?}", start.elapsed());
+    assert!(
+        r.exit != 0 || !r.out().contains("rc=0") || r.err().contains("too many concurrent shell tasks"),
+        "the fifth task was rejected: out={:?} err={:?} exit={}",
+        r.out(),
+        r.err(),
+        r.exit
+    );
+    let start = Instant::now();
+    w.send(6, None, "timeout 1 sleep 5; echo rc=$?");
+    let r = w.collect_within(6, Duration::from_secs(3)).expect("foreground responsive at the cap");
+    assert!(start.elapsed() <= Duration::from_secs(3));
+    assert_eq!(r.out(), "rc=124\n");
+}
+
+/// D-2 (#24): nested work past a small cap finishes or fails explicitly
+/// in bounded time; it never waits for a permit its parent holds.
+#[test]
+fn nested_work_past_a_small_cap_never_hangs() {
+    let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50"), ("LAJUSH_MAX_SHELL_TASKS", "2")]);
+    for (id, command) in [
+        (1, "(echo a | cat | cat); echo rc=$?"),
+        (2, "x=$(echo $(echo deep)); echo \"x=$x rc=$?\""),
+        (3, "echo a | cat | cat | cat; echo rc=$?"),
+        (4, "sleep 0.1 & wait; echo alive rc=$?"),
+    ] {
+        let start = Instant::now();
+        w.send(id, None, command);
+        let r = w.collect_within(id, Duration::from_secs(5)).unwrap_or_else(|| panic!("nested work hung: {command}"));
+        assert!(start.elapsed() <= Duration::from_secs(5), "{command}: {:?}", start.elapsed());
+        if id == 4 {
+            assert_eq!(r.out(), "alive rc=0\n", "permits are reusable after rejection");
+        }
+    }
+}
+
+/// D-2 (#24): killing an internal busy job and closing the worker are
+/// bounded; session termination ends the worker with no orphan wait.
+#[test]
+fn teardown_beside_a_busy_job_is_bounded() {
+    let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
+    w.run(1, "while :; do :; done >/dev/null 2>&1 &");
+    let start = Instant::now();
+    w.send(2, None, "kill %1; echo rc=$?");
+    let r = w.collect_within(2, Duration::from_secs(3)).expect("kill of an internal job answers");
+    assert!(start.elapsed() <= Duration::from_secs(3));
+    // The drain wait is 50 ms and background work is running, so on a
+    // loaded Windows runner the reader thread can deliver the echo chunk
+    // just after Done; the answer is still bounded, so collect it.
+    let mut out = r.out();
+    let late_deadline = Instant::now() + Duration::from_secs(2);
+    while !out.starts_with("rc=") && Instant::now() < late_deadline {
+        match w.replies.recv_timeout(late_deadline.saturating_duration_since(Instant::now())) {
+            Ok(Some(Reply::Stdout { id: 2, bytes })) => out.push_str(&String::from_utf8_lossy(&bytes)),
+            Ok(Some(_)) => {}
+            _ => break,
+        }
+    }
+    assert!(out.starts_with("rc="), "{out:?}");
+    w.close();
+    assert!(!w.exited_within(Duration::from_millis(1000)), "the busy job keeps the worker alive");
+    let start = Instant::now();
+    let _ = w.job.terminate(1);
+    assert!(w.exited_within(Duration::from_secs(3)), "termination ends the worker");
+    assert!(start.elapsed() <= Duration::from_secs(3));
+}

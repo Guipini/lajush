@@ -77,6 +77,7 @@ pub mod self_exe;
 pub mod seq;
 pub mod session;
 pub mod sort;
+pub mod spawner;
 pub mod stamp;
 pub mod startup_trace;
 pub mod stat;
