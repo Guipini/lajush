@@ -1530,8 +1530,8 @@ fn calls_waiting_for_a_place_are_capped() {
     }
 }
 
-/// Threads of a process, from `/proc` (Unix).
-#[cfg(unix)]
+/// Threads of a process, from `/proc` (Linux).
+#[cfg(target_os = "linux")]
 fn thread_count(pid: u32) -> usize {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
     status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap()
@@ -1540,7 +1540,7 @@ fn thread_count(pid: u32) -> usize {
 /// Queued calls started when a batch gives its places back reuse a free
 /// thread instead of spawning a permanent new one each time, so the
 /// server's thread count is stable across many batches.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn queued_calls_after_a_batch_reuse_threads() {
     let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
