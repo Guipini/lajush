@@ -201,8 +201,10 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
     let _ = std::fs::remove_file(&file);
     let path = file.to_str().unwrap().replace('\\', "/");
     let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
-    // The oldest background job would write the file after 5 s if left alone.
-    let o = s.run(&format!("echo $$; (sleep 5; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
+    // The oldest background job would write the file after 30 s if left
+    // alone; the cap must stop it long before that, however slow the
+    // sixteen calls after it are.
+    let o = s.run(&format!("echo $$; (sleep 30; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
     assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
     let _oldest_worker: u32 = o.stdout.trim().parse().unwrap();
     for _ in 0..16 {
@@ -211,18 +213,16 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
         assert!(s.retired() <= 16, "retired workers grew past the cap: {}", s.retired());
     }
     assert_eq!(s.retired(), 16);
-    // Long enough for the oldest job to have written, had it not been stopped.
-    std::thread::sleep(Duration::from_secs(6));
     assert!(!file.exists(), "the oldest background work was not stopped at the cap");
-    s.shutdown();
     #[cfg(unix)]
     {
-        // The oldest worker was stopped and waited for: no zombie of it is
-        // left. (Other tests in this process may leave zombies of their
-        // own, so only this worker is checked.)
+        // The oldest worker was stopped and waited for at the cap: it is
+        // gone, not running and not a zombie. (Other tests in this process
+        // may leave zombies of their own, so only this worker is checked.)
         let stat = std::fs::read_to_string(format!("/proc/{_oldest_worker}/stat")).unwrap_or_default();
-        assert!(!stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')), "oldest worker {_oldest_worker} is a zombie");
+        assert!(stat.is_empty(), "oldest worker {_oldest_worker} still there after the cap: {stat}");
     }
+    s.shutdown();
     let _ = std::fs::remove_file(&file);
 }
 
