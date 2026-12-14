@@ -1630,3 +1630,28 @@ fn http_idle_sessions_expire_but_active_ones_do_not() {
     );
     stop_http_server(&mut server);
 }
+
+/// Calls waiting for a place are capped at four times `LAJUSH_MAX_CALLS`:
+/// past that a call is refused with an error at once, instead of the queue
+/// (and the server's memory) growing without bound.
+#[test]
+fn calls_waiting_for_a_place_are_capped() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "1"), ("LAJUSH_RELAY", "off")]);
+    let slow = c.start_call(json!({"command": "sleep 3; echo slow"}));
+    // Let the slow call take the only place.
+    std::thread::sleep(Duration::from_millis(700));
+    let mut queued = Vec::new();
+    for i in 1..=4 {
+        queued.push(c.start_call(json!({"command": format!("echo q{i}")})));
+    }
+    let refused = c.start_call(json!({"command": "echo refused"}));
+    // The refusal comes back at once, while the slow call still runs; the
+    // queued calls' replies are kept by the client meanwhile if any came.
+    let reply = c.reply(refused);
+    let message = reply["error"]["message"].as_str().unwrap_or_else(|| panic!("no error reply for the call past the queue cap: {reply}"));
+    assert!(message.contains("too many"), "{reply}");
+    assert_eq!(result_of(&c.reply(slow)).0.lines().next(), Some("slow"));
+    for (i, id) in queued.into_iter().enumerate() {
+        assert_eq!(result_of(&c.reply(id)).0.lines().next(), Some(format!("q{}", i + 1).as_str()));
+    }
+}
