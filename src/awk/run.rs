@@ -4361,6 +4361,24 @@ mod tests {
         }
     }
 
+    /// A writer on a descriptor that is not open, as standard
+    /// output or error is after `1>&-` or `2>&-`: every write
+    /// and flush fails `EBADF`. The harness's host gives no
+    /// descriptor for any device name, so a standard entry here
+    /// opens over this writer alone, as gawk's opens over its
+    /// `stdout` or `stderr` stream however the descriptor stands.
+    struct BadFdWrite;
+
+    impl Write for BadFdWrite {
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(9))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from_raw_os_error(9))
+        }
+    }
+
     /// A writer whose bytes the test can read back.
     #[derive(Clone, Default)]
     struct Shared(Rc<RefCell<Vec<u8>>>);
@@ -4802,6 +4820,112 @@ mod tests {
         with_interp(Box::new(io::sink()), Box::new(FailWrite), |interp| {
             assert_eq!(interp.fflush(Some("/dev/stderr")).expect("unbuffered"), 0.0);
         });
+    }
+
+    /// A standard entry opens over its stream however the
+    /// descriptor stands (#18): with fd 1 closed, a small print
+    /// to `/dev/stdout`, `-` or `/dev/fd/1` is buffered, the
+    /// next statement runs, `ERRNO` stays empty under
+    /// `NONFATAL`, and only finalisation's flush is fatal
+    /// `EBADF`, as gawk 5.2.1 has it. A named `fflush` meets
+    /// the failure there instead, a `close` is fatal `reason
+    /// unknown`, and either is resolved by the entry's exact
+    /// policy; reopening after a nonfatal close buffers again.
+    /// With fd 2 closed, a standard-error entry writes through,
+    /// so its print fails in the statement, `ERRNO` set at once
+    /// under `NONFATAL`. A print past the buffer meets the
+    /// closed descriptor in its own statement, as on
+    /// `/dev/full`.
+    #[test]
+    fn std_entry_opens_on_a_closed_descriptor() {
+        for name in ["/dev/stdout", "-", "/dev/fd/1"] {
+            let err = Shared::default();
+            let captured = err.clone();
+            with_interp(Box::new(BadFdWrite), Box::new(captured), |interp| {
+                interp.write(Some(&redirect(name)), b"x\n", false).expect("buffered, not cannot-redirect");
+                interp.write(Some(&redirect("/dev/stderr")), b"after\n", false).expect("after runs");
+                assert_eq!(&*interp.gstr(ERRNO), "");
+                match interp.finish() {
+                    Err(Jump::Fatal(m)) => {
+                        assert!(m.starts_with(&format!("flush to \"{name}\" failed: ")), "{m}");
+                        assert!(!m.contains("No such file"), "{m}");
+                    }
+                    other => panic!("finish gave {other:?}"),
+                }
+            });
+            assert_eq!(err.text(), "after\n", "{name}");
+            // Append opens the same entry, and `NONFATAL` leaves
+            // `ERRNO` empty after the small print and is silent
+            // at the end.
+            with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+                let key = format!("{name}{}NONFATAL", '\x1c');
+                interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::Num(1.0));
+                let append = Redirect::Append(Expr::Str(Rc::from(name)));
+                interp.write(Some(&append), b"x\n", false).expect("buffered");
+                assert_eq!(&*interp.gstr(ERRNO), "");
+                interp.finish().expect("nonfatal at the end");
+                assert_eq!(interp.exit_code, 0);
+            });
+        }
+        // A named flush and a close meet the closed descriptor
+        // where they stand, under the exact name's policy or
+        // fatal; after a nonfatal close the entry reopens and
+        // buffers again, `ERRNO` empty.
+        with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+            interp.write(Some(&redirect("/dev/stdout")), b"x\n", false).expect("buffered");
+            match interp.fflush(Some("/dev/stdout")) {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("fflush: cannot flush file `/dev/stdout': "), "{m}"),
+                other => panic!("fflush gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+            interp.write(Some(&redirect("/dev/stdout")), b"x\n", false).expect("buffered");
+            match interp.close("/dev/stdout") {
+                Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"/dev/stdout\" failed: reason unknown"),
+                other => panic!("close gave {other:?}"),
+            }
+        });
+        with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+            let key = format!("/dev/stdout{}NONFATAL", '\x1c');
+            interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::Num(1.0));
+            interp.write(Some(&redirect("/dev/stdout")), b"x\n", false).expect("buffered");
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nonfatal"), -1.0);
+            assert!(!interp.gstr(ERRNO).is_empty());
+            assert_eq!(procinfo_errno(interp), 9.0);
+            assert_eq!(interp.close("/dev/stdout").expect("close"), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            interp.write(Some(&redirect("/dev/stdout")), b"y\n", false).expect("reopened and buffered");
+            assert_eq!(&*interp.gstr(ERRNO), "");
+            interp.finish().expect("nonfatal at the end");
+        });
+        // Past the buffer, the print itself meets the closed
+        // descriptor.
+        with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+            match interp.write(Some(&redirect("/dev/stdout")), &vec![b'x'; OUT_CAP], false) {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with("print to \"/dev/stdout\" failed: "), "{m}"),
+                other => panic!("write gave {other:?}"),
+            }
+        });
+        // Standard error closed: write-through, so the print
+        // fails in its statement for either name, and under
+        // `NONFATAL` `ERRNO` is set at once and the close then
+        // succeeds and clears it.
+        for name in ["/dev/stderr", "/dev/fd/2"] {
+            with_interp(Box::new(io::sink()), Box::new(BadFdWrite), |interp| match interp.write(Some(&redirect(name)), b"x\n", false) {
+                Err(Jump::Fatal(m)) => assert!(m.starts_with(&format!("print to \"{name}\" failed: ")), "{m}"),
+                other => panic!("write gave {other:?}"),
+            });
+            with_interp(Box::new(io::sink()), Box::new(BadFdWrite), |interp| {
+                let key = format!("{name}{}NONFATAL", '\x1c');
+                interp.array_of(PROCINFO).borrow_mut().set(Rc::from(key), Value::Num(1.0));
+                interp.write(Some(&redirect(name)), b"x\n", false).expect("nonfatal at once");
+                assert!(!interp.gstr(ERRNO).is_empty());
+                assert_eq!(procinfo_errno(interp), 9.0);
+                assert_eq!(interp.close(name).expect("close"), 0.0);
+                assert_eq!(&*interp.gstr(ERRNO), "");
+                assert_eq!(procinfo_errno(interp), 0.0);
+            });
+        }
     }
 
     /// The indicator outlives the discarded buffer: deleting
