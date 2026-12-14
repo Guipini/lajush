@@ -251,6 +251,14 @@ impl Reader {
         Reader { src, buf: Vec::new(), pos: 0, eof: false, last_rt: (Vec::new(), Rc::from("")) }
     }
 
+    /// Closes the stream: what is buffered is discarded and every
+    /// later record is EOF. Only the shared standard-input reader
+    /// is closed this way, by `close` of a standard-input entry.
+    fn close(&mut self) {
+        self.pos = self.buf.len();
+        self.eof = true;
+    }
+
     /// The next record and what ended it (`RT`), as text.
     fn record(&mut self, rs: &Rs) -> io::Result<Option<(Rc<str>, Rc<str>)>> {
         let Some((rec, rt)) = self.next_ranges(rs)? else {
@@ -740,23 +748,56 @@ struct FinishOutcome {
     new_fatal: Option<String>,
 }
 
+/// Whether `name` is standard input as a `getline` source or a
+/// main input operand: `-`, `/dev/stdin` and `/dev/fd/0` are one
+/// logical stream over the shared [`Interp::stdin`] reader, each
+/// name keeping its own entry and its own read-error state (#36).
+fn is_stdin_name(name: &str) -> bool {
+    matches!(name, "-" | "/dev/stdin" | "/dev/fd/0")
+}
+
 /// A `getline` source other than the main input. A `None` reader
-/// is standard input (`getline < "-"` or `< "/dev/stdin"`): a
-/// logical entry of its literal name over the one shared
-/// [`Interp::stdin`] reader, so `close`/`fflush` resolve it like
-/// any other entry without discarding that reader's buffer.
+/// is standard input (see [`is_stdin_name`]): a logical entry of
+/// its literal name over the one shared [`Interp::stdin`] reader,
+/// so `close`/`fflush` resolve it like any other entry. Closing
+/// such an entry closes standard input itself: the shared reader
+/// is at its end from then on, for every name and the main input,
+/// as gawk has it.
 struct Input {
     reader: Option<Reader>,
     /// A command's status.
     status: u8,
     /// A command's output, not a file's: `fflush` words it a pipe.
     command: bool,
+    /// A read error was reported for this entry: the next
+    /// `getline` of the same name is EOF 0 with `ERRNO` standing,
+    /// as gawk's stream error indicator has it (#36). Another
+    /// name over the same stream still meets the error itself.
+    failed: bool,
 }
 
 /// Where the main input is.
 enum Main {
     Stdin,
     File(Reader),
+    /// A read error ended this file, but its `ENDFILE` rules have
+    /// not run yet: they run when the next main record is asked
+    /// for, before the next operand opens, as gawk orders a plain
+    /// `getline` error against its `ENDFILE` (#36).
+    Ended,
+}
+
+/// How asking for the next main record went, short of a fatal in
+/// `BEGINFILE`/`ENDFILE` or a cannot-open operand.
+enum MainNext {
+    Record(Rc<str>),
+    /// No operand is left.
+    Eof,
+    /// Reading the current file failed; `ERRNO` is already set
+    /// and the file stands [`Main::Ended`]. Plain `getline`
+    /// returns -1 for it; the main loop ends the file and moves
+    /// on when `ENDFILE` rules stand, and is fatal without them.
+    ReadError(String, io::Error),
 }
 
 /// How opening the next main input file went, kept apart from `ERRNO`
@@ -2794,6 +2835,16 @@ impl<'p> Interp<'p> {
             Some(RedirectRef::Input(i)) => {
                 self.silent_flush_stdout();
                 let entry = self.inputs.remove(i);
+                if entry.input.reader.is_none() {
+                    // A standard-input entry: closing it closes
+                    // standard input itself, buffered bytes and
+                    // all, so a later `getline` of any of its
+                    // names, plain `getline` and the main input
+                    // are EOF with `ERRNO` standing, as gawk has
+                    // it. The close itself succeeds even when the
+                    // entry's read failed (#36).
+                    self.stdin_reader().close();
+                }
                 if entry.input.status != 0 {
                     self.clear_errno();
                 }
@@ -3270,11 +3321,18 @@ impl<'p> Interp<'p> {
         self.stdin.get_or_insert_with(|| Reader::new((host.stdin)()))
     }
 
-    /// The next record of the main input, through the files `ARGV` names.
-    fn next_main(&mut self) -> R<Option<Rc<str>>> {
+    /// The next record of the main input, through the files
+    /// `ARGV` names. A file a read error ended stands
+    /// [`Main::Ended`] until this is asked again: its `ENDFILE`
+    /// rules run then, with the error's `ERRNO` still standing,
+    /// before the next operand's `BEGINFILE` clears it.
+    fn next_main(&mut self) -> R<MainNext> {
         loop {
+            if matches!(self.main, Some(Main::Ended)) {
+                self.end_file()?;
+            }
             if self.main.is_none() && !self.open_next()? {
-                return Ok(None);
+                return Ok(MainNext::Eof);
             }
             let rs = self.rs()?;
             let read = match self.main.as_mut() {
@@ -3286,12 +3344,14 @@ impl<'p> Interp<'p> {
                     self.globals[RT] = Cell::Val(Value::Str(rt));
                     self.nr += 1.0;
                     self.fnr += 1.0;
-                    return Ok(Some(rec));
+                    return Ok(MainNext::Record(rec));
                 }
                 Ok(None) => self.end_file()?,
                 Err(e) => {
-                    let name = self.gstr(FILENAME);
-                    return fatal(format!("error reading input file `{name}': {}", os_error_text(&e)));
+                    let name = self.gstr(FILENAME).to_string();
+                    self.set_errno_error(&e);
+                    self.main = Some(Main::Ended);
+                    return Ok(MainNext::ReadError(name, e));
                 }
             }
         }
@@ -3352,7 +3412,7 @@ impl<'p> Interp<'p> {
             // The open is attempted before `BEGINFILE` runs (#20):
             // its result sets `ERRNO` for the rule, and `nextfile`
             // there can still skip a file that did not open.
-            let opened = if &*arg == "-" || &*arg == "/dev/stdin" {
+            let opened = if is_stdin_name(&arg) {
                 self.main = Some(Main::Stdin);
                 Opened::Yes
             } else if let Some(file) = (self.host.device)(&arg) {
@@ -3438,8 +3498,12 @@ impl<'p> Interp<'p> {
         };
         let record = match source {
             Source::Main => match self.next_main()? {
-                Some(r) => r,
-                None => return Ok(Value::Num(0.0)),
+                MainNext::Record(r) => r,
+                MainNext::Eof => return Ok(Value::Num(0.0)),
+                // A read error is -1 with `ERRNO` already set,
+                // never fatal, and `NONFATAL` changes nothing;
+                // the file stands ended for the next main read.
+                MainNext::ReadError(..) => return Ok(Value::Num(-1.0)),
             },
             Source::File(e) | Source::Command(e) => {
                 let command = matches!(source, Source::Command(_));
@@ -3452,7 +3516,7 @@ impl<'p> Interp<'p> {
                 // coexist (#17). Standard input is a logical
                 // file entry of its literal name over the shared
                 // stdin reader.
-                let read = {
+                let (i, read) = {
                     let i = match self.inputs.iter().position(|entry| entry.name == name && entry.input.command == command) {
                         Some(i) => i,
                         None => {
@@ -3468,20 +3532,23 @@ impl<'p> Interp<'p> {
                             // is kept open, so the next `getline`
                             // tries again and no phantom entry
                             // shadows an older entry of the name.
-                            let input = if !command && (name == "-" || name == "/dev/stdin") {
-                                Input { reader: None, status: 0, command: false }
+                            let input = if !command && is_stdin_name(&name) {
+                                Input { reader: None, status: 0, command: false, failed: false }
                             } else if command {
                                 match (self.host.exec)(&name, None, true) {
-                                    Ok((status, out)) => {
-                                        Input { reader: Some(Reader::new(Box::new(io::Cursor::new(out)))), status, command: true }
-                                    }
+                                    Ok((status, out)) => Input {
+                                        reader: Some(Reader::new(Box::new(io::Cursor::new(out)))),
+                                        status,
+                                        command: true,
+                                        failed: false,
+                                    },
                                     Err(message) => {
                                         self.set_errno(&message, None);
                                         return Ok(Value::Num(-1.0));
                                     }
                                 }
                             } else if let Some(file) = (self.host.device)(&name) {
-                                Input { reader: Some(Reader::new(Box::new(file))), status: 0, command: false }
+                                Input { reader: Some(Reader::new(Box::new(file))), status: 0, command: false, failed: false }
                             } else {
                                 let path = (self.host.path)(&name);
                                 if path.is_dir() {
@@ -3489,7 +3556,7 @@ impl<'p> Interp<'p> {
                                     return Ok(Value::Num(-1.0));
                                 }
                                 match File::open(&path) {
-                                    Ok(f) => Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false },
+                                    Ok(f) => Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false, failed: false },
                                     Err(e) => {
                                         self.set_errno_error(&e);
                                         return Ok(Value::Num(-1.0));
@@ -3501,11 +3568,17 @@ impl<'p> Interp<'p> {
                             self.inputs.len() - 1
                         }
                     };
-                    if self.inputs[i].input.reader.is_none() {
+                    if self.inputs[i].input.failed {
+                        // The error was already reported for this
+                        // name: EOF now, `ERRNO` standing.
+                        return Ok(Value::Num(0.0));
+                    }
+                    let read = if self.inputs[i].input.reader.is_none() {
                         self.stdin_reader().record(&rs)
                     } else {
                         self.inputs[i].input.reader.as_mut().expect("checked above").record(&rs)
-                    }
+                    };
+                    (i, read)
                 };
                 match read {
                     Ok(Some((rec, rt))) => {
@@ -3517,6 +3590,7 @@ impl<'p> Interp<'p> {
                     }
                     Ok(None) => return Ok(Value::Num(0.0)),
                     Err(e) => {
+                        self.inputs[i].input.failed = true;
                         self.set_errno_error(&e);
                         return Ok(Value::Num(-1.0));
                     }
@@ -3592,7 +3666,21 @@ impl<'p> Interp<'p> {
     }
 
     fn main_loop(&mut self) -> R<()> {
-        while let Some(record) = self.next_main()? {
+        loop {
+            let record = match self.next_main()? {
+                MainNext::Record(record) => record,
+                MainNext::Eof => return Ok(()),
+                MainNext::ReadError(name, e) => {
+                    if self.prog.end_file.is_empty() {
+                        return fatal(format!("error reading input file `{name}': {}", os_error_text(&e)));
+                    }
+                    // With `ENDFILE` rules the error ends the
+                    // file instead: asking again runs them with
+                    // `ERRNO` standing, then the next operand
+                    // reads and the status stays 0.
+                    continue;
+                }
+            };
             self.set_record(record)?;
             match self.rules() {
                 Ok(()) | Err(Jump::Next) => {}
@@ -3600,7 +3688,6 @@ impl<'p> Interp<'p> {
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
     }
 
     fn rules(&mut self) -> R<()> {
@@ -4762,6 +4849,82 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A reader on a descriptor that is not open, as standard
+    /// input is after `0<&-`: every read fails `EBADF` (#36).
+    /// Unix only: raw OS error 9 is `EBADF` there, and another
+    /// error with another text on Windows.
+    #[cfg(unix)]
+    struct BadFdRead;
+
+    #[cfg(unix)]
+    impl Read for BadFdRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::from_raw_os_error(9))
+        }
+    }
+
+    /// An interpreter with no program whose standard input is
+    /// [`BadFdRead`], as after `0<&-`.
+    #[cfg(unix)]
+    fn with_interp_bad_stdin(run: impl FnOnce(&mut Interp)) {
+        let prog = Program {
+            begin: Vec::new(),
+            end: Vec::new(),
+            begin_file: Vec::new(),
+            end_file: Vec::new(),
+            rules: Vec::new(),
+            funcs: Vec::new(),
+            globals: super::super::parse::SPECIALS.iter().map(|s| (*s).to_string()).collect(),
+            regexes: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let stdin = || Box::new(BadFdRead) as Box<dyn Read>;
+        let path = |name: &str| PathBuf::from(name);
+        let device = |_: &str| -> Option<OpenFile> { None };
+        let exec = |_: &str, _: Option<Vec<u8>>, _: bool| -> Result<(u8, Vec<u8>), String> { Ok((0, Vec::new())) };
+        let spawn = |_: &str| -> Result<PipeChild, String> {
+            Ok(PipeChild { writer: Box::new(io::sink()), wait: Box::new(|| Ok(0)) })
+        };
+        let place = |_: usize| "cmd. line:1".to_string();
+        let host =
+            Host { stdin: &stdin, path: &path, device: &device, env: Vec::new(), exec: &exec, spawn: &spawn, place: &place, tz: None };
+        run(&mut Interp::new(&prog, &host, Box::new(io::sink()), Box::new(io::sink()), false));
+    }
+
+    /// `getline` on a closed standard input (#36): each alias
+    /// and plain `getline` return -1 with `ERRNO` the `EBADF`
+    /// text and `PROCINFO["errno"]` 9; the same name again is
+    /// EOF 0 with `ERRNO` standing, and closing the failed
+    /// entry succeeds, after which it reads as EOF.
+    #[cfg(unix)]
+    #[test]
+    fn getline_closed_stdin_ebadf_then_eof() {
+        let num = |v: Value| match v {
+            Value::Num(n) => n,
+            other => panic!("getline gave {other:?}"),
+        };
+        for name in ["/dev/stdin", "-", "/dev/fd/0"] {
+            with_interp_bad_stdin(|interp| {
+                let source = || Source::File(Box::new(Expr::Str(Rc::from(name))));
+                assert_eq!(num(interp.getline(&source(), None).expect("getline is not fatal")), -1.0, "{name}");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name}");
+                assert_eq!(procinfo_errno(interp), 9.0, "{name}");
+                assert_eq!(num(interp.getline(&source(), None).expect("second getline")), 0.0, "{name} again");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name} ERRNO stands");
+                assert_eq!(interp.close(name).expect("close"), 0.0, "{name} close");
+                assert_eq!(num(interp.getline(&source(), None).expect("getline after close")), 0.0, "{name} after close");
+                assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor", "{name} ERRNO after close");
+            });
+        }
+        with_interp_bad_stdin(|interp| {
+            assert_eq!(num(interp.getline(&Source::Main, None).expect("plain getline is not fatal")), -1.0);
+            assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor");
+            assert_eq!(procinfo_errno(interp), 9.0);
+            assert_eq!(num(interp.getline(&Source::Main, None).expect("second plain getline")), 0.0);
+            assert_eq!(&*interp.gstr(ERRNO), "Bad file descriptor");
+        });
     }
 
     /// A writer whose bytes the test can read back.

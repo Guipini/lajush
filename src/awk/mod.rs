@@ -193,13 +193,21 @@ impl Builtin {
     }
 }
 
-/// A standard stream whose descriptor is not open: every write
-/// fails `EBADF`, as writing gawk's `stdout` or `stderr` does
-/// after `1>&-` or `2>&-` (#18). A flush alone succeeds, as
-/// gawk's `fflush` of a stream with nothing buffered does: only
-/// bytes meeting the stream fail.
+/// A standard stream whose descriptor is not open: every read
+/// and write fails `EBADF`, as reading gawk's `stdin` does after
+/// `0<&-` (#36) and writing its `stdout` or `stderr` does after
+/// `1>&-` or `2>&-` (#18). A flush alone succeeds, as gawk's
+/// `fflush` of a stream with nothing buffered does: only bytes
+/// meeting the stream fail.
 #[cfg(unix)]
 struct ClosedFd;
+
+#[cfg(unix)]
+impl Read for ClosedFd {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+    }
+}
 
 #[cfg(unix)]
 impl Write for ClosedFd {
@@ -235,7 +243,20 @@ impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         // Raw bytes stay as stand-ins: the interpreter carries them.
         let args: Vec<String> = self.args.iter().map(ToString::to_string).collect();
-        let stdin = || Box::new(context.stdin()) as Box<dyn Read>;
+        // Standard input whose descriptor is closed (`0<&-`)
+        // still stands as awk's stream, and reading it fails
+        // `EBADF` where the read meets it, as gawk's does (#36):
+        // the shell's own reader for a missing descriptor fails
+        // with no errno instead, so it is replaced here, at the
+        // boundary, like the writers below. On Windows the
+        // shell's reader stands.
+        let stdin = || -> Box<dyn Read> {
+            #[cfg(unix)]
+            if context.try_fd(OpenFiles::STDIN_FD).is_none() {
+                return Box::new(ClosedFd);
+            }
+            Box::new(context.stdin())
+        };
         let path = |name: &str| context.shell.absolute_path(name);
         let device = |name: &str| crate::builtin_io::device(&context, name);
         let shell = &*context.shell;
