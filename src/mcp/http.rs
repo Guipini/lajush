@@ -530,12 +530,8 @@ mod tests {
             sessions: Mutex::new(HashMap::new()),
         };
         let old = Instant::now() - Duration::from_secs(3600);
-        let session = Arc::new(Session {
-            input: Mutex::new(None),
-            waiting: Arc::default(),
-            last_seen: Mutex::new(old),
-            active: AtomicUsize::new(1),
-        });
+        let session =
+            Arc::new(Session { input: Mutex::new(None), waiting: Arc::default(), last_seen: Mutex::new(old), active: AtomicUsize::new(1) });
         let mut sessions = HashMap::from([("s".to_owned(), session.clone())]);
         assert!(service.prune_locked(&mut sessions, Instant::now()).is_empty(), "active is kept");
         assert_eq!(sessions.len(), 1);
