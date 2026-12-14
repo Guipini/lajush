@@ -514,6 +514,25 @@ impl WorkerProcess {
     }
 }
 
+/// Whether a job holding `ids` may be released instead of stopped: the
+/// worker itself must be there, with at most the one Windows console
+/// host of its hidden console beside it (Brian, PR #33 review: basename
+/// alone proves neither identity nor ownership, so the console host is
+/// verified by its system image path, and ambiguous membership fails
+/// closed). Any other process is work the command left running, and an
+/// unidentifiable one counts as work too.
+fn releasable(ids: &[u32], worker: u32, is_console_host: impl Fn(u32) -> bool) -> bool {
+    if !ids.contains(&worker) {
+        return false;
+    }
+    let mut extras = ids.iter().filter(|&&id| id != worker);
+    match (extras.next(), extras.next()) {
+        (None, _) => true,
+        (Some(&extra), None) => is_console_host(extra),
+        (Some(_), Some(_)) => false,
+    }
+}
+
 /// One worker process and its job.
 struct Worker {
     child: WorkerProcess,
@@ -755,13 +774,29 @@ impl Worker {
     /// [`Session::release_clean`]).
     fn release(mut self) {
         crate::startup_trace::mark("session-release-begin");
-        // Alone means the job holds only the worker itself. An unreadable
-        // list counts as not alone: stopping a worker needlessly is
-        // cheaper than letting work it started outlive the call.
-        let alone = self.job.process_ids().is_ok_and(|ids| ids.iter().all(|&id| id == self.child.id()));
+        // Alone means the job holds only the worker itself (and, on
+        // Windows, the console host of its hidden console: the worker is
+        // a console program started CREATE_NO_WINDOW, so conhost.exe
+        // sits in its job and leaves when the worker does — counting it
+        // as leftover work made every Windows release fall back to
+        // stop+wait, the 1.4-2.0 ms teardown segment of #26). An
+        // unreadable list, or an extra process that is not conhost,
+        // counts as not alone: stopping a worker needlessly is cheaper
+        // than letting work it started outlive the call.
+        let ids = self.job.process_ids();
+        let alone = ids.as_ref().is_ok_and(|ids| releasable(ids, self.child.id(), crate::job::is_console_host));
         crate::startup_trace::mark("session-release-alone-checked");
         if !alone {
             crate::startup_trace::mark("session-release-not-alone");
+            if crate::startup_trace::is_enabled()
+                && let Ok(ids) = &ids
+            {
+                for &id in ids.iter().filter(|&&id| id != self.child.id()) {
+                    let name = crate::job::image_basename(id).unwrap_or_else(|| "unknown".to_string());
+                    let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '-' }).collect();
+                    crate::startup_trace::mark(&format!("session-release-extra-{name}"));
+                }
+            }
             self.stop();
             crate::startup_trace::mark("session-release-stopped");
             return;
@@ -894,4 +929,34 @@ fn forked_child(requests: File, replies: File, sync: File, envs: &[(OsString, Os
     }
     // SAFETY: ends the child without running the parent's destructors.
     unsafe { libc::_exit(crate::worker::main() as i32) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::releasable;
+
+    // Worker 1; verified console host 2; anything else is leftover work
+    // or unidentifiable, and fails closed.
+    fn is_console_host(pid: u32) -> bool {
+        pid == 2
+    }
+
+    #[test]
+    fn a_worker_alone_or_with_its_console_host_is_releasable() {
+        assert!(releasable(&[1], 1, is_console_host));
+        assert!(releasable(&[1, 2], 1, is_console_host));
+        assert!(releasable(&[2, 1], 1, is_console_host));
+    }
+
+    #[test]
+    fn leftover_ambiguous_or_workerless_membership_is_not_releasable() {
+        assert!(!releasable(&[], 1, is_console_host));
+        assert!(!releasable(&[2], 1, is_console_host));
+        assert!(!releasable(&[3], 1, is_console_host));
+        assert!(!releasable(&[1, 3], 1, is_console_host));
+        assert!(!releasable(&[1, 9], 1, is_console_host));
+        assert!(!releasable(&[1, 2, 3], 1, is_console_host));
+        // Two console hosts is ambiguous membership, even verified ones.
+        assert!(!releasable(&[1, 2, 2], 1, is_console_host));
+    }
 }
