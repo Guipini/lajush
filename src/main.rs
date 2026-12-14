@@ -1,7 +1,6 @@
 //! `lajush` command-line entry point.
 
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: lajush --version
@@ -77,14 +76,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     match args.as_slice() {
-        ["--version"] => {
-            let _ = writeln!(std::io::stdout(), "{}", lajush::stamp::version_line());
-            ExitCode::SUCCESS
-        }
-        ["--help"] => {
-            let _ = writeln!(std::io::stdout(), "{USAGE}");
-            ExitCode::SUCCESS
-        }
+        ["--version"] => ExitCode::from(lajush::cli::print_stdout_line("lajush", &lajush::stamp::version_line())),
+        ["--help"] => ExitCode::from(lajush::cli::print_stdout_line("lajush", USAGE)),
         ["run", rest @ ..] => {
             lajush::job::keep_std_handles_private();
             lajush::startup_trace::mark("run-dispatch");
@@ -100,10 +93,7 @@ fn main() -> ExitCode {
             }
             ExitCode::from(lajush::mcp::main())
         }
-        ["mcp", "--help"] => {
-            let _ = writeln!(std::io::stdout(), "{}", lajush::mcp::MCP_HELP);
-            ExitCode::SUCCESS
-        }
+        ["mcp", "--help"] => ExitCode::from(lajush::cli::print_stdout_line("lajush", lajush::mcp::MCP_HELP)),
         ["mcp", "--http", address] => ExitCode::from(lajush::mcp::http_main(address)),
         ["hook", rest @ ..] => ExitCode::from(lajush::hook::main(rest)),
         ["install", rest @ ..] => ExitCode::from(lajush::install::main(lajush::install::Action::Install, rest)),
