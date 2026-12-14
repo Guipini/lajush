@@ -100,6 +100,9 @@ jobs:
       TAG: ${{ needs.check.outputs.tag }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The release notes live in the repo (release-notes/v<version>.md) and
+      # become the published body, so disclosures written there reach users.
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
@@ -111,8 +114,19 @@ jobs:
           cat SHA256SUMS
       - name: Publish
         run: |
+          set -euo pipefail
+          # The tag is v<version> on the release lane and
+          # v<version>-<lane>.<run> on alpha/beta; the notes file is named
+          # for the version alone, so every lane publishes the same notes.
+          version=${TAG#v}
+          version=${version%%-*}
+          notes_file="release-notes/v${version}.md"
+          if [ ! -s "$notes_file" ]; then
+            echo "::error::Missing or empty release notes: $notes_file"
+            exit 1
+          fi
           prerelease=--prerelease
           if [ "$LANE" = release ]; then prerelease=; fi
           gh release create "$TAG" dist/lajush.exe dist/lajush-linux-x86_64 dist/SHA256SUMS $prerelease \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "lajush $TAG" \
-            --notes "lajush $TAG, $LANE lane, built from $GITHUB_SHA. Builds of the $LANE lane update themselves to it; check lajush.exe or lajush-linux-x86_64 against SHA256SUMS."
+            --notes-file "$notes_file"
