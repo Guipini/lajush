@@ -3363,9 +3363,7 @@ impl<'p> Interp<'p> {
                                     return Ok(Value::Num(-1.0));
                                 }
                                 match File::open(&path) {
-                                    Ok(f) => {
-                                        Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false, failed: false }
-                                    }
+                                    Ok(f) => Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false, failed: false },
                                     Err(e) => {
                                         self.set_errno_error(&e);
                                         return Ok(Value::Num(-1.0));
@@ -4662,8 +4660,12 @@ mod tests {
 
     /// A reader on a descriptor that is not open, as standard
     /// input is after `0<&-`: every read fails `EBADF` (#36).
+    /// Unix only: raw OS error 9 is `EBADF` there, and another
+    /// error with another text on Windows.
+    #[cfg(unix)]
     struct BadFdRead;
 
+    #[cfg(unix)]
     impl Read for BadFdRead {
         fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
             Err(io::Error::from_raw_os_error(9))
@@ -4672,6 +4674,7 @@ mod tests {
 
     /// An interpreter with no program whose standard input is
     /// [`BadFdRead`], as after `0<&-`.
+    #[cfg(unix)]
     fn with_interp_bad_stdin(run: impl FnOnce(&mut Interp)) {
         let prog = Program {
             begin: Vec::new(),
@@ -4698,6 +4701,7 @@ mod tests {
     /// text and `PROCINFO["errno"]` 9; the same name again is
     /// EOF 0 with `ERRNO` standing, and closing the failed
     /// entry succeeds, after which it reads as EOF.
+    #[cfg(unix)]
     #[test]
     fn getline_closed_stdin_ebadf_then_eof() {
         let num = |v: Value| match v {
