@@ -1192,7 +1192,7 @@ fn awk_dev_full_flush_failures_are_fatal() {
         &d,
         r#"awk 'BEGIN{printf "" > "/dev/full"; print "y" | "cat"; print "after"; printf "%70000s", "" > "/dev/full"}'; echo rc=$?"#,
         "after\ny\nrc=2\n",
-        located_flush,
+        "awk: cmd. line:1: fatal: printf to \"/dev/full\" failed: No space left on device\n",
     );
     awk_case_exact(
         &d,
