@@ -157,6 +157,7 @@ pub fn main() -> u8 {
             crate::spawner::shutdown_runtime(runtime);
             return 1;
         };
+        crate::startup_trace::mark("worker-request-received");
         let prepared = next.take().map_or_else(|| Prepared::new(&template, stdin.as_ref()), Ok);
         let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
         runtime.block_on(run_one(prepared, &config, &replies, &readers, &spawner, call));
@@ -344,6 +345,7 @@ async fn run_one(
     let background =
         u32::try_from(background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner)).unwrap_or(u32::MAX);
     replies.send(Reply::Done { id, exit, pipes_closed: pipes_closed == 2, background });
+    crate::startup_trace::mark("worker-done-sent");
 }
 
 /// One pipe to read to its end for request `id`.
@@ -365,6 +367,9 @@ struct Readers {
     idle: Arc<AtomicUsize>,
     /// Jobs handed out and not yet read to their end.
     busy: Arc<AtomicUsize>,
+    /// Reader threads started so far; the second one is the startup
+    /// trace's `worker-readers-ready` boundary (#26 P0).
+    spawned: AtomicUsize,
     replies: Replies,
     chunk: usize,
 }
@@ -373,7 +378,44 @@ impl Readers {
     fn new(replies: Replies, chunk: usize) -> Self {
         let (jobs, queue) = channel();
         let (idle, busy) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-        Self { jobs, queue: Arc::new(Mutex::new(queue)), idle, busy, replies, chunk }
+        let readers = Self { jobs, queue: Arc::new(Mutex::new(queue)), idle, busy, spawned: AtomicUsize::new(0), replies, chunk };
+        // The first request always needs both pipes read. Starting the
+        // two reader threads here, before the worker says it is ready,
+        // overlaps their spawn with the parent's own preparation instead
+        // of paying it inside the first command (#26 P1-C); later pipes
+        // still start a thread only when none is idle. A worker that
+        // never gets a request pays two idle threads, as it would after
+        // its first request anyway.
+        readers.spawn_thread(true);
+        readers.spawn_thread(true);
+        readers
+    }
+
+    /// Starts one reader thread. `count_idle` is for a thread started
+    /// ahead of any job: it joins the idle count a `read` reserves from.
+    /// A thread started by `read` itself is already reserved by that job.
+    fn spawn_thread(&self, count_idle: bool) {
+        if count_idle {
+            self.idle.fetch_add(1, Ordering::AcqRel);
+        }
+        let (queue, idle, busy) = (self.queue.clone(), self.idle.clone(), self.busy.clone());
+        let (replies, chunk) = (self.replies.clone(), self.chunk);
+        std::thread::spawn(move || {
+            let mut buf = vec![0; chunk];
+            loop {
+                let job = match queue.lock() {
+                    Ok(q) => q.recv(),
+                    Err(_) => return,
+                };
+                let Ok(job) = job else { return };
+                read_to_end(job, &replies, &mut buf);
+                busy.fetch_sub(1, Ordering::AcqRel);
+                idle.fetch_add(1, Ordering::AcqRel);
+            }
+        });
+        if self.spawned.fetch_add(1, Ordering::AcqRel) == 1 {
+            crate::startup_trace::mark("worker-readers-ready");
+        }
     }
 
     /// Pipes still being read: some process still holds them open.
@@ -385,21 +427,7 @@ impl Readers {
         self.busy.fetch_add(1, Ordering::AcqRel);
         let reserved = self.idle.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok();
         if !reserved {
-            let (queue, idle, busy) = (self.queue.clone(), self.idle.clone(), self.busy.clone());
-            let (replies, chunk) = (self.replies.clone(), self.chunk);
-            std::thread::spawn(move || {
-                let mut buf = vec![0; chunk];
-                loop {
-                    let job = match queue.lock() {
-                        Ok(q) => q.recv(),
-                        Err(_) => return,
-                    };
-                    let Ok(job) = job else { return };
-                    read_to_end(job, &replies, &mut buf);
-                    busy.fetch_sub(1, Ordering::AcqRel);
-                    idle.fetch_add(1, Ordering::AcqRel);
-                }
-            });
+            self.spawn_thread(false);
         }
         // The receiving side lives as long as any reader thread does.
         let _ = self.jobs.send(job);

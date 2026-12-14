@@ -353,6 +353,26 @@ pub fn processes() -> io::Result<Vec<ProcessEntry>> {
     Ok(out)
 }
 
+/// The file name of process `pid`'s program (`conhost.exe`), if it can
+/// be read: how a job's extra process is told apart from work a command
+/// left running (see `Worker::release` in [`crate::session`]).
+pub fn image_basename(pid: u32) -> Option<String> {
+    let image = image_of(pid)?;
+    Some(image.rsplit(['\\', '/']).next().unwrap_or(&image).to_string())
+}
+
+/// Whether process `pid` is the Windows console host itself: its image
+/// is `%SystemRoot%\System32\conhost.exe`, not merely a program with
+/// that name. A console worker started `CREATE_NO_WINDOW` has this
+/// process in its job, serving its hidden console; it leaves when the
+/// worker does. Anything unreadable is not the console host.
+pub fn is_console_host(pid: u32) -> bool {
+    let Some(image) = image_of(pid) else { return false };
+    let Some(root) = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir")) else { return false };
+    let expected = format!("{}\\System32\\conhost.exe", root.to_string_lossy().trim_end_matches('\\'));
+    image.eq_ignore_ascii_case(&expected)
+}
+
 /// The full path of process `pid`'s program, if it can be read.
 fn image_of(pid: u32) -> Option<String> {
     // SAFETY: no preconditions; a null result is checked.

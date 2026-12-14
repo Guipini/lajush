@@ -601,13 +601,23 @@ fn a_finished_batch_slot_worker_is_reaped_while_another_slot_runs() {
         assert_eq!(ppid, batch_pid, "the observed pid {pid} is not a child of the batch process {batch_pid}");
     }
     // Now the slot ends; the worker must be reaped while the batch lives
-    // on (the second slot sleeps 8 s). A zombie here is the defect.
+    // on (the second slot sleeps 8 s). A zombie that persists is the
+    // defect; a zombie seen for a moment is not: the worker exits before
+    // the slot thread's shutdown waits for it, so state Z is the normal
+    // transient between exit and reap, and panicking on first sight of
+    // it flakes on a loaded runner (CI run 49274281132, dev code).
     let start = Instant::now();
+    let mut zombie_since: Option<Instant> = None;
     loop {
         match proc_state(pid) {
             None => break,
             Some(state) if state == "Z" => {
-                panic!("worker {pid} is a zombie while the batch is still running")
+                let since = *zombie_since.get_or_insert_with(Instant::now);
+                assert!(
+                    since.elapsed() < Duration::from_secs(2),
+                    "worker {pid} is still a zombie 2 s after exiting, while the batch is still running"
+                );
+                std::thread::sleep(Duration::from_millis(20));
             }
             Some(_) => {
                 assert!(start.elapsed() < Duration::from_secs(5), "worker {pid} was neither reaped nor a zombie after 5 s");

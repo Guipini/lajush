@@ -96,17 +96,21 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 [Releases and updates](docs/releases.md)):
 
 - awk edge cases still differ from gawk: pipe output streaming and
-  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16), a
-  file and a pipe with the same name (#17), a multibyte character
-  field separator in paragraph mode (#19), and `BEGINFILE` before a
-  cannot-open fatal (#20).
+  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16),
+  a multibyte character field separator in paragraph mode (#19), and
+  `BEGINFILE` before a cannot-open fatal (#20).
 - The update/relay limitations in [docs/releases.md](docs/releases.md)
-  still apply (for example, on Windows a child exit code over 255 is
-  reported as 1).
+  still apply (for example, two processes staging the same
+  release at once both download it).
 - Performance: the F20-2 fresh-process startup ratio gate passed
   (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
   was not met and is not claimed; the F20-1 startup result is a
-  qualified pass, not an unconditional one.
+  qualified pass, not an unconditional one. Unreleased dev work (#26)
+  measured on a GitHub Windows runner, same-runner A/B n=120 per lane:
+  `lajush run true` median 31.804 ms against the base build's
+  32.825 ms (0.9689x) and Git Bash's 34.428 ms (0.9238x); an empty
+  two-process baseline took 11.692 ms in the same session. The
+  absolute ≤5.0 ms target is still not met and #26 stays open.
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or

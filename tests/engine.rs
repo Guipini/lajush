@@ -708,6 +708,146 @@ fn awk_paragraph_newline_separator_follows_gawk() {
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// `BEGINFILE` runs for every command-line input file, opened or not
+/// (#20): gawk 5.2.1 attempts the open first, sets `ERRNO` and
+/// `PROCINFO["errno"]` from the result (clearing both on success,
+/// whether or not a `BEGINFILE` rule exists), clears `$0` and the
+/// fields, then runs `BEGINFILE`. `nextfile` there skips the file:
+/// a file that opened still gets its `ENDFILE`, a file that did not
+/// gets neither `ENDFILE` nor the fatal or directory warning.
+/// Without `nextfile`, a cannot-open file is the usual fatal after
+/// `BEGINFILE`, and a directory is warned about and skipped; the
+/// decision rests on the saved open result, not on `ERRNO` as
+/// `BEGINFILE` may have left it. Unix only: the cases lean on POSIX
+/// error texts and errno values. Expected answers are gawk's.
+#[cfg(unix)]
+#[test]
+fn awk_beginfile_runs_before_cannot_open_fatal() {
+    let d = fresh_dir("awk_beginfile");
+    std::fs::write(d.join("ok.txt"), "hello\n").unwrap();
+    std::fs::write(d.join("ok2.txt"), "a b c\n").unwrap();
+    std::fs::create_dir(d.join("dir")).unwrap();
+    // A missing file: `BEGINFILE` first, with `ERRNO` set, then the
+    // fatal; no `ENDFILE`, no `END`.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO,PROCINFO["errno"]} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory 2\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // `nextfile` in `BEGINFILE` skips a missing file and a directory
+    // alike: no fatal, no warning, no `ENDFILE` for either.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO; if (ERRNO != "") nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' missing.txt ok.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &[],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO; if (ERRNO != "") nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' dir ok.txt; echo rc=$?"#,
+        "BF dir Is a directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &[],
+    );
+    // A directory without `nextfile`: `BEGINFILE`, then the warning,
+    // and the next file runs; no `ENDFILE` for the directory.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,ERRNO} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' dir ok.txt; echo rc=$?"#,
+        "BF dir Is a directory\nBF ok.txt \nhello\nEF ok.txt\nEND\nrc=0\n",
+        &["warning: command line argument `dir' is a directory: skipped"],
+    );
+    // A directory alone leaves its `ERRNO` standing into `END`.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{ERRNO="s"} {print} END{print "END",ERRNO,PROCINFO["errno"]}' dir; echo rc=$?"#,
+        "END Is a directory 21\nrc=0\n",
+        &["warning: command line argument `dir' is a directory: skipped"],
+    );
+    // `exit` in `BEGINFILE` of a missing file: `END` runs, no fatal.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",ERRNO; exit 7} {print} END{print "END"}' missing.txt ok.txt; echo rc=$?"#,
+        "BF No such file or directory\nEND\nrc=7\n",
+        &[],
+    );
+    // `nextfile` in `BEGINFILE` of a file that opened: its
+    // `ENDFILE` runs and the next file is processed, stdin included.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME; nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}' ok.txt ok2.txt; echo rc=$?"#,
+        "BF ok.txt\nEF ok.txt\nBF ok2.txt\nEF ok2.txt\nEND\nrc=0\n",
+        &[],
+    );
+    awk_case(
+        &d,
+        r#"printf 'hi\n' | awk 'BEGINFILE{print "BF",FILENAME; nextfile} {print} ENDFILE{print "EF",FILENAME} END{print "END"}'; echo rc=$?"#,
+        "BF -\nEF -\nEND\nrc=0\n",
+        &[],
+    );
+    // A successful open clears a preset `ERRNO` and errno even with
+    // no `BEGINFILE` rule at all.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{ERRNO="sentinel"; PROCINFO["errno"]=99} {print "["ERRNO"]",PROCINFO["errno"]}' ok.txt; echo rc=$?"#,
+        "[] 0\nrc=0\n",
+        &[],
+    );
+    // `$0`, the fields and `ERRNO` are cleared before `BEGINFILE`
+    // of the second file too; `ENDFILE` still sees the last record.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,"["$0"]",NF,"["ERRNO"]"} {print} ENDFILE{print "EF",FILENAME,NF}' ok2.txt ok.txt; echo rc=$?"#,
+        "BF ok2.txt [] 0 []\na b c\nEF ok2.txt 3\nBF ok.txt [] 0 []\nhello\nEF ok.txt 1\nrc=0\n",
+        &[],
+    );
+    // Assignments between files take effect before the next
+    // `BEGINFILE`, which still runs for the missing file after one.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME,x,ERRNO} {print x,$0} ENDFILE{print "EF",FILENAME}' x=1 ok.txt x=2 missing.txt; echo rc=$?"#,
+        "BF ok.txt 1 \n1 hello\nEF ok.txt\nBF missing.txt 2 No such file or directory\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // Clearing `ERRNO` in `BEGINFILE` does not save the file: the
+    // saved open result decides, and the fatal still follows.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{ERRNO=""; print "BF cleared"} {print} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF cleared\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // A main-input `getline` in `BEGIN` reaches the same
+    // `BEGINFILE`-then-fatal path.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print getline; print "after"} BEGINFILE{print "BF",FILENAME,ERRNO} END{print "END"}' missing.txt; echo rc=$?"#,
+        "BF missing.txt No such file or directory\nrc=2\n",
+        &["fatal: cannot open file `missing.txt' for reading: No such file or directory"],
+    );
+    // An empty argument is not a file: no `BEGINFILE` for it.
+    awk_case(
+        &d,
+        r#"awk 'BEGINFILE{print "BF",FILENAME} {print} ENDFILE{print "EF",FILENAME}' '' ok.txt; echo rc=$?"#,
+        "BF ok.txt\nhello\nEF ok.txt\nrc=0\n",
+        &[],
+    );
+    // `nextfile` is not allowed in `ENDFILE` at all, directly or
+    // through a function call.
+    awk_case(
+        &d,
+        r#"awk '{print} ENDFILE{print "EF"; nextfile} END{print "END"}' ok.txt; echo rc=$?"#,
+        "rc=1\n",
+        &["`nextfile' used in ENDFILE action"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'function f(){nextfile} {print} ENDFILE{print "EF"; f()} END{print "END"}' ok.txt; echo rc=$?"#,
+        "hello\nEF\nrc=2\n",
+        &["fatal: `nextfile' cannot be called from a `ENDFILE' rule"],
+    );
+}
+
 /// A redirected print (F23) keeps gawk's answers: an ASCII line is written
 /// without the raw-bytes encode, a repeated target is found without a
 /// fresh name string, and the redirect file is buffered like standard
@@ -1015,6 +1155,174 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
     );
     std::fs::create_dir_all(d.join("subdir")).unwrap();
     awk_case_exact(&d, r#"awk 'BEGIN{print getline v < "subdir", ERRNO, PROCINFO["errno"]}'"#, "-1 Is a directory 21\n", "");
+}
+
+/// A file and a pipe with the same name are separate redirections
+/// (#17), as are an input file and an input pipe, and an output and
+/// an input: identity is (name, direction, pipe-or-file), `>` and
+/// `>>` sharing the file side. `close` and `fflush` by name alone
+/// take the most recently opened entry of that name, whatever its
+/// kind, and reusing an older entry does not move it. Expected
+/// answers are gawk 5.2.1's; the shell's own words for a command it
+/// cannot run are lajush's. Unix only, as the cases lean on POSIX
+/// statuses (126/127) and device names.
+#[cfg(unix)]
+#[test]
+fn awk_same_name_file_and_pipe_coexist() {
+    let d = fresh_dir("awk_same_name");
+    // File first, then pipe: the first `close` is the pipe's (its
+    // status 3, its output), the second the file's.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\n3\n0\n-1\nx\n",
+        "",
+    );
+    // Pipe first, then file: the closes swap, the answers do not.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "0\ny\n3\n-1\nx\n",
+        "",
+    );
+    // Reusing both older entries moves neither: the pipe, opened
+    // second, still closes first.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n; print "x2" > n; print "y2" | n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\ny2\n3\n0\nx\nx2\n",
+        "",
+    );
+    // Append is the file side: `>>` before and after the pipe is
+    // one file entry, closed after the pipe.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "a" >> n; print "y" | n; print "b" >> n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\n3\n0\na\nb\n",
+        "",
+    );
+    // Closing the pipe and reopening it puts the new pipe on top;
+    // printing to the still-open file does not move the file.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y1\n3\ny2\n3\n0\nx\nx2\n",
+        "",
+    );
+    // Finalisation runs and flushes both, in either opening order.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
+    // The standard names are the file side: a pipe of the same
+    // name is a command the shell cannot run (126, or 127 for
+    // `-`), and the entry closes with 0, in LIFO order.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "/dev/stdout"; print "b" | "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        "a\n126\n0\n-1\n",
+        &["Permission denied"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "b" | "/dev/stdout"; print "a" > "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        "a\n0\n126\n",
+        &["Permission denied"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "-"; print "b" | "-"; print close("-"); print close("-")}'"#,
+        "a\n127\n0\n",
+        &["command not found"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "/dev/stderr"; print "b" | "/dev/stderr"; print close("/dev/stderr"); print close("/dev/stderr")}'"#,
+        "126\n0\n",
+        &["a\n", "Permission denied"],
+    );
+    // An input file and an input pipe of one name coexist, both
+    // orders, each reading its own source.
+    awk_case_exact(
+        &d,
+        r#"printf 'fileline\n' > 'echo cmdline'; awk 'BEGIN{n="echo cmdline"; print (getline a < n), a; print (n | getline b), b; print close(n); print close(n); print close(n)}'"#,
+        "1 fileline\n1 cmdline\n0\n0\n-1\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'fileline\n' > 'echo cmdline'; awk 'BEGIN{n="echo cmdline"; print (n | getline b), b; print (getline a < n), a; print close(n); print close(n)}'"#,
+        "1 cmdline\n1 fileline\n0\n0\n",
+        "",
+    );
+    // An input opened after an output pipe shadows it for
+    // `fflush` and `close`, even at EOF: EOF is not a close.
+    awk_case_exact(
+        &d,
+        r#"printf 'in\n' > 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'"#,
+        "0\n-1\n0\ny\n3\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat; exit 3' opened for reading, not writing\n",
+    );
+    // A file that cannot be opened leaves no entry behind to
+    // shadow the pipe of the same name.
+    std::fs::create_dir_all(d.join("exit 3")).unwrap();
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; n="exit 3"; print "y" | n; print "x" > n; print ERRNO; print close(n); print close(n)}'"#,
+        "Is a directory\n3\n-1\n",
+        "",
+    );
+    // `getline < "-"` is an input entry of that name, apart from
+    // an output entry and from `/dev/stdin`: `fflush` and `close`
+    // take whichever was opened last.
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\n' | awk 'BEGIN{print "out" > "-"; getline a < "-"; print a; print fflush("-"); print close("-"); print close("-")}'"#,
+        "out\nl1\n-1\n0\n0\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `-' opened for reading, not writing\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\n' | awk 'BEGIN{getline a < "-"; print a; print "out" > "-"; print fflush("-"); print close("-"); print close("-")}'"#,
+        "l1\nout\n0\n0\n0\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\nl2\n' | awk 'BEGIN{getline a < "-"; getline b < "/dev/stdin"; print a; print close("/dev/stdin"); print close("-"); print close("-")}'"#,
+        "l1\n0\n0\n-1\n",
+        "",
+    );
+    // `fflush` takes the newest entry too, and a failed `fflush`
+    // neither pops it nor falls back to the older one: the second
+    // `fflush` meets the standing indicator and returns 0, and the
+    // closes still come file-then-pipe. Guarded on `/dev/full`
+    // existing, not on Unix alone.
+    if Path::new("/dev/full").exists() {
+        awk_case(
+            &d,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "y" | "/dev/full"; print "x" > "/dev/full"; print fflush("/dev/full"); print fflush("/dev/full"); print close("/dev/full"); print close("/dev/full")}'"#,
+            "-1\n0\n0\n126\n",
+            &["Permission denied"],
+        );
+        // File first: opening the pipe flushes the file (the
+        // warning, `ERRNO` set), then `fflush` is the pipe's 0 and
+        // `ERRNO` stands; the closes come pipe-then-file.
+        awk_case(
+            &d,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/full"; print "y" | "/dev/full"; print fflush("/dev/full"), ERRNO; print close("/dev/full"); print close("/dev/full")}'"#,
+            "0 No space left on device\n126\n0\n",
+            &["file flush of `/dev/full' failed", "Permission denied"],
+        );
+    }
 }
 
 /// A redirected print that cannot be flushed to `/dev/full` is fatal

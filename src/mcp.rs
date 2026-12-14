@@ -118,19 +118,19 @@ pub fn http_main(address: &str) -> u8 {
     http::main(config, address)
 }
 
-pub fn main() -> u8 {
+pub fn main() -> i32 {
     main_as(true)
 }
 
 /// A relay's core (`lajush core`): serves MCP on stdin and stdout itself,
 /// whatever `LAJUSH_SHARED` and `LAJUSH_RELAY` say.
-pub fn relayed() -> u8 {
+pub fn relayed() -> i32 {
     main_as(false)
 }
 
 /// Serves MCP on stdin and stdout; through a relay if `relaying` and the
 /// settings ask for one.
-fn main_as(relaying: bool) -> u8 {
+fn main_as(relaying: bool) -> i32 {
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -141,7 +141,7 @@ fn main_as(relaying: bool) -> u8 {
     // Workers get their own pipes; none of them may also hold the client's.
     crate::job::keep_std_handles_private();
     if relaying && config.shared {
-        return proxy(&config);
+        return i32::from(proxy(&config));
     }
     if relaying && config.relay {
         return crate::relay::main(&config);
