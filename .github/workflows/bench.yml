@@ -1,7 +1,12 @@
-# Times lajush against the latest fastsh release, PowerShell 7 and 5.1 kept warm,
-# and Git Bash and pwsh 7 started for every call, on a GitHub Windows runner;
-# started by hand (gh workflow run bench.yml). The
-# table lands in the run's summary.
+# Pinned benchmark: lajush (built here from the dispatched commit, SHA
+# recorded) against fastsh v1.5.0 exactly (hardcoded SHA-256, fail-closed,
+# no latest-release resolution) and native Git Bash / PowerShell 7, on a
+# GitHub Windows runner. Started by hand only (workflow_dispatch); there
+# is deliberately no push/pull_request trigger. n=1000 per lane, per
+# command, per temperature (warm kept-warm, process-cold fresh process);
+# see tools/bench_fastsh.py for the methodology. Raw samples and the
+# summary are uploaded as artifacts; the table lands in the run summary.
+# The legacy cargo benches run afterwards as supplementary rows.
 name: bench
 
 on:
@@ -13,31 +18,59 @@ permissions:
 jobs:
   bench:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+      - name: Record environment
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          "lajush source SHA: $env:GITHUB_SHA" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "runner: $env:RUNNER_OS $env:RUNNER_ARCH, image $env:ImageOS $env:ImageVersion" | Add-Content $env:GITHUB_STEP_SUMMARY
+          (Get-CimInstance Win32_Processor).Name | Add-Content $env:GITHUB_STEP_SUMMARY
+          (Get-CimInstance Win32_OperatingSystem).Caption | Add-Content $env:GITHUB_STEP_SUMMARY
+          & "C:\Program Files\Git\bin\bash.exe" --version | Select-Object -First 1 | Add-Content $env:GITHUB_STEP_SUMMARY
+          "pwsh $($PSVersionTable.PSVersion)" | Add-Content $env:GITHUB_STEP_SUMMARY
+          "" | Add-Content $env:GITHUB_STEP_SUMMARY
       - name: Install Rust 1.99.0
         run: |
           rustup toolchain install 1.99.0 --profile minimal
           rustup default 1.99.0
           rustc --version
-      - name: Download the latest fastsh release and check it
+      - name: Build lajush release from this commit
+        run: cargo build --release --locked
+      - name: Download pinned fastsh v1.5.0 and verify SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
+        shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $tag = gh release view -R QwinkleTee/fastsh --json tagName --jq .tagName
-          if ($LASTEXITCODE -or -not $tag) { throw "no fastsh release tag" }
+          $tag = 'v1.5.0'
+          $want = '046610d0efe44779a141b7a0841a88f02cd82d963743ce61c731a7d918d3d89d'
           New-Item -ItemType Directory fastsh | Out-Null
-          gh release download $tag -R QwinkleTee/fastsh --dir fastsh --pattern fastsh-windows-x86_64.exe --pattern SHA256SUMS.txt
+          gh release download $tag -R QwinkleTee/fastsh --dir fastsh --pattern fastsh-windows-x86_64.exe
           if ($LASTEXITCODE) { exit 1 }
-          $want = (Select-String -Path fastsh/SHA256SUMS.txt -Pattern 'fastsh-windows-x86_64\.exe' | Select-Object -First 1).Line.Split(' ')[0]
-          $got = (Get-FileHash fastsh/fastsh-windows-x86_64.exe -Algorithm SHA256).Hash
-          if (-not $want -or $got -ne $want.ToUpper()) { throw "fastsh checksum mismatch: $got vs $want" }
-          "fastsh $tag, sha256 $got" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          $got = (Get-FileHash fastsh/fastsh-windows-x86_64.exe -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "fastsh v1.5.0 checksum mismatch: $got vs $want" }
+          "fastsh $tag pinned, sha256 $got verified" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "" | Add-Content $env:GITHUB_STEP_SUMMARY
           "FASTSH_EXE=$PWD\fastsh\fastsh-windows-x86_64.exe" | Add-Content $env:GITHUB_ENV
-      - name: Bench
+      - name: Benchmark n=1000 warm and process-cold
+        shell: pwsh
+        run: |
+          python tools/bench_fastsh.py --lajush target/release/lajush.exe --fastsh fastsh/fastsh-windows-x86_64.exe --n 1000 --out bench-out --lajush-sha $env:GITHUB_SHA
+          $code = $LASTEXITCODE
+          Get-Content bench-out/bench-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY
+          exit $code
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: bench-fastsh-v1.5.0
+          path: bench-out/
+          if-no-files-found: error
+      - name: Legacy cargo bench (supplementary)
+        if: ${{ !cancelled() }}
         run: cargo bench --locked --bench calls
-      - name: Stages of one call
+      - name: Stages of one call (supplementary)
+        if: ${{ !cancelled() }}
         run: cargo bench --locked --bench stages
