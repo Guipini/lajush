@@ -59,6 +59,10 @@ pub struct Config {
     /// Most commands the MCP server runs at once (`LAJUSH_MAX_CALLS`);
     /// by default one per logical processor.
     pub max_calls: usize,
+    /// Most shell tasks (background jobs, pipeline stages, substitutions)
+    /// admitted at once in one worker (`LAJUSH_MAX_SHELL_TASKS`); a task
+    /// past this is rejected, not queued. See [`crate::spawner`].
+    pub max_shell_tasks: usize,
 }
 
 /// A timeout for one call: from 1 ms to [`MAX_TIMEOUT`], so a zero or
@@ -126,6 +130,24 @@ pub const MIN_FRAME_LIMIT: u32 = 64 * 1024;
 /// Most accepted commands at once.
 pub const MAX_CALLS: usize = 1024;
 
+/// Most blocking-pool threads a shell runtime may grow to. Shell tasks
+/// run there (see [`crate::spawner`]), so this bounds the threads a
+/// command can make the worker start.
+pub const MAX_BLOCKING_THREADS: usize = 64;
+
+/// Blocking-pool threads kept free of shell tasks for other blocking
+/// work (process-substitution draining, file I/O): the shell admission
+/// cap sits this far below [`MAX_BLOCKING_THREADS`]. The pool itself is
+/// not partitioned, so this is headroom, not a reservation.
+pub const BLOCKING_HEADROOM: usize = 16;
+
+/// Most shell tasks admitted at once, and the largest accepted
+/// `LAJUSH_MAX_SHELL_TASKS`.
+pub const MAX_SHELL_TASKS: usize = MAX_BLOCKING_THREADS - BLOCKING_HEADROOM;
+
+/// Shell tasks admitted at once when `LAJUSH_MAX_SHELL_TASKS` is unset.
+pub const DEFAULT_SHELL_TASKS: usize = MAX_SHELL_TASKS;
+
 /// The frame limit when `LAJUSH_FRAME_LIMIT` is unset.
 pub const DEFAULT_FRAME_LIMIT: u32 = 16 * 1024 * 1024;
 
@@ -150,6 +172,7 @@ impl Default for Config {
             drain: Duration::from_millis(200),
             ready: Duration::from_secs(10),
             max_calls: std::thread::available_parallelism().map_or(1, usize::from).min(MAX_CALLS),
+            max_shell_tasks: DEFAULT_SHELL_TASKS,
         }
     }
 }
@@ -169,6 +192,19 @@ impl Config {
     }
 
     /// [`Config::frame_limit_from_env`] through `lookup`, for tests.
+    /// The shell task cap from the environment alone
+    /// (`LAJUSH_MAX_SHELL_TASKS`), for a caller that builds a shell
+    /// without the whole config: `lajush bash` and the standalone engine.
+    /// Same validation as [`Config::from_env`].
+    pub fn max_shell_tasks_from_env() -> Result<usize, ConfigError> {
+        Self::max_shell_tasks_from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// [`Config::max_shell_tasks_from_env`] through `lookup`, for tests.
+    pub fn max_shell_tasks_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<usize, ConfigError> {
+        Ok(number(&lookup, "LAJUSH_MAX_SHELL_TASKS", DEFAULT_SHELL_TASKS as u64, 1, MAX_SHELL_TASKS as u64)? as usize)
+    }
+
     pub fn frame_limit_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<u32, ConfigError> {
         let frame_limit = number(&lookup, "LAJUSH_FRAME_LIMIT", u64::from(DEFAULT_FRAME_LIMIT), u64::from(MIN_FRAME_LIMIT), u64::MAX)?;
         u32::try_from(frame_limit)
@@ -229,6 +265,7 @@ impl Config {
             drain: Duration::from_millis(number(&lookup, "LAJUSH_DRAIN_MS", ms(d.drain), 0, ms(MAX_DRAIN))?),
             ready: Duration::from_millis(number(&lookup, "LAJUSH_READY_MS", ms(d.ready), 1, ms(MAX_READY))?),
             max_calls: number(&lookup, "LAJUSH_MAX_CALLS", d.max_calls as u64, 1, MAX_CALLS as u64)? as usize,
+            max_shell_tasks: Self::max_shell_tasks_from_lookup(&lookup)?,
         })
     }
 }
@@ -317,6 +354,7 @@ mod tests {
             ("LAJUSH_RELAY", "on"),
             ("LAJUSH_PIPE", GOOD_PIPE),
             ("LAJUSH_CORE_IDLE_MS", "5"),
+            ("LAJUSH_MAX_SHELL_TASKS", "4"),
         ])
         .unwrap();
         assert_eq!(
@@ -336,8 +374,23 @@ mod tests {
                 drain: Duration::ZERO,
                 ready: Duration::from_millis(1),
                 max_calls: 3,
+                max_shell_tasks: 4,
             }
         );
+    }
+
+    #[test]
+    fn the_shell_task_cap_reads_alone_with_the_same_validation() {
+        let with_cap = |vars: &[(&str, &str)]| {
+            Config::max_shell_tasks_from_lookup(|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()))
+        };
+        assert_eq!(with_cap(&[]), Ok(DEFAULT_SHELL_TASKS));
+        assert_eq!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", "1")]), Ok(1));
+        assert_eq!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", "48")]), Ok(48));
+        for bad in ["0", "49", "lots", ""] {
+            assert!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", bad)]).is_err(), "{bad}");
+        }
+        assert_eq!(MAX_SHELL_TASKS + BLOCKING_HEADROOM, MAX_BLOCKING_THREADS);
     }
 
     #[test]
@@ -366,9 +419,11 @@ mod tests {
             ("LAJUSH_DRAIN_MS", "60000"),
             ("LAJUSH_READY_MS", "600000"),
             ("LAJUSH_MAX_CALLS", "1024"),
+            ("LAJUSH_MAX_SHELL_TASKS", "48"),
         ])
         .unwrap();
         assert_eq!((c.timeout.get(), c.drain, c.ready, c.max_calls), (MAX_TIMEOUT, MAX_DRAIN, MAX_READY, MAX_CALLS));
+        assert_eq!(c.max_shell_tasks, MAX_SHELL_TASKS);
         assert!(std::time::Instant::now().checked_add(MAX_TIMEOUT).is_some());
     }
 
@@ -416,6 +471,10 @@ mod tests {
             ("LAJUSH_PIPE", "pipe"),
             ("LAJUSH_PIPE", PIPE_PREFIX),
             ("LAJUSH_CORE_IDLE_MS", "0"),
+            ("LAJUSH_MAX_SHELL_TASKS", "0"),
+            ("LAJUSH_MAX_SHELL_TASKS", "49"),
+            ("LAJUSH_MAX_SHELL_TASKS", "many"),
+            ("LAJUSH_MAX_SHELL_TASKS", ""),
         ] {
             let err = with(&[(var, value)]).unwrap_err();
             assert!(err.0.contains(var) && err.0.contains(value), "{var}={value}: {err}");

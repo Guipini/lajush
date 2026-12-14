@@ -85,30 +85,28 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-streams");
-    // Two worker threads, for every worker (MCP, `run_batch` and `run`
-    // alike), not the default one per processor: a thread spawn costs
-    // tens of microseconds at startup, and a short run never uses a pool
-    // sized by processors. Two, not one (audit D-2): background jobs run
-    // as spawned tasks on this pool, and a busy loop (`while :; do :;
-    // done &`) never yields, so it holds its thread for good; the thread
-    // that blocks on the runtime only parks and does not drive the
-    // timer/I/O driver, so with one thread that loop would starve the
-    // foreground's tokio timers (the `timeout` builtin's, for one) and
-    // any second background job, which would queue behind it and never
-    // run. The second thread, parked, drives the timer and takes the
-    // next job. That costs one more spawn than a single thread —
-    // roughly 0.02–0.04 ms of the saving given back. Residual risk,
-    // accepted: two background busy loops at once can still starve a
-    // timer or a third job; any bounded pool can be starved that way,
-    // and two covers the common pattern (one CPU-bound background job
-    // beside a waiting foreground) without paying for the full pool.
+    // Two async worker threads, for every worker (MCP, `run_batch` and
+    // `run` alike), not the default one per processor: a thread spawn
+    // costs tens of microseconds at startup, and a short run never uses
+    // a pool sized by processors. Shell tasks do not run on these
+    // threads: the spawner (crate::spawner, D-2 #24) puts every task
+    // brush starts on the blocking pool, where a busy loop is preempted
+    // by the operating system instead of holding an async thread and
+    // starving timers and later jobs. The two async threads drive the
+    // timer and I/O and run the request itself. The blocking pool is
+    // capped, and shell-task admission sits below the cap
+    // (config::MAX_SHELL_TASKS) so other blocking work keeps headroom.
     // (A current-thread runtime was tried for F20 and reverted: the same
     // never-yielding job inside a substitution would freeze the only
     // thread and the worker could never answer again — see
     // `a_substitution_does_not_wait_for_a_job_that_redirected_its_output`.)
-    // Guarded by
-    // `a_worker_timeout_timer_and_a_second_background_job_run_beside_a_busy_loop`.
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build() {
+    // Guarded by `busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate`.
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("lajush worker: cannot start runtime: {e}");
@@ -116,10 +114,12 @@ pub fn main() -> u8 {
         }
     };
     crate::startup_trace::mark("worker-runtime");
-    let template = match runtime.block_on(crate::engine::new_shell()) {
+    let spawner = crate::spawner::ShellTaskSpawner::new(config.max_shell_tasks);
+    let template = match runtime.block_on(crate::engine::new_shell_with_spawner(spawner.clone())) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("lajush worker: cannot create shell: {e}");
+            crate::spawner::shutdown_runtime(runtime);
             return 2;
         }
     };
@@ -143,17 +143,24 @@ pub fn main() -> u8 {
             // The server closed the stream (it retired this worker or is
             // done): leave once background work has ended.
             Ok(None) => {
-                wait_until_idle(&runtime, &readers);
+                wait_until_idle(&runtime, &readers, &spawner);
+                crate::spawner::shutdown_runtime(runtime);
                 return 0;
             }
             // Out of step with the server: nothing more can be trusted.
-            Err(_) => return 1,
+            Err(_) => {
+                crate::spawner::shutdown_runtime(runtime);
+                return 1;
+            }
         };
-        let Ok(Request::Run { id, cwd, command }) = request else { return 1 };
+        let Ok(Request::Run { id, cwd, command }) = request else {
+            crate::spawner::shutdown_runtime(runtime);
+            return 1;
+        };
         crate::startup_trace::mark("worker-request-received");
         let prepared = next.take().map_or_else(|| Prepared::new(&template, stdin.as_ref()), Ok);
         let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
-        runtime.block_on(run_one(prepared, &config, &replies, &readers, call));
+        runtime.block_on(run_one(prepared, &config, &replies, &readers, &spawner, call));
         if first {
             crate::startup_trace::mark("worker-first-done");
             first = false;
@@ -186,8 +193,8 @@ const READER_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 /// Waits until no in-process task is running and no output pipe is still
 /// held open: a process started outside the shell's jobs may hold one, and
 /// would lose its output (or fail) if the worker left first.
-fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers) {
-    while runtime.metrics().num_alive_tasks() > 0 || readers.busy() > 0 {
+fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner: &crate::spawner::ShellTaskSpawner) {
+    while background_work(runtime.metrics().num_alive_tasks(), spawner) > 0 || readers.busy() > 0 {
         std::thread::sleep(IDLE_POLL);
     }
 }
@@ -235,8 +242,18 @@ fn passed_stdin() -> Option<File> {
 /// Whether anything besides this worker's own idle state is running: an
 /// in-process task, or a process in its job that was not there before any
 /// command ran. Unknown counts as yes.
-fn others_running(baseline: Option<&[u32]>) -> bool {
-    if tokio::runtime::Handle::current().metrics().num_alive_tasks() > 0 {
+/// In-process work still running anywhere in the worker: async tasks
+/// plus admitted shell tasks on the blocking pool, which the runtime's
+/// async count does not see. The shell's job table is not enough: a job
+/// started inside a subshell is in the subshell's table, which is gone
+/// by the time this is read. A snapshot of two counters, read as late as
+/// possible; work just finishing may still be counted.
+fn background_work(async_tasks: usize, spawner: &crate::spawner::ShellTaskSpawner) -> usize {
+    async_tasks.saturating_add(spawner.active_count())
+}
+
+fn others_running(baseline: Option<&[u32]>, spawner: &crate::spawner::ShellTaskSpawner) -> bool {
+    if background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner) > 0 {
         return true;
     }
     let (Some(baseline), Ok(ids)) = (baseline, crate::job::own_job_process_ids()) else { return true };
@@ -253,7 +270,14 @@ struct Call<'a> {
 }
 
 /// Runs one request and sends its output and `Done`.
-async fn run_one(prepared: Result<Prepared, String>, config: &Config, replies: &Replies, readers: &Readers, call: Call<'_>) {
+async fn run_one(
+    prepared: Result<Prepared, String>,
+    config: &Config,
+    replies: &Replies,
+    readers: &Readers,
+    spawner: &crate::spawner::ShellTaskSpawner,
+    call: Call<'_>,
+) {
     let Call { id, cwd, command, baseline } = call;
     let fail = |message: String| {
         replies.send(Reply::Stderr { id, bytes: message.into_bytes() });
@@ -310,7 +334,7 @@ async fn run_one(prepared: Result<Prepared, String>, config: &Config, replies: &
     // could hold it only has a late reader: wait for that reader. A handle
     // held outside this worker's job is not seen here; the server's call
     // deadline ends that wait.
-    if pipes_closed < 2 && !others_running(baseline) {
+    if pipes_closed < 2 && !others_running(baseline, spawner) {
         while pipes_closed < 2 && closed.recv().is_ok() {
             pipes_closed += 1;
         }
@@ -318,10 +342,8 @@ async fn run_one(prepared: Result<Prepared, String>, config: &Config, replies: &
     if let Some(note) = note {
         replies.send(Reply::Stderr { id, bytes: note.into_bytes() });
     }
-    // In-process work still running anywhere in the worker, read as late as
-    // possible. The shell's job table is not enough: a job started inside a
-    // subshell is in the subshell's table, which is gone by now.
-    let background = u32::try_from(tokio::runtime::Handle::current().metrics().num_alive_tasks()).unwrap_or(u32::MAX);
+    let background =
+        u32::try_from(background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner)).unwrap_or(u32::MAX);
     replies.send(Reply::Done { id, exit, pipes_closed: pipes_closed == 2, background });
     crate::startup_trace::mark("worker-done-sent");
 }

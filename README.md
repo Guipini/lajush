@@ -95,8 +95,6 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 [v0.0.9 release notes](release-notes/v0.0.9.md) and
 [Releases and updates](docs/releases.md)):
 
-- **Scheduler starvation (D-2):** under heavy parallel load a queued job
-  can be starved longer than intended before it runs.
 - awk edge cases still differ from gawk: pipe output streaming and
   `Broken pipe` reporting (#15), a multibyte character field
   separator in paragraph mode (#19), and `BEGINFILE` before a
@@ -113,6 +111,18 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
   32.825 ms (0.9689x) and Git Bash's 34.428 ms (0.9238x); an empty
   two-process baseline took 11.692 ms in the same session. The
   absolute ≤5.0 ms target is still not met and #26 stays open.
+
+Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
+cannot monopolize the asynchronous worker executor and starve timers or
+later jobs (D-2, #24, fixed on `dev` towards v0.0.10). Up to 48
+concurrent shell tasks are admitted per worker by default; set
+`LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
+Tasks past the limit are rejected rather than queued for admission, and
+nested commands and pipeline stages also consume capacity, so lowering
+the limit may make complex commands fail under concurrency. The limit
+does not guarantee CPU availability and does not add cancellation of a
+running shell task: an internal busy-loop job still ends only when its
+worker is terminated.
 
 ## Documentation
 
