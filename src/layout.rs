@@ -832,8 +832,7 @@ impl SwapLock {
     /// token file still names this acquisition. The fencing check
     /// before a swap commits.
     pub(crate) fn owned(&self) -> bool {
-        self.os.is_some()
-            && std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == self.held())
+        self.os.is_some() && std::fs::read_to_string(&self.path).ok().is_some_and(|held| held.trim() == self.held())
     }
 }
 
