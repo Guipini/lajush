@@ -95,8 +95,6 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 [v0.0.9 release notes](release-notes/v0.0.9.md) and
 [Releases and updates](docs/releases.md)):
 
-- awk edge cases still differ from gawk: pipe output streaming and
-  `Broken pipe` reporting (#15).
 - Performance: the F20-2 fresh-process startup ratio gate passed
   (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
   was not met and is not claimed; the F20-1 startup result is a
