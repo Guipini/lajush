@@ -217,6 +217,8 @@ impl Relay {
                 self.known.pointer_tag = before.pointer_tag;
                 self.known.core_tag = before.core_tag;
                 self.known.core_content = before.core_content;
+                self.known.core_stat = before.core_stat;
+                self.known.core_checked = before.core_checked;
                 eprintln!("lajush: cannot move to {}: {e}", update.display());
                 None
             }
@@ -327,10 +329,24 @@ struct Known {
     /// to a different tag with identical bytes.
     core_tag: Option<String>,
     core_content: Option<String>,
+    /// Versioned layout: the current core version's binary stat
+    /// (write time and length) when its content was last read, and
+    /// when that read happened. Bytes changed under an unchanged
+    /// tag (#25) are caught by the stat changing, and by a forced
+    /// re-read at most once a minute when the stat was preserved.
+    core_stat: Option<(SystemTime, u64)>,
+    core_checked: Option<Instant>,
     /// Versioned layout: the tag last reported as not installed yet, so
     /// a version the pointer names before its binary appears is logged
     /// once, not on every idle request while it stays missing.
     missing_logged: Option<String>,
+}
+
+/// A file's write time and length, when both can be read: the cheap
+/// latch that says whether its bytes are worth re-reading.
+fn stat_of(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 /// The update waiting beside `program`, unless there is none or one with
@@ -343,8 +359,11 @@ struct Known {
 /// read only when the pointer tag changes, so an unchanged pointer
 /// costs no re-read; a move back to a version the relay served before
 /// (a rollback) moves, and only identical bytes under a new tag are
-/// skipped. A binary whose bytes change under an unchanged tag is not
-/// picked up: tags name immutable releases, so that is not an update.
+/// skipped. A binary whose bytes change under an unchanged tag is
+/// picked up too (#25): its stat is checked on every look (cheap),
+/// and its content re-read when the stat changed or once a minute,
+/// so a same-size change with a preserved write time is caught as
+/// well, just not instantly.
 fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
     if let Some(root) = crate::layout::root_for(program) {
         let tag = crate::layout::read_pointer(&root)?;
@@ -363,6 +382,8 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
                 Some(own) => {
                     if let Ok(bytes) = std::fs::read(program) {
                         known.core_content = Some(crate::update::sha256_hex(&bytes));
+                        known.core_stat = stat_of(program);
+                        known.core_checked = Some(Instant::now());
                     }
                     known.core_tag = Some(own);
                 }
@@ -376,25 +397,58 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
                     // Without this the skip never fires for a
                     // launcher-started relay — core_content stays None
                     // and every new tag looks like a move.
-                    if let Ok(bytes) = std::fs::read(crate::layout::version_exe(&root, &tag)) {
+                    let exe = crate::layout::version_exe(&root, &tag);
+                    if let Ok(bytes) = std::fs::read(&exe) {
                         known.core_content = Some(crate::update::sha256_hex(&bytes));
+                        known.core_stat = stat_of(&exe);
+                        known.core_checked = Some(Instant::now());
                     }
                 }
             }
         }
-        // The pointer has not moved since the last look: nothing to do,
-        // and no re-read of the versioned binary (it is ~26 MB; the old
-        // code read and hashed it on every idle request, ~130 MB over
-        // five idle requests for zero change).
-        if known.pointer_tag.as_deref() == Some(tag.as_str()) {
-            return None;
-        }
-        // The pointer names the version the core already runs: no move,
+        // The pointer names the version the core already runs,
         // including after a rollback to the relay's starting version.
-        // No binary read is needed, and the tag is known good, so the
-        // pointer tag is recorded here.
+        // The tag alone is not the whole story (#25): bytes changed
+        // under it are a move too. A stat on every look (cheap)
+        // catches the usual rewrite; a forced re-read at most once
+        // a minute catches a same-size change with a preserved
+        // write time. The binary is ~26 MB, so it is never re-read
+        // on every idle request.
         if known.core_tag.as_deref() == Some(tag.as_str()) {
+            let exe = crate::layout::version_exe(&root, &tag);
+            let stat = stat_of(&exe);
+            let revalidate = known.core_checked.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+            if stat.is_some() && stat == known.core_stat && !revalidate {
+                known.pointer_tag = Some(tag);
+                return None;
+            }
+            let bytes = match std::fs::read(&exe) {
+                Ok(bytes) => {
+                    known.missing_logged = None;
+                    bytes
+                }
+                Err(_) => {
+                    if known.missing_logged.as_deref() != Some(tag.as_str()) {
+                        known.missing_logged = Some(tag.clone());
+                        eprintln!("lajush: {tag} is not installed yet; waiting for its binary to appear");
+                    }
+                    return None;
+                }
+            };
+            let hash = crate::update::sha256_hex(&bytes);
             known.pointer_tag = Some(tag);
+            known.core_stat = stat;
+            known.core_checked = Some(Instant::now());
+            if known.core_content.as_deref() == Some(hash.as_str()) {
+                return None;
+            }
+            known.core_content = Some(hash);
+            return Some(exe);
+        }
+        // The pointer has not moved since the last look and names a
+        // version the core does not run: that move was already made
+        // or skipped, and nothing changed since.
+        if known.pointer_tag.as_deref() == Some(tag.as_str()) {
             return None;
         }
         let update = crate::layout::version_exe(&root, &tag);
@@ -424,6 +478,8 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
         known.pointer_tag = Some(tag.clone());
         // Identical bytes under a new tag: the core already serves
         // them, so a move would change nothing.
+        known.core_stat = stat_of(&update);
+        known.core_checked = Some(Instant::now());
         if known.core_content.as_deref() == Some(hash.as_str()) {
             known.core_tag = Some(tag);
             return None;
@@ -625,7 +681,7 @@ mod tests {
         // Identical bytes under a new tag: the core already serves them.
         let exe = crate::layout::version_exe(&root, "v0.0.10");
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
-        std::fs::write(&exe, b"newer").unwrap();
+        std::fs::write(&exe, b"new3r").unwrap();
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.10").unwrap();
         assert_eq!(new_update(&program, &mut known), None, "the same bytes under a new tag change nothing");
         std::fs::write(crate::layout::pointer_path(&root), "v9.9.9").unwrap();
