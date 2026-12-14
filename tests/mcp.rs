@@ -1418,7 +1418,8 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
                 break;
             }
         }
-        current = moved.unwrap_or_else(|| panic!("no move {extra}; cores {:?}; stderr {:?}", relay_core_pids(relay), c.stderr.lock().unwrap()));
+        current =
+            moved.unwrap_or_else(|| panic!("no move {extra}; cores {:?}; stderr {:?}", relay_core_pids(relay), c.stderr.lock().unwrap()));
         assert_eq!(relay_core_pids(relay).len(), want, "cores after move {extra}: {:?}", relay_core_pids(relay));
     }
 
