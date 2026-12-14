@@ -193,6 +193,25 @@ impl Builtin {
     }
 }
 
+/// A standard stream whose descriptor is not open: every write
+/// fails `EBADF`, as writing gawk's `stdout` or `stderr` does
+/// after `1>&-` or `2>&-` (#18). A flush alone succeeds, as
+/// gawk's `fflush` of a stream with nothing buffered does: only
+/// bytes meeting the stream fail.
+#[cfg(unix)]
+struct ClosedFd;
+
+#[cfg(unix)]
+impl Write for ClosedFd {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub struct Awk {
     args: Vec<CommandArg>,
 }
@@ -234,7 +253,20 @@ impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
         };
         let tz = shell.env_str("TZ").map(std::borrow::Cow::into_owned);
         let shell_io = ShellIo { stdin: &stdin, path: &path, device: &device, env, exec: &exec, tz };
-        let status = awk_main(&args, shell_io, Box::new(context.stdout()), Box::new(context.stderr()));
+        let out: Box<dyn Write> = Box::new(context.stdout());
+        let err: Box<dyn Write> = Box::new(context.stderr());
+        // A standard stream whose descriptor is closed (`1>&-`,
+        // `2>&-`) still stands as awk's stream, and writing it
+        // fails `EBADF` where the write meets it, as gawk's
+        // does (#18). The shell's own writer for a missing
+        // descriptor fails with no errno instead, so it is
+        // replaced here, at the boundary, not mapped by its
+        // text later. On Windows the shell's writer stands.
+        #[cfg(unix)]
+        let out: Box<dyn Write> = if context.try_fd(OpenFiles::STDOUT_FD).is_none() { Box::new(ClosedFd) } else { out };
+        #[cfg(unix)]
+        let err: Box<dyn Write> = if context.try_fd(OpenFiles::STDERR_FD).is_none() { Box::new(ClosedFd) } else { err };
+        let status = awk_main(&args, shell_io, out, err);
         Ok(ExecutionResult::new(status))
     }
 }
