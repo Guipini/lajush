@@ -8,7 +8,27 @@ A fast, native command runner for AI agents on Windows (and, newer, Linux). One 
 
 ## Install
 
-Windows (x64), and Linux (x86_64), newer and less tried. The steps below are for Windows; on Linux download `lajush-linux-x86_64` and `SHA256SUMS`, check it with `sha256sum --check --ignore-missing SHA256SUMS`, rename it to `lajush`, make it executable, and run `lajush install --dry-run`, then `lajush install`. On Linux install finds the clients' folders from `HOME` (and `XDG_CONFIG_HOME`).
+Windows x64 and Linux x86_64 only. **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing.
+
+One line, Linux:
+
+```
+curl -fsSL https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.sh | sh
+```
+
+One line, Windows (PowerShell):
+
+```
+irm https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.ps1 | iex
+```
+
+Update and uninstall are the same line with a mode: append `| sh -s -- update` (or `uninstall`) on Linux; on Windows run `& ([scriptblock]::Create((irm https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.ps1))) update` (or `uninstall`). Uninstall is clean: the program, its version directory, the PATH entry and temporary output all go; a `bash`/`sh` file beside the launcher is removed only when it is byte-identical to lajush, so your own files stay.
+
+The installer downloads the newest stable release, verifies it against the release `SHA256SUMS` before installing anything (a missing or mismatching checksum aborts and leaves any existing install untouched), puts the launcher in `<prefix>/bin` (`~/.local/bin` on Linux, `%LOCALAPPDATA%\lajush\bin` on Windows) with each version under `<prefix>/lib/lajush/<tag>` plus `current`/`previous` pointers, adds `<prefix>/bin` to your PATH, and runs `lajush install` to set up agent clients. `LAJUSH_VERSION=vX.Y.Z` pins a release; `LAJUSH_NO_CLIENT_INSTALL=1` and `LAJUSH_NO_PATH=1` opt out of those steps. Restart your agent clients afterwards.
+
+Honest note: the one-liners above fetch the installer script from the mutable `dev` branch. The script verifies the downloaded program against `SHA256SUMS`, but that does not prove the script itself. To inspect first, download `install.sh`/`install.ps1`, read it, then run it. From the next release the scripts are also release assets covered by `SHA256SUMS`, and the one-liners can move to `releases/latest/download/`.
+
+The manual steps below still work as a fallback. A program kept outside a `bin` directory (such as `C:\tools\lajush`) stays single-file and does not move into the `bin`/`lib` layout. On Linux `lajush install` finds the clients' folders from `HOME` (and `XDG_CONFIG_HOME`).
 
 ### Let your AI agent install it
 
@@ -75,7 +95,7 @@ Times from [one benchmark run](docs/benchmark.md) on a GitHub Windows runner, ms
 | Small commands (`head`, `grep`, `sed -n 5p`, `ls`) | 43–56 | 340–410 | 0.35–0.40 |
 | Over 105,000 lines (`wc`, `grep -c`, `awk`) | 45–64 | 590–1,600 | 0.5–30 |
 
-lajush won all 28 rows of that run, against fastsh v1.4.2 and warm PowerShell too. `run_batch` also runs several commands side by side in one tool call.
+lajush won all 28 rows of that run, against fastsh v1.4.2 and warm PowerShell too. These are that run's numbers (lajush 0.0.1, fastsh v1.4.2), not a current-version claim; a pinned fastsh v1.5.0 comparison has not been run yet. `run_batch` also runs several commands side by side in one tool call.
 
 ### Against fastsh
 
@@ -83,7 +103,7 @@ fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. On t
 
 ### On Linux (measured here, 12 Dec 2026)
 
-lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.9 measurement — v0.0.9 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server holds about 2.4 MB RSS, flat over 100 calls.
+lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.9 measurement — v0.0.9 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
 
 Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
@@ -103,7 +123,12 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
   `lajush run true` median 31.804 ms against the base build's
   32.825 ms (0.9689x) and Git Bash's 34.428 ms (0.9238x); an empty
   two-process baseline took 11.692 ms in the same session. The
-  absolute ≤5.0 ms target is still not met and #26 stays open.
+  absolute ≤5.0 ms target is still not met (NOT ACHIEVED) and #26
+  stays open. The current #26 gate is the combined one: median
+  ≤22.408 ms, p95 ≤24.650 ms, Git Bash ratio ≤1.00x and empty2 ratio
+  ≤2.00x, passing 3/3 Windows CI sessions at n=120 per lane. Latest
+  measured: median 24.394 ms and empty2 ratio 2.78–2.85x, so the
+  combined gate has NOT passed yet.
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
