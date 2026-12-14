@@ -1581,6 +1581,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The swap lock is one holder at a time, deterministically: a
+    /// second acquirer times out while the first holds it and gets it
+    /// once the first drops it, and a live holder of the old token
+    /// lock alone (an earlier release mid-swap) is waited for, never
+    /// displaced (#25: renaming a successor's token lock aside could
+    /// let a third process in while the successor still held it).
+    #[test]
+    fn the_swap_lock_admits_one_holder_at_a_time() {
+        let dir = prefix("swap_lock_one_holder");
+        let root = root(&dir);
+        let first = lock_swap(&root).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held_root = root.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(lock_swap_wait(&held_root, Duration::from_millis(300)).is_err());
+        });
+        assert!(rx.recv_timeout(Duration::from_secs(5)).expect("the second acquirer answers"), "no second holder while the first holds");
+        drop(first);
+        let second = lock_swap_wait(&root, Duration::from_secs(5)).expect("the lock frees on drop");
+        drop(second);
+        // An earlier release holds only the token lock: its live
+        // holder is respected until the token goes away.
+        std::fs::write(root.join("swap.lock"), format!("{}-999", std::process::id())).unwrap();
+        assert!(lock_swap_wait(&root, Duration::from_millis(300)).is_err(), "a live token holder is not displaced");
+        std::fs::remove_file(root.join("swap.lock")).unwrap();
+        let third = lock_swap_wait(&root, Duration::from_secs(5)).expect("the lock is free once the token is gone");
+        drop(third);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A swap to the version already current returns without taking
     /// the swap lock, and a current version with no binary still
     /// errors without it (#25).
