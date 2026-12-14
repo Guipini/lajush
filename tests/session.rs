@@ -202,8 +202,9 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
     let path = file.to_str().unwrap().replace('\\', "/");
     let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
     // The oldest background job would write the file after 5 s if left alone.
-    let o = s.run(&format!("(sleep 5; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
+    let o = s.run(&format!("echo $$; (sleep 5; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
     assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
+    let oldest_worker: u32 = o.stdout.trim().parse().unwrap();
     for _ in 0..16 {
         let o = s.run("sleep 30 >/dev/null 2>&1 &", None, None, None);
         assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
@@ -216,19 +217,11 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
     s.shutdown();
     #[cfg(unix)]
     {
-        // No zombie child of this process is left behind.
-        let me = std::process::id();
-        let mut zombies = Vec::new();
-        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
-            let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
-            let mut fields = rest.split_whitespace();
-            let (Some(state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
-            if state == "Z" && ppid.parse::<u32>() == Ok(me) {
-                zombies.push(entry.file_name().to_string_lossy().into_owned());
-            }
-        }
-        assert!(zombies.is_empty(), "zombie children left: {zombies:?}");
+        // The oldest worker was stopped and waited for: no zombie of it is
+        // left. (Other tests in this process may leave zombies of their
+        // own, so only this worker is checked.)
+        let stat = std::fs::read_to_string(format!("/proc/{oldest_worker}/stat")).unwrap_or_default();
+        assert!(!stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')), "oldest worker {oldest_worker} is a zombie");
     }
     let _ = std::fs::remove_file(&file);
 }
