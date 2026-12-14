@@ -1013,11 +1013,13 @@ mod tests {
         }
         c.push(text.as_bytes());
         let out = c.finish();
+        // Errors first; the three warning slots left spread over the cut
+        // warnings (first, middle, last), not the first three.
         let want = [
             "[summary: 2 error lines, 10 warning lines]",
             "[line 100: warning: middle 100]",
-            "[line 101: warning: middle 101]",
-            "[line 102: warning: middle 102]",
+            "[line 103: warning: middle 103]",
+            "[line 106: warning: middle 106]",
             "[line 150: error: a]",
             "[line 151: error: b]",
         ];
@@ -1083,6 +1085,145 @@ mod tests {
         c.push(text.as_bytes());
         let out = c.finish();
         assert_eq!(summary(&out), ["[summary: 1 error line]", "[line 150: error: boom]"], "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// #54: uppercase `ERROR` lines without a colon are error lines, and
+    /// the quotes spread over the cut part so a middle error is shown, not
+    /// only the first few cut.
+    #[test]
+    fn a_cut_log_of_uppercase_errors_quotes_a_middle_one() {
+        let files = files_in("summary_uppercase");
+        let mut c = Capped::with_files(4096, &files);
+        let mut text = String::new();
+        for i in 1..=5000 {
+            if i % 25 == 0 {
+                text.push_str(&format!("ERROR code=ERR{i:04} path=/srv/app/file{i}.rs detail=failure-{i}\n"));
+            } else {
+                text.push_str(&format!("INFO request {i} ok latency_ms={}\n", i % 89));
+            }
+        }
+        text.push_str("summary: 200 errors in 5000 lines\n");
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 200 error lines]"), "{out}");
+        assert!(shown.iter().any(|l| l.contains("ERR2500")), "{shown:?}");
+        assert!(shown.len() <= 6, "at most five quotes: {shown:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// The uppercase level tokens stand alone: counters and names holding
+    /// them are not issues, and bare lowercase words are not either.
+    #[test]
+    fn uppercase_level_tokens_stand_alone() {
+        let files = files_in("summary_levels");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            match i {
+                120 => text.push_str("ERROR code=ERR1 failed\n"),
+                121 => text.push_str("[ERROR] request failed\n"),
+                122 => text.push_str("12:34:56 ERROR timeout\n"),
+                130 => text.push_str("WARN retrying\n"),
+                131 => text.push_str("[WARNING] deprecated\n"),
+                140 => text.push_str("ERRORS=0\n"),
+                141 => text.push_str("ERROR=0 WARN=0\n"),
+                142 => text.push_str("HAS_ERROR_FLAG=1 MYERROR x\n"),
+                143 => text.push_str("no errors found\n"),
+                144 => text.push_str("error handling completed\n"),
+                _ => text.push_str(&format!("step {i}\n")),
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert_eq!(summary(&out).first(), Some(&"[summary: 3 error lines, 2 warning lines]"), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// Warnings never take a quote slot an error could use (#54, build.log).
+    #[test]
+    fn warnings_do_not_take_error_quote_slots() {
+        let files = files_in("summary_error_slots");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            match i {
+                100..=109 => text.push_str(&format!("warning: w{i}\n")),
+                150..=159 => text.push_str(&format!("error: e{i}\n")),
+                _ => text.push_str(&format!("step {i}\n")),
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 10 error lines, 10 warning lines]"), "{out}");
+        assert_eq!(shown.len(), 6, "five quotes: {shown:?}");
+        assert!(shown[1..].iter().all(|l| l.contains("error: e")), "{shown:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// Quote candidates cover a long stream, not only its first errors:
+    /// with 2,000 errors cut, one near the middle is quoted.
+    #[test]
+    fn summary_quotes_cover_a_long_stream() {
+        let files = files_in("summary_long");
+        let mut c = Capped::with_files(4096, &files);
+        let mut text = String::new();
+        for i in 1..=20_000 {
+            if i % 10 == 0 {
+                text.push_str(&format!("ERROR code=ERR{i} failed\n"));
+            } else {
+                text.push_str(&format!("INFO request {i} ok\n"));
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 2000 error lines]"), "{shown:?}");
+        let numbers: Vec<u64> = shown[1..]
+            .iter()
+            .filter_map(|l| l.strip_prefix("[line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()))
+            .collect();
+        assert!(numbers.iter().any(|n| (9_000..=11_000).contains(n)), "{numbers:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// #54: kept files survive the server; a later sweep removes ones older
+    /// than a day and, past the total cap, the oldest first, but never a
+    /// file this process kept or one that is not lajush's.
+    #[test]
+    fn sweep_bounds_kept_files_across_processes() {
+        let files = OutputFiles { total_cap: 1000, ..files_in("sweep_cap") };
+        std::fs::create_dir_all(&files.dir).unwrap();
+        let aged = |name: &str, bytes: usize, hours: u64| {
+            let path = files.dir.join(name);
+            std::fs::write(&path, vec![b'x'; bytes]).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+            path
+        };
+        let stale = aged("lajush-output-999999-0.txt", 10, 25);
+        let oldest = aged("lajush-output-999999-1.txt", 600, 3);
+        let newer = aged("lajush-output-999999-2.txt", 600, 2);
+        let unrelated = aged("other.txt", 600, 30);
+        sweep(&files);
+        assert!(!stale.exists(), "older than a day");
+        assert!(!oldest.exists(), "oldest past the total cap");
+        assert!(newer.exists(), "under the cap once the oldest goes");
+        assert!(unrelated.exists(), "not a kept file");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let files = files_in("private");
+        let mut c = Capped::with_files(100, &files);
+        c.push("x\n".repeat(1000).as_bytes());
+        let path = c.finish_kept().1.unwrap().path;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&files.dir);
     }
 
