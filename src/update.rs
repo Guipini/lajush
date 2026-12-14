@@ -1193,6 +1193,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&_dir);
     }
 
+    /// A refused staged version is probed once per apply, not twice:
+    /// the swap's refusal is the classification, so apply does not
+    /// probe again to tell a refusal from a failed write (#25).
+    #[test]
+    #[cfg(unix)]
+    fn a_refused_staged_version_is_probed_once() {
+        let (_dir, root) = layout_prefix("probe_once");
+        stand_in(&crate::layout::version_dir(&root, "v0.0.8"));
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        let counter = _dir.join("probes.txt");
+        let bad = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::create_dir_all(&bad).unwrap();
+        let candidate = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::write(&candidate, format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", counter.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(apply_staged(&exe), Ok(false), "the refused version does not apply");
+        let probes = std::fs::read_to_string(&counter).unwrap_or_default().lines().count();
+        assert_eq!(probes, 1, "the refused candidate is probed exactly once");
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
     /// In the versioned layout the bash/sh copies beside the launcher are
     /// made sure to exist as launcher copies; a foreign file of that name
     /// is left alone.

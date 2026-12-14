@@ -1333,6 +1333,100 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A swap-lock holder that is a zombie is dead: its lock is stolen
+    /// at once, not only once it has been untouched for over 60 s (#25).
+    #[test]
+    #[cfg(unix)]
+    fn a_zombie_lock_holder_is_dead_and_its_lock_is_stolen() {
+        let dir = prefix("zombie_lock");
+        let root = root(&dir);
+        let mut child = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let pid = child.id();
+        let stat = format!("/proc/{pid}/stat");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = std::fs::read_to_string(&stat).ok().and_then(|text| {
+                text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
+            });
+            if state == Some('Z') {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the child never became a zombie (state {state:?})");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::write(root.join("swap.lock"), format!("{pid}-999")).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held_root = root.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(lock_swap(&held_root).map(|guard| guard.token));
+        });
+        let stolen = rx.recv_timeout(Duration::from_secs(5));
+        let _ = child.wait();
+        assert!(stolen.is_ok_and(|result| result.is_ok()), "a zombie's lock is stolen at once: {stolen:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A swap to the version already current returns without taking
+    /// the swap lock, and a current version with no binary still
+    /// errors without it (#25).
+    #[test]
+    #[cfg(unix)]
+    fn a_swap_to_the_current_version_takes_no_lock() {
+        let dir = prefix("swap_current_no_lock");
+        let root = root(&dir);
+        stand_in(&version_dir(&root, "v0.0.8"));
+        std::fs::write(pointer_path(&root), "v0.0.8").unwrap();
+        let _held = lock_swap(&root).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let swap_root = root.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(swap_to(&swap_root, "v0.0.8"));
+        });
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(5)).expect("the current swap does not wait for the lock"),
+            Ok((false, Some("v0.0.8".to_owned())))
+        );
+        std::fs::write(pointer_path(&root), "v0.0.9").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let swap_root = root.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(swap_to(&swap_root, "v0.0.9").is_err());
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("the missing current errors without the lock"), true);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Stale pointer tmp files are swept: a dead writer's tmp goes, a
+    /// live writer's tmp stays however old it is, and files that are
+    /// not pointer tmps are left alone (#25).
+    #[test]
+    fn stale_pointer_tmp_files_are_swept_and_live_ones_kept() {
+        let dir = prefix("stale_tmp");
+        let root = root(&dir);
+        std::fs::write(pointer_path(&root), "v0.0.8").unwrap();
+        let dead_current = root.join("current.tmp-3999999999-0");
+        let dead_previous = root.join("previous.tmp-3999999999-0");
+        let live = root.join(format!("current.tmp-{}-0", std::process::id()));
+        let unrelated = root.join("notes.tmp-3999999999-0");
+        let dead_dir = root.join("current.tmp-3999999999-1");
+        for path in [&dead_current, &dead_previous, &live, &unrelated] {
+            std::fs::write(path, "v0.0.9").unwrap();
+        }
+        std::fs::create_dir_all(&dead_dir).unwrap();
+        // The live writer's tmp is ancient: age alone never deletes it.
+        let file = std::fs::File::options().write(true).open(&live).unwrap();
+        file.set_modified(std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1)).unwrap();
+        drop(file);
+        write_pointer(&root, "v0.0.9").unwrap();
+        prune(&root);
+        assert!(!dead_current.exists(), "a dead writer's current tmp is swept");
+        assert!(!dead_previous.exists(), "a dead writer's previous tmp is swept");
+        assert!(live.exists(), "a live writer's tmp is kept however old");
+        assert!(unrelated.exists(), "a file that is no pointer tmp is left alone");
+        assert!(dead_dir.exists(), "a directory is left alone");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn clients_run_the_launcher_not_a_versioned_binary() {
         let dir = prefix("launcher_for");
