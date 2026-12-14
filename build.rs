@@ -1,4 +1,4 @@
-//! Windows MSVC linker options for the `lajush` binary (#26 A2).
+//! Windows MSVC linker options for the `lajush` binary (#26 A2/A2b).
 //!
 //! Delay-load the system DLLs that a plain `lajush run "true"` never
 //! calls, so the loader does not map them (or what they pull in, such
@@ -10,11 +10,14 @@
 //!
 //! Deliberately not delay-loaded: kernel32/ntdll (the delay-load
 //! helper itself needs kernel32; ntdll is always present),
-//! api-ms-win-core-synch (WaitOnAddress is on the std sync path),
-//! advapi32/bcrypt/bcryptprimitives (randomness/security may be
-//! called during early startup, so delaying would only move the
-//! load). Every DLL listed is an in-box system DLL, so a first call
-//! cannot fail to find it on a supported Windows.
+//! api-ms-win-core-synch (WaitOnAddress is on the std sync path), and
+//! bcrypt/bcryptprimitives (randomness may be called during early
+//! startup, so delaying would only move the load). A2b adds advapi32:
+//! its security/token and SystemFunction036 calls are first exercised
+//! by CI smoke tests after the PE delay-import layout check, because
+//! mixed-case advapi32/ADVAPI32 import descriptors are a known
+//! link-order hazard. Every DLL listed is an in-box system DLL, so a
+//! first call cannot fail to find it on a supported Windows.
 //!
 //! Link arguments are scoped to the `lajush` binary only
 //! (`rustc-link-arg-bin`), so test/bench harnesses that may not
@@ -30,8 +33,17 @@ fn main() {
     // winhttp: `fetch` on Windows only. ws2_32: std net / MCP HTTP.
     // user32: keyboard layout / foreground window. version: file
     // version info (update/install). mpr: WNetGetConnectionW (UNC).
-    // userenv: profile directory (install).
-    for dll in ["winhttp.dll", "ws2_32.dll", "user32.dll", "version.dll", "mpr.dll", "userenv.dll"] {
+    // userenv: profile directory (install). advapi32: token/security
+    // descriptors and SystemFunction036 randomness (A2b).
+    for dll in [
+        "winhttp.dll",
+        "ws2_32.dll",
+        "user32.dll",
+        "version.dll",
+        "mpr.dll",
+        "userenv.dll",
+        "advapi32.dll",
+    ] {
         println!("cargo::rustc-link-arg-bin=lajush=/DELAYLOAD:{dll}");
     }
     println!("cargo::rustc-link-arg-bin=lajush=delayimp.lib");

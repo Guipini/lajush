@@ -79,6 +79,37 @@ jobs:
             ${{ runner.os }}-rust-1.99.0-registry-
       - name: Build release binary
         run: cargo build --release --locked
+      # A2b hard gate: mixed-case advapi32/ADVAPI32 delay descriptors can
+      # produce a negative delayimp index layout. Refuse to smoke or
+      # measure unless the PE layout is exactly the safe shape.
+      - name: Check PE delay-import layout (A2b)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/test_pe_delay_check.py
+          python tools/pe_delay_check.py target/release/lajush.exe \
+            --expect-delay winhttp.dll,ws2_32.dll,user32.dll,version.dll,mpr.dll,userenv.dll,advapi32.dll \
+            | tee pe-delay-check.json
+      - name: Smoke advapi32 first calls (A2b)
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe=./target/release/lajush.exe
+          for i in 1 2; do
+            "$exe" run "true"
+            whoami_out=$("$exe" run "whoami")
+            test -n "$whoami_out"
+            ls_out=$("$exe" run "ls -l .")
+            test -n "$ls_out"
+            random_out=$("$exe" run 'echo $RANDOM')
+            case "$random_out" in
+              ''|*[!0-9]*) echo "bad RANDOM output: $random_out" >&2; exit 1 ;;
+            esac
+            shuf_out=$("$exe" run "printf 'a\nb\nc\n' | shuf")
+            test "$(printf '%s\n' "$shuf_out" | sort | tr '\n' ' ')" = "a b c "
+            mktemp_out=$("$exe" run "mktemp")
+            test -n "$mktemp_out"
+          done
       # P0 empty baselines: a rustc -O empty main, and an empty parent
       # that launches it directly (no shell) and waits for its exit.
       - name: Build empty baseline binaries
