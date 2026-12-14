@@ -10,7 +10,9 @@ On macOS there is no binary to install: the test asserts install.sh
 refuses clearly and installs nothing.
 
 Usage: installer_test.py --binary target/release/lajush[.exe]
-       installer_test.py --expect-refusal        (macOS)
+       installer_test.py --expect-refusal        (macOS, native)
+       installer_test.py --expect-refusal-stubbed (uname stubbed to Darwin;
+                                                   synthetic, not native)
 """
 
 import argparse
@@ -55,6 +57,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary")
     parser.add_argument("--expect-refusal", action="store_true")
+    parser.add_argument("--expect-refusal-stubbed", action="store_true")
     args = parser.parse_args()
 
     windows = platform.system() == "Windows"
@@ -102,9 +105,19 @@ def main():
                 cmd = ["sh", str(ROOT / "install.sh"), mode]
             return subprocess.run(cmd, env=run_env, capture_output=True, text=True)
 
-        if args.expect_refusal:
-            result = run_installer("install")
-            check("macOS refusal exit", result.returncode != 0, result.stdout + result.stderr)
+        if args.expect_refusal or args.expect_refusal_stubbed:
+            extra = None
+            if args.expect_refusal_stubbed:
+                stub = td / "stub-bin"
+                stub.mkdir()
+                uname = stub / "uname"
+                uname.write_text("#!/bin/sh\n"
+                                 "case \"$1\" in -s) echo Darwin;; "
+                                 "-m) echo arm64;; *) echo Darwin;; esac\n")
+                uname.chmod(0o755)
+                extra = {"PATH": str(stub) + os.pathsep + env["PATH"]}
+            result = run_installer("install", extra)
+            check("macOS refusal exit (stubbed)" if args.expect_refusal_stubbed else "macOS refusal exit", result.returncode != 0, result.stdout + result.stderr)
             check(
                 "macOS refusal message",
                 "macOS is not supported" in (result.stdout + result.stderr),
