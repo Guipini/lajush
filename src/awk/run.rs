@@ -415,13 +415,13 @@ impl Reader {
 /// boundary; nothing here claims otherwise.
 const OUT_CAP: usize = 64 * 1024;
 
-/// An output pipe's buffer (#15): far smaller than a file's, so a
-/// reader that exits early is met by a print while the program is
-/// still printing, as gawk's small stdio buffer meets it. A 64 KiB
-/// buffer in front of a 64 KiB OS pipe would hold the whole of a
-/// typical burst and only fail at `close`, after the marker the
-/// program prints next; 8 KiB streams and stays bounded.
-const PIPE_CAP: usize = 8 * 1024;
+/// An output pipe has no buffer at all (#15): gawk marks a pipe
+/// redirection `RED_NOBUF`, so every print writes straight to the
+/// command and the data is with it before any flush, `system()` or
+/// `close`. A buffer here would hold a small print back, let a
+/// command that exits at once go first, and make the `close`
+/// flush meet a broken pipe gawk never sees; write-through also
+/// keeps memory bounded by holding nothing.
 
 /// A writer with a 64 KiB buffer of its own (see [`OUT_CAP`] for why
 /// it is not gawk's 4 KiB stdio buffer): a write that would overflow
@@ -552,8 +552,8 @@ enum Output {
     /// A standard-error entry: write-through over the shared
     /// standard-error stream, under its own name.
     Stderr,
-    /// A running command's input, streamed through a bounded
-    /// buffer from the first print (#15).
+    /// A running command's input, written through unbuffered
+    /// from the first print (#15).
     Pipe(PipeOut),
 }
 
@@ -604,30 +604,33 @@ impl FileOut {
 }
 
 /// An output pipe and its unresolved error indicator (see
-/// [`Pending`]): a bounded buffer (see [`PIPE_CAP`]) and the same
-/// indicator a file has, over the running command's input, with
-/// the one wait for its status kept apart from the writer so
-/// closing can flush, drop the writer (EOF) and only then wait,
-/// whatever the flush did.
+/// [`Pending`]): write-through over the running command's input,
+/// with the one wait for its status kept apart from the writer
+/// so closing can drop the writer (EOF) and only then wait,
+/// whatever any flush did. `unflushed` is the remainder gawk's
+/// stdio leaves after a nonfatal write failure: the first failed
+/// print sets the indicator, prints that fail while it stands
+/// leave a remainder the next flush, `close` or finalisation
+/// reports once, as gawk's `fflush` after a broken pipe does.
 struct PipeOut {
     writer: OutBuf,
     pending: Pending,
+    unflushed: Option<io::Error>,
     wait: Box<dyn FnOnce() -> Result<u8, String>>,
 }
 
 impl PipeOut {
     fn new(child: PipeChild) -> PipeOut {
-        PipeOut { writer: OutBuf::with_capacity(child.writer, PIPE_CAP), pending: Pending::No, wait: child.wait }
+        // Capacity zero: every write goes straight through.
+        PipeOut { writer: OutBuf::with_capacity(child.writer, 0), pending: Pending::No, unflushed: None, wait: child.wait }
     }
 
-    /// Flushes what is buffered, drops the writer so the command
-    /// sees EOF, and waits for it: its status, and the flush's
-    /// failure if it had one, kept apart. The wait runs whatever
-    /// the flush did, so no path leaves the command unreaped.
+    /// Drops the writer so the command sees EOF, and waits for
+    /// it: its status, and the remainder's failure if one stands,
+    /// kept apart. The wait runs whatever the flush did, so no
+    /// path leaves the command unreaped.
     fn close(mut self) -> (Result<u8, String>, Option<io::Error>) {
-        // Only the buffered bytes: an empty buffer has nothing to
-        // fail, whatever a bare flush of the writer would say.
-        let failed = self.writer.flush_buf().err();
+        let failed = self.unflushed.take().or_else(|| self.writer.flush_buf().err());
         if failed.is_some() {
             self.writer.discard();
         }
@@ -2424,13 +2427,13 @@ impl<'p> Interp<'p> {
             ClearedErrno,
             Failed(io::Error),
         }
-        // A file and a pipe write alike, through the bounded
-        // buffer: a write that meets the device and fails, a
+        // A file writes through its buffer and a pipe straight
+        // through: a write that meets the device and fails, a
         // pipe's reader gone included, discards the buffer and
         // leaves the indicator to resolve, and a successful write
-        // resolves a nonfatal one, empty or merely buffered as it
-        // may be. The command's own status is never consulted
-        // here; only the writer's error is a write error.
+        // resolves a nonfatal one. The command's own status is
+        // never consulted here; only the writer's error is a
+        // write error.
         let wrote = match &mut self.outputs[i].output {
             Output::Stdout | Output::Stderr => unreachable!("handled above"),
             Output::File(f) => {
@@ -2456,6 +2459,7 @@ impl<'p> Interp<'p> {
                     Ok(()) => {
                         if was == Pending::Nonfatal {
                             p.pending = Pending::No;
+                            p.unflushed = None;
                             Wrote::ClearedErrno
                         } else {
                             Wrote::Done
@@ -2463,6 +2467,15 @@ impl<'p> Interp<'p> {
                     }
                     Err(e) => {
                         p.writer.discard();
+                        if was == Pending::Nonfatal {
+                            // A print failing while the indicator
+                            // stands leaves the remainder the next
+                            // flush reports once (see [`PipeOut`]).
+                            p.unflushed = Some(match e.raw_os_error() {
+                                Some(code) => io::Error::from_raw_os_error(code),
+                                None => io::Error::new(e.kind(), e.to_string()),
+                            });
+                        }
                         Wrote::Failed(e)
                     }
                 }
@@ -2701,7 +2714,16 @@ impl<'p> Interp<'p> {
     fn flush_entry(&mut self, i: usize, ctx: FlushCtx, warn_nonfatal: bool) -> FlushOutcome {
         let failed = match &mut self.outputs[i].output {
             Output::File(f) if f.pending == Pending::No => f.writer.flush().err(),
-            Output::Pipe(p) if p.pending == Pending::No => p.writer.flush().err(),
+            // A pipe's remainder is reported here once, as gawk's
+            // flush after a broken pipe reports it; with none
+            // standing, a standing indicator alone succeeds.
+            Output::Pipe(p) => p.unflushed.take().or_else(|| {
+                if p.pending == Pending::No {
+                    p.writer.flush().err()
+                } else {
+                    None
+                }
+            }),
             _ => None,
         };
         let Some(e) = failed else {
@@ -6046,16 +6068,19 @@ mod tests {
                 interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
                 interp.write(Some(&pipe_redirect("head -c 10")), &vec![b'x'; OUT_CAP], false).expect("nonfatal write");
                 assert_eq!(&*interp.gstr(ERRNO), "Broken pipe");
-                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("buffered write");
+                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("remainder write");
                 assert_eq!(interp.fflush(Some("head -c 10")).expect("nonfatal fflush"), -1.0);
+                assert_eq!(interp.fflush(Some("head -c 10")).expect("second fflush"), 0.0);
                 assert_eq!(&*interp.gstr(ERRNO), "Broken pipe");
                 assert_eq!(interp.close("head -c 10").expect("close"), 7.0);
                 assert_eq!(&*interp.gstr(ERRNO), "");
             },
         );
         assert_eq!(*waits.borrow(), 1, "waited exactly once");
-        // Closing with bytes still buffered meets the real error:
+        // Closing with a remainder standing meets the real error:
         // under `NONFATAL` the status stands and `ERRNO` is set.
+        // One failed print alone leaves no remainder, and its
+        // close clears `ERRNO` instead, as gawk has it.
         let waits = Rc::new(RefCell::new(0));
         let kept = waits.clone();
         with_interp_spawn(
@@ -6064,7 +6089,8 @@ mod tests {
             move |_| Ok(broken_child(kept.clone(), 7)),
             |interp| {
                 interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
-                interp.write(Some(&pipe_redirect("exit 7")), b"x\n", false).expect("buffered write");
+                interp.write(Some(&pipe_redirect("exit 7")), b"x\n", false).expect("nonfatal write");
+                interp.write(Some(&pipe_redirect("exit 7")), b"y\n", false).expect("remainder write");
                 assert_eq!(interp.close("exit 7").expect("close"), 7.0);
                 assert_eq!(&*interp.gstr(ERRNO), "Broken pipe");
             },
@@ -6081,7 +6107,8 @@ mod tests {
             move |_| Ok(broken_child(kept.clone(), 0)),
             |interp| {
                 interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
-                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("buffered write");
+                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("nonfatal write");
+                interp.write(Some(&pipe_redirect("head -c 10")), b"y\n", false).expect("remainder write");
                 let outcome = interp.flush_all(FlushCtx::FflushAll).expect("nonfatal flush_all");
                 assert!(outcome.nonfatal);
                 assert_eq!(interp.close("head -c 10").expect("close"), 0.0);
@@ -6142,7 +6169,7 @@ mod tests {
             Box::new(io::sink()),
             |_| Ok(PipeChild { writer: Box::new(io::sink()), wait: Box::new(|| Err("the command's thread stopped".into())) }),
             |interp| {
-                interp.write(Some(&pipe_redirect("cat")), b"x\n", false).expect("buffered write");
+                interp.write(Some(&pipe_redirect("cat")), b"x\n", false).expect("write");
                 assert_eq!(interp.close("cat").expect("close"), -1.0);
             },
         );
@@ -6151,7 +6178,10 @@ mod tests {
             Box::new(io::sink()),
             |_| Ok(PipeChild { writer: Box::new(BrokenWrite), wait: Box::new(|| Err("the command's thread stopped".into())) }),
             |interp| {
-                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("buffered write");
+                interp.array_of(PROCINFO).borrow_mut().set(Rc::from("NONFATAL"), Value::Num(1.0));
+                interp.write(Some(&pipe_redirect("head -c 10")), b"x\n", false).expect("nonfatal write");
+                interp.write(Some(&pipe_redirect("head -c 10")), b"y\n", false).expect("remainder write");
+                interp.array_of(PROCINFO).borrow_mut().remove("NONFATAL");
                 match interp.close("head -c 10") {
                     Err(Jump::Fatal(m)) => assert_eq!(m, "flush to \"head -c 10\" failed: Broken pipe"),
                     other => panic!("close gave {other:?}"),
