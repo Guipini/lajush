@@ -1354,6 +1354,80 @@ fn a_relay_stays_when_an_update_does_not_answer() {
     assert_eq!(said.matches("cannot move to").count(), 2, "{said}");
 }
 
+/// The cores a relay process holds: its direct lajush children.
+fn relay_core_pids(relay: u32) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        children_of(relay).into_iter().map(|(pid, _)| pid).collect()
+    }
+    #[cfg(unix)]
+    {
+        let mut pids = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+            let mut fields = rest.split_whitespace();
+            let (Some(_state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
+            if ppid.parse::<u32>() == Ok(relay)
+                && let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>()
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
+/// A relay keeps at most two old cores beside the current one: moving to a
+/// further update ends and waits for the oldest (FIFO), so repeated
+/// updates do not pile up core processes. An old core that dies on its own
+/// is reaped on the next request, not left a zombie until the relay ends.
+#[test]
+fn a_relay_caps_old_cores_and_reaps_dead_ones() {
+    let dir = scratch("relay_cap");
+    let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
+    let update = dir.join(format!("lajush{}.update", std::env::consts::EXE_SUFFIX));
+    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on")], None);
+    let relay = c.child.id();
+    assert_eq!(c.call(json!({"command": "echo start"})).0.lines().next(), Some("start"));
+    assert_eq!(relay_core_pids(relay).len(), 1, "one core at the start");
+    let mut current = relay_core_pids(relay)[0];
+
+    // Four moves: 2, then 3 cores (two old + current), then still 3.
+    for (extra, want) in [(1usize, 2usize), (2, 3), (3, 3), (4, 3)] {
+        let before = relay_core_pids(relay);
+        let mut later = std::fs::read(&program).unwrap();
+        later.extend(std::iter::repeat_n(0u8, extra));
+        std::fs::write(&update, later).unwrap();
+        let (text, _) = c.call(json!({"command": format!("echo move{extra}")}));
+        assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
+        assert_eq!(relay_core_pids(relay).len(), want, "cores after move {extra}: {:?}", relay_core_pids(relay));
+        current = *relay_core_pids(relay).iter().find(|pid| !before.contains(pid)).unwrap();
+    }
+
+    // Kill an old core (not the current one, the newest): the next request
+    // reaps it instead of leaving it held until the relay ends.
+    let cores = relay_core_pids(relay);
+    let old = *cores.iter().find(|&&pid| pid != current).unwrap();
+    kill_pid(old);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(c.call(json!({"command": "echo after"})).0.lines().next(), Some("after"));
+    assert!(!relay_core_pids(relay).contains(&old), "the dead old core {old} was not reaped: {:?}", relay_core_pids(relay));
+    #[cfg(unix)]
+    assert!(!Path::new(&format!("/proc/{old}")).exists(), "the dead old core {old} is still there (a zombie?)");
+
+    drop(c.stdin.take());
+    assert_eq!(c.child.wait().unwrap().code(), Some(0), "{:?}", c.stderr.lock().unwrap());
+}
+
 /// One HTTP exchange with `lajush mcp --http`: the status, the session id
 /// header, and the body. Every wait is bounded by [`HTTP_WAIT`]: a request
 /// the server never answers fails here with `what` naming the step,
