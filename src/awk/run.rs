@@ -656,6 +656,15 @@ enum Main {
     File(Reader),
 }
 
+/// How opening the next main input file went, kept apart from `ERRNO`
+/// (which `BEGINFILE` may change) so the cannot-open fatal and the
+/// directory warning after `BEGINFILE` rest on the saved result (#20).
+enum Opened {
+    Yes,
+    Directory,
+    Failed(io::Error),
+}
+
 /// gawk's `random()` (its `support/random.c`): the BSD generator with 63
 /// words of state, behind a 512-entry shuffle buffer (Bays and Durham).
 struct Random {
@@ -2985,12 +2994,18 @@ impl<'p> Interp<'p> {
         }
     }
 
-    /// Ends the current main input file: its `ENDFILE` rules run.
+    /// Ends the current main input file: its `ENDFILE` rules run. A
+    /// `nextfile` reaching here through a function call is fatal, as
+    /// gawk has it; the direct statement is rejected when parsing.
     fn end_file(&mut self) -> R<()> {
         if self.main.take().is_some() {
             let prog = self.prog;
             for s in &prog.end_file {
-                self.exec(s)?;
+                match self.exec(s) {
+                    Ok(()) => {}
+                    Err(Jump::NextFile) => return fatal("`nextfile' cannot be called from a `ENDFILE' rule"),
+                    Err(e) => return Err(e),
+                }
             }
         }
         Ok(())
@@ -3012,8 +3027,10 @@ impl<'p> Interp<'p> {
                 self.globals[FILENAME] = Cell::Val(Value::str("-"));
                 self.main = Some(Main::Stdin);
                 self.fnr = 0.0;
-                self.begin_file()?;
-                return Ok(true);
+                if self.begin_file("-", Opened::Yes)? {
+                    return Ok(true);
+                }
+                continue;
             }
             let argv = self.array_of(ARGV);
             let arg = argv.borrow().get(&self.argi.to_string()).map(|v| v.text("%.6g"));
@@ -3029,40 +3046,86 @@ impl<'p> Interp<'p> {
             self.any_file = true;
             self.globals[FILENAME] = Cell::Val(Value::Str(arg.clone()));
             self.fnr = 0.0;
-            if &*arg == "-" || &*arg == "/dev/stdin" {
+            // The open is attempted before `BEGINFILE` runs (#20):
+            // its result sets `ERRNO` for the rule, and `nextfile`
+            // there can still skip a file that did not open.
+            let opened = if &*arg == "-" || &*arg == "/dev/stdin" {
                 self.main = Some(Main::Stdin);
+                Opened::Yes
             } else if let Some(file) = (self.host.device)(&arg) {
                 self.main = Some(Main::File(Reader::new(Box::new(file))));
+                Opened::Yes
             } else {
                 let path = (self.host.path)(&arg);
                 if path.is_dir() {
-                    self.silent_flush_stdout();
-                    // As in `warn_at`: a diagnostic that itself
-                    // fails is dropped, but leaves standard
-                    // error's indicator standing.
-                    let written = writeln!(self.err, "awk: warning: command line argument `{arg}' is a directory: skipped")
-                        .and_then(|()| self.err.flush());
-                    if written.is_err() {
-                        self.err_fault = true;
+                    Opened::Directory
+                } else {
+                    match File::open(&path) {
+                        Ok(f) => {
+                            self.main = Some(Main::File(Reader::new(Box::new(f))));
+                            Opened::Yes
+                        }
+                        Err(e) => Opened::Failed(e),
                     }
-                    continue;
                 }
-                match File::open(&path) {
-                    Ok(f) => self.main = Some(Main::File(Reader::new(Box::new(f)))),
-                    Err(e) => return fatal(format!("cannot open file `{arg}' for reading: {}", os_error_text(&e))),
-                }
+            };
+            if self.begin_file(&arg, opened)? {
+                return Ok(true);
             }
-            self.begin_file()?;
-            return Ok(true);
         }
     }
 
-    fn begin_file(&mut self) -> R<()> {
+    /// Runs `BEGINFILE` for the main input file `arg`, whose open
+    /// went as `opened` says; true when its records are to be read,
+    /// false when it is skipped and the next argument is to be tried.
+    /// `ERRNO` and `PROCINFO["errno"]` follow the open result before
+    /// the rule runs, cleared on success whether or not a rule
+    /// exists, and `$0` and the fields are cleared, as gawk does
+    /// (#20). `nextfile` in the rule skips the file: `ENDFILE` runs
+    /// only for a file that opened. Without it, a directory is
+    /// warned about and skipped and any other failure is the usual
+    /// cannot-open fatal, both after the rule.
+    fn begin_file(&mut self, arg: &str, opened: Opened) -> R<bool> {
+        self.record = Rc::from("");
+        self.fields.clear();
+        self.split_done = true;
+        self.split_pos = 0;
+        self.dirty = false;
+        self.nf = 0;
+        match &opened {
+            Opened::Yes => self.clear_errno(),
+            Opened::Directory => self.set_errno("Is a directory", if cfg!(unix) { Some(21) } else { None }),
+            Opened::Failed(e) => self.set_errno_error(e),
+        }
         let prog = self.prog;
         for s in &prog.begin_file {
-            self.exec(s)?;
+            match self.exec(s) {
+                Ok(()) => {}
+                Err(Jump::NextFile) => {
+                    if matches!(opened, Opened::Yes) {
+                        self.end_file()?;
+                    }
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
         }
-        Ok(())
+        match opened {
+            Opened::Yes => Ok(true),
+            Opened::Directory => {
+                self.silent_flush_stdout();
+                // As in `warn_at`: a diagnostic that itself
+                // fails is dropped, but leaves standard
+                // error's indicator standing.
+                let written = writeln!(self.err, "awk: warning: command line argument `{arg}' is a directory: skipped")
+                    .and_then(|()| self.err.flush());
+                if written.is_err() {
+                    self.err_fault = true;
+                }
+                Ok(false)
+            }
+            Opened::Failed(e) => fatal(format!("cannot open file `{arg}' for reading: {}", os_error_text(&e))),
+        }
     }
 
     fn getline(&mut self, source: &Source, target: Option<&Expr>) -> R<Value> {

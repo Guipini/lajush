@@ -706,7 +706,7 @@ impl Parser {
                 StmtKind::Next
             }
             Tok::NextFile => {
-                if matches!(self.context, Context::Begin | Context::End) {
+                if matches!(self.context, Context::Begin | Context::End | Context::EndFile) {
                     return Err(self.context_error("nextfile"));
                 }
                 self.advance()?;

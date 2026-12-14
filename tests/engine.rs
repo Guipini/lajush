@@ -782,12 +782,19 @@ fn awk_beginfile_runs_before_cannot_open_fatal() {
         "BF ok.txt\nhello\nEF ok.txt\nrc=0\n",
         &[],
     );
-    // `nextfile` is not allowed in `ENDFILE` at all.
+    // `nextfile` is not allowed in `ENDFILE` at all, directly or
+    // through a function call.
     awk_case(
         &d,
         r#"awk '{print} ENDFILE{print "EF"; nextfile} END{print "END"}' ok.txt; echo rc=$?"#,
         "rc=1\n",
         &["`nextfile' used in ENDFILE action"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'function f(){nextfile} {print} ENDFILE{print "EF"; f()} END{print "END"}' ok.txt; echo rc=$?"#,
+        "hello\nEF\nrc=2\n",
+        &["fatal: `nextfile' cannot be called from a `ENDFILE' rule"],
     );
 }
 
