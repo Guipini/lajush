@@ -21,8 +21,9 @@ use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -35,6 +36,16 @@ const MAX_REQUEST: usize = 16 * 1024 * 1024;
 /// How long one request may wait for its answer: a call's own deadline is
 /// far shorter unless the client set one this long.
 const ANSWER_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Sessions kept at once; a further `initialize` is refused with 503.
+const MAX_SESSIONS: usize = 64;
+
+/// How long a session may sit idle before it is ended
+/// (`LAJUSH_HTTP_IDLE_MS`).
+const IDLE_EXPIRY: Duration = Duration::from_secs(30 * 60);
+
+/// `Retry-After` sent with the 503 when every session place is taken.
+const RETRY_AFTER_SECS: u64 = 60;
 
 /// Serves MCP over HTTP at `address` until the process is stopped.
 ///
@@ -72,7 +83,17 @@ pub(super) fn main(config: super::Config, address: &str) -> u8 {
     };
     let bound = listener.local_addr().map_or_else(|_| address.to_string(), |a| a.to_string());
     eprintln!("lajush: serving MCP at http://{bound}/mcp");
-    let service = Arc::new(Service { config, token, sessions: Mutex::new(HashMap::new()) });
+    let idle = match std::env::var("LAJUSH_HTTP_IDLE_MS") {
+        Ok(v) => match v.trim().parse::<u64>() {
+            Ok(ms) if ms > 0 => Duration::from_millis(ms),
+            _ => {
+                eprintln!("lajush: LAJUSH_HTTP_IDLE_MS={v} must be a positive number of milliseconds");
+                return 2;
+            }
+        },
+        Err(_) => IDLE_EXPIRY,
+    };
+    let service = Arc::new(Service { config, token, idle, sessions: Mutex::new(HashMap::new()) });
     for result in listener.incoming() {
         let stream = match result {
             Ok(stream) => stream,
@@ -97,6 +118,8 @@ pub(super) fn main(config: super::Config, address: &str) -> u8 {
 struct Service {
     config: super::Config,
     token: String,
+    /// How long a session may sit idle before it is ended.
+    idle: Duration,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
 }
 
@@ -106,6 +129,10 @@ struct Session {
     input: Mutex<Option<Sender<Vec<u8>>>>,
     /// Who waits for the answer to which request id.
     waiting: Arc<Mutex<HashMap<String, Sender<Vec<u8>>>>>,
+    /// When a request last started or ended on this session.
+    last_seen: Mutex<Instant>,
+    /// Requests running on this session now; never expired while nonzero.
+    active: AtomicUsize,
 }
 
 /// One parsed HTTP request.
@@ -181,15 +208,59 @@ impl Service {
                     Ok(s) => s,
                     Err(e) => return error(500, &format!("cannot start a session: {e}")),
                 };
-                self.lock().insert(id.clone(), session.clone());
+                // Prune, the cap check and the insert under one lock, so
+                // concurrent initializes cannot pass the cap together.
+                let (placed, expired) = {
+                    let mut sessions = self.lock();
+                    let expired = self.prune_locked(&mut sessions, Instant::now());
+                    let placed = sessions.len() < MAX_SESSIONS;
+                    if placed {
+                        sessions.insert(id.clone(), session.clone());
+                    }
+                    (placed, expired)
+                };
+                for old in expired {
+                    old.end();
+                }
+                if !placed {
+                    session.end();
+                    let (status, mut headers, body) = error(503, "too many sessions; end one or wait for one to expire");
+                    headers.push(("Retry-After".to_owned(), RETRY_AFTER_SECS.to_string()));
+                    return (status, headers, body);
+                }
                 (session, Some(id))
             }
-            (_, Some(id)) => match self.lock().get(&id).cloned() {
-                Some(session) => (session, None),
-                None => return error(404, "no such session; initialize again"),
-            },
+            (_, Some(id)) => {
+                let (found, expired) = {
+                    let mut sessions = self.lock();
+                    let expired = self.prune_locked(&mut sessions, Instant::now());
+                    (sessions.get(&id).cloned(), expired)
+                };
+                for old in expired {
+                    old.end();
+                }
+                match found {
+                    Some(session) => (session, None),
+                    None => return error(404, "no such session; initialize again"),
+                }
+            }
             (_, None) => return error(400, "Mcp-Session-Id is needed after initialize"),
         };
+        session.begin();
+        let answer = self.post_on(&session, &message, method, request, new_id);
+        session.finish();
+        answer
+    }
+
+    /// Posts one message to a session already chosen (and counted active).
+    fn post_on(
+        &self,
+        session: &Arc<Session>,
+        message: &Value,
+        method: Option<&str>,
+        request: &Request,
+        new_id: Option<String>,
+    ) -> (u16, Vec<(String, String)>, Vec<u8>) {
         let mut headers = Vec::new();
         if let Some(id) = new_id {
             headers.push(("Mcp-Session-Id".to_owned(), id));
@@ -216,6 +287,22 @@ impl Service {
                 error(500, "the session ended before it answered")
             }
         }
+    }
+
+    /// Removes the sessions idle past the expiry at `now` (the caller ends
+    /// them once the lock is dropped); a session with a request running is
+    /// kept however long it has been since it last started one.
+    fn prune_locked(&self, sessions: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
+        let mut expired = Vec::new();
+        sessions.retain(|_, session| {
+            let idle_for = now.checked_duration_since(*session.last_seen.lock().unwrap_or_else(PoisonError::into_inner));
+            let gone = session.active.load(Ordering::Acquire) == 0 && idle_for.is_some_and(|idle| idle > self.idle);
+            if gone {
+                expired.push(session.clone());
+            }
+            !gone
+        });
+        expired
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Session>>> {
@@ -258,7 +345,7 @@ impl Session {
             server.join_threads();
         });
         super::trace(&format!("lajush: [{}ms] session started", super::stamp_ms()));
-        Ok(Arc::new(Self { input: Mutex::new(Some(tx)), waiting }))
+        Ok(Arc::new(Self { input: Mutex::new(Some(tx)), waiting, last_seen: Mutex::new(Instant::now()), active: AtomicUsize::new(0) }))
     }
 
     fn send(&self, message: &[u8]) {
@@ -267,6 +354,18 @@ impl Session {
             let one_line: Vec<u8> = message.iter().copied().filter(|&b| b != b'\n' && b != b'\r').collect();
             let _ = input.send(one_line);
         }
+    }
+
+    /// Counts a request as running, so the session cannot expire under it.
+    fn begin(&self) {
+        self.active.fetch_add(1, Ordering::AcqRel);
+        *self.last_seen.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+
+    /// A request ended: the idle clock runs from now.
+    fn finish(&self) {
+        *self.last_seen.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+        self.active.fetch_sub(1, Ordering::AcqRel);
     }
 
     /// Ends the server: its input ends, so it stops reading and returns.
@@ -375,6 +474,7 @@ fn write_response(out: &mut impl Write, status: u16, headers: &[(String, String)
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let mut head = format!("HTTP/1.1 {status} {reason}\r\nContent-Length: {}\r\n", body.len());
