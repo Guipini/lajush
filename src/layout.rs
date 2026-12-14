@@ -1345,9 +1345,8 @@ mod tests {
         let stat = format!("/proc/{pid}/stat");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let state = std::fs::read_to_string(&stat).ok().and_then(|text| {
-                text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
-            });
+            let state =
+                std::fs::read_to_string(&stat).ok().and_then(|text| text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()));
             if state == Some('Z') {
                 break;
             }
@@ -1362,7 +1361,7 @@ mod tests {
         });
         let stolen = rx.recv_timeout(Duration::from_secs(5));
         let _ = child.wait();
-        assert!(stolen.is_ok_and(|result| result.is_ok()), "a zombie's lock is stolen at once: {stolen:?}");
+        assert!(matches!(stolen, Ok(Ok(_))), "a zombie's lock is stolen at once: {stolen:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
