@@ -1504,3 +1504,57 @@ fn http_serves_a_session_and_refuses_strangers() {
         }
     }
 }
+
+/// Calls waiting for a place are capped at four times `LAJUSH_MAX_CALLS`:
+/// past that a call is refused with an error at once, instead of the queue
+/// (and the server's memory) growing without bound.
+#[test]
+fn calls_waiting_for_a_place_are_capped() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "1"), ("LAJUSH_RELAY", "off")]);
+    let slow = c.start_call(json!({"command": "sleep 3; echo slow"}));
+    // Let the slow call take the only place.
+    std::thread::sleep(Duration::from_millis(700));
+    let mut queued = Vec::new();
+    for i in 1..=4 {
+        queued.push(c.start_call(json!({"command": format!("echo q{i}")})));
+    }
+    let refused = c.start_call(json!({"command": "echo refused"}));
+    // The refusal comes back at once, while the slow call still runs; the
+    // queued calls' replies are kept by the client meanwhile if any came.
+    let reply = c.reply(refused);
+    let message = reply["error"]["message"].as_str().unwrap_or_else(|| panic!("no error reply for the call past the queue cap: {reply}"));
+    assert!(message.contains("too many"), "{reply}");
+    assert_eq!(result_of(&c.reply(slow)).0.lines().next(), Some("slow"));
+    for (i, id) in queued.into_iter().enumerate() {
+        assert_eq!(result_of(&c.reply(id)).0.lines().next(), Some(format!("q{}", i + 1).as_str()));
+    }
+}
+
+/// Threads of a process, from `/proc` (Unix).
+#[cfg(unix)]
+fn thread_count(pid: u32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap()
+}
+
+/// Queued calls started when a batch gives its places back reuse a free
+/// thread instead of spawning a permanent new one each time, so the
+/// server's thread count is stable across many batches.
+#[cfg(unix)]
+#[test]
+fn queued_calls_after_a_batch_reuse_threads() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
+    assert_eq!(c.call(json!({"command": "echo warm"})).0.lines().next(), Some("warm"));
+    let baseline = thread_count(c.child.id());
+    for round in 0..8 {
+        // A batch of two takes both places; a call queued meanwhile starts
+        // in a place the batch gives back.
+        let batch = c.start_batch(json!({"commands": ["sleep 1; echo a", "sleep 1; echo b"]}));
+        std::thread::sleep(Duration::from_millis(300));
+        let queued = c.start_call(json!({"command": format!("echo q{round}")}));
+        assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"), "round {round}");
+        assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some(format!("q{round}").as_str()), "round {round}");
+    }
+    let after = thread_count(c.child.id());
+    assert!(after <= baseline + 2, "threads grew from {baseline} to {after} across batches");
+}
