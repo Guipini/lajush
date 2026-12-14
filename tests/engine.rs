@@ -1555,10 +1555,15 @@ fn awk_dev_full_flush_failures_are_fatal() {
     );
     // A good file opened after the pipe is not flushed before it
     // runs; one opened before it is flushed as the pipe opens, so
-    // the pipe's command already sees it.
+    // the pipe's command already sees it. The late command waits
+    // for the file to exist before reading it: without the wait it
+    // can run before the next statement creates the file at all
+    // and report `No such file or directory`, a scheduling race
+    // gawk has too. With it, the read still happens while `close`
+    // waits and the buffered `a` cannot have been flushed yet.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{print "y" | "cat good-late.txt > pipe-seen.txt"; print "a" > "good-late.txt"; close("cat good-late.txt > pipe-seen.txt"); print "after"}'; echo rc=$?; cat pipe-seen.txt; echo ---; cat good-late.txt"#,
+        r#"awk 'BEGIN{print "y" | "while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt"; print "a" > "good-late.txt"; close("while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt"); print "after"}'; echo rc=$?; cat pipe-seen.txt; echo ---; cat good-late.txt"#,
         "after\nrc=0\n---\na\n",
         "",
     );
