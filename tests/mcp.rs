@@ -1617,11 +1617,7 @@ fn http_idle_sessions_expire_but_active_ones_do_not() {
     // Past the idle expiry, but the call is still running.
     std::thread::sleep(Duration::from_millis(1200));
     let with = [auth, ("Mcp-Session-Id", active.as_str())];
-    assert_eq!(
-        http(port, "POST", &with, &initialized, "POST beside a running call", &stderr).0,
-        202,
-        "an active session is not expired"
-    );
+    assert_eq!(http(port, "POST", &with, &initialized, "POST beside a running call", &stderr).0, 202, "an active session is not expired");
     let (status, _, body) = running.join().unwrap();
     assert_eq!(status, 200, "{body}");
     assert!(body.contains("done"), "{body}");
