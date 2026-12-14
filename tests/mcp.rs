@@ -1395,7 +1395,8 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
     let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
     let update = dir.join(format!("lajush{}.update", std::env::consts::EXE_SUFFIX));
-    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on")], None);
+    let vars = [("LAJUSH_RELAY", "on"), ("LAJUSH_READY_MS", "5000")];
+    let mut c = Client::start_program(&program, 0, &vars, None);
     let relay = c.child.id();
     assert_eq!(c.call(json!({"command": "echo start"})).0.lines().next(), Some("start"));
     assert_eq!(relay_core_pids(relay).len(), 1, "one core at the start");
@@ -1411,6 +1412,14 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
             let mut later = std::fs::read(&program).unwrap();
             later.extend(std::iter::repeat_n(0u8, extra + attempt * 10));
             std::fs::write(&update, later).unwrap();
+            // A staged update is a program: executable, as the updater
+            // leaves it. Writing it here would otherwise leave it 0644
+            // on Unix and the relay's copy of it could not start.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
             let (text, _) = c.call(json!({"command": format!("echo move{extra}")}));
             assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
             moved = relay_core_pids(relay).into_iter().find(|pid| !before.contains(pid));
