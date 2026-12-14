@@ -761,11 +761,15 @@ impl Worker {
         let alone = self.job.process_ids().is_ok_and(|ids| ids.iter().all(|&id| id == self.child.id()));
         crate::startup_trace::mark("session-release-alone-checked");
         if !alone {
+            crate::startup_trace::mark("session-release-not-alone");
             self.stop();
+            crate::startup_trace::mark("session-release-stopped");
             return;
         }
         if self.job.disarm().is_err() {
+            crate::startup_trace::mark("session-release-disarm-failed");
             self.stop();
+            crate::startup_trace::mark("session-release-stopped");
             return;
         }
         crate::startup_trace::mark("session-release-disarmed");
