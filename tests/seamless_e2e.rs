@@ -68,8 +68,9 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const REPLY_WAIT: Duration = Duration::from_secs(60);
@@ -82,12 +83,60 @@ fn sandbox(name: &str) -> PathBuf {
     dir
 }
 
+/// Serialises writing an executable fixture against starting any process.
+///
+/// The tests run in parallel threads of one process. A process started
+/// while another thread is mid-copy forks with that copy's writable file
+/// descriptor in its descriptor table; until it execs (or a worker it
+/// forks without exec), the destination inode counts as open for writing,
+/// and starting that destination fails with ETXTBSY ("Text file busy").
+/// That is the recurring failure this gate removes: no spawn in this file
+/// overlaps a fixture write, so no child can inherit a writable descriptor
+/// for an executable another test is about to start. The gate is held only
+/// for the write itself and for the spawn call itself, never for a
+/// process's lifetime, and the tests otherwise keep their parallelism.
+static EXE_GATE: Mutex<()> = Mutex::new(());
+
+fn exe_gate() -> MutexGuard<'static, ()> {
+    EXE_GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A unique temporary path beside `dest`, in the same directory so the
+/// rename that installs it is atomic and stays on one filesystem.
+fn unique_temp_beside(dest: &Path) -> PathBuf {
+    let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+    let name = dest.file_name().unwrap_or_default().to_string_lossy();
+    let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(".{name}.tmp-{}-{n}", std::process::id()))
+}
+
+/// Installs the file at `tmp` as the executable at `dest`: permissions set
+/// while it is still the temporary, then one atomic rename. The
+/// destination inode is never written in place, so a process already
+/// running from `dest` keeps its own inode and a later start never meets
+/// a half-written or still-open file. Callers hold [`exe_gate`].
+fn install_temp_exe(tmp: &Path, dest: &Path) {
+    std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if let Err(e) = std::fs::rename(tmp, dest) {
+        let _ = std::fs::remove_file(tmp);
+        panic!("cannot install {} as {}: {e}", tmp.display(), dest.display());
+    }
+}
+
 fn copy_exe(from: &Path, to: &Path) {
+    let _gate = exe_gate();
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).unwrap();
     }
-    std::fs::copy(from, to).unwrap();
-    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tmp = unique_temp_beside(to);
+    if let Err(e) = std::fs::copy(from, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        panic!("cannot copy {} to {}: {e}", from.display(), tmp.display());
+    }
+    // `fs::copy` has closed both files by now; only the rename remains.
+    install_temp_exe(&tmp, to);
 }
 
 /// The binary under test: `LAJUSH_E2E_NEW_EXE`, else this checkout's debug build.
@@ -107,21 +156,28 @@ fn old_exe(dir: &Path) -> PathBuf {
         return PathBuf::from(p);
     }
     let dest = dir.join("old-lajush");
-    let status = Command::new("curl")
-        .args(["-fsSL", "-o"])
-        .arg(&dest)
-        .arg(OLD_RELEASE_URL)
-        .status()
-        .expect("curl must run to download the 0.0.8 release binary");
-    assert!(status.success(), "curl failed to download {OLD_RELEASE_URL}");
-    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = Command::new(&dest).arg("--version").output().unwrap();
-    let line = String::from_utf8_lossy(&out.stdout);
+    {
+        // The download writes an executable, so it holds the gate like any
+        // other fixture write; it lands on a unique temporary and is
+        // renamed into place only once curl has finished and closed it.
+        let _gate = exe_gate();
+        let tmp = unique_temp_beside(&dest);
+        let status = Command::new("curl")
+            .args(["-fsSL", "-o"])
+            .arg(&tmp)
+            .arg(OLD_RELEASE_URL)
+            .status()
+            .expect("curl must run to download the 0.0.8 release binary");
+        assert!(status.success(), "curl failed to download {OLD_RELEASE_URL}");
+        install_temp_exe(&tmp, &dest);
+    }
+    let line = version_line(&dest);
     assert!(line.contains("0.0.8") && line.contains("release"), "downloaded binary does not look like the 0.0.8 release: {line}");
     dest
 }
 
 fn version_line(exe: &Path) -> String {
+    let _gate = exe_gate();
     let out = Command::new(exe).arg("--version").output().unwrap();
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
@@ -175,13 +231,46 @@ fn children_named(pid: u32, want: &str) -> Vec<(u32, String, Vec<String>)> {
 /// cores and workers were running.
 #[test]
 fn parent_of_reports_the_real_parent() {
-    let mut child = Command::new("sleep").arg("30").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let mut child = {
+        let _gate = exe_gate();
+        Command::new("sleep").arg("30").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()
+    };
     let pid = child.id();
     assert_eq!(parent_of(pid), Some(std::process::id()), "parent_of({pid}) did not report this process");
     // `sleep 30` has argv[1] "30", so `children_named` looks for "30".
     assert!(children_named(std::process::id(), "30").iter().any(|(p, _, _)| *p == pid), "children_named missed a live child");
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Copied executables start while other copies are still running: several
+/// threads copy the binary under test to their own install path and start
+/// each copy at once. Regression test for the recurring ETXTBSY failure —
+/// a spawn that forked mid-copy inherited the copy's writable descriptor,
+/// and starting the destination then failed with "Text file busy". The
+/// write-versus-spawn gate plus temp-file-and-rename install in
+/// [`copy_exe`] are what this exercises; without them this is the shape of
+/// the original race.
+#[test]
+fn copied_executables_start_while_other_copies_run() {
+    let dir = sandbox("copygate");
+    let src = new_exe();
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let src = src.clone();
+        let dest = dir.join(format!("install-{i}")).join("lajush");
+        handles.push(std::thread::spawn(move || {
+            for _ in 0..5 {
+                copy_exe(&src, &dest);
+                let line = version_line(&dest);
+                assert!(line.contains("lajush"), "copied executable did not start: {line}");
+            }
+        }));
+    }
+    for handle in handles {
+        handle.join().unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn wait_until<F: Fn() -> bool>(timeout: Duration, what: &str, f: F) {
@@ -213,7 +302,10 @@ impl Client {
         for (k, v) in envs {
             command.env(k, v);
         }
-        let mut child = command.spawn().unwrap_or_else(|e| panic!("cannot start {exe:?}: {e}"));
+        let mut child = {
+            let _gate = exe_gate();
+            command.spawn().unwrap_or_else(|e| panic!("cannot start {exe:?}: {e}"))
+        };
         let stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -635,18 +727,21 @@ fn http_new_session_uses_current_install() {
     let token = "e2e-test-token";
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
-    let mut server = Command::new(&v8)
-        .args(["mcp", "--http", &addr])
-        .env("LAJUSH_HTTP_TOKEN", token)
-        .env("LAJUSH_RELAY", "off")
-        .env("LAJUSH_SHARED", "off")
-        .env("LAJUSH_READY_MS", "60000")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .current_dir(&dir)
-        .spawn()
-        .unwrap();
+    let mut server = {
+        let _gate = exe_gate();
+        Command::new(&v8)
+            .args(["mcp", "--http", &addr])
+            .env("LAJUSH_HTTP_TOKEN", token)
+            .env("LAJUSH_RELAY", "off")
+            .env("LAJUSH_SHARED", "off")
+            .env("LAJUSH_READY_MS", "60000")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir(&dir)
+            .spawn()
+            .unwrap()
+    };
     let server_pid = server.id();
     wait_for_http(&addr);
 
@@ -684,18 +779,21 @@ fn http_new_session_uses_current_install() {
     copy_exe(&new, &plain);
     let port2 = free_port();
     let addr2 = format!("127.0.0.1:{port2}");
-    let mut server2 = Command::new(&plain)
-        .args(["mcp", "--http", &addr2])
-        .env("LAJUSH_HTTP_TOKEN", token)
-        .env("LAJUSH_RELAY", "off")
-        .env("LAJUSH_SHARED", "off")
-        .env("LAJUSH_READY_MS", "60000")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .current_dir(&dir)
-        .spawn()
-        .unwrap();
+    let mut server2 = {
+        let _gate = exe_gate();
+        Command::new(&plain)
+            .args(["mcp", "--http", &addr2])
+            .env("LAJUSH_HTTP_TOKEN", token)
+            .env("LAJUSH_RELAY", "off")
+            .env("LAJUSH_SHARED", "off")
+            .env("LAJUSH_READY_MS", "60000")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .current_dir(&dir)
+            .spawn()
+            .unwrap()
+    };
     let server2_pid = server2.id();
     wait_for_http(&addr2);
     let session3 = http_initialize(&addr2, token);
