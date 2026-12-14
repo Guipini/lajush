@@ -1179,10 +1179,13 @@ fn awk_same_name_file_and_pipe_coexist() {
         "",
     );
     // Pipe first, then file: the closes swap, the answers do not.
+    // The pipe writes to a file here: its output to standard
+    // output would race the first close's print, as a running
+    // command's output may, unbuffered pipe output included.
     awk_case_exact(
         &d,
-        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
-        "0\ny\n3\n-1\nx\n",
+        r#"rm -f 'cat > pipe-out.txt; exit 3' pipe-out.txt; awk 'BEGIN{n="cat > pipe-out.txt; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat > pipe-out.txt; exit 3' pipe-out.txt"#,
+        "0\n3\n-1\nx\ny\n",
         "",
     );
     // Reusing both older entries moves neither: the pipe, opened
@@ -1203,10 +1206,12 @@ fn awk_same_name_file_and_pipe_coexist() {
     );
     // Closing the pipe and reopening it puts the new pipe on top;
     // printing to the still-open file does not move the file.
+    // The pipe writes to a file, as above, so its output cannot
+    // race the close prints.
     awk_case_exact(
         &d,
-        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
-        "y1\n3\ny2\n3\n0\nx\nx2\n",
+        r#"rm -f 'cat >> pipe-out.txt; exit 3' pipe-out.txt; awk 'BEGIN{n="cat >> pipe-out.txt; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat >> pipe-out.txt; exit 3' pipe-out.txt"#,
+        "3\n3\n0\nx\nx2\ny1\ny2\n",
         "",
     );
     // Finalisation runs and flushes both, in either opening order.
@@ -1267,9 +1272,9 @@ fn awk_same_name_file_and_pipe_coexist() {
     // `fflush` and `close`, even at EOF: EOF is not a close.
     awk_case_exact(
         &d,
-        r#"printf 'in\n' > 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'"#,
-        "0\n-1\n0\ny\n3\n",
-        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat; exit 3' opened for reading, not writing\n",
+        r#"printf 'in\n' > 'cat > pipe-out.txt; exit 3'; rm -f pipe-out.txt; awk 'BEGIN{n="cat > pipe-out.txt; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'; cat pipe-out.txt"#,
+        "0\n-1\n0\n3\ny\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat > pipe-out.txt; exit 3' opened for reading, not writing\n",
     );
     // A file that cannot be opened leaves no entry behind to
     // shadow the pipe of the same name.
@@ -1326,15 +1331,15 @@ fn awk_same_name_file_and_pipe_coexist() {
 }
 
 /// An output pipe streams (#15): the command starts when the pipe
-/// opens, a bounded buffer feeds it, `fflush` (named, of everything,
-/// and before `system()`) makes data available and reports write
-/// errors, and `close` flushes, gives the command EOF, waits for it
-/// and returns its status, the write error and the status kept
-/// apart. A reader that exits early is a fatal `Broken pipe` in the
-/// print, or `-1` and `ERRNO` under `NONFATAL` with the close still
-/// returning the command's status. Expected answers are gawk
-/// 5.2.1's, apart from the buffer boundary. Unix only for the exact
-/// wording and file side effects; the portable core below runs
+/// opens, prints write through unbuffered as gawk's `RED_NOBUF`
+/// has it, `fflush` (named, of everything, and before `system()`)
+/// reports write errors, and `close` gives the command EOF, waits
+/// for it and returns its status, the write error and the status
+/// kept apart. A reader that exits early is a fatal `Broken pipe`
+/// in the print, or `-1` and `ERRNO` under `NONFATAL` with the
+/// close still returning the command's status. Expected answers
+/// are gawk 5.2.1's. Unix only for the exact wording and file
+/// side effects; the portable core below runs
 /// everywhere.
 #[cfg(unix)]
 #[test]
@@ -1443,6 +1448,18 @@ fn awk_pipe_output_streams_and_reports_broken_pipe() {
     );
     // Implicit finish flushes, gives EOF and waits, status ignored.
     awk_case_exact(&d, r#"rm -f fin.txt; awk 'BEGIN{print "x" | "cat > fin.txt"}'; cat fin.txt"#, "x\n", "");
+    // Pipe output is unbuffered, as gawk's `RED_NOBUF` has it: the
+    // data is with the command before any flush, `system()` or
+    // close, so a small print to a command that exits at once is
+    // already in the pipe when it goes and the close returns its
+    // status instead of meeting a buffered flush's broken pipe.
+    awk_case_exact(
+        &d,
+        r#": > vis.txt; awk 'BEGIN{printf "hello" | "cat > vis.txt"; for(i=0;i<3000000;i++); n=(getline line < "vis.txt"); print "n=" n, "line=" line; close("cat > vis.txt")}'"#,
+        "n=1 line=hello\n",
+        "",
+    );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "exit 3"; print "close=" close("exit 3")}'"#, "close=3\n", "");
 }
 
 /// The portable core of #15, Windows included: a reader that exits
