@@ -19,11 +19,12 @@
 //! cannot end lajush or leave work running either.
 
 use std::collections::VecDeque;
-use std::io::Write;
-use std::sync::atomic::AtomicBool;
+use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::Instant;
 
+use crate::builtin_io::{BROKEN_PIPE_STATUS, describe};
 use crate::config::{CallTimeout, Config};
 use crate::mcp::{BatchArgs, MIN_BATCH_SHARE, Slot, check_after, exited_zero, next_slot, render_batch};
 use crate::output;
@@ -48,7 +49,9 @@ Runs a bash command line in a fresh shell and exits with its status.
   --help              show this text
 
 The command gets this program's standard input. Exit status: the command's;
-124 when it timed out; 125 when it could not run; 137 when its shell was killed.";
+124 when it timed out; 125 when it could not run; 137 when its shell was killed;
+141 when the reader of standard output or standard error closed the pipe;
+2 when writing standard output or standard error failed otherwise.";
 
 /// `lajush run_batch --help`.
 pub const BATCH_HELP: &str = "usage: lajush run_batch [option]... [--] <command>...
@@ -75,7 +78,8 @@ logical processor by default); the rest wait their turn.
   --help              show this text
 
 The commands get no standard input. Exit status: 0 when every command exited 0,
-else 1; 2 for a usage error.";
+else 1; 2 for a usage error or a failed write to standard output;
+141 when standard output's reader closed the pipe.";
 
 /// What `run` or `run_batch` was asked to do.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -203,8 +207,7 @@ pub fn run(args: &[&str]) -> u8 {
         Err(e) => return usage(&e, RUN_HELP),
     };
     if args.help {
-        let _ = writeln!(std::io::stdout(), "{RUN_HELP}");
-        return 0;
+        return print_stdout_line("lajush", RUN_HELP);
     }
     if args.fail_fast || !args.after.is_empty() {
         return usage("--fail-fast and --after are run_batch options", RUN_HELP);
@@ -264,12 +267,26 @@ pub fn run(args: &[&str]) -> u8 {
         // lajush, and what it left running ends with the session.
         let mut out = std::io::stdout().lock();
         let mut err = std::io::stderr().lock();
-        let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, None, &mut |stream, bytes| {
-            let w: &mut dyn Write = match stream {
-                Stream::Stdout => &mut out,
-                Stream::Stderr => &mut err,
+        // The first write failure per stream is kept and reported at the
+        // end (#21): a failed stream is not written to again, and a closed
+        // pipe stops the worker early instead of letting the command run
+        // on behind a reader that is gone.
+        let cancel = AtomicBool::new(false);
+        let mut out_error: Option<io::Error> = None;
+        let mut err_error: Option<io::Error> = None;
+        let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
+            let (w, slot): (&mut dyn Write, &mut Option<io::Error>) = match stream {
+                Stream::Stdout => (&mut out, &mut out_error),
+                Stream::Stderr => (&mut err, &mut err_error),
             };
-            let _ = w.write_all(bytes).and_then(|()| w.flush());
+            if slot.is_none()
+                && let Err(e) = w.write_all(bytes).and_then(|()| w.flush())
+            {
+                if e.kind() == io::ErrorKind::BrokenPipe {
+                    cancel.store(true, Ordering::Release);
+                }
+                *slot = Some(e);
+            }
         });
         crate::startup_trace::mark("cli-run-raw-done");
         // A clean call leaves nothing running, so the worker is let go
@@ -282,13 +299,22 @@ pub fn run(args: &[&str]) -> u8 {
         }
         drop(stdin);
         crate::startup_trace::mark("cli-dropped");
-        return exit_status(&status, start.elapsed().as_millis(), &mut err);
+        let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+        return host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code);
     }
     let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
     let mut err = RawCap::new(std::io::stderr().lock(), cap, files);
-    let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, None, &mut |stream, bytes| match stream {
-        Stream::Stdout => out.push(bytes),
-        Stream::Stderr => err.push(bytes),
+    // As on the `--cap=0` path: a closed pipe stops the worker early, and
+    // the first write failure per stream decides the status at the end.
+    let cancel = AtomicBool::new(false);
+    let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
+        match stream {
+            Stream::Stdout => out.push(bytes),
+            Stream::Stderr => err.push(bytes),
+        }
+        if out.broken_pipe() || err.broken_pipe() {
+            cancel.store(true, Ordering::Release);
+        }
     });
     crate::startup_trace::mark("cli-run-raw-done");
     // A clean call leaves nothing running, so the worker is let go
@@ -301,9 +327,39 @@ pub fn run(args: &[&str]) -> u8 {
     }
     drop(stdin);
     crate::startup_trace::mark("cli-dropped");
-    drop(out.finish());
-    let mut err = err.finish();
-    exit_status(&status, start.elapsed().as_millis(), &mut err)
+    let (_out, out_error) = out.finish();
+    let (mut err, err_error) = err.finish();
+    let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+    host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+}
+
+/// The exit status a failed write to this program's own standard output or
+/// standard error earns, or `None` when both streams wrote cleanly (#21).
+/// A closed pipe is 141 (128+SIGPIPE, as a GNU program ends) and quiet;
+/// any other failure (a full disk, a closed descriptor) is 2, the 0.0.8
+/// baseline, with the cause said on `err` when standard output failed.
+/// Standard output's failure wins when both failed; a standard-error-only
+/// failure has nowhere safe to be said, so it is the status alone.
+fn host_write_status(program: &str, out_error: Option<io::Error>, err_error: Option<io::Error>, err: &mut impl Write) -> Option<u8> {
+    if let Some(e) = out_error {
+        if e.kind() == io::ErrorKind::BrokenPipe {
+            return Some(BROKEN_PIPE_STATUS);
+        }
+        let _ = writeln!(err, "{program}: error writing standard output: {}", describe(&e));
+        return Some(2);
+    }
+    err_error.map(|e| if e.kind() == io::ErrorKind::BrokenPipe { BROKEN_PIPE_STATUS } else { 2 })
+}
+
+/// Prints `text` and a newline to standard output; returns the exit
+/// status, reporting a failed write as [`host_write_status`] does. The
+/// help and version texts go through here so they cannot fail silently.
+pub fn print_stdout_line(program: &str, text: &str) -> u8 {
+    let mut out = std::io::stdout().lock();
+    match writeln!(out, "{text}").and_then(|()| out.flush()) {
+        Ok(()) => 0,
+        Err(e) => host_write_status(program, Some(e), None, &mut std::io::stderr().lock()).unwrap_or(2),
+    }
 }
 
 /// The longest a command runs on the command line unless told otherwise.
@@ -358,19 +414,44 @@ struct RawCap<W: Write> {
     /// Started once the stream outgrows the cap, so the summary covers every
     /// byte, not only the part cut.
     summary: Option<Summary>,
+    /// The first failure writing to `out`, kept for the exit status (#21).
+    /// Once set, `out` is not written to again; the cap, kept file and
+    /// summary accounting carry on so they stay whole.
+    first_error: Option<io::Error>,
 }
 
 impl<W: Write> RawCap<W> {
     fn new(out: W, cap: usize, files: OutputFiles) -> Self {
         let half = cap / 2;
-        Self { out, cap, half, head: Vec::new(), held: VecDeque::new(), total: 0, files, kept: None, summary: None }
+        Self { out, cap, half, head: Vec::new(), held: VecDeque::new(), total: 0, files, kept: None, summary: None, first_error: None }
+    }
+
+    /// Whether writing to the stream met a closed pipe, so the caller can
+    /// stop the worker early.
+    fn broken_pipe(&self) -> bool {
+        self.first_error.as_ref().is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    }
+
+    /// Writes `bytes` unless an earlier write already failed, keeping the
+    /// first failure.
+    fn write(&mut self, bytes: &[u8]) {
+        if self.first_error.is_none()
+            && let Err(e) = self.out.write_all(bytes)
+        {
+            self.first_error = Some(e);
+        }
     }
 
     fn push(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
         if self.kept.is_none() && self.head.len() < self.half {
             let n = bytes.len().min(self.half - self.head.len());
-            let _ = self.out.write_all(&bytes[..n]).and_then(|()| self.out.flush());
+            self.write(&bytes[..n]);
+            if self.first_error.is_none()
+                && let Err(e) = self.out.flush()
+            {
+                self.first_error = Some(e);
+            }
             self.head.extend_from_slice(&bytes[..n]);
             bytes = &bytes[n..];
         }
@@ -410,16 +491,17 @@ impl<W: Write> RawCap<W> {
     }
 
     /// Writes what is held and, past the cap, the line naming the file, the
-    /// summary of what was cut, and the tail; returns the stream.
-    fn finish(mut self) -> W {
+    /// summary of what was cut, and the tail; returns the stream and the
+    /// first write failure it met, if any.
+    fn finish(mut self) -> (W, Option<io::Error>) {
         let held: Vec<u8> = std::mem::take(&mut self.held).into();
         match self.kept.take() {
             None => {
-                let _ = self.out.write_all(&held);
+                self.write(&held);
             }
             Some(kept) => {
                 if self.head.last().is_some_and(|&b| b != b'\n') {
-                    let _ = self.out.write_all(b"\n");
+                    self.write(b"\n");
                 }
                 // The tail from its first whole line, if it has one.
                 let from = held.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
@@ -435,25 +517,31 @@ impl<W: Write> RawCap<W> {
                 };
                 let line = match kept {
                     Kept::File { path, mut file, written } => {
-                        let _ = file.flush();
-                        let path = output::slashed(&path);
-                        if written == total {
-                            format!("[... {cut} bytes cut; all {total} are in \"{path}\" ...]\n")
+                        if let Err(e) = file.flush() {
+                            let e = e.to_string();
+                            format!("[... {cut} bytes cut; they could not be kept: {e} ...]\n")
                         } else {
-                            format!("[... {cut} bytes cut; the first {written} of {total} are in \"{path}\" ...]\n")
+                            let path = output::slashed(&path);
+                            if written == total {
+                                format!("[... {cut} bytes cut; all {total} are in \"{path}\" ...]\n")
+                            } else {
+                                format!("[... {cut} bytes cut; the first {written} of {total} are in \"{path}\" ...]\n")
+                            }
                         }
                     }
                     Kept::Failed(e) => format!("[... {cut} bytes cut; they could not be kept: {e} ...]\n"),
                 };
-                let _ = self
-                    .out
-                    .write_all(line.as_bytes())
-                    .and_then(|()| self.out.write_all(summary.as_bytes()))
-                    .and_then(|()| self.out.write_all(tail));
+                self.write(line.as_bytes());
+                self.write(summary.as_bytes());
+                self.write(tail);
             }
         }
-        let _ = self.out.flush();
-        self.out
+        if self.first_error.is_none()
+            && let Err(e) = self.out.flush()
+        {
+            self.first_error = Some(e);
+        }
+        (self.out, self.first_error)
     }
 }
 
@@ -475,8 +563,7 @@ pub fn run_batch(args: &[&str]) -> u8 {
         Err(e) => return usage(&e, BATCH_HELP),
     };
     if args.help {
-        let _ = writeln!(std::io::stdout(), "{BATCH_HELP}");
-        return 0;
+        return print_stdout_line("lajush", BATCH_HELP);
     }
     let commands: Vec<String> = match (&args.file, args.commands.is_empty()) {
         (Some(path), true) => match read_file(path) {
@@ -543,7 +630,10 @@ pub fn run_batch(args: &[&str]) -> u8 {
     let slots = slots.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let notes: Vec<_> = (0..count).map(|_| None).collect();
     let (text, _) = render_batch(&commands, &outcomes, &slots, &notes, start.elapsed().as_millis());
-    let _ = writeln!(std::io::stdout(), "{text}");
+    let written = print_stdout_line("lajush", &text);
+    if written != 0 {
+        return written;
+    }
     u8::from(slots.iter().any(|s| *s != Slot::Ok))
 }
 
@@ -608,7 +698,9 @@ mod tests {
         }
         let mut cap = RawCap::new(Vec::new(), 200, files.clone());
         cap.push(text.as_bytes());
-        let out = String::from_utf8(cap.finish()).expect("output is UTF-8");
+        let (out, error) = cap.finish();
+        assert!(error.is_none());
+        let out = String::from_utf8(out).expect("output is UTF-8");
         assert_eq!(summaries(&out), ["[summary: 55 lines name 3 files: src/a.rs (40), src/b.rs (12), lib/c.go (3)]"], "{out}");
         // The head stays the command's bytes, and the summary follows the cut marker.
         assert!(out.starts_with(&text[..100]), "{out:?}");
@@ -636,7 +728,9 @@ mod tests {
         cap.push(&bytes[..500]);
         cap.push(&bytes[500..1500]);
         cap.push(&bytes[1500..]);
-        let out = String::from_utf8(cap.finish()).expect("output is UTF-8");
+        let (out, error) = cap.finish();
+        assert!(error.is_none());
+        let out = String::from_utf8(out).expect("output is UTF-8");
         assert_eq!(
             summaries(&out),
             [
@@ -655,7 +749,65 @@ mod tests {
         let files = files_in("cli_summary_uncut");
         let mut cap = RawCap::new(Vec::new(), 200, files.clone());
         cap.push(b"hello\n");
-        assert_eq!(cap.finish(), b"hello\n");
+        let (out, error) = cap.finish();
+        assert!(error.is_none());
+        assert_eq!(out, b"hello\n");
         let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// A writer that fails every write with `kind`, counting attempts.
+    struct Failing {
+        kind: io::ErrorKind,
+        attempts: usize,
+    }
+
+    impl Write for Failing {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            self.attempts += 1;
+            Err(io::Error::from(self.kind))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #21: the first write failure is kept, the stream is not written to
+    /// again, and a closed pipe is visible while the command still runs
+    /// (so the worker can be stopped early).
+    #[test]
+    fn raw_cap_keeps_the_first_write_error_and_stops_writing() {
+        let files = files_in("cli_write_error");
+        let mut cap = RawCap::new(Failing { kind: io::ErrorKind::BrokenPipe, attempts: 0 }, 200, files.clone());
+        cap.push(b"hello\n");
+        assert!(cap.broken_pipe());
+        cap.push(&[b'x'; 500]);
+        let (out, error) = cap.finish();
+        assert_eq!(out.attempts, 1, "a failed stream must not be written to again");
+        assert_eq!(error.expect("the first error is kept").kind(), io::ErrorKind::BrokenPipe);
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// The status a write failure earns: 141 quiet for a closed pipe, 2
+    /// with the cause said for anything else, standard output first.
+    #[test]
+    fn host_write_status_maps_broken_pipe_to_141_and_other_failures_to_2() {
+        let mut err: Vec<u8> = Vec::new();
+        assert_eq!(host_write_status("lajush", None, None, &mut err), None);
+        assert_eq!(host_write_status("lajush", Some(io::Error::from(io::ErrorKind::BrokenPipe)), None, &mut err), Some(141));
+        assert!(err.is_empty(), "a closed pipe is quiet: {}", String::from_utf8_lossy(&err));
+        let full = io::Error::from_raw_os_error(28);
+        assert_eq!(host_write_status("lajush", Some(full), None, &mut err), Some(2));
+        assert!(String::from_utf8_lossy(&err).contains("error writing standard output"), "{}", String::from_utf8_lossy(&err));
+        // Standard error alone: the status, with nothing said.
+        let mut err: Vec<u8> = Vec::new();
+        assert_eq!(host_write_status("lajush", None, Some(io::Error::from(io::ErrorKind::BrokenPipe)), &mut err), Some(141));
+        assert_eq!(host_write_status("lajush", None, Some(io::Error::from_raw_os_error(9)), &mut err), Some(2));
+        assert!(err.is_empty());
+        // Both failed: standard output decides.
+        let mut err: Vec<u8> = Vec::new();
+        let both =
+            host_write_status("lajush", Some(io::Error::from_raw_os_error(28)), Some(io::Error::from(io::ErrorKind::BrokenPipe)), &mut err);
+        assert_eq!(both, Some(2));
     }
 }

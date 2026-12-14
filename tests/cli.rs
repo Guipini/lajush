@@ -593,3 +593,100 @@ fn run_kills_a_nested_session_descendant() {
     assert!(gone, "nested-session descendant {pid} survived the run");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// #21: the outer host must not silently drop a failed write to its own
+/// stdout/stderr. `/dev/full` fails every write with ENOSPC: `run` (both
+/// cap paths, and past the cap), `run_batch` and the help/version texts
+/// exit 2 with a message on stderr, as the 0.0.8 baseline did.
+#[cfg(unix)]
+#[test]
+fn host_write_failures_to_dev_full_are_reported_with_status_2() {
+    fn stdout_full(args: &[&str]) -> std::process::Output {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        lajush()
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(full))
+            .stderr(std::process::Stdio::piped())
+            .output()
+            .expect("run lajush")
+    }
+    for args in [
+        &["run", "seq 1 100000"][..],
+        &["run", "--cap", "0", "seq 1 100000"][..],
+        &["run", "echo hi"][..],
+        &["run_batch", "echo hi"][..],
+        &["--version"][..],
+        &["--help"][..],
+        &["run", "--help"][..],
+        &["run_batch", "--help"][..],
+        &["mcp", "--help"][..],
+    ] {
+        let out = stdout_full(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", text(&out.stderr));
+        let err = text(&out.stderr);
+        assert!(err.contains("error writing standard output"), "{args:?}: {err}");
+        assert!(err.contains("No space left on device"), "{args:?}: {err}");
+    }
+    // stderr alone failing: status 2, stdout still delivered.
+    for args in [&["run", "echo out; echo err >&2"][..], &["run", "--cap", "0", "echo out; echo err >&2"][..]] {
+        let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let out = lajush()
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::from(full))
+            .output()
+            .expect("run lajush");
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert_eq!(text(&out.stdout), "out\n", "{args:?}");
+    }
+    // Both streams failing: still 2, no panic, no hang.
+    let full_out = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let full_err = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let out = lajush()
+        .args(["run", "echo out; echo err >&2"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::from(full_out))
+        .stderr(std::process::Stdio::from(full_err))
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+/// #21: a closed stdout pipe ends `run`/`run_batch`/help with 141
+/// (128+SIGPIPE), quietly, and stops the worker early instead of letting
+/// a huge producer run to completion behind a reader that is gone.
+#[test]
+fn host_broken_pipe_ends_with_141_and_stops_the_worker_early() {
+    fn closed_stdout(args: &[&str]) -> (Option<i32>, String, std::time::Duration) {
+        let start = std::time::Instant::now();
+        let mut child = lajush()
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("run lajush");
+        drop(child.stdout.take());
+        let out = child.wait_with_output().expect("wait lajush");
+        (out.status.code(), text(&out.stderr), start.elapsed())
+    }
+    // Output far past any pipe buffer, so the write meets the closed pipe
+    // however the startup races the drop.
+    let (code, err, _) = closed_stdout(&["run", "--cap", "0", "seq 1 100000"]);
+    assert_eq!((code, err.as_str()), (Some(141), ""));
+    let (code, err, _) = closed_stdout(&["run", "--cap", "200000", "seq 1 100000"]);
+    assert_eq!((code, err.as_str()), (Some(141), ""));
+    let (code, _, _) = closed_stdout(&["run_batch", "echo hi"]);
+    assert_eq!(code, Some(141));
+    let (code, _, _) = closed_stdout(&["--version"]);
+    assert_eq!(code, Some(141));
+    // Early stop: 200M lines cannot finish in the bound if the worker is
+    // left running behind the closed pipe, on either cap path.
+    for args in [&["run", "--cap", "0", "seq 1 200000000"][..], &["run", "seq 1 200000000"][..]] {
+        let (code, err, elapsed) = closed_stdout(args);
+        assert_eq!(code, Some(141), "{args:?}: {err}");
+        assert!(elapsed < std::time::Duration::from_secs(10), "{args:?} took {elapsed:?}: worker not stopped early");
+    }
+}

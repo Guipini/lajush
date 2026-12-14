@@ -95,14 +95,6 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 [v0.0.9 release notes](release-notes/v0.0.9.md) and
 [Releases and updates](docs/releases.md)):
 
-- **High priority (#21): outer host output failures may still go
-  unreported.** When lajush runs a command whose stdout is the outer
-  host's pipe or file, an `ENOSPC` (disk full) or `EPIPE` (broken pipe)
-  failure on that outer output can still be silently ignored, so a
-  command can appear to succeed while some output was lost. This is the
-  first fix planned after v0.0.9. If losing output silently would
-  matter, redirect to a file and check the result, or verify output
-  size/checksum afterwards.
 - **Scheduler starvation (D-2):** under heavy parallel load a queued job
   can be starved longer than intended before it runs.
 - awk edge cases still differ from gawk: pipe output streaming and
