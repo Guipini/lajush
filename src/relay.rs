@@ -261,7 +261,7 @@ impl Relay {
                     lock(&self.shared).held = None;
                     let _ = core.process.kill();
                     let _ = core.process.wait();
-                    let _ = core.output.join();
+                    join_output(core.output, self.ready);
                     Err(e)
                 }
             };
@@ -282,7 +282,7 @@ impl Relay {
                 lock(&self.shared).held = None;
                 let _ = core.process.kill();
                 let _ = core.process.wait();
-                let _ = core.output.join();
+                join_output(core.output, self.ready);
                 let _ = std::fs::remove_file(&copy);
                 Err(e)
             }
@@ -304,7 +304,7 @@ impl Relay {
             match self.cores[place].process.try_wait() {
                 Ok(Some(_)) => {
                     let core = self.cores.remove(place);
-                    let _ = core.output.join();
+                    join_output(core.output, self.ready);
                     if let Some(copy) = core.copy {
                         let _ = std::fs::remove_file(copy);
                     }
@@ -315,7 +315,7 @@ impl Relay {
                     let mut core = self.cores.remove(place);
                     let _ = core.process.kill();
                     let _ = core.process.wait();
-                    let _ = core.output.join();
+                    join_output(core.output, self.ready);
                     if let Some(copy) = core.copy {
                         let _ = std::fs::remove_file(copy);
                     }
@@ -358,7 +358,7 @@ impl Relay {
                 }
             }
         }
-        let _ = output.join();
+        join_output(output, self.ready);
         if let Some(copy) = copy {
             // A copy still held (a worker the core started may run from
             // it) is removed by the next relay (remove_stale_copies).
@@ -379,7 +379,7 @@ impl Relay {
             let Core { id, mut process, input, copy, output } = core;
             drop(input);
             let code = process.wait().ok().and_then(|s| s.code());
-            let _ = output.join();
+            join_output(output, self.ready);
             if Some(id) == current {
                 status = code.unwrap_or(1);
             }
@@ -599,6 +599,21 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
     }
     let bytes = std::fs::read(&update).ok()?;
     known.contents.insert(crate::update::sha256_hex(&bytes)).then_some(update)
+}
+
+/// Joins a core's output thread, waiting at most `grace`: a descendant
+/// the core started may hold its stdout pipe open past the core's end,
+/// and joining without a bound would stall the relay on it. Past the
+/// grace the thread is detached; it ends when the pipe finally closes,
+/// dropping whatever it reads meanwhile (it is not the current core).
+fn join_output(output: JoinHandle<()>, grace: Duration) {
+    let until = Instant::now() + grace;
+    while !output.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if output.is_finished() {
+        let _ = output.join();
+    }
 }
 
 /// Says to a new core what the client said when it started, keeping the
