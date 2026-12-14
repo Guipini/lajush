@@ -1179,10 +1179,13 @@ fn awk_same_name_file_and_pipe_coexist() {
         "",
     );
     // Pipe first, then file: the closes swap, the answers do not.
+    // The pipe writes to a file here: its output to standard
+    // output would race the first close's print, as a running
+    // command's output may, unbuffered pipe output included.
     awk_case_exact(
         &d,
-        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
-        "0\ny\n3\n-1\nx\n",
+        r#"rm -f 'cat > pipe-out.txt; exit 3' pipe-out.txt; awk 'BEGIN{n="cat > pipe-out.txt; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat > pipe-out.txt; exit 3' pipe-out.txt"#,
+        "0\n3\n-1\nx\ny\n",
         "",
     );
     // Reusing both older entries moves neither: the pipe, opened

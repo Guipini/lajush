@@ -415,13 +415,13 @@ impl Reader {
 /// boundary; nothing here claims otherwise.
 const OUT_CAP: usize = 64 * 1024;
 
-/// An output pipe has no buffer at all (#15): gawk marks a pipe
-/// redirection `RED_NOBUF`, so every print writes straight to the
-/// command and the data is with it before any flush, `system()` or
-/// `close`. A buffer here would hold a small print back, let a
-/// command that exits at once go first, and make the `close`
-/// flush meet a broken pipe gawk never sees; write-through also
-/// keeps memory bounded by holding nothing.
+// An output pipe has no buffer at all (#15): gawk marks a pipe
+// redirection `RED_NOBUF`, so every print writes straight to the
+// command and the data is with it before any flush, `system()` or
+// `close`. A buffer here would hold a small print back, let a
+// command that exits at once go first, and make the `close`
+// flush meet a broken pipe gawk never sees; write-through also
+// keeps memory bounded by holding nothing.
 
 /// A writer with a 64 KiB buffer of its own (see [`OUT_CAP`] for why
 /// it is not gawk's 4 KiB stdio buffer): a write that would overflow
@@ -2717,13 +2717,7 @@ impl<'p> Interp<'p> {
             // A pipe's remainder is reported here once, as gawk's
             // flush after a broken pipe reports it; with none
             // standing, a standing indicator alone succeeds.
-            Output::Pipe(p) => p.unflushed.take().or_else(|| {
-                if p.pending == Pending::No {
-                    p.writer.flush().err()
-                } else {
-                    None
-                }
-            }),
+            Output::Pipe(p) => p.unflushed.take().or_else(|| if p.pending == Pending::No { p.writer.flush().err() } else { None }),
             _ => None,
         };
         let Some(e) = failed else {
