@@ -1,6 +1,6 @@
 # lajush
 
-> **Work in progress (v0.0.8).** v0.0.8 is the first build of the `release` lane; alpha prereleases come before it ([releases](https://github.com/UntaDotMy/lajush/releases)). Interfaces, output and numbers below may change.
+> **Work in progress (v0.0.9).** v0.0.9 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below and the [v0.0.9 release notes](release-notes/v0.0.9.md). Interfaces, output and numbers below may change.
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
 
@@ -83,11 +83,41 @@ fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. On t
 
 ### On Linux (measured here, 12 Dec 2026)
 
-lajush v0.0.8 vs native bash, 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server holds about 2.4 MB RSS, flat over 100 calls.
+lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.9 measurement — v0.0.9 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server holds about 2.4 MB RSS, flat over 100 calls.
 
 Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
 What it costs you: each call gets a fresh shell, so `cd` and variables do not carry to the next call (pass `cwd`); permission rules written for the client's own shell tool do not apply to lajush's `run`; it is an alpha, first made for Windows; and some coreutils (`cp`, `mkdir`, …) still start a bundled process of about 10 ms.
+
+## Known limitations
+
+Known, tracked, and not fixed in v0.0.9 (full detail in the
+[v0.0.9 release notes](release-notes/v0.0.9.md) and
+[Releases and updates](docs/releases.md)):
+
+- **High priority (#21): outer host output failures may still go
+  unreported.** When lajush runs a command whose stdout is the outer
+  host's pipe or file, an `ENOSPC` (disk full) or `EPIPE` (broken pipe)
+  failure on that outer output can still be silently ignored, so a
+  command can appear to succeed while some output was lost. This is the
+  first fix planned after v0.0.9. If losing output silently would
+  matter, redirect to a file and check the result, or verify output
+  size/checksum afterwards.
+- **Scheduler starvation (D-2):** under heavy parallel load a queued job
+  can be starved longer than intended before it runs.
+- awk edge cases still differ from gawk: pipe output streaming and
+  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16), a
+  file and a pipe with the same name (#17), an awk stdout entry whose
+  fd 1 was closed (#18), a multibyte character field separator in
+  paragraph mode (#19), and `BEGINFILE` before a cannot-open fatal
+  (#20).
+- The update/relay limitations in [docs/releases.md](docs/releases.md)
+  still apply (for example, on Windows a child exit code over 255 is
+  reported as 1).
+- Performance: the F20-2 fresh-process startup ratio gate passed
+  (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
+  was not met and is not claimed; the F20-1 startup result is a
+  qualified pass, not an unconditional one.
 
 ## Documentation
 

@@ -1,5 +1,11 @@
 # lajush vs fastsh — head-to-head comparison
 
+Note (14 Dec 2026): the measurements in this document were made with
+lajush v0.0.8 on 12 Dec 2026. They are a historical measurement record,
+not v0.0.9 results; v0.0.9 comparison numbers will be published only
+after a new measurement run on v0.0.9.
+
+
 Comparison Lead: Imran. Date: 12 December 2026. lajush v0.0.8
 (release, 69256f4). fastsh v1.4.3 (latest stable, 10 December 2026).
 The quoted Windows run below is the older lajush 0.0.1 vs fastsh v1.4.2
