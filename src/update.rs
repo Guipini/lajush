@@ -957,6 +957,69 @@ mod tests {
         assert!(!grew(Some(10), None));
     }
 
+    /// A download is bounded overall (#25): a file fetch gets 30
+    /// minutes and 20 curl invocations, a body fetch 60 seconds and
+    /// one invocation, and growth alone never extends either.
+    #[test]
+    fn a_download_is_bounded_overall() {
+        assert_eq!(fetch_limits(true), (Duration::from_secs(30 * 60), 20));
+        assert_eq!(fetch_limits(false), (Duration::from_secs(60), 1));
+        assert!(fetch_may_retry(true, 1, Duration::from_secs(60), true), "growing, inside both bounds");
+        assert!(!fetch_may_retry(true, 20, Duration::from_secs(60), true), "the invocation bound stops it");
+        assert!(!fetch_may_retry(true, 1, Duration::from_secs(30 * 60), true), "the time bound stops it");
+        assert!(!fetch_may_retry(true, 1, Duration::from_secs(60), false), "no growth stops it");
+        assert!(!fetch_may_retry(false, 1, Duration::from_secs(1), true), "a body fetch is one invocation");
+    }
+
+    /// Two processes staging the same release do not both download
+    /// it (#25): the stage lock is held across the download, a second
+    /// stager waits, and once the first has placed the version the
+    /// second finds it staged and downloads nothing.
+    #[test]
+    fn staging_the_same_release_twice_downloads_once() {
+        let (_dir, root) = layout_prefix("stage_lock");
+        let release = tag("v0.0.9");
+        let want = sha256_hex(b"new");
+        let held = crate::layout::lock_file(&root.join("v0.0.9.stage.lock"), Duration::from_secs(5), "the stage lock").unwrap();
+        let waited = stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_millis(300));
+        assert!(waited.is_err(), "a second stager waits for the stage lock: {waited:?}");
+        // The first stager places the version, then releases.
+        let target = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"new").unwrap();
+        let dir = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
+        std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
+        drop(held);
+        assert_eq!(
+            stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5)),
+            Ok(()),
+            "staged by the first: no second download"
+        );
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
+    /// With no pointer, staged versions are picked by the running
+    /// version's lane and floor, never across lanes or below it
+    /// (#25); with no floor at all, the release lane alone.
+    #[test]
+    #[cfg(unix)]
+    fn a_missing_pointer_picks_by_lane_and_floor() {
+        let (_dir, root) = layout_prefix("missing_pointer_floor");
+        for staged in ["v0.0.8", "v0.0.10", "v0.0.11-alpha.1"] {
+            stand_in(&crate::layout::version_dir(&root, staged));
+        }
+        let exe = crate::layout::version_exe(&root, "v0.0.9");
+        assert_eq!(staged_tags_newest_first(&root, &exe), vec!["v0.0.10".to_owned()], "same lane, above the floor only");
+        let launcher = _dir.join("bin").join(crate::layout::program_name());
+        assert_eq!(
+            staged_tags_newest_first(&root, &launcher),
+            vec!["v0.0.10".to_owned(), "v0.0.8".to_owned()],
+            "no floor: the release lane alone, newest first"
+        );
+        let _ = std::fs::remove_dir_all(&_dir);
+    }
+
     #[test]
     fn a_check_is_due_once_an_hour_for_as_long_as_the_server_runs() {
         let hour = Duration::from_secs(60 * 60);
@@ -1147,7 +1210,7 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.10"), b"").unwrap();
         stand_in(&crate::layout::version_dir(&root, "notes"));
-        assert_eq!(newest_staged_tag(&root), Some("v0.0.9".to_owned()));
+        assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.9".to_owned()));
         let exe = crate::layout::version_exe(&root, "v0.0.8");
         assert_eq!(apply_staged(&exe), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
@@ -1158,7 +1221,7 @@ mod tests {
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
-        assert_eq!(newest_staged_tag(&root), Some("v0.0.11".to_owned()));
+        assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.11".to_owned()));
         assert_eq!(apply_staged(&exe), Ok(false), "the refused version blocks nothing; it just does not apply");
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -1176,7 +1239,7 @@ mod tests {
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
-        assert_eq!(staged_tags_newest_first(&root), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
+        assert_eq!(staged_tags_newest_first(&root, &crate::layout::version_exe(&root, "v0.0.8")), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
         let exe = crate::layout::version_exe(&root, "v0.0.8");
         assert_eq!(apply_staged(&exe), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.10".to_owned()));

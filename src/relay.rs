@@ -578,8 +578,8 @@ mod tests {
     /// the relay moves when the pointer tag differs from the tag of the
     /// version its core runs — forward, back on a rollback, and forward
     /// again — and never for a version it already runs, for identical
-    /// bytes under a new tag, or for bytes changed under an unchanged
-    /// tag (no re-read: the pointer tag is what is watched).
+    /// bytes under a new tag; bytes changed under an unchanged tag
+    /// move too (#25).
     #[test]
     fn an_update_is_the_version_the_pointer_names() {
         let dir = std::env::temp_dir().join(format!("lajush_relay_layout_{}", std::process::id()));
@@ -597,9 +597,26 @@ mod tests {
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.9").unwrap();
         assert_eq!(new_update(&program, &mut known), Some(crate::layout::version_exe(&root, "v0.0.9")));
         assert_eq!(new_update(&program, &mut known), None, "looked at already: the pointer tag has not changed");
-        // Bytes changed under the same tag: no re-read, so no move.
+        // Bytes changed under the same tag are picked up (#25): the
+        // stat latch sees the new length and the hash confirms it.
         std::fs::write(crate::layout::version_exe(&root, "v0.0.9"), b"newer").unwrap();
-        assert_eq!(new_update(&program, &mut known), None, "the tag, not the bytes, is watched");
+        assert_eq!(
+            new_update(&program, &mut known),
+            Some(crate::layout::version_exe(&root, "v0.0.9")),
+            "changed bytes under an unchanged tag move"
+        );
+        assert_eq!(new_update(&program, &mut known), None, "the new bytes are now the core's");
+        // Same size, preserved write time: the forced revalidation
+        // (at most once a minute) still catches the change.
+        let exe9 = crate::layout::version_exe(&root, "v0.0.9");
+        let stamp = std::fs::metadata(&exe9).unwrap().modified().unwrap();
+        std::fs::write(&exe9, b"new3r").unwrap();
+        let file = std::fs::File::options().write(true).open(&exe9).unwrap();
+        file.set_modified(stamp).unwrap();
+        drop(file);
+        assert_eq!(new_update(&program, &mut known), None, "inside the revalidation minute the stat latch stands");
+        known.core_checked = Some(Instant::now() - Duration::from_secs(61));
+        assert_eq!(new_update(&program, &mut known), Some(exe9), "forced revalidation catches preserved-stat bytes");
         // A rollback moves back, and a second move goes forward again.
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
         assert_eq!(new_update(&program, &mut known), Some(crate::layout::version_exe(&root, "v0.0.8")));
