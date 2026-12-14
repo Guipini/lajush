@@ -189,16 +189,25 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
         }
         _ => None,
     };
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-        Ok(rt) => rt,
+    let cap = match crate::config::Config::max_shell_tasks_from_env() {
+        Ok(cap) => cap,
         Err(e) => {
-            eprintln!("bash: cannot start runtime: {e}");
+            eprintln!("bash: {e}");
             return 2;
         }
     };
+    let runtime =
+        match tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(crate::config::MAX_BLOCKING_THREADS).build() {
+            Ok(rt) => rt,
+            Err(e) => {
+                eprintln!("bash: cannot start runtime: {e}");
+                return 2;
+            }
+        };
     runtime.block_on(async {
         let name = invocation.name.clone().or_else(|| Some(shell_name.to_owned()));
-        let mut shell = match crate::engine::new_named_shell(name, invocation.args.clone()).await {
+        let spawner = crate::spawner::ShellTaskSpawner::new(cap);
+        let mut shell = match crate::engine::new_named_shell_with_spawner(name, invocation.args.clone(), spawner).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("bash: cannot create shell: {e}");

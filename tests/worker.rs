@@ -512,14 +512,14 @@ fn nested_work_past_a_small_cap_never_hangs() {
         (1, "(echo a | cat | cat); echo rc=$?"),
         (2, "x=$(echo $(echo deep)); echo \"x=$x rc=$?\""),
         (3, "echo a | cat | cat | cat; echo rc=$?"),
-        (4, "echo alive"),
+        (4, "sleep 0.1 & wait; echo alive rc=$?"),
     ] {
         let start = Instant::now();
         w.send(id, None, command);
         let r = w.collect_within(id, Duration::from_secs(5)).unwrap_or_else(|| panic!("nested work hung: {command}"));
         assert!(start.elapsed() <= Duration::from_secs(5), "{command}: {:?}", start.elapsed());
         if id == 4 {
-            assert_eq!(r.out(), "alive\n", "permits are reusable after rejection");
+            assert_eq!(r.out(), "alive rc=0\n", "permits are reusable after rejection");
         }
     }
 }

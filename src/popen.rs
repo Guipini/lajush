@@ -45,7 +45,11 @@ pub(crate) fn run<SE: ShellExtensions>(
     std::thread::scope(|scope| {
         scope
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
+                    .build()
+                    .map_err(|e| e.to_string())?;
                 runtime.block_on(run_in_new_shell(vars, cwd, Streams { stdin, stdout, stderr }, command))
             })
             .join()
