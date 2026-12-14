@@ -1157,6 +1157,174 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
     awk_case_exact(&d, r#"awk 'BEGIN{print getline v < "subdir", ERRNO, PROCINFO["errno"]}'"#, "-1 Is a directory 21\n", "");
 }
 
+/// A file and a pipe with the same name are separate redirections
+/// (#17), as are an input file and an input pipe, and an output and
+/// an input: identity is (name, direction, pipe-or-file), `>` and
+/// `>>` sharing the file side. `close` and `fflush` by name alone
+/// take the most recently opened entry of that name, whatever its
+/// kind, and reusing an older entry does not move it. Expected
+/// answers are gawk 5.2.1's; the shell's own words for a command it
+/// cannot run are lajush's. Unix only, as the cases lean on POSIX
+/// statuses (126/127) and device names.
+#[cfg(unix)]
+#[test]
+fn awk_same_name_file_and_pipe_coexist() {
+    let d = fresh_dir("awk_same_name");
+    // File first, then pipe: the first `close` is the pipe's (its
+    // status 3, its output), the second the file's.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\n3\n0\n-1\nx\n",
+        "",
+    );
+    // Pipe first, then file: the closes swap, the answers do not.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n; print close(n); print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "0\ny\n3\n-1\nx\n",
+        "",
+    );
+    // Reusing both older entries moves neither: the pipe, opened
+    // second, still closes first.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n; print "x2" > n; print "y2" | n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\ny2\n3\n0\nx\nx2\n",
+        "",
+    );
+    // Append is the file side: `>>` before and after the pipe is
+    // one file entry, closed after the pipe.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "a" >> n; print "y" | n; print "b" >> n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y\n3\n0\na\nb\n",
+        "",
+    );
+    // Closing the pipe and reopening it puts the new pipe on top;
+    // printing to the still-open file does not move the file.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y1" | n; print close(n); print "y2" | n; print "x2" > n; print close(n); print close(n)}'; cat 'cat; exit 3'"#,
+        "y1\n3\ny2\n3\n0\nx\nx2\n",
+        "",
+    );
+    // Finalisation runs and flushes both, in either opening order.
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "x" > n; print "y" | n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"rm -f 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; print "x" > n}'; cat 'cat; exit 3'"#,
+        "y\nx\n",
+        "",
+    );
+    // The standard names are the file side: a pipe of the same
+    // name is a command the shell cannot run (126, or 127 for
+    // `-`), and the entry closes with 0, in LIFO order.
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "/dev/stdout"; print "b" | "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        "a\n126\n0\n-1\n",
+        &["Permission denied"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "b" | "/dev/stdout"; print "a" > "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        "a\n0\n126\n",
+        &["Permission denied"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "-"; print "b" | "-"; print close("-"); print close("-")}'"#,
+        "a\n127\n0\n",
+        &["command not found"],
+    );
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "a" > "/dev/stderr"; print "b" | "/dev/stderr"; print close("/dev/stderr"); print close("/dev/stderr")}'"#,
+        "126\n0\n",
+        &["a\n", "Permission denied"],
+    );
+    // An input file and an input pipe of one name coexist, both
+    // orders, each reading its own source.
+    awk_case_exact(
+        &d,
+        r#"printf 'fileline\n' > 'echo cmdline'; awk 'BEGIN{n="echo cmdline"; print (getline a < n), a; print (n | getline b), b; print close(n); print close(n); print close(n)}'"#,
+        "1 fileline\n1 cmdline\n0\n0\n-1\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'fileline\n' > 'echo cmdline'; awk 'BEGIN{n="echo cmdline"; print (n | getline b), b; print (getline a < n), a; print close(n); print close(n)}'"#,
+        "1 cmdline\n1 fileline\n0\n0\n",
+        "",
+    );
+    // An input opened after an output pipe shadows it for
+    // `fflush` and `close`, even at EOF: EOF is not a close.
+    awk_case_exact(
+        &d,
+        r#"printf 'in\n' > 'cat; exit 3'; awk 'BEGIN{n="cat; exit 3"; print "y" | n; getline a < n; print getline a < n; print fflush(n); print close(n); print close(n)}'"#,
+        "0\n-1\n0\ny\n3\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `cat; exit 3' opened for reading, not writing\n",
+    );
+    // A file that cannot be opened leaves no entry behind to
+    // shadow the pipe of the same name.
+    std::fs::create_dir_all(d.join("exit 3")).unwrap();
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; n="exit 3"; print "y" | n; print "x" > n; print ERRNO; print close(n); print close(n)}'"#,
+        "Is a directory\n3\n-1\n",
+        "",
+    );
+    // `getline < "-"` is an input entry of that name, apart from
+    // an output entry and from `/dev/stdin`: `fflush` and `close`
+    // take whichever was opened last.
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\n' | awk 'BEGIN{print "out" > "-"; getline a < "-"; print a; print fflush("-"); print close("-"); print close("-")}'"#,
+        "out\nl1\n-1\n0\n0\n",
+        "awk: cmd. line:1: warning: fflush: cannot flush: file `-' opened for reading, not writing\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\n' | awk 'BEGIN{getline a < "-"; print a; print "out" > "-"; print fflush("-"); print close("-"); print close("-")}'"#,
+        "l1\nout\n0\n0\n0\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"printf 'l1\nl2\n' | awk 'BEGIN{getline a < "-"; getline b < "/dev/stdin"; print a; print close("/dev/stdin"); print close("-"); print close("-")}'"#,
+        "l1\n0\n0\n-1\n",
+        "",
+    );
+    // `fflush` takes the newest entry too, and a failed `fflush`
+    // neither pops it nor falls back to the older one: the second
+    // `fflush` meets the standing indicator and returns 0, and the
+    // closes still come file-then-pipe. Guarded on `/dev/full`
+    // existing, not on Unix alone.
+    if Path::new("/dev/full").exists() {
+        awk_case(
+            &d,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "y" | "/dev/full"; print "x" > "/dev/full"; print fflush("/dev/full"); print fflush("/dev/full"); print close("/dev/full"); print close("/dev/full")}'"#,
+            "-1\n0\n0\n126\n",
+            &["Permission denied"],
+        );
+        // File first: opening the pipe flushes the file (the
+        // warning, `ERRNO` set), then `fflush` is the pipe's 0 and
+        // `ERRNO` stands; the closes come pipe-then-file.
+        awk_case(
+            &d,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/full"; print "y" | "/dev/full"; print fflush("/dev/full"), ERRNO; print close("/dev/full"); print close("/dev/full")}'"#,
+            "0 No space left on device\n126\n0\n",
+            &["file flush of `/dev/full' failed", "Permission denied"],
+        );
+    }
+}
+
 /// A redirected print that cannot be flushed to `/dev/full` is fatal
 /// however the flush is reached. Opening a pipe flushes everything
 /// already open first, so a pipe behind a fatal flush is never

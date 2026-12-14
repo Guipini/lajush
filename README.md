@@ -98,10 +98,9 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 - **Scheduler starvation (D-2):** under heavy parallel load a queued job
   can be starved longer than intended before it runs.
 - awk edge cases still differ from gawk: pipe output streaming and
-  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16), a
-  file and a pipe with the same name (#17), a multibyte character
-  field separator in paragraph mode (#19), and `BEGINFILE` before a
-  cannot-open fatal (#20).
+  `Broken pipe` reporting (#15), fatal-error cleanup ordering (#16),
+  a multibyte character field separator in paragraph mode (#19), and
+  `BEGINFILE` before a cannot-open fatal (#20).
 - The update/relay limitations in [docs/releases.md](docs/releases.md)
   still apply (for example, on Windows a child exit code over 255 is
   reported as 1).
