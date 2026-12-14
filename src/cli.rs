@@ -806,12 +806,8 @@ mod tests {
         assert!(err.is_empty());
         // Both failed: standard output decides.
         let mut err: Vec<u8> = Vec::new();
-        let both = host_write_status(
-            "lajush",
-            Some(io::Error::from_raw_os_error(28)),
-            Some(io::Error::from(io::ErrorKind::BrokenPipe)),
-            &mut err,
-        );
+        let both =
+            host_write_status("lajush", Some(io::Error::from_raw_os_error(28)), Some(io::Error::from(io::ErrorKind::BrokenPipe)), &mut err);
         assert_eq!(both, Some(2));
     }
 }
