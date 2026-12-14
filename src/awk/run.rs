@@ -4359,10 +4359,11 @@ mod tests {
 
     /// A writer on a descriptor that is not open, as standard
     /// output or error is after `1>&-` or `2>&-`: every write
-    /// and flush fails `EBADF`. The harness's host gives no
-    /// descriptor for any device name, so a standard entry here
-    /// opens over this writer alone, as gawk's opens over its
-    /// `stdout` or `stderr` stream however the descriptor stands.
+    /// fails `EBADF`, a flush alone succeeds. The harness's
+    /// host gives no descriptor for any device name, so a
+    /// standard entry here opens over this writer alone, as
+    /// gawk's opens over its `stdout` or `stderr` stream
+    /// however the descriptor stands.
     struct BadFdWrite;
 
     impl Write for BadFdWrite {
@@ -4371,7 +4372,7 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            Err(io::Error::from_raw_os_error(9))
+            Ok(())
         }
     }
 
@@ -4893,6 +4894,14 @@ mod tests {
             interp.write(Some(&redirect("/dev/stdout")), b"y\n", false).expect("reopened and buffered");
             assert_eq!(&*interp.gstr(ERRNO), "");
             interp.finish().expect("nonfatal at the end");
+        });
+        // With nothing buffered and no entry open, flushing
+        // plain output is 0 however the descriptor stands:
+        // only bytes meeting the stream fail.
+        with_interp(Box::new(BadFdWrite), Box::new(io::sink()), |interp| {
+            assert_eq!(interp.fflush(Some("/dev/stdout")).expect("nothing buffered"), 0.0);
+            assert_eq!(interp.fflush(None).expect("nothing buffered"), 0.0);
+            assert_eq!(interp.close("/dev/stdout").expect("never opened"), -1.0);
         });
         // Past the buffer, the print itself meets the closed
         // descriptor.

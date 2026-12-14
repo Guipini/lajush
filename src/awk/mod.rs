@@ -194,8 +194,10 @@ impl Builtin {
 }
 
 /// A standard stream whose descriptor is not open: every write
-/// and flush fails `EBADF`, as writing gawk's `stdout` or
-/// `stderr` does after `1>&-` or `2>&-` (#18).
+/// fails `EBADF`, as writing gawk's `stdout` or `stderr` does
+/// after `1>&-` or `2>&-` (#18). A flush alone succeeds, as
+/// gawk's `fflush` of a stream with nothing buffered does: only
+/// bytes meeting the stream fail.
 #[cfg(unix)]
 struct ClosedFd;
 
@@ -206,7 +208,7 @@ impl Write for ClosedFd {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        Err(std::io::Error::from_raw_os_error(libc::EBADF))
+        Ok(())
     }
 }
 

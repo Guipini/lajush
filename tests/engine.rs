@@ -1789,6 +1789,7 @@ fn awk_stdout_stderr_fd_closed() {
         "rc=0\n",
         "ff=0\nclose=-1 errno=[close of redirection that was never opened]\n",
     );
+    awk_case_exact(&d, r#"awk 'BEGIN{print "ff=" fflush() > "/dev/stderr"}' 1>&-; echo rc=$?"#, "rc=0\n", "ff=0\n");
     // Past the buffer, the print itself meets the closed
     // descriptor and the next statement does not run; under
     // `NONFATAL` `ERRNO` is set in the statement.
