@@ -31,17 +31,17 @@ pub(crate) fn run<SE: ShellExtensions>(
     stdout: Option<OpenFile>,
     stderr: Option<OpenFile>,
 ) -> Result<(u8, Vec<u8>), String> {
-    let vars: Vec<(String, String)> = shell
-        .env()
-        .iter_exported()
-        .filter_map(|(name, var)| match var.resolve_value(shell) {
-            ShellValue::String(value) => Some((name.clone(), value)),
-            _ => None,
-        })
-        .collect();
-    let cwd = shell.working_dir().to_path_buf();
+    let (vars, cwd) = snapshot(shell);
     // As written: `/bin/sh` would see no Windows path rewriting either.
     let command = command.to_string();
+    let stdin = match stdin {
+        None => Stdin::Null,
+        Some(bytes) => Stdin::Bytes(bytes),
+    };
+    let stdout = match stdout {
+        Some(out) => Stdout::File(out),
+        None => Stdout::Capture,
+    };
     std::thread::scope(|scope| {
         scope
             .spawn(move || {
@@ -59,14 +59,102 @@ pub(crate) fn run<SE: ShellExtensions>(
     })
 }
 
+/// A command started by [`spawn`], still running: what awk writes to
+/// it, and the thread to join for its status once that writer is
+/// dropped (its EOF). Dropping the handle without joining leaves the
+/// thread to finish on its own; callers that owe the command a wait
+/// join it exactly once.
+pub(crate) struct PipeChild {
+    pub(crate) writer: std::io::PipeWriter,
+    pub(crate) join: std::thread::JoinHandle<Result<u8, String>>,
+}
+
+/// Starts `command` in a new shell as [`run`] does, but returns at
+/// once with the write end of its standard input: awk's output pipe
+/// streams (#15), so the command's side effects happen while the
+/// pipe is open, its input is never gathered, and a write to a
+/// reader that has exited fails where the print stands. The
+/// exported variables and working directory are the shell's as they
+/// stand now, at the open. Its standard output goes to `stdout`, or
+/// is drained and discarded in bounded pieces when that is `None`
+/// (the descriptor is closed; nobody can read it, and gathering it
+/// would grow with the command's output), and its errors to
+/// `stderr`. Only making the pipe or the thread can fail here; a
+/// command the shell cannot run is the child's own status, read
+/// from the join.
+pub(crate) fn spawn<SE: ShellExtensions>(
+    shell: &brush_core::Shell<SE>,
+    command: &str,
+    stdout: Option<OpenFile>,
+    stderr: Option<OpenFile>,
+) -> Result<PipeChild, String> {
+    let (vars, cwd) = snapshot(shell);
+    let command = command.to_string();
+    let (reader, writer) = std::io::pipe().map_err(|e| crate::builtin_io::os_error_text(&e))?;
+    let stdout = match stdout {
+        Some(out) => Stdout::File(out),
+        None => Stdout::Discard,
+    };
+    let join = std::thread::Builder::new()
+        .spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
+                .build()
+                .map_err(|e| e.to_string())?;
+            let streams = Streams { stdin: Stdin::Pipe(reader), stdout, stderr };
+            let result = runtime.block_on(run_in_new_shell(vars, cwd, streams, command)).map(|(status, _)| status);
+            crate::spawner::shutdown_runtime(runtime);
+            result
+        })
+        .map_err(|e| crate::builtin_io::os_error_text(&e))?;
+    Ok(PipeChild { writer, join })
+}
+
+/// The exported variables and working directory a new shell starts
+/// with: only `shell`'s exported variables, as `/bin/sh` would get.
+fn snapshot<SE: ShellExtensions>(shell: &brush_core::Shell<SE>) -> (Vec<(String, String)>, PathBuf) {
+    let vars: Vec<(String, String)> = shell
+        .env()
+        .iter_exported()
+        .filter_map(|(name, var)| match var.resolve_value(shell) {
+            ShellValue::String(value) => Some((name.clone(), value)),
+            _ => None,
+        })
+        .collect();
+    (vars, shell.working_dir().to_path_buf())
+}
+
+/// What the new shell reads.
+enum Stdin {
+    /// Nothing: the null device.
+    Null,
+    /// Bytes gathered before it started, fed from a thread.
+    Bytes(Vec<u8>),
+    /// The read end of a pipe whose write end the caller holds.
+    Pipe(std::io::PipeReader),
+}
+
+/// Where the new shell's standard output goes.
+enum Stdout {
+    /// Straight to this descriptor, as the caller's own output.
+    File(OpenFile),
+    /// Into the returned bytes, drained as it is written.
+    Capture,
+    /// Nowhere anyone can read: drained in bounded pieces and
+    /// dropped, so the command never blocks on a full pipe and
+    /// nothing gathers.
+    Discard,
+}
+
 /// What the new shell reads and writes.
 struct Streams {
-    stdin: Option<Vec<u8>>,
-    stdout: Option<OpenFile>,
+    stdin: Stdin,
+    stdout: Stdout,
     stderr: Option<OpenFile>,
 }
 
-/// The body of [`run`], on its own thread and runtime.
+/// The body of [`run`] and [`spawn`], on its own thread and runtime.
 async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: Streams, command: String) -> Result<(u8, Vec<u8>), String> {
     let mut shell = crate::engine::new_shell().await.map_err(|e| e.to_string())?;
     let inherited: Vec<String> = shell.env().iter_exported().map(|(name, _)| name.clone()).collect();
@@ -80,8 +168,8 @@ async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: St
     }
     shell.set_working_dir(&cwd).map_err(|e| e.to_string())?;
     let (stdin, feeder) = match streams.stdin {
-        None => (brush_core::openfiles::null().map_err(|e| e.to_string())?, None),
-        Some(bytes) => {
+        Stdin::Null => (brush_core::openfiles::null().map_err(|e| e.to_string())?, None),
+        Stdin::Bytes(bytes) => {
             let (reader, mut writer) = std::io::pipe().map_err(|e| e.to_string())?;
             // A command that stops reading early ends the write; that is fine.
             let feeder = std::thread::spawn(move || {
@@ -89,14 +177,29 @@ async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: St
             });
             (OpenFile::from(reader), Some(feeder))
         }
+        Stdin::Pipe(reader) => (OpenFile::from(reader), None),
     };
     let (stdout, collector) = match streams.stdout {
-        Some(out) => (out, None),
-        None => {
+        Stdout::File(out) => (out, None),
+        Stdout::Capture => {
             let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
             let collector = std::thread::spawn(move || {
                 let mut out = Vec::new();
                 reader.read_to_end(&mut out).map(|_| out)
+            });
+            (OpenFile::from(writer), Some(collector))
+        }
+        Stdout::Discard => {
+            let (mut reader, writer) = std::io::pipe().map_err(|e| e.to_string())?;
+            let collector = std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                }
+                Ok(Vec::new())
             });
             (OpenFile::from(writer), Some(collector))
         }

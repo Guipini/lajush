@@ -1450,10 +1450,7 @@ fn awk_pipe_output_streams_and_reports_broken_pipe() {
 #[test]
 fn awk_pipe_broken_pipe_is_reported_everywhere() {
     let d = fresh_dir("awk_pipe_broken");
-    let o = lajush_in(
-        &d,
-        &["run", r#"awk 'BEGIN{for(i=0;i<20000;i++) print i | "head -c 10"; print "marker"}'; echo rc=$?"#],
-    );
+    let o = lajush_in(&d, &["run", r#"awk 'BEGIN{for(i=0;i<20000;i++) print i | "head -c 10"; print "marker"}'; echo rc=$?"#]);
     assert_eq!(o.code, Some(0), "stdout: {:?}\nstderr: {:?}", o.stdout, o.stderr);
     assert_eq!(o.stdout, "0\n1\n2\n3\n4\nrc=2\n", "stderr: {:?}", o.stderr);
     assert!(o.stderr.contains("fatal: print to \"head -c 10\" failed: Broken pipe"), "stderr: {:?}", o.stderr);
@@ -2809,15 +2806,10 @@ fn awk_shared_stderr_indicator() {
     );
 }
 
-/// Pipe output whose reader has closed: gawk streams the pipe and
-/// dies on the broken pipe in the print. lajush still gathers a
-/// pipe's input until it is closed, so the error is silent; the
-/// streaming host API is tracked in
-/// <https://github.com/UntaDotMy/lajush/issues/15> and this test
-/// keeps gawk's answer, unweakened, until it lands.
+/// Pipe output whose reader has closed: the pipe streams (#15),
+/// so the broken pipe is fatal in the print, as gawk has it.
 #[cfg(unix)]
 #[test]
-#[ignore = "issue #15: pipe output is gathered, not streamed, so its broken pipe is silent"]
 fn awk_pipe_output_broken_pipe_is_fatal() {
     let d = fresh_dir("awk_pipe_broken_pipe");
     awk_case_exact(
