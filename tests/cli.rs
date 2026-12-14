@@ -735,3 +735,31 @@ fn host_broken_pipe_ends_with_141_and_stops_the_worker_early() {
         assert!(elapsed < std::time::Duration::from_secs(10), "{args:?} took {elapsed:?}: worker not stopped early");
     }
 }
+
+/// On Windows a child exit code over 255 is reported as itself, not
+/// as 1: the launcher shim returns the versioned child's whole
+/// status (#25).
+#[test]
+#[cfg(windows)]
+fn a_windows_child_exit_over_255_is_reported_as_itself() {
+    let dir = std::env::temp_dir().join(format!("lajush_exit300_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    let root = dir.join("lib").join("lajush");
+    let version = root.join("v0.0.9");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&version).unwrap();
+    let launcher = bin.join("lajush.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &launcher).unwrap();
+    // The versioned child is cmd.exe under the program's name, so its
+    // exit code is the one the shim must hand back unchanged.
+    let system_root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    let cmd = std::path::Path::new(&system_root).join("System32").join("cmd.exe");
+    std::fs::copy(&cmd, version.join("lajush.exe")).unwrap();
+    std::fs::write(root.join("current"), "v0.0.9").unwrap();
+    for code in [256, 300] {
+        let out = Command::new(&launcher).args(["/C", &format!("exit {code}")]).output().expect("run the launcher");
+        assert_eq!(out.status.code(), Some(code), "child exit {code} is reported as itself");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

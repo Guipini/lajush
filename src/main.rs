@@ -34,7 +34,9 @@ fn main() -> ExitCode {
     // still runs as the version the pointer names.
     let supervisor = first == Some("mcp") || (first == Some("update") && args.len() == 2 && args[1].to_str() == Some("--rollback"));
     if !supervisor && let Some(code) = lajush::layout::shim(&args, shell) {
-        return ExitCode::from(code);
+        // The child's whole status: on Windows it may be over 255,
+        // which `ExitCode` (a `u8`) cannot carry.
+        std::process::exit(code);
     }
     lajush::startup_trace::mark("shim-done");
     // Copied as bash.exe: bash's command line, for tools that run Git Bash.
@@ -89,9 +91,9 @@ fn main() -> ExitCode {
         }
         ["mcp"] => {
             if let Some(code) = lajush::update::at_server_start(&args) {
-                return ExitCode::from(code);
+                std::process::exit(code);
             }
-            ExitCode::from(lajush::mcp::main())
+            std::process::exit(lajush::mcp::main())
         }
         ["mcp", "--help"] => ExitCode::from(lajush::cli::print_stdout_line("lajush", lajush::mcp::MCP_HELP)),
         ["mcp", "--http", address] => ExitCode::from(lajush::mcp::http_main(address)),
@@ -108,7 +110,7 @@ fn main() -> ExitCode {
         }
         // Internal: the core of its own `lajush mcp` relays to (LAJUSH_RELAY, on by default).
         // Relays of earlier releases start later ones this way: keep its meaning.
-        ["core"] => ExitCode::from(lajush::mcp::relayed()),
+        ["core"] => std::process::exit(lajush::mcp::relayed()),
         // Internal: the core `lajush mcp` relays to with LAJUSH_SHARED=on.
         ["core", name] => ExitCode::from(lajush::mcp::core_main(name)),
         // Internal: a command `timeout` runs (see lajush::timeout).
