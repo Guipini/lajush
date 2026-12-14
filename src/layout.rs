@@ -684,9 +684,7 @@ pub(crate) fn owner_state(pid: u32) -> OwnerState {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{
-            CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        };
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{
             OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
         };
@@ -896,8 +894,7 @@ pub(crate) fn swap_to(root: &Path, tag: &str) -> Result<(bool, Option<String>), 
     if !lock.owned() {
         return Err(SwapError::Other(format!("the swap lock in {} was taken over; try again", root.display())));
     }
-    write_tag_file(&pointer_path(root), tag)
-        .map_err(|e| SwapError::Other(format!("cannot point {} at {tag}: {e}", root.display())))?;
+    write_tag_file(&pointer_path(root), tag).map_err(|e| SwapError::Other(format!("cannot point {} at {tag}: {e}", root.display())))?;
     match &old {
         Some(old) => {
             if let Err(e) = write_tag_file(&previous_path(root), old) {
@@ -1564,9 +1561,8 @@ mod tests {
         let stat = format!("/proc/{pid}/stat");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let state = std::fs::read_to_string(&stat).ok().and_then(|text| {
-                text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next())
-            });
+            let state =
+                std::fs::read_to_string(&stat).ok().and_then(|text| text.rsplit_once(") ").and_then(|(_, rest)| rest.chars().next()));
             if state == Some('Z') {
                 break;
             }
