@@ -2209,6 +2209,128 @@ fn awk_stdout_stderr_fd_closed() {
     awk_case_exact(&d, r#"awk 'BEGIN{print "x" >> "/dev/stderr"; print "after"}' 2>&-; echo rc=$?"#, "rc=2\n", "");
 }
 
+/// Standard input with its descriptor closed (`0<&-`, #36):
+/// `getline` from `/dev/stdin`, `-` or `/dev/fd/0`, and plain
+/// `getline`, return -1 with `ERRNO` the `EBADF` text and
+/// `PROCINFO["errno"]` 9, status 0, the next statement running,
+/// as gawk 5.2.1 has it. A second `getline` of the same name (or
+/// plain again, with no further operand) is EOF 0 with `ERRNO`
+/// standing, while a different alias still meets the closed
+/// descriptor and fails -1 in its turn. `NONFATAL`, per-name and
+/// global, changes nothing. Closing the failed entry succeeds
+/// and a later `getline` of it is EOF. The main input instead
+/// is fatal `EBADF` with status 2, unless `ENDFILE` rules stand,
+/// when the file ends there, `ERRNO` set for the rule, and the
+/// next operand still reads. A plain `getline` error likewise
+/// ends the current main file (`ENDFILE` runs) and the next
+/// operand reads on. Open stdin is unchanged: a line is 1 with
+/// `ERRNO` empty, EOF is 0 with `ERRNO` empty.
+#[cfg(unix)]
+#[test]
+fn awk_stdin_fd_closed_getline_ebadf() {
+    let d = fresh_dir("awk_stdin_fd_closed");
+    let badfd = "Bad file descriptor";
+    for name in ["/dev/stdin", "-", "/dev/fd/0"] {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{r=(getline x < "{name}"); r2=(getline x < "{name}"); print "r=" r " r2=" r2 " ERRNO=[" ERRNO "] errno=" PROCINFO["errno"] > "/dev/stderr"}}' 0<&-; echo rc=$?"#
+            ),
+            "rc=0\n",
+            &format!("r=-1 r2=0 ERRNO=[{badfd}] errno=9\n"),
+        );
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{PROCINFO["{name}","NONFATAL"]=1; r=(getline x < "{name}"); print "r=" r " ERRNO=[" ERRNO "]" > "/dev/stderr"}}' 0<&-; echo rc=$?"#
+            ),
+            "rc=0\n",
+            &format!("r=-1 ERRNO=[{badfd}]\n"),
+        );
+    }
+    // Plain `getline`: -1, then EOF, `END` still runs.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{r=(getline x); r2=(getline x); print "r=" r " r2=" r2 " ERRNO=[" ERRNO "] errno=" PROCINFO["errno"] > "/dev/stderr"} {print} END{print "end" > "/dev/stderr"}' 0<&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("r=-1 r2=0 ERRNO=[{badfd}] errno=9\nend\n"),
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; r=(getline x); print "r=" r " ERRNO=[" ERRNO "]" > "/dev/stderr"}' 0<&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("r=-1 ERRNO=[{badfd}]\n"),
+    );
+    // Each alias meets the closed descriptor in its own turn.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{r=(getline x < "/dev/stdin"); r2=(getline y < "-"); r3=(getline z < "/dev/fd/0"); r4=(getline w); print "r=" r " r2=" r2 " r3=" r3 " r4=" r4 " ERRNO=[" ERRNO "]" > "/dev/stderr"}' 0<&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("r=-1 r2=-1 r3=-1 r4=-1 ERRNO=[{badfd}]\n"),
+    );
+    // Closing the failed entry succeeds; reading it again is EOF
+    // with `ERRNO` standing.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{r=(getline x < "/dev/stdin"); c=close("/dev/stdin"); r2=(getline y < "/dev/stdin"); print "r=" r " c=" c " r2=" r2 " ERRNO=[" ERRNO "]" > "/dev/stderr"}' 0<&-; echo rc=$?"#,
+        "rc=0\n",
+        &format!("r=-1 c=0 r2=0 ERRNO=[{badfd}]\n"),
+    );
+    // The main input is fatal, by operand name and with none;
+    // `BEGINFILE` sees an empty `ERRNO` first.
+    for operand in ["-", "/dev/stdin", "/dev/fd/0"] {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGINFILE{{print "bf ERRNO=[" ERRNO "]" > "/dev/stderr"}} {{print}} END{{print "end" > "/dev/stderr"}}' {operand} 0<&-; echo rc=$?"#
+            ),
+            "rc=2\n",
+            &format!("bf ERRNO=[]\nawk: cmd. line:1: fatal: error reading input file `{operand}': {badfd}\n"),
+        );
+    }
+    awk_case_exact(
+        &d,
+        r#"awk '{print} END{print "end" > "/dev/stderr"}' 0<&-; echo rc=$?"#,
+        "rc=2\n",
+        &format!("awk: fatal: error reading input file `-': {badfd}\n"),
+    );
+    // With `ENDFILE` rules the main read error ends the file
+    // instead: `ERRNO` is set for the rule, the next operand
+    // reads, and the status is 0.
+    awk_case_exact(
+        &d,
+        r#"printf 'q\n' > q.txt; awk '{print "main " FILENAME ":" $0} ENDFILE{print "ef " FILENAME " ERRNO=[" ERRNO "]" > "/dev/stderr"} END{print "end" > "/dev/stderr"}' - q.txt 0<&-; echo rc=$?"#,
+        "main q.txt:q\nrc=0\n",
+        &format!("ef - ERRNO=[{badfd}]\nef q.txt ERRNO=[]\nend\n"),
+    );
+    // A plain `getline` error ends the current main file the
+    // same way, and the next operand is what reads next.
+    awk_case_exact(
+        &d,
+        r#"printf 'q\n' > q.txt; awk 'BEGIN{r=(getline x); r2=(getline y); print "r=" r " r2=" r2 " y=" y " ERRNO=[" ERRNO "]" > "/dev/stderr"} {print} ENDFILE{print "ef " FILENAME > "/dev/stderr"} END{print "end" > "/dev/stderr"}' - q.txt 0<&-; echo rc=$?"#,
+        "rc=0\n",
+        "ef -\nr=-1 r2=1 y=q ERRNO=[]\nef q.txt\nend\n",
+    );
+    // Open stdin guards: a real line, and EOF on an empty one,
+    // keep an empty `ERRNO` for every alias and plain.
+    for name in ["/dev/stdin", "-", "/dev/fd/0"] {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"printf 'hello\n' | awk 'BEGIN{{r=(getline x < "{name}"); print "r=" r " x=" x " ERRNO=[" ERRNO "]"}}'; printf '' | awk 'BEGIN{{r=(getline x < "{name}"); print "r=" r " ERRNO=[" ERRNO "]"}}'"#
+            ),
+            "r=1 x=hello ERRNO=[]\nr=0 ERRNO=[]\n",
+            "",
+        );
+    }
+    awk_case_exact(
+        &d,
+        r#"printf 'hello\n' | awk 'BEGIN{r=(getline x); print "r=" r " x=" x " ERRNO=[" ERRNO "]"}'; printf '' | awk 'BEGIN{r=(getline x); print "r=" r " ERRNO=[" ERRNO "]"}'"#,
+        "r=1 x=hello ERRNO=[]\nr=0 ERRNO=[]\n",
+        "",
+    );
+}
+
 /// A diagnostic that itself fails to write leaves standard
 /// error's indicator standing, whether it was a parse warning
 /// before the program started or the directory warning while
