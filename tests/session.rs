@@ -204,7 +204,7 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
     // The oldest background job would write the file after 5 s if left alone.
     let o = s.run(&format!("echo $$; (sleep 5; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
     assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
-    let oldest_worker: u32 = o.stdout.trim().parse().unwrap();
+    let _oldest_worker: u32 = o.stdout.trim().parse().unwrap();
     for _ in 0..16 {
         let o = s.run("sleep 30 >/dev/null 2>&1 &", None, None, None);
         assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
@@ -220,8 +220,8 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
         // The oldest worker was stopped and waited for: no zombie of it is
         // left. (Other tests in this process may leave zombies of their
         // own, so only this worker is checked.)
-        let stat = std::fs::read_to_string(format!("/proc/{oldest_worker}/stat")).unwrap_or_default();
-        assert!(!stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')), "oldest worker {oldest_worker} is a zombie");
+        let stat = std::fs::read_to_string(format!("/proc/{_oldest_worker}/stat")).unwrap_or_default();
+        assert!(!stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')), "oldest worker {_oldest_worker} is a zombie");
     }
     let _ = std::fs::remove_file(&file);
 }
