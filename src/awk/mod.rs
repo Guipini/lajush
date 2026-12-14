@@ -638,12 +638,23 @@ fn awk_main(args: &[String], io: ShellIo<'_>, mut out: Box<dyn Write>, mut err: 
             return EXIT_FATAL;
         }
     };
+    // Parse warnings go out in order, text unchanged; one that
+    // itself fails to write leaves standard error's indicator
+    // standing in the interpreter, as a warning in the program
+    // would.
+    let mut diagnostic_failed = false;
     for (at, message) in &prog.warnings {
-        let _ = writeln!(err, "awk: {}: {message}", sources.place(*at));
+        let written = writeln!(err, "awk: {}: {message}", sources.place(*at)).and_then(|()| err.flush());
+        if written.is_err() {
+            diagnostic_failed = true;
+        }
     }
     let place = |at: usize| sources.place(at);
     let host = Host { stdin: io.stdin, path: io.path, device: io.device, env: io.env, exec: io.exec, place: &place, tz: io.tz };
     let mut interp = Interp::new(&prog, &host, out, err, o.csv);
+    if diagnostic_failed {
+        interp.note_diagnostic_failure();
+    }
     let mut argv = vec!["awk".to_string()];
     argv.extend(o.operands.iter().cloned());
     interp.set_args(&argv);

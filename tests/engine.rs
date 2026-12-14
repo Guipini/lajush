@@ -1130,6 +1130,17 @@ fn awk_dev_full_flush_failures_are_fatal() {
     awk_case_exact(&d, r#"awk 'BEGIN{print "a"; print "y" | "cat"; print "b"}'"#, "a\ny\nb\n", "");
     awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "b"}'"#, "y\nb\n", "");
     awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "b"; print close("cat"); print "c"}'"#, "b\ny\n0\nc\n", "");
+    // Two pipes left to the end run in opening order. A
+    // standard-output entry opened after a pipe closes before
+    // it at the end, so the shared buffer comes first there
+    // whatever side wrote it, even when the entry itself only
+    // printed empty; an entry opened before the pipe leaves
+    // plain output after the pipe's output.
+    awk_case_exact(&d, r#"awk 'BEGIN{print "a" | "cat"; print "b" | "sed s/b/B/"}'"#, "a\nB\n", "");
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "x" > "/dev/stdout"}'"#, "x\ny\n", "");
+    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; printf "" > "/dev/stdout"; print "z"}'"#, "z\ny\n", "");
+    awk_case_exact(&d, r#"awk 'BEGIN{print "x" > "-"; print "y" | "cat"; printf "" > "/dev/stdout"; print "z"}'"#, "x\nz\ny\n", "");
+    awk_case_exact(&d, r#"awk 'BEGIN{printf "" > "/dev/stdout"; print "y" | "cat"; print "z"}'"#, "y\nz\n", "");
     // The pipe-open flush words plain output and a standard-output
     // entry as standard output, not as a file flush, and the pipe
     // is never created.
@@ -1434,8 +1445,9 @@ fn awk_stdout_stderr_dev_full() {
     // `fflush()` warns and returns -1, the buffer is discarded so
     // the next flush succeeds with `ERRNO` standing, and a
     // successful print after it clears `ERRNO`. What is then left
-    // buffered, or the indicator itself with nothing new, still
-    // warns at the end with status 1, policy or not.
+    // buffered still warns at the end with status 1, policy or
+    // not; the indicator alone, with nothing new behind it, is
+    // silent there.
     awk_case_exact(
         &d,
         r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "x"; print fflush("/dev/stdout") > "/dev/stderr"; print ERRNO > "/dev/stderr"; print fflush("/dev/stdout") > "/dev/stderr"; print ERRNO > "/dev/stderr"; close("/dev/stderr"); print "y"; print "[" ERRNO "]" > "errno.txt"}' >/dev/full; echo rc=$?; cat errno.txt"#,
@@ -1445,8 +1457,8 @@ fn awk_stdout_stderr_dev_full() {
     awk_case_exact(
         &d,
         r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x"; print fflush() > "/dev/stderr"; print ERRNO > "/dev/stderr"; print fflush() > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
-        "rc=1\n",
-        "awk: cmd. line:1: warning: error writing standard output: No space left on device\n-1\nNo space left on device\n0\nawk: warning: error writing standard output: reason unknown\n",
+        "rc=0\n",
+        "awk: cmd. line:1: warning: error writing standard output: No space left on device\n-1\nNo space left on device\n0\n",
     );
     // The buffer boundary on plain output, and `print` against
     // `printf` wording for a write that fails in the statement.
@@ -1466,8 +1478,8 @@ fn awk_stdout_stderr_dev_full() {
     awk_case_exact(
         &d,
         r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", ""; print ERRNO > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
-        "rc=1\n",
-        "No space left on device\nawk: warning: error writing standard output: reason unknown\n",
+        "rc=0\n",
+        "No space left on device\n",
     );
     // Closing a pipe flushes plain output first, best effort and
     // silent. The pipe opens first and plain `x` is printed after
@@ -1544,7 +1556,7 @@ fn awk_stdout_stderr_dev_full() {
         &d,
         r#"awk 'BEGIN{print "x" > "/dev/stdout"; close("/dev/stdout"); print "after"}' >/dev/full; echo rc=$?"#,
         "rc=2\n",
-        "awk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: No space left on device\n",
+        "awk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
     );
     // The `NONFATAL` key is the exact name: `-` is not
     // `/dev/stdout`, for the entry or for plain output.
@@ -1615,6 +1627,60 @@ fn awk_stdout_stderr_dev_full() {
         "",
     );
 
+    // That exact key does not cover `fflush()` or `system()`:
+    // both flush as plain standard output, whose keys are the
+    // global one, `-` and `/dev/stdout`, never `/dev/fd/1`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/fd/1","NONFATAL"]=1; print "x" > "/dev/fd/1"; print fflush() > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "awk: cmd. line:1: fatal: fflush: cannot flush standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/fd/1","NONFATAL"]=1; print "x" > "/dev/fd/1"; print system("echo ran") > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "awk: cmd. line:1: fatal: fflush: cannot flush standard output: No space left on device\n",
+    );
+    // Two standard-output entries open at once share the buffer
+    // in program order, and closing one flushes it for both.
+    awk_case_exact(&d, r#"awk 'BEGIN{print "x" > "-"; print "y" > "/dev/fd/1"; print "z"}'"#, "x\ny\nz\n", "");
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "-"; print "y" > "/dev/stdout"; print close("-"); print "z" > "/dev/stdout"; print close("/dev/stdout"); print "done"}'"#,
+        "x\ny\n0\nz\n0\ndone\n",
+        "",
+    );
+    // At the end each resolves the shared failure under its own
+    // exact policy, last opened first: one policy alone is not
+    // enough, whichever entry it names.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/fd/1","NONFATAL"]=1; print "x" > "-"; print "y" > "/dev/fd/1"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "awk: fatal: flush to \"-\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["-","NONFATAL"]=1; print "x" > "-"; print "y" > "/dev/fd/1"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "awk: fatal: flush to \"/dev/fd/1\" failed: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["-","NONFATAL"]=1; PROCINFO["/dev/fd/1","NONFATAL"]=1; print "x" > "-"; print "y" > "/dev/fd/1"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "",
+    );
+    // The same when both were opened before a pipe, so their
+    // resolution waits until after it has run.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/fd/1","NONFATAL"]=1; printf "" > "-"; printf "" > "/dev/fd/1"; print "y" | "cat > pipe-two-entries.txt"; print "z"}' >/dev/full; echo rc=$?; cat pipe-two-entries.txt"#,
+        "rc=2\ny\n",
+        "awk: fatal: flush to \"-\" failed: reason unknown\n",
+    );
+
     // Named flush and close of `/dev/fd/1` word it as that file.
     awk_case_exact(
         &d,
@@ -1626,7 +1692,65 @@ fn awk_stdout_stderr_dev_full() {
         &d,
         r#"awk 'BEGIN{print "x" > "/dev/fd/1"; close("/dev/fd/1"); print "after"}' >/dev/full; echo rc=$?"#,
         "rc=2\n",
-        "awk: cmd. line:1: fatal: flush to \"/dev/fd/1\" failed: No space left on device\n",
+        "awk: cmd. line:1: fatal: flush to \"/dev/fd/1\" failed: reason unknown\n",
+    );
+}
+
+/// A diagnostic that itself fails to write leaves standard
+/// error's indicator standing, whether it was a parse warning
+/// before the program started or the directory warning while
+/// operands are read: closing the entry is then fatal, or 0
+/// with `ERRNO` cleared under its policy, and with no entry
+/// open the next print there is fatal instead. The warning's
+/// own text and order are unchanged. Expected answers are
+/// gawk 5.2.1's.
+#[cfg(unix)]
+#[test]
+fn awk_failed_diagnostic_stands_on_stderr() {
+    let d = fresh_dir("awk_failed_diagnostic");
+    // The escape warning itself, unchanged, when it can write.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{x = "\q"; print x}'"#,
+        "q\n",
+        "awk: cmd. line:1: warning: escape sequence `\\q' treated as plain `q'\n",
+    );
+    // To `/dev/full` it stands: the close in `END` is fatal
+    // before its result can be printed.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{printf "" > "/dev/stderr"; x = "\q"} END{print close("/dev/stderr") > "rc.txt"}' 2>/dev/full; echo rc=$?; cat rc.txt 2>/dev/null; echo done"#,
+        "rc=2\ndone\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stderr","NONFATAL"]=1; printf "" > "/dev/stderr"; x = "\q"} END{print close("/dev/stderr"), "[" ERRNO "]" > "rc2.txt"}' 2>/dev/full; echo rc=$?; cat rc2.txt"#,
+        "rc=0\n0 []\n",
+        "",
+    );
+    // No entry open when it failed: opening one by printing
+    // there meets the standing indicator first.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{x = "\q"; print "hi" > "/dev/stderr"; print "after" > "after.txt"}' 2>/dev/full; echo rc=$?; cat after.txt 2>/dev/null; echo done"#,
+        "rc=2\ndone\n",
+        "",
+    );
+    // The directory warning, read after `BEGIN` opened the
+    // entry, stands the same way.
+    std::fs::create_dir_all(d.join("subdir")).unwrap();
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{printf "" > "/dev/stderr"} END{print close("/dev/stderr") > "rc3.txt"}' subdir 2>/dev/full; echo rc=$?; cat rc3.txt 2>/dev/null; echo done"#,
+        "rc=2\ndone\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stderr","NONFATAL"]=1; printf "" > "/dev/stderr"} END{print close("/dev/stderr"), "[" ERRNO "]" > "rc4.txt"}' subdir 2>/dev/full; echo rc=$?; cat rc4.txt"#,
+        "rc=0\n0 []\n",
+        "",
     );
 }
 
@@ -1658,68 +1782,27 @@ fn awk_finish_prefix_keeps_filename_and_fnr() {
     );
 }
 
-/// A standard-output entry on a broken pipe: other statements run,
-/// the program ends with status 141 and no message, and a plain
-/// print after it does not stop where it stands. An explicit close
-/// is fatal `reason unknown` instead, or 0 with `ERRNO` cleared
-/// under `NONFATAL`. The large print is what meets the closed
-/// reader deterministically; the small one is buffered and meets
-/// it at the end.
+/// A standard-output entry on a broken pipe: a large print
+/// meets the closed reader in the statement and dies with 141,
+/// so the next statement and any `END` rule never run. Small
+/// prints are covered by the fake-writer unit tests instead: a
+/// small flush fits the pipe before `head -c 1` can close it,
+/// and `head -c 0` still races the producer's first flush.
 #[cfg(unix)]
 #[test]
 fn awk_stdout_entry_broken_pipe() {
     let d = fresh_dir("awk_entry_broken_pipe");
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print "after" > "marker.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker.txt"#,
-        "rc=141\nafter\n",
-        "",
-    );
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "-"; print "after" > "marker.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker.txt"#,
-        "rc=141\nafter\n",
-        "",
-    );
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/fd/1"; print "after" > "marker.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker.txt"#,
-        "rc=141\nafter\n",
-        "",
-    );
-    // A plain print after the entry met the broken pipe runs, and
-    // the end is still 141 with no message.
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print "plain"; print "after" > "marker.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker.txt"#,
-        "rc=141\nafter\n",
-        "",
-    );
-    // An empty `printf` to the entry after it met the broken pipe
-    // writes nothing and must not erase the deferred 141.
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; printf "" > "/dev/stdout"; print "after" > "marker7.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker7.txt"#,
-        "rc=141\nafter\n",
-        "",
-    );
-    // Explicit close: fatal `reason unknown`, status 2, and the
-    // statement after it does not run.
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print close("/dev/stdout") > "marker3.txt"; print "after" > "marker3.txt"}' 2>err.txt | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat err.txt; cat marker3.txt 2>/dev/null; echo done"#,
-        "rc=2\nawk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: reason unknown\ndone\n",
-        "",
-    );
-    // The same close under `NONFATAL`, added after the print:
-    // return 0, `ERRNO` cleared, status 0.
-    awk_case_exact(
-        &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; PROCINFO["NONFATAL"]=1; print close("/dev/stdout") > "marker4.txt"; print "[" ERRNO "]" > "marker4.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker4.txt"#,
-        "rc=0\n0\n[]\n",
-        "",
-    );
-    // Plain output on a broken pipe still stops where it stands:
+    for (i, name) in ["/dev/stdout", "-", "/dev/fd/1"].iter().enumerate() {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{printf "%70000s", "" > "{name}"; print "after" > "marker{i}.txt"}}' | head -c 1 >/dev/null; echo rc=${{PIPESTATUS[0]}}; cat marker{i}.txt 2>/dev/null; echo done"#
+            ),
+            "rc=141\ndone\n",
+            "",
+        );
+    }
+    // Plain output on a broken pipe stops where it stands too:
     // the statement after the large print does not run.
     awk_case_exact(
         &d,
@@ -1727,20 +1810,364 @@ fn awk_stdout_entry_broken_pipe() {
         "rc=141\ndone\n",
         "",
     );
-
-    // `fflush` of the entry after it met the broken pipe returns
-    // -1 and defers; `NONFATAL` added before the end resolves it.
+    // Nor does an `END` rule after the large print.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; print fflush("/dev/stdout") > "marker5.txt"; print "after" > "marker5.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker5.txt"#,
-        "rc=141\n-1\nafter\n",
+        r#"awk 'BEGIN{printf "%70000s", ""} END{print "end" > "end-marker.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat end-marker.txt 2>/dev/null; echo done"#,
+        "rc=141\ndone\n",
+        "",
+    );
+}
+
+/// Moving between plain output, a standard-output entry, standard
+/// error and a file is not a flush: the shared standard-output
+/// buffer stands until an explicit flush, a close or the end, so
+/// standard error jumps ahead of it when the streams merge, and a
+/// `/dev/full` failure is reported once, at the end, as a plain
+/// warning or an entry fatal according to what is still open.
+/// Expected answers are gawk 5.2.1's.
+#[cfg(unix)]
+#[test]
+fn awk_stdout_transition_is_not_a_flush() {
+    let d = fresh_dir("awk_stdout_transition");
+    let warning = "e\nafter\nawk: warning: error writing standard output: No space left on device\n";
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        warning,
+    );
+    for name in ["/dev/stdout", "-", "/dev/fd/1"] {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{print "x" > "{name}"; print "e" > "/dev/stderr"; print "after" > "/dev/stderr"}}' >/dev/full; echo rc=$?"#
+            ),
+            "rc=2\n",
+            &format!("e\nafter\nawk: fatal: flush to \"{name}\" failed: No space left on device\n"),
+        );
+    }
+    // Repeated transitions report once, whichever side wrote first.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; print "y"; print "f" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "e\nf\nafter\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; print "y" > "/dev/stdout"; print "f" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "e\nf\nafter\nawk: fatal: flush to \"/dev/stdout\" failed: No space left on device\n",
+    );
+    // A file in between flushes nothing either; its own output stands.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "y" > "o.txt"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?; cat o.txt"#,
+        "rc=1\ny\n",
+        "after\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    // Merged, unbuffered standard error jumps the shared buffer,
+    // whose plain and entry writes keep program order inside it.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "A"; print "B" > "/dev/stderr"; print "C" > "/dev/stdout"; print "D" > "/dev/stderr"; print "E"}' 2>&1; echo rc=$?"#,
+        "B\nD\nA\nC\nE\nrc=0\n",
+        "",
+    );
+    // Explicit flushes after a transition keep their own wording:
+    // `fflush()`, `system()` and opening a pipe name standard
+    // output, a named entry flush names the file, and closing the
+    // entry loses the errno.
+    let located_stdout = "e\nawk: cmd. line:1: fatal: fflush: cannot flush standard output: No space left on device\n";
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; fflush(); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        located_stdout,
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; fflush(); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        located_stdout,
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; fflush("/dev/stdout"); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "e\nawk: cmd. line:1: fatal: fflush: cannot flush file `/dev/stdout': No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; close("/dev/stdout"); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "e\nawk: cmd. line:1: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; system("echo sys"); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        located_stdout,
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; print "y" | "cat > p.txt"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?; cat p.txt 2>/dev/null; echo done"#,
+        "rc=2\ndone\n",
+        located_stdout,
+    );
+    // Closing something else flushes standard output silently:
+    // plain output is then resolved, an open entry's failure
+    // stands for the end as `reason unknown`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "y" > "o2.txt"; close("o2.txt"); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "after\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "y" > "o3.txt"; close("o3.txt"); print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "after\nawk: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    // Closing a standard-error entry or an input does the same
+    // silent flush first, with the same plain/entry split.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; print close("/dev/stderr") > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "e\n0\nafter\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; print close("/dev/stderr") > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "e\n0\nafter\nawk: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+    std::fs::write(d.join("in.txt"), "one\n").unwrap();
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{getline v < "in.txt"; print "x"; print close("in.txt") > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "0\nafter\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{getline v < "in.txt"; print "x" > "/dev/stdout"; print close("in.txt") > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "0\nafter\nawk: fatal: flush to \"/dev/stdout\" failed: reason unknown\n",
+    );
+}
+
+/// A broken pipe on standard output: a large or cumulative
+/// write that meets it in the statement dies with 141 at once,
+/// `NONFATAL` or not, and the next statement does not run.
+/// Small buffered writes, whose flush can fit the pipe before
+/// the reader closes, are covered deterministically by the
+/// fake-writer unit tests. Expected answers are gawk 5.2.1's,
+/// with 141 for its SIGPIPE death.
+#[cfg(unix)]
+#[test]
+fn awk_stdout_broken_pipe_timing() {
+    let d = fresh_dir("awk_stdout_broken_pipe");
+    // Large and cumulative writes, plain and entry, with and
+    // without `NONFATAL`: the next statement does not run.
+    for (i, prog) in [
+        r#"printf "%70000s", """#,
+        r#"printf "%70000s", "" > "/dev/stdout""#,
+        r#"printf "%70000s", "" > "-""#,
+        r#"for (i = 0; i < 40000; i++) print "x""#,
+        r#"for (i = 0; i < 40000; i++) print "x" > "/dev/stdout""#,
+        r#"PROCINFO["NONFATAL"]=1; printf "%70000s", """#,
+        r#"PROCINFO["NONFATAL"]=1; printf "%70000s", "" > "/dev/stdout""#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        awk_case_exact(
+            &d,
+            &format!(
+                r#"awk 'BEGIN{{{prog}; print "after" > "marker{i}.txt"}}' | head -c 1 >/dev/null; echo rc=${{PIPESTATUS[0]}}; cat marker{i}.txt 2>/dev/null; echo done"#
+            ),
+            "rc=141\ndone\n",
+            "",
+        );
+    }
+    // A pipe already open still runs with what it gathered,
+    // while a file still open loses its buffer and neither the
+    // next statement nor `END` runs. A small entry opened
+    // after a pipe meeting it at the end, and `fflush()`,
+    // `system()` and opening another pipe meeting it with a
+    // pipe already open, are the fake-writer unit tests: a
+    // small flush here would race the reader closing.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipeout.txt"; print "F" > "fileout.txt"; printf "%70000s", ""; print "after" > "after.txt"} END{print "E" > "end.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat pipeout.txt; echo ---; cat fileout.txt after.txt end.txt 2>/dev/null; echo done"#,
+        "rc=141\ny\n---\ndone\n",
+        "",
+    );
+}
+
+/// Plain output and standard-output entries share one error
+/// indicator under `NONFATAL`: a fault reported through one side
+/// is cleared by a successful write through the other, the end is
+/// silent while an entry stands open and warns once only plain
+/// output remains, and the policy is read by exact name for an
+/// entry and by `-` or `/dev/stdout` for plain output. Expected
+/// answers are gawk 5.2.1's.
+#[cfg(unix)]
+#[test]
+fn awk_shared_stdout_nonfatal_indicator() {
+    let d = fresh_dir("awk_shared_stdout_nonfatal");
+    // Entry fault, then plain writes: silent, `ERRNO` cleared.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "hi" > "/dev/stdout"; print fflush("/dev/stdout") > "/dev/stderr"; print "a"; print "b"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "-1\n[]\nafter\n",
+    );
+    // Closing the entry leaves plain output to warn at the end;
+    // reopening it silences the end again.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "hi" > "/dev/stdout"; fflush("/dev/stdout"); close("/dev/stdout"); print "a"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "after\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "hi" > "/dev/stdout"; fflush("/dev/stdout"); close("/dev/stdout"); print "a"; print "b" > "/dev/stdout"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "after\n",
+    );
+    // Plain fault, then entry writes: silent. Plain writes after
+    // a plain fault warn at the end instead.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "hi"; print fflush("/dev/stdout") > "/dev/stderr"; print "a" > "/dev/stdout"; print "b" > "/dev/stdout"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "awk: cmd. line:1: warning: error writing standard output: No space left on device\n1\n[]\nafter\n",
+    );
+    // A large nonfatal write sets `ERRNO`; the next write through
+    // either side clears it and the end is silent while an entry
+    // is open, a warning for plain output alone.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", "" > "/dev/stdout"; print "a"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "[]\nafter\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", ""; print "a" > "/dev/stdout"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "[]\nafter\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "%70000s", ""; print "a"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "[]\nafter\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    // A transition sets no `ERRNO`: the failure is only met at
+    // the end, warning for plain output, silent for an entry.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x"; print "e" > "/dev/stderr"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "e\n[]\nafter\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "e\n[]\nafter\n",
+    );
+    // Toggling the policy around a transition: nothing was
+    // reported yet, so the policy at the end decides, and a
+    // further write is not fatal `reason unknown`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x"; print "e" > "/dev/stderr"; delete PROCINFO["NONFATAL"]; print "y"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "e\nafter\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; delete PROCINFO["NONFATAL"]; print "y" > "/dev/stdout"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "e\nafter\nawk: fatal: flush to \"/dev/stdout\" failed: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x"; print "e" > "/dev/stderr"; PROCINFO["NONFATAL"]=1; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=1\n",
+        "e\nafter\nawk: warning: error writing standard output: No space left on device\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "/dev/stdout"; print "e" > "/dev/stderr"; PROCINFO["NONFATAL"]=1; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "e\nafter\n",
+    );
+    // Per-file policy: `-` covers its entry and plain output
+    // after it; `/dev/stdout` covers plain output but not a `-`
+    // print behind the fault, which is fatal `reason unknown`.
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["-","NONFATAL"]=1; print "hi" > "-"; print fflush("-") > "/dev/stderr"; print "a"; print "b"; print "[" ERRNO "]" > "/dev/stderr"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=0\n",
+        "-1\n[]\nafter\n",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stdout","NONFATAL"]=1; print "hi"; print fflush("/dev/stdout") > "/dev/stderr"; print "a" > "-"; print "after" > "/dev/stderr"}' >/dev/full; echo rc=$?"#,
+        "rc=2\n",
+        "awk: cmd. line:1: warning: error writing standard output: No space left on device\n1\nawk: cmd. line:1: fatal: print to \"-\" failed: reason unknown\n",
+    );
+}
+
+/// Standard error's entries share one indicator too: a fault met
+/// through `/dev/stderr` under its policy stands for `/dev/fd/2`,
+/// whose print behind it is fatal `reason unknown`, and closing
+/// the entry clears `ERRNO` without clearing the fault itself.
+/// Expected answers are gawk 5.2.1's, with the fatal message lost
+/// to the failed stream.
+#[cfg(unix)]
+#[test]
+fn awk_shared_stderr_indicator() {
+    let d = fresh_dir("awk_shared_stderr");
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{PROCINFO["/dev/stderr","NONFATAL"]=1; print "x" > "/dev/stderr"; print "[" ERRNO "]"; print "y" > "/dev/fd/2"; print "after"}' 2>/dev/full; echo rc=$?"#,
+        "[No space left on device]\nrc=2\n",
         "",
     );
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{printf "%70000s", "" > "/dev/stdout"; PROCINFO["NONFATAL"]=1; print "after" > "marker6.txt"}' | head -c 1 >/dev/null; echo rc=${PIPESTATUS[0]}; cat marker6.txt"#,
-        "rc=0\nafter\n",
+        r#"awk 'BEGIN{PROCINFO["/dev/stderr","NONFATAL"]=1; print "x" > "/dev/stderr"; print close("/dev/stderr"), "[" ERRNO "]"; delete PROCINFO["/dev/stderr","NONFATAL"]; print "y" > "/dev/stderr"; print "after"}' 2>/dev/full; echo rc=$?"#,
+        "0 []\nrc=2\n",
         "",
+    );
+}
+
+/// Pipe output whose reader has closed: gawk streams the pipe and
+/// dies on the broken pipe in the print. lajush still gathers a
+/// pipe's input until it is closed, so the error is silent; the
+/// streaming host API is tracked in
+/// <https://github.com/UntaDotMy/lajush/issues/15> and this test
+/// keeps gawk's answer, unweakened, until it lands.
+#[cfg(unix)]
+#[test]
+#[ignore = "issue #15: pipe output is gathered, not streamed, so its broken pipe is silent"]
+fn awk_pipe_output_broken_pipe_is_fatal() {
+    let d = fresh_dir("awk_pipe_broken_pipe");
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{for (i = 0; i < 20000; i++) print i | "head -c 10"; print "close=" close("head -c 10"); print "marker"}'; echo rc=$?"#,
+        "0\n1\n2\n3\n4\nrc=2\n",
+        "awk: cmd. line:1: fatal: print to \"head -c 10\" failed: Broken pipe\n",
     );
 }
 
