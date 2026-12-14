@@ -1,6 +1,7 @@
 # Publishes a release of one lane as a GitHub release: lajush.exe (Windows) and
 # lajush-linux-x86_64 (Linux), each with its lane, build number and commit
-# stamped in (src/stamp.rs), and SHA256SUMS for both. alpha and beta releases
+# stamped in (src/stamp.rs), the one-line installers install.sh/install.ps1,
+# and SHA256SUMS for all four files. alpha and beta releases
 # are prereleases. Installed builds update only to later releases of their own
 # lane (src/update.rs). Only a commit that passed the ci workflow is released.
 name: release
@@ -110,7 +111,8 @@ jobs:
       - name: Package
         working-directory: dist
         run: |
-          sha256sum lajush.exe lajush-linux-x86_64 > SHA256SUMS
+          cp ../install.sh ../install.ps1 .
+          sha256sum lajush.exe lajush-linux-x86_64 install.sh install.ps1 > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         run: |
@@ -127,6 +129,6 @@ jobs:
           fi
           prerelease=--prerelease
           if [ "$LANE" = release ]; then prerelease=; fi
-          gh release create "$TAG" dist/lajush.exe dist/lajush-linux-x86_64 dist/SHA256SUMS $prerelease \
+          gh release create "$TAG" dist/lajush.exe dist/lajush-linux-x86_64 dist/install.sh dist/install.ps1 dist/SHA256SUMS $prerelease \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "lajush $TAG" \
             --notes-file "$notes_file"
