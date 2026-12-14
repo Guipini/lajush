@@ -475,8 +475,18 @@ fn relay_swaps_to_staged_release_mid_session() {
     copy_exe(&old, &relay_bin);
     let update = dir.join("lajush.update");
 
-    let envs: [(&str, &str); 4] =
-        [("LAJUSH_RELAY", "on"), ("LAJUSH_SHARED", "off"), ("LAJUSH_READY_MS", "60000"), ("LAJUSH_UPDATE_CHECK_SECS", "604800")];
+    // Automatic updates are off so the server-start check cannot
+    // download the real latest release over the staged update this
+    // test copies in (that race made the .core- copy the release
+    // binary instead of the staged one); the relay move itself does
+    // not depend on the check.
+    let envs: [(&str, &str); 5] = [
+        ("LAJUSH_RELAY", "on"),
+        ("LAJUSH_SHARED", "off"),
+        ("LAJUSH_READY_MS", "60000"),
+        ("LAJUSH_UPDATE_CHECK_SECS", "604800"),
+        ("LAJUSH_UPDATE", "off"),
+    ];
     let mut client = Client::spawn(&relay_bin, &["mcp"], &envs, &dir);
     let relay_pid = client.child.id();
     client.initialize();

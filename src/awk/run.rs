@@ -517,13 +517,37 @@ enum Output {
     Pipe(Vec<u8>),
 }
 
-/// One open redirection. `outputs` keeps them in the order they
-/// were opened; finalisation closes them in the reverse order.
-/// Opening a pipe first flushes everything already open, so no
-/// pipe is ever created behind output that cannot be flushed.
+/// One open output redirection. `outputs` keeps them in the order
+/// they were opened; finalisation closes them in the reverse
+/// order. Opening a pipe first flushes everything already open,
+/// so no pipe is ever created behind output that cannot be
+/// flushed. A file and a pipe of one name are separate entries
+/// (#17): identity is (name, direction, pipe-or-file), with `>`
+/// and `>>` sharing the file side, and `seq` — a global opening
+/// sequence across outputs and inputs, given only when an entry
+/// is newly opened and never moved by reuse — decides which
+/// entry a bare `close(name)` or `fflush(name)` takes: the most
+/// recently opened of that name, whatever its kind, as gawk does.
 struct OutEntry {
     name: String,
+    seq: u64,
     output: Output,
+}
+
+/// One open input redirection, with its place in the same global
+/// opening sequence as [`OutEntry::seq`].
+struct InEntry {
+    name: String,
+    seq: u64,
+    input: Input,
+}
+
+/// Which entry a bare name resolves to for `close`/`fflush`: the
+/// most recently opened redirection of that name.
+#[derive(Clone, Copy)]
+enum RedirectRef {
+    Output(usize),
+    Input(usize),
 }
 
 /// A redirected file and its unresolved error indicator (see
@@ -635,9 +659,13 @@ struct FinishOutcome {
     new_fatal: Option<String>,
 }
 
-/// A `getline` source other than the main input.
+/// A `getline` source other than the main input. A `None` reader
+/// is standard input (`getline < "-"` or `< "/dev/stdin"`): a
+/// logical entry of its literal name over the one shared
+/// [`Interp::stdin`] reader, so `close`/`fflush` resolve it like
+/// any other entry without discarding that reader's buffer.
 struct Input {
-    reader: Reader,
+    reader: Option<Reader>,
     /// A command's status.
     status: u8,
     /// A command's output, not a file's: `fflush` words it a pipe.
@@ -786,7 +814,10 @@ pub(super) struct Interp<'p> {
     /// The split last made from `FS`, and the `FS` it was made from.
     fs_cache: Option<(Rc<str>, Split)>,
     outputs: Vec<OutEntry>,
-    inputs: HashMap<String, Input>,
+    inputs: Vec<InEntry>,
+    /// The next global opening sequence for a redirection entry
+    /// (see [`OutEntry::seq`]).
+    redirect_seq: u64,
     stdin: Option<Reader>,
     main: Option<Main>,
     argi: usize,
@@ -891,7 +922,8 @@ impl<'p> Interp<'p> {
             rs_cache: None,
             fs_cache: None,
             outputs: Vec::new(),
-            inputs: HashMap::new(),
+            inputs: Vec::new(),
+            redirect_seq: 0,
             stdin: None,
             main: None,
             argi: 1,
@@ -2097,6 +2129,30 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// The opening sequence for a redirection entry being opened
+    /// now. Only a successful new entry takes one; reuse, a failed
+    /// open and a failed `fflush` take none and move nothing.
+    fn next_redirect_seq(&mut self) -> u64 {
+        let seq = self.redirect_seq;
+        self.redirect_seq += 1;
+        seq
+    }
+
+    /// The entry a bare `close(name)` or `fflush(name)` takes: the
+    /// most recently opened redirection of that name, output or
+    /// input, file or pipe (see [`OutEntry::seq`]). One helper, so
+    /// the two cannot diverge.
+    fn latest_redirect(&self, name: &str) -> Option<RedirectRef> {
+        let output = self.outputs.iter().enumerate().filter(|(_, entry)| entry.name == name).max_by_key(|(_, entry)| entry.seq);
+        let input = self.inputs.iter().enumerate().filter(|(_, entry)| entry.name == name).max_by_key(|(_, entry)| entry.seq);
+        match (output, input) {
+            (Some((i, out)), Some((j, inp))) => Some(if out.seq > inp.seq { RedirectRef::Output(i) } else { RedirectRef::Input(j) }),
+            (Some((i, _)), None) => Some(RedirectRef::Output(i)),
+            (None, Some((j, _))) => Some(RedirectRef::Input(j)),
+            (None, None) => None,
+        }
+    }
+
     fn write(&mut self, redirect: Option<&Redirect>, bytes: &[u8], printf: bool) -> R<()> {
         let (target, append, pipe) = match redirect {
             None => return self.write_shared(None, bytes, printf),
@@ -2116,7 +2172,12 @@ impl<'p> Interp<'p> {
                 self.text(&value)
             }
         };
-        let i = match self.outputs.iter().position(|entry| entry.name.as_str() == &*name) {
+        // Identity is (name, pipe-or-file) on this side: a pipe
+        // print finds only the pipe entry of that name, a file or
+        // append print only the file side (a standard entry
+        // included), so the two coexist (#17).
+        let i = match self.outputs.iter().position(|entry| entry.name.as_str() == &*name && matches!(entry.output, Output::Pipe(_)) == pipe)
+        {
             Some(i) => {
                 // A file's unresolved nonfatal indicator whose
                 // policy has been deleted since: this print is
@@ -2145,7 +2206,8 @@ impl<'p> Interp<'p> {
                     // Printing to a pipe that is already open
                     // flushes nothing.
                     self.flush_all(FlushCtx::PipeOpen)?;
-                    self.outputs.push(OutEntry { name: name.to_string(), output: Output::Pipe(Vec::new()) });
+                    let seq = self.next_redirect_seq();
+                    self.outputs.push(OutEntry { name: name.to_string(), seq, output: Output::Pipe(Vec::new()) });
                 } else {
                     // A standard-output name is a logical entry
                     // over the shared buffer, under its own name,
@@ -2196,7 +2258,8 @@ impl<'p> Interp<'p> {
                         };
                         Output::File(FileOut::new(Box::new(file)))
                     };
-                    self.outputs.push(OutEntry { name: name.to_string(), output });
+                    let seq = self.next_redirect_seq();
+                    self.outputs.push(OutEntry { name: name.to_string(), seq, output });
                 }
                 self.outputs.len() - 1
             }
@@ -2568,6 +2631,10 @@ impl<'p> Interp<'p> {
 
     /// `close(name)`: its status, or -1 if nothing has that name,
     /// which includes a redirection that could not be opened.
+    /// The entry closed is the most recently opened of that name
+    /// (see [`Interp::latest_redirect`]); it is removed whatever
+    /// its close returns, so the next `close` takes the next
+    /// older entry of the name.
     /// Closing a standard-output entry flushes the shared
     /// buffer: a failure, or a fault already standing, is fatal
     /// `reason unknown`, or 0 with `ERRNO` cleared under the
@@ -2582,97 +2649,104 @@ impl<'p> Interp<'p> {
     /// command that ends with a nonzero status clears it, and
     /// with 0 leaves it.
     fn close(&mut self, name: &str) -> R<f64> {
-        if let Some(i) = self.outputs.iter().position(|entry| entry.name == name) {
-            let entry = self.outputs.remove(i);
-            return match entry.output {
-                Output::Stdout => {
-                    if self.out_fault {
-                        if self.nonfatal(&entry.name) {
-                            self.clear_errno();
-                            return Ok(0.0);
-                        }
-                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
-                    }
-                    match self.out.flush() {
-                        Ok(()) => Ok(0.0),
-                        Err(_) => {
-                            self.out.discard();
-                            self.out_fault = true;
+        match self.latest_redirect(name) {
+            Some(RedirectRef::Input(i)) => {
+                self.silent_flush_stdout();
+                let entry = self.inputs.remove(i);
+                if entry.input.status != 0 {
+                    self.clear_errno();
+                }
+                Ok(f64::from(entry.input.status))
+            }
+            Some(RedirectRef::Output(i)) => {
+                let entry = self.outputs.remove(i);
+                match entry.output {
+                    Output::Stdout => {
+                        if self.out_fault {
                             if self.nonfatal(&entry.name) {
                                 self.clear_errno();
-                                Ok(0.0)
-                            } else {
-                                fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"))
+                                return Ok(0.0);
+                            }
+                            return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
+                        }
+                        match self.out.flush() {
+                            Ok(()) => Ok(0.0),
+                            Err(_) => {
+                                self.out.discard();
+                                self.out_fault = true;
+                                if self.nonfatal(&entry.name) {
+                                    self.clear_errno();
+                                    Ok(0.0)
+                                } else {
+                                    fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"))
+                                }
                             }
                         }
                     }
-                }
-                Output::Stderr => {
-                    self.silent_flush_stdout();
-                    if self.err_fault {
-                        if self.nonfatal(&entry.name) {
-                            self.clear_errno();
-                            return Ok(0.0);
-                        }
-                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
-                    }
-                    Ok(0.0)
-                }
-                Output::File(mut f) => {
-                    self.silent_flush_stdout();
-                    if f.pending == Pending::Nonfatal {
-                        if self.nonfatal(&entry.name) {
-                            self.clear_errno();
-                            return Ok(0.0);
-                        }
-                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
-                    }
-                    if f.pending == Pending::Fatal {
-                        return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
-                    }
-                    match f.writer.flush() {
-                        Ok(()) => Ok(0.0),
-                        Err(e) if self.nonfatal(&entry.name) => {
-                            self.set_errno_error(&e);
-                            Ok(0.0)
-                        }
-                        Err(e) => fatal(flush_message(FlushCtx::Close, &entry.name, &e)),
-                    }
-                }
-                Output::Pipe(buf) => {
-                    self.silent_flush_stdout();
-                    match (self.host.exec)(&entry.name, Some(buf), false) {
-                        Ok((status, _)) => {
-                            if status != 0 {
+                    Output::Stderr => {
+                        self.silent_flush_stdout();
+                        if self.err_fault {
+                            if self.nonfatal(&entry.name) {
                                 self.clear_errno();
+                                return Ok(0.0);
                             }
-                            Ok(f64::from(status))
+                            return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
                         }
-                        Err(_) => Ok(-1.0),
+                        Ok(0.0)
+                    }
+                    Output::File(mut f) => {
+                        self.silent_flush_stdout();
+                        if f.pending == Pending::Nonfatal {
+                            if self.nonfatal(&entry.name) {
+                                self.clear_errno();
+                                return Ok(0.0);
+                            }
+                            return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
+                        }
+                        if f.pending == Pending::Fatal {
+                            return fatal(flush_message_text(FlushCtx::Close, &entry.name, "reason unknown"));
+                        }
+                        match f.writer.flush() {
+                            Ok(()) => Ok(0.0),
+                            Err(e) if self.nonfatal(&entry.name) => {
+                                self.set_errno_error(&e);
+                                Ok(0.0)
+                            }
+                            Err(e) => fatal(flush_message(FlushCtx::Close, &entry.name, &e)),
+                        }
+                    }
+                    Output::Pipe(buf) => {
+                        self.silent_flush_stdout();
+                        match (self.host.exec)(&entry.name, Some(buf), false) {
+                            Ok((status, _)) => {
+                                if status != 0 {
+                                    self.clear_errno();
+                                }
+                                Ok(f64::from(status))
+                            }
+                            Err(_) => Ok(-1.0),
+                        }
                     }
                 }
-            };
-        }
-        if self.inputs.contains_key(name) {
-            self.silent_flush_stdout();
-            let input = self.inputs.remove(name).expect("checked above");
-            if input.status != 0 {
-                self.clear_errno();
             }
-            return Ok(f64::from(input.status));
+            None => {
+                // The standard streams included: one that was never opened
+                // as a redirection was never opened, and closing it
+                // flushes nothing.
+                self.set_errno("close of redirection that was never opened", None);
+                Ok(-1.0)
+            }
         }
-        // The standard streams included: one that was never opened
-        // as a redirection was never opened, and closing it
-        // flushes nothing.
-        self.set_errno("close of redirection that was never opened", None);
-        Ok(-1.0)
     }
 
     /// `fflush(name)`, or `fflush()`/`fflush("")` for everything:
     /// 0, or -1 when the flush failed nonfatally or there is
-    /// nothing of that name to flush. An indicator already
-    /// standing returns 0 and leaves `ERRNO` and the indicator
-    /// for later. A named standard-output entry flushes the
+    /// nothing of that name to flush. The entry flushed is the
+    /// most recently opened of that name (see
+    /// [`Interp::latest_redirect`]); a failed `fflush` neither
+    /// removes it nor falls back to an older entry. An indicator
+    /// already standing returns 0 and leaves `ERRNO` and the
+    /// indicator for later. A named standard-output entry flushes the
     /// shared buffer as that file, fatal on a broken pipe
     /// included, or -1 under its policy; plain standard output
     /// under its own name warns and returns 1 under its policy
@@ -2685,7 +2759,16 @@ impl<'p> Interp<'p> {
             let outcome = self.flush_all(FlushCtx::FflushAll)?;
             return Ok(if outcome.nonfatal { -1.0 } else { 0.0 });
         };
-        if let Some(i) = self.outputs.iter().position(|entry| entry.name == name) {
+        let latest = self.latest_redirect(name);
+        if let Some(RedirectRef::Input(i)) = latest {
+            if self.inputs[i].input.command {
+                self.warn(&format!("fflush: cannot flush: pipe `{name}' opened for reading, not writing"));
+            } else {
+                self.warn(&format!("fflush: cannot flush: file `{name}' opened for reading, not writing"));
+            }
+            return Ok(-1.0);
+        }
+        if let Some(RedirectRef::Output(i)) = latest {
             return match &self.outputs[i].output {
                 Output::Stdout => {
                     if self.out_fault {
@@ -2726,14 +2809,6 @@ impl<'p> Interp<'p> {
             // even when the descriptor itself cannot be written.
             let _ = self.err.flush();
             return Ok(0.0);
-        }
-        if let Some(input) = self.inputs.get(name) {
-            if input.command {
-                self.warn(&format!("fflush: cannot flush: pipe `{name}' opened for reading, not writing"));
-            } else {
-                self.warn(&format!("fflush: cannot flush: file `{name}' opened for reading, not writing"));
-            }
-            return Ok(-1.0);
         }
         self.warn(&format!("fflush: `{name}' is not an open file, pipe or co-process"));
         Ok(-1.0)
@@ -3146,48 +3221,66 @@ impl<'p> Interp<'p> {
                 let name = self.eval(e)?;
                 let name = self.text(&name).to_string();
                 let rs = self.rs()?;
-                let read = if !command && (name == "-" || name == "/dev/stdin") {
-                    self.stdin_reader().record(&rs)
-                } else {
-                    if !self.inputs.contains_key(&name) {
-                        // Nothing is flushed before a `getline`
-                        // command: not plain output, not a
-                        // redirection, not a standard-error entry
-                        // (which needs none, being write-through).
-                        // Buffered output printed before the command
-                        // therefore comes after the command's own.
-                        // An open failure is -1 with `ERRNO` and
-                        // `PROCINFO["errno"]` set, and nothing is
-                        // kept open, so the next `getline` tries
-                        // again.
-                        let input = if command {
-                            match (self.host.exec)(&name, None, true) {
-                                Ok((status, out)) => Input { reader: Reader::new(Box::new(io::Cursor::new(out))), status, command: true },
-                                Err(message) => {
-                                    self.set_errno(&message, None);
+                // Identity is (name, command-or-file) on this
+                // side, as (name, pipe-or-file) is for output, so
+                // an input file and an input pipe of one name
+                // coexist (#17). Standard input is a logical
+                // file entry of its literal name over the shared
+                // stdin reader.
+                let read = {
+                    let i = match self.inputs.iter().position(|entry| entry.name == name && entry.input.command == command) {
+                        Some(i) => i,
+                        None => {
+                            // Nothing is flushed before a `getline`
+                            // command: not plain output, not a
+                            // redirection, not a standard-error
+                            // entry (which needs none, being
+                            // write-through). Buffered output
+                            // printed before the command therefore
+                            // comes after the command's own. An
+                            // open failure is -1 with `ERRNO` and
+                            // `PROCINFO["errno"]` set, and nothing
+                            // is kept open, so the next `getline`
+                            // tries again and no phantom entry
+                            // shadows an older entry of the name.
+                            let input = if !command && (name == "-" || name == "/dev/stdin") {
+                                Input { reader: None, status: 0, command: false }
+                            } else if command {
+                                match (self.host.exec)(&name, None, true) {
+                                    Ok((status, out)) => {
+                                        Input { reader: Some(Reader::new(Box::new(io::Cursor::new(out)))), status, command: true }
+                                    }
+                                    Err(message) => {
+                                        self.set_errno(&message, None);
+                                        return Ok(Value::Num(-1.0));
+                                    }
+                                }
+                            } else if let Some(file) = (self.host.device)(&name) {
+                                Input { reader: Some(Reader::new(Box::new(file))), status: 0, command: false }
+                            } else {
+                                let path = (self.host.path)(&name);
+                                if path.is_dir() {
+                                    self.set_errno("Is a directory", if cfg!(unix) { Some(21) } else { None });
                                     return Ok(Value::Num(-1.0));
                                 }
-                            }
-                        } else if let Some(file) = (self.host.device)(&name) {
-                            Input { reader: Reader::new(Box::new(file)), status: 0, command: false }
-                        } else {
-                            let path = (self.host.path)(&name);
-                            if path.is_dir() {
-                                self.set_errno("Is a directory", if cfg!(unix) { Some(21) } else { None });
-                                return Ok(Value::Num(-1.0));
-                            }
-                            match File::open(&path) {
-                                Ok(f) => Input { reader: Reader::new(Box::new(f)), status: 0, command: false },
-                                Err(e) => {
-                                    self.set_errno_error(&e);
-                                    return Ok(Value::Num(-1.0));
+                                match File::open(&path) {
+                                    Ok(f) => Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false },
+                                    Err(e) => {
+                                        self.set_errno_error(&e);
+                                        return Ok(Value::Num(-1.0));
+                                    }
                                 }
-                            }
-                        };
-                        self.inputs.insert(name.clone(), input);
+                            };
+                            let seq = self.next_redirect_seq();
+                            self.inputs.push(InEntry { name, seq, input });
+                            self.inputs.len() - 1
+                        }
+                    };
+                    if self.inputs[i].input.reader.is_none() {
+                        self.stdin_reader().record(&rs)
+                    } else {
+                        self.inputs[i].input.reader.as_mut().expect("checked above").record(&rs)
                     }
-                    let input = self.inputs.get_mut(&name).expect("opened above");
-                    input.reader.record(&rs)
                 };
                 match read {
                     Ok(Some((rec, rt))) => {
@@ -4529,7 +4622,8 @@ mod tests {
 
     /// An open redirection to `writer`, holding `bytes` unflushed.
     fn pending(interp: &mut Interp, name: &str, writer: Box<dyn Write>, bytes: &[u8]) {
-        interp.outputs.push(OutEntry { name: name.to_string(), output: Output::File(FileOut::new(writer)) });
+        let seq = interp.next_redirect_seq();
+        interp.outputs.push(OutEntry { name: name.to_string(), seq, output: Output::File(FileOut::new(writer)) });
         if let Output::File(f) = &mut interp.outputs.last_mut().expect("just pushed").output {
             f.writer.buf.extend_from_slice(bytes);
         }
@@ -4538,19 +4632,22 @@ mod tests {
     /// An open standard-output entry, holding `bytes` unflushed
     /// in the shared buffer over the interpreter's own writer.
     fn stdout_entry(interp: &mut Interp, name: &str, bytes: &[u8]) {
-        interp.outputs.push(OutEntry { name: name.to_string(), output: Output::Stdout });
+        let seq = interp.next_redirect_seq();
+        interp.outputs.push(OutEntry { name: name.to_string(), seq, output: Output::Stdout });
         interp.out.buf.extend_from_slice(bytes);
     }
 
     /// An open standard-error entry over the interpreter's own
     /// error writer.
     fn stderr_entry(interp: &mut Interp, name: &str) {
-        interp.outputs.push(OutEntry { name: name.to_string(), output: Output::Stderr });
+        let seq = interp.next_redirect_seq();
+        interp.outputs.push(OutEntry { name: name.to_string(), seq, output: Output::Stderr });
     }
 
     /// An open pipe, holding `bytes` gathered for its command.
     fn pipe_entry(interp: &mut Interp, name: &str, bytes: &[u8]) {
-        interp.outputs.push(OutEntry { name: name.to_string(), output: Output::Pipe(bytes.to_vec()) });
+        let seq = interp.next_redirect_seq();
+        interp.outputs.push(OutEntry { name: name.to_string(), seq, output: Output::Pipe(bytes.to_vec()) });
     }
 
     /// A writer that takes at most `max` bytes a write, can be told
