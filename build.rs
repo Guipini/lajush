@@ -1,4 +1,4 @@
-//! Windows MSVC linker options for the `lajush` binary (#26 A2).
+//! Windows MSVC linker options for the `lajush` binary (#26 A2/B).
 //!
 //! Delay-load the system DLLs that a plain `lajush run "true"` never
 //! calls, so the loader does not map them (or what they pull in, such
@@ -19,6 +19,18 @@
 //! Link arguments are scoped to the `lajush` binary only
 //! (`rustc-link-arg-bin`), so test/bench harnesses that may not
 //! import these DLLs do not get unused `/DELAYLOAD` warnings.
+//!
+//! B (#26): `/STACK:524288,16384` halves the main-thread stack
+//! reserve from the MSVC default 1 MiB and pre-commits 16 KiB
+//! instead of 4 KiB. Microsoft: reserve is virtual memory, only
+//! the commit is initially backed, and a higher commit can save
+//! time when the application needs more stack. This affects the
+//! main thread (and threads created with the PE default) only:
+//! Rust spawned threads get their own 2 MiB stack, and shell tasks
+//! run on the blocking pool, not the main thread. Measured as its
+//! own stage on top of A2; keep only if f20-2 shows a win and the
+//! full Windows test/shim suite stays green (stack overflow on a
+//! deep main-thread path would fail there).
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -35,4 +47,5 @@ fn main() {
         println!("cargo::rustc-link-arg-bin=lajush=/DELAYLOAD:{dll}");
     }
     println!("cargo::rustc-link-arg-bin=lajush=delayimp.lib");
+    println!("cargo::rustc-link-arg-bin=lajush=/STACK:524288,16384");
 }
