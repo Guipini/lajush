@@ -356,12 +356,24 @@ fn scan_extras(me: u32, baseline: &[u32], own_session: bool) -> Vec<u32> {
     descendants().into_iter().filter(|id| *id != me && !baseline.contains(id)).collect()
 }
 
-/// Process `pid`'s children right now, from its main thread's children
-/// file: the tracker's walk, one small read per known process.
+/// Process `pid`'s children right now, from every thread's children
+/// file: a child is listed under the thread that spawned it, and the
+/// command's children are spawned by the execution and background
+/// threads, not the main one — reading only the main thread's file
+/// recorded nothing at 5b7f86e (`c2-seen-0` with the extra child
+/// standing in the tree). Still one small read per thread of a known
+/// process, the tracker's walk.
 #[cfg(not(windows))]
 fn child_pids(pid: u32) -> Vec<u32> {
-    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children")) else { return Vec::new() };
-    text.split_whitespace().filter_map(|n| n.parse().ok()).collect()
+    let mut children = Vec::new();
+    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+        for task in tasks.flatten() {
+            if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
+                children.extend(text.split_whitespace().filter_map(|n| n.parse::<u32>().ok()));
+            }
+        }
+    }
+    children
 }
 
 /// This process's descendants, by parent chain in `/proc` (off Windows;
