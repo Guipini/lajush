@@ -202,7 +202,15 @@ fn mixed_operations_do_not_leak() {
     let reply = server.request("tools/call", json!({"name": "run", "arguments": {"command": "echo after-cancel"}}));
     assert!(reply.to_string().contains("after-cancel"), "{reply}");
 
-    let zombie_list = zombies(pid);
+    // Reaping is polled on later work, so a just-ended worker may sit as
+    // a zombie briefly; it must clear, not persist.
+    let mut zombie_list = zombies(pid);
+    let settle_until = Instant::now() + Duration::from_secs(10);
+    while !zombie_list.is_empty() && Instant::now() < settle_until {
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = server.request("tools/call", json!({"name": "run", "arguments": {"command": "echo settle"}}));
+        zombie_list = zombies(pid);
+    }
     println!("soak: done {ops} ops in {:?}, {refused} refused, zombies {zombie_list:?}", start.elapsed());
     for (at, rss, threads) in &samples {
         println!("soak sample: {at} ops RSS {rss} threads {threads}");
