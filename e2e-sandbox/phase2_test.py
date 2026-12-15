@@ -172,22 +172,21 @@ def has_tag(exe, tag):
 
 
 def core_exes(pid):
-    """Exe paths of `lajush core` children of process `pid`: the relay's
-    cores, and so the versions the relay is actually serving from.
+    """Exe paths proving the versions relay `pid` is serving from:
+    its `lajush core` children, plus a `lajush worker` child directly
+    under the relay, which is the worker of a first core running in
+    the relay process (the launcher and the pointer binary are the
+    same file after migration on Linux, so that core is in-process
+    and its worker runs from the pointer's binary).
 
     `pid` is the launcher's pid (the driver starts relays as
     `Server([launcher, "mcp"])`). That pid IS the relay on both
     platforms: `mcp` is a supervisor command, so it runs the relay
     in-process instead of shimming (on Linux `run_as` would `exec`
-    anyway). Its cores are its children — but on Windows the FIRST
-    core arrives as an intermediate `lajush core` shim: the relay
-    starts it from the launcher path, and the shim spawns the
-    versioned binary and waits, so the real core is the shim's
-    child. A core started after a swap is spawned from the versioned
-    binary directly, so it is a direct child. Walk down through
-    `lajush core` processes and report the leaf cores' exe paths;
-    after a swap there are two (the old core stays idle by design),
-    so no "exactly one" holds here."""
+    anyway). A core started after a swap is spawned from the
+    versioned binary directly, so it is a direct child; after a swap
+    the old core (or its worker) stays idle by design, so no
+    "exactly one" holds here."""
     if IS_LINUX:
         exes = []
         for p in os.listdir("/proc"):
@@ -204,19 +203,17 @@ def core_exes(pid):
                     continue
                 with open("/proc/%s/cmdline" % p, "rb") as f:
                     parts = f.read().split(b"\0")
-                if len(parts) >= 2 and parts[1] == b"core" and b"lajush" in parts[0]:
+                if len(parts) >= 2 and parts[1] in (b"core", b"worker") and b"lajush" in parts[0]:
                     exes.append(os.readlink("/proc/%s/exe" % p))
             except Exception:
                 continue
         return exes
-    # Windows: `pid` IS the relay, and its cores are its children —
-    # except the first core, which is an intermediate `lajush core`
-    # shim (see the docstring) whose child is the real versioned
-    # core. One query lists every `lajush*` process; walk down from
-    # `pid` through `lajush core` processes and keep the leaf cores'
-    # exe paths. A `lajush worker` is not a core (its command line
-    # has no " core"), and other servers' trees are never entered,
-    # because the walk starts at `pid`.
+    # Windows: `pid` IS the relay, and its cores are its children,
+    # as is the worker of an in-process first core. One query lists
+    # every `lajush*` process; walk down from `pid` through
+    # `lajush core` processes and keep the leaf cores' and the
+    # relay's own worker's exe paths. Other servers' trees are never
+    # entered, because the walk starts at `pid`.
     ps = ('Get-CimInstance Win32_Process -Filter "Name like \'lajush%\'" '
           '| ForEach-Object { ($_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine) -join "`t" }')
     proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
@@ -239,12 +236,20 @@ def core_exes(pid):
     while stack:
         parent = stack.pop()
         for (child_pid, exe, cmdline) in children.get(parent, ()):
-            if " core" not in cmdline or child_pid in seen:
+            if child_pid in seen:
+                continue
+            if " worker" in cmdline and parent == pid:
+                # The in-process first core's worker, run from the
+                # pointer's binary: it names the version served.
+                seen.add(child_pid)
+                exes.append(exe)
+                continue
+            if " core" not in cmdline:
                 continue
             seen.add(child_pid)
-            # A `lajush core` process with a `lajush core` child is the
-            # first core's shim wrapper: descend to the real core
-            # instead of reporting the launcher's path as a core.
+            # A `lajush core` process with a `lajush core` child is a
+            # shim wrapper (an older relay's first core): descend to
+            # the real core instead of reporting the launcher's path.
             if any(" core" in c[2] for c in children.get(child_pid, ())):
                 stack.append(child_pid)
             else:
