@@ -219,13 +219,19 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
         // gone, not running and not a zombie, on either platform. (Other
         // tests in this process may leave zombies of their own, so only
         // this worker is checked.)
-        #[cfg(unix)]
-        let alive = std::path::Path::new(&format!("/proc/{_oldest_worker}")).exists();
+        #[cfg(target_os = "linux")]
+        let alive = {
+            assert!(std::path::Path::new("/proc/self").exists(), "no /proc to check the oldest worker with");
+            std::path::Path::new(&format!("/proc/{_oldest_worker}")).exists()
+        };
         #[cfg(windows)]
         let alive = {
             let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {_oldest_worker}"), "/NH"]).output().unwrap();
+            assert!(out.status.success(), "tasklist failed: {}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8_lossy(&out.stdout).contains(&_oldest_worker.to_string())
         };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let alive = false;
         assert!(!alive, "oldest worker {_oldest_worker} still there after the cap");
     }
     s.shutdown();
