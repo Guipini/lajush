@@ -297,7 +297,7 @@ struct Shared {
     containment: Arc<Containment>,
     /// Set when the engine is stopped for good: shell tasks that yield
     /// are dropped, no program starts, later output is dropped.
-    stop: Arc<AtomicBool>,
+    stop: Arc<crate::spawner::StopGate>,
     drop_output: AtomicBool,
     /// The engine thread has ended.
     done: AtomicBool,
@@ -328,7 +328,7 @@ impl Engine {
                     Arc::new(Containment::uncontained())
                 }
             },
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Arc::new(crate::spawner::StopGate::new()),
             drop_output: AtomicBool::new(false),
             done: AtomicBool::new(false),
             threads: Arc::new(Mutex::new(Vec::new())),
@@ -390,7 +390,7 @@ impl Engine {
         // The stop flag first, before any program is killed: a shell
         // task woken by its child's death must see the stop before it
         // can run its next command.
-        self.shared.stop.store(true, Ordering::Release);
+        self.shared.stop.stop();
         self.shared.drop_output.store(true, Ordering::Release);
         self.shared.containment.terminate();
         for id in self.shared.threads.lock().unwrap_or_else(PoisonError::into_inner).iter() {
@@ -456,7 +456,7 @@ fn engine_main(config: Config, shared: Arc<Shared>, requests: Receiver<Request>,
     };
     let mut next = Prepared::from_template(&template, None).ok();
     crate::startup_trace::mark("core-shell-prepared");
-    if events.send(Event::Ready).is_err() || shared.stop.load(Ordering::Acquire) {
+    if events.send(Event::Ready).is_err() || shared.stop.is_stopped() {
         end_engine(runtime, &shared);
         return;
     }
@@ -472,7 +472,7 @@ fn engine_main(config: Config, shared: Arc<Shared>, requests: Receiver<Request>,
                 return;
             }
         };
-        if shared.stop.load(Ordering::Acquire) {
+        if shared.stop.is_stopped() {
             end_engine(runtime, &shared);
             return;
         }
@@ -529,7 +529,7 @@ fn engine_main(config: Config, shared: Arc<Shared>, requests: Receiver<Request>,
         }
         // The next call's shell copy, made while this engine waits —
         // unless it was retired or stopped meanwhile.
-        if !shared.drop_output.load(Ordering::Acquire) && !shared.stop.load(Ordering::Acquire) {
+        if !shared.drop_output.load(Ordering::Acquire) && !shared.stop.is_stopped() {
             let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Prepared::from_template(&template, None)));
             match prepared {
                 Ok(prepared) => next = prepared.ok(),
@@ -600,9 +600,9 @@ fn send_chunk(shared: &Shared, events: &SyncSender<Event>, id: u64, stream: Stre
 /// Waits until the engine is stopped, the caller cancels, or the
 /// call's deadline passes, looking every few milliseconds: the flags
 /// are set by threads with no runtime to wake this one.
-async fn wait_to_stop(stop: &AtomicBool, cancel: &Arc<AtomicBool>, deadline: Instant) {
+async fn wait_to_stop(stop: &crate::spawner::StopGate, cancel: &Arc<AtomicBool>, deadline: Instant) {
     loop {
-        if stop.load(Ordering::Acquire) || cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+        if stop.is_stopped() || cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
             return;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -613,7 +613,7 @@ async fn wait_to_stop(stop: &AtomicBool, cancel: &Arc<AtomicBool>, deadline: Ins
 /// still held open, or the engine is stopped: a retired engine's
 /// background work goes on until it ends or the session stops it.
 fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner: &crate::spawner::ShellTaskSpawner, shared: &Shared) {
-    while !shared.stop.load(Ordering::Acquire)
+    while !shared.stop.is_stopped()
         && (crate::exec_core::background_work(runtime.metrics().num_alive_tasks(), spawner) > 0 || readers.busy() > 0)
     {
         std::thread::sleep(IDLE_POLL);

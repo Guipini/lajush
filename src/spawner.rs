@@ -51,7 +51,7 @@ struct Admission {
     /// dropped this way; it keeps its thread, at lowered priority.
     /// `None` where a process ends the shell instead (the worker, the
     /// single-process run), so nothing there changes.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<StopGate>>,
     /// The blocking-pool threads running admitted tasks, named so a
     /// stopped engine can lower their priority (see `stop`).
     threads: Option<Arc<Mutex<Vec<u64>>>>,
@@ -102,14 +102,14 @@ impl ShellTaskSpawner {
     /// without ending the process: setting `stop` drops every admitted
     /// task that yields and admits no more, and `threads` names the
     /// blocking-pool threads tasks run on.
-    pub(crate) fn with_stop(cap: usize, stop: Arc<AtomicBool>, threads: Arc<Mutex<Vec<u64>>>) -> Self {
+    pub(crate) fn with_stop(cap: usize, stop: Arc<StopGate>, threads: Arc<Mutex<Vec<u64>>>) -> Self {
         assert!((1..=config::MAX_SHELL_TASKS).contains(&cap), "shell task cap {cap} out of range");
         Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: Some(stop), threads: Some(threads) }) }
     }
 
     /// Whether this spawner's engine has been stopped for good.
     fn stopped(&self) -> bool {
-        self.inner.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire))
+        self.inner.stop.as_ref().is_some_and(|stop| stop.is_stopped())
     }
 
     /// Shell tasks admitted and not yet finished. The worker adds this to
@@ -232,14 +232,52 @@ pub fn shutdown_runtime(runtime: tokio::runtime::Runtime) {
     runtime.shutdown_timeout(std::time::Duration::ZERO);
 }
 
-/// Waits until `stop` is set, looking every few milliseconds: the flag
-/// is set by another thread with no runtime of its own to wake this
-/// one, and a stopped engine's tasks must fall promptly, before the
-/// external children being killed wake them into their next command.
-pub(crate) async fn wait_stopped(stop: Arc<AtomicBool>) {
-    while !stop.load(Ordering::Acquire) {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+/// An engine's stop signal: a flag tasks can poll and a notification
+/// that wakes them the moment it is set. The notification is the
+/// point: polling lost the race against an external child being
+/// killed, which woke its shell task into its next command before
+/// the poll looked again (a timed-out command's background subshell
+/// ran on). `notify_waiters` wakes every task waiting now; a task
+/// that arrives later sees the flag first.
+pub(crate) struct StopGate {
+    stopped: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl StopGate {
+    pub(crate) fn new() -> Self {
+        Self { stopped: AtomicBool::new(false), notify: tokio::sync::Notify::new() }
     }
+
+    pub(crate) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    async fn wait(&self) {
+        loop {
+            // Register before looking, so a stop between the look
+            // and the wait still wakes this task.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Waits until `stop` is set: a stopped engine's tasks must fall
+/// promptly, before the external children being killed wake them
+/// into their next command.
+pub(crate) async fn wait_stopped(stop: Arc<StopGate>) {
+    stop.wait().await;
 }
 
 fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
