@@ -99,6 +99,22 @@ pub enum Status {
     Error(String),
 }
 
+/// How a shell death received at `now` is reported for a call with
+/// `deadline`. A death can be queued before the deadline yet only be
+/// received after it — the engine thread ends because the deadline
+/// passed and its channel disconnects — so the deadline (then the
+/// caller's cancel) is checked again on receipt, not only before the
+/// receive. A death received before both is a real worker death.
+pub(crate) fn death_status_at(now: Instant, deadline: Instant, cancelled: bool) -> Status {
+    if now >= deadline {
+        Status::Timeout
+    } else if cancelled {
+        Status::Cancelled
+    } else {
+        Status::WorkerDied
+    }
+}
+
 /// What a call returns.
 #[derive(Clone, Debug)]
 pub struct Outcome {
@@ -377,7 +393,9 @@ impl Session {
                 }
                 // Output of an earlier request, or a stray Ready.
                 Ok(Event::Reply(_)) => {}
-                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => break Status::WorkerDied,
+                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    break death_status_at(Instant::now(), deadline, cancel.is_some_and(|c| c.load(Ordering::Acquire)));
+                }
                 // The deadline and the cancel flag are checked at the top.
                 Err(RecvTimeoutError::Timeout) => {}
             }
@@ -752,7 +770,9 @@ impl Worker {
             match events.recv_timeout(by.saturating_duration_since(Instant::now())) {
                 Ok(Event::Reply(Reply::Ready)) => break,
                 Ok(Event::Reply(_)) => {}
-                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => return Err(NotReady::Ended),
+                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(if Instant::now() >= by { NotReady::TimedOut } else { NotReady::Ended });
+                }
                 Err(RecvTimeoutError::Timeout) => return Err(NotReady::TimedOut),
             }
         }
@@ -949,7 +969,23 @@ fn forked_child(requests: File, replies: File, sync: File, envs: &[(OsString, Os
 
 #[cfg(test)]
 mod tests {
-    use super::releasable;
+    use super::{Status, death_status_at, releasable};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_death_received_after_the_deadline_is_a_timeout() {
+        let deadline = Instant::now();
+        assert_eq!(death_status_at(deadline, deadline, false), Status::Timeout);
+        assert_eq!(death_status_at(deadline + Duration::from_millis(1), deadline, false), Status::Timeout);
+        assert_eq!(death_status_at(deadline + Duration::from_millis(1), deadline, true), Status::Timeout);
+    }
+
+    #[test]
+    fn a_death_received_before_the_deadline_keeps_its_cause() {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        assert_eq!(death_status_at(Instant::now(), deadline, false), Status::WorkerDied);
+        assert_eq!(death_status_at(Instant::now(), deadline, true), Status::Cancelled);
+    }
 
     // Worker 1; verified console host 2; anything else is leftover work
     // or unidentifiable, and fails closed.
