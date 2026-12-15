@@ -736,6 +736,13 @@ pub fn set_child_subreaper() -> bool {
     false
 }
 
+/// Process `pid`'s command line, for teardown tracing: what the
+/// single-process run is about to end, in its own words.
+pub fn process_cmdline(pid: u32) -> String {
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return String::new() };
+    String::from_utf8_lossy(&bytes).replace('\0', " ").trim().replace(char::is_whitespace, "-")
+}
+
 /// Process `pid`'s parent and session, for teardown tracing: which
 /// process the single-process run is about to end, and where it sits.
 pub fn process_parent_session(pid: u32) -> Option<(u32, i32)> {

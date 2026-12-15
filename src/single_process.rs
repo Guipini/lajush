@@ -353,7 +353,8 @@ impl Containment {
         for pid in &extras {
             let (parent, session) = crate::job::process_parent_session(*pid).unwrap_or((0, 0));
             let image = crate::job::image_basename(*pid).unwrap_or_default().replace(char::is_whitespace, "-");
-            crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}"));
+            let cmdline = crate::job::process_cmdline(*pid);
+            crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}-{cmdline}"));
             crate::job::kill_process(*pid);
         }
         // Wait until the tree is actually gone before ending this
