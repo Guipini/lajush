@@ -173,6 +173,29 @@ fn zombies(pid: u32) -> Vec<u32> {
     }
 }
 
+/// Thread-name counts of `pid` (Unix `/proc`), so a thread-growth
+/// failure says which threads grew instead of only how many.
+fn thread_names(pid: u32) -> String {
+    #[cfg(unix)]
+    {
+        let mut counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+            for task in tasks.flatten() {
+                if let Ok(comm) = std::fs::read_to_string(task.path().join("comm")) {
+                    *counts.entry(comm.trim().to_owned()).or_default() += 1;
+                }
+            }
+        }
+        let parts: Vec<String> = counts.iter().map(|(name, n)| format!("{name}={n}")).collect();
+        format!(" [{}]", parts.join(" "))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        String::new()
+    }
+}
+
 #[test]
 #[ignore = "soak: run with --ignored; LAJUSH_SOAK_OPS sets the operation count"]
 fn mixed_operations_do_not_leak() {
@@ -204,7 +227,7 @@ fn mixed_operations_do_not_leak() {
             let (rss, threads) = sample(pid);
             samples.push((done, rss, threads));
             let mib = rss / (1024 * 1024);
-            println!("soak: {done}/{ops} ops, RSS {mib} MiB, {threads} threads, {refused} refused, {:?} elapsed", start.elapsed());
+            println!("soak: {done}/{ops} ops, RSS {mib} MiB, {threads} threads, {refused} refused, {:?} elapsed{}", start.elapsed(), thread_names(pid));
         }
     }
     // A cancel of a running call, then a normal call still answers.
