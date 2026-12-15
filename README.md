@@ -1,6 +1,6 @@
 # lajush
 
-> **Work in progress (v0.0.9).** v0.0.9 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below and the [v0.0.9 release notes](release-notes/v0.0.9.md). Interfaces, output and numbers below may change.
+> **Work in progress (v0.0.10).** v0.0.10 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below, the [v0.0.10 release notes](release-notes/v0.0.10.md) and the [changelog](CHANGELOG.md). Interfaces, output and numbers below may change.
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
 
@@ -95,15 +95,15 @@ Times from [one benchmark run](docs/benchmark.md) on a GitHub Windows runner, ms
 | Small commands (`head`, `grep`, `sed -n 5p`, `ls`) | 43–56 | 340–410 | 0.35–0.40 |
 | Over 105,000 lines (`wc`, `grep -c`, `awk`) | 45–64 | 590–1,600 | 0.5–30 |
 
-lajush won all 28 rows of that run, against fastsh v1.4.2 and warm PowerShell too. These are that run's numbers (lajush 0.0.1, fastsh v1.4.2), not a current-version claim; a pinned fastsh v1.5.0 comparison has not been run yet. `run_batch` also runs several commands side by side in one tool call.
+lajush won all 28 rows of that run, against fastsh v1.4.2 and warm PowerShell too. These are that run's numbers (lajush 0.0.1, fastsh v1.4.2), not a current-version claim; the pinned fastsh v1.5.0 comparison for v0.0.10 is summarised below. `run_batch` also runs several commands side by side in one tool call.
 
 ### Against fastsh
 
-fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. On the Windows run above, lajush 0.0.1 beat fastsh v1.4.2 on all 28 rows: `true` 0.246 ms vs 0.301 ms, `head -5` 0.354 ms vs 0.787 ms, `grep -n 'line 29'` 0.400 ms vs 3.000 ms, `awk 'END{print NR}'` over 105,000 lines 12.594 ms vs 22.015 ms. fastsh has no Linux binary; on Linux, lajush wins by availability. The full head-to-head, with the Linux numbers measured here, is in [docs/fastsh-comparison.md](docs/fastsh-comparison.md).
+fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. In the pinned v0.0.10 benchmark (bench run 49633653526, Windows runner, n=1000 per lane/command, 32,000 samples, 0 failures), lajush beat fastsh v1.5.0 on p50 and p95 in all four warm and all four process-cold commands. Warm p50 lajush/fastsh was `true` 0.4224/0.8783 ms, `echo hello-agent` 0.4603/0.9107 ms, `head -5` 0.4568/1.0938 ms and `grep` 0.5547/3.1894 ms. Process-cold p50 was `true` 8.0479/13.6720 ms, `echo hello-agent` 7.9747/13.2603 ms, `head -5` 8.4656/14.5545 ms and `grep` 8.9092/17.8229 ms. Lajush output was one character shorter per command in that harness, so this is a timing result, not a claim of byte-identical output. fastsh has no Linux binary. The older head-to-head, with the Linux numbers measured here, is in [docs/fastsh-comparison.md](docs/fastsh-comparison.md).
 
 ### On Linux (measured here, 12 Dec 2026)
 
-lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.9 measurement — v0.0.9 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
+lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.10 measurement — v0.0.10 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
 
 Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
@@ -111,28 +111,34 @@ What it costs you: each call gets a fresh shell, so `cd` and variables do not ca
 
 ## Known limitations
 
-Known, tracked, and not fixed in v0.0.9 (full detail in the
-[v0.0.9 release notes](release-notes/v0.0.9.md) and
+Known, tracked, and not fixed in v0.0.10 (full detail in the
+[v0.0.10 release notes](release-notes/v0.0.10.md) and
 [Releases and updates](docs/releases.md)):
 
-- Performance: the F20-2 fresh-process startup ratio gate passed
-  (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
-  was not met and is not claimed; the F20-1 startup result is a
-  qualified pass, not an unconditional one. Unreleased dev work (#26)
-  measured on a GitHub Windows runner, same-runner A/B n=120 per lane:
-  `lajush run true` median 31.804 ms against the base build's
-  32.825 ms (0.9689x) and Git Bash's 34.428 ms (0.9238x); an empty
-  two-process baseline took 11.692 ms in the same session. The
-  absolute ≤5.0 ms target is still not met (NOT ACHIEVED) and #26
-  stays open. The current #26 gate is the combined one: median
-  ≤22.408 ms, p95 ≤24.650 ms, Git Bash ratio ≤1.00x and empty2 ratio
-  ≤2.00x, passing 3/3 Windows CI sessions at n=120 per lane. Latest
-  measured: median 24.394 ms and empty2 ratio 2.78–2.85x, so the
-  combined gate has NOT passed yet.
+- Performance (#26, closed): the combined startup gate passed in 3/3
+  valid Windows CI sessions at n=120 per lane (median ≤22.408 ms,
+  p95 ≤24.650 ms, Git Bash ratio ≤1.00x, empty2 ratio ≤2.00x). The
+  absolute ≤5.0 ms fresh-process startup target was not met and is
+  not claimed (NOT ACHIEVED).
+- Single-process crash behaviour: Windows `lajush run` and the MCP
+  shell in the core process have no worker isolation. A hard crash,
+  abort or self-kill can end the parent/MCP session and concurrent
+  calls; final output may be lost. `LAJUSH_FORCE_WORKER=1` restores a
+  worker for `lajush run`. A busy-loop MCP shell task that never
+  yields cannot be stopped in-process and can leave an abandoned
+  lowered-priority thread until the core ends. A program that starts
+  another before containment, or daemonizes out of the Unix parent
+  chain, can escape per-engine containment.
+- Long-duration endurance (#66): the 24-hour soak was waived by the
+  owner and is recorded WAIVED/INCOMPLETE, not PASS. The recorded run
+  reached 4,991.77 seconds and 99,660 operations with 0 errors and no
+  zombies before it was stopped; that is not 24-hour evidence.
+- macOS is not supported: there is no macOS asset and the installer
+  refuses there.
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
-later jobs (D-2, #24, fixed on `dev` towards v0.0.10). Up to 48
+later jobs (D-2, #24, fixed in v0.0.10). Up to 48
 concurrent shell tasks are admitted per shell engine by default; set
 `LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
 Tasks past the limit are rejected rather than queued for admission, and

@@ -24,7 +24,7 @@ different release tags), that:
 
 Usage:
     python3 phase2_test.py --old-bin OLD --new-bin NEW \
-        --old-tag v0.0.8 --new-tag v0.0.9 \
+        --old-tag v0.0.9 --new-tag v0.0.10 \
         --old-commit 1111111 --new-commit 2222222 [--work-dir DIR]
 
 OLD and NEW must be release-stamped builds (LAJUSH_LANE set at build

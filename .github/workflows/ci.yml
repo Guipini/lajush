@@ -152,9 +152,9 @@ jobs:
   # (version + commit), so the swap has a visible before/after. Cargo does
   # not track LAJUSH_* env vars in its fingerprint, so the second build
   # cleans just the lajush package first, or it would reuse the first
-  # build's stamp. The tree carries the new version (0.0.9), so the old
-  # build first stamps Cargo.toml back to 0.0.8 and the new build restores
-  # 0.0.9. Each version change also changes the lockfile entry, so both
+  # build's stamp. The tree carries the new version (0.0.10), so the old
+  # build first stamps Cargo.toml back to 0.0.9 and the new build restores
+  # 0.0.10. Each version change also changes the lockfile entry, so both
   # builds run without --locked (cargo updates the lock for the package).
   shim:
     strategy:
@@ -181,25 +181,25 @@ jobs:
           key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-rust-1.99.0-
-      - name: Build the old version (v0.0.8, release lane)
+      - name: Build the old version (v0.0.9, release lane)
         env:
           LAJUSH_LANE: release
           LAJUSH_COMMIT: "1111111111111111111111111111111111111111"
         run: |
-          sed -i 's/^version = "0.0.9"/version = "0.0.8"/' Cargo.toml
-          grep -m1 '^version = "0.0.8"' Cargo.toml
+          sed -i 's/^version = "0.0.10"/version = "0.0.9"/' Cargo.toml
+          grep -m1 '^version = "0.0.9"' Cargo.toml
           cargo build
       - name: Keep the old binary
         run: |
           mkdir -p shim-old
           cp target/debug/lajush.exe shim-old/lajush.exe 2>/dev/null || cp target/debug/lajush shim-old/lajush
-      - name: Build the new version (v0.0.9, release lane)
+      - name: Build the new version (v0.0.10, release lane)
         env:
           LAJUSH_LANE: release
           LAJUSH_COMMIT: "2222222222222222222222222222222222222222"
         run: |
-          sed -i 's/^version = "0.0.8"/version = "0.0.9"/' Cargo.toml
-          grep -m1 '^version = "0.0.9"' Cargo.toml
+          sed -i 's/^version = "0.0.9"/version = "0.0.10"/' Cargo.toml
+          grep -m1 '^version = "0.0.10"' Cargo.toml
           cargo clean -p lajush
           cargo build
       - name: Keep the new binary
@@ -213,7 +213,7 @@ jobs:
           new=shim-new/lajush; [ -f "$new.exe" ] && new="$new.exe"
           python3 e2e-sandbox/phase2_test.py \
             --old-bin "$old" --new-bin "$new" \
-            --old-tag v0.0.8 --new-tag v0.0.9 \
+            --old-tag v0.0.9 --new-tag v0.0.10 \
             --old-commit 1111111 --new-commit 2222222 2>&1 | tee shim-e2e.log
           code="${PIPESTATUS[0]}"
           test "$code" -eq 0
@@ -222,7 +222,7 @@ jobs:
         run: |
           {
             echo "## Phase 2 shim e2e (${{ matrix.os }})"
-            echo "Old build: v0.0.8 (release, 1111111). New build: v0.0.9 (release, 2222222)."
+            echo "Old build: v0.0.9 (release, 1111111). New build: v0.0.10 (release, 2222222)."
             echo "Driver: e2e-sandbox/phase2_test.py (install/migrate, corrupt refusal, relay pickup, rollback, uninstall)."
             echo "Result: ${{ steps.shim_e2e.outcome }}"
             echo '```'

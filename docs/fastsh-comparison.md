@@ -3,12 +3,13 @@
 > **Scope of these numbers:** measured with lajush v0.0.8 on 12 Dec 2026
 > (Linux VM, heavily loaded) against the fastsh version named below.
 > RSS and token figures are that measurement's, not current-version
-> claims. A pinned fastsh v1.5.0 comparison has not been run yet.
+> claims. The pinned fastsh v1.5.0 v0.0.10 benchmark is summarised in the README and release notes; the tables below remain historical.
 
 Note (14 Dec 2026): the measurements in this document were made with
 lajush v0.0.8 on 12 Dec 2026. They are a historical measurement record,
-not v0.0.9 results; v0.0.9 comparison numbers will be published only
-after a new measurement run on v0.0.9.
+not the v0.0.10 results. The verified pinned fastsh v1.5.0 benchmark
+(bench run 49633653526) is summarised in the README and v0.0.10
+release notes; do not read the historical tables below as that run.
 
 
 Comparison Lead: Imran. Date: 12 December 2026. lajush v0.0.8
