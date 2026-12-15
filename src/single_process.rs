@@ -517,8 +517,18 @@ fn exec_main(exec: Exec) {
         }
         // The shell killed itself, or panicked mid-command: the
         // worker-died status, with no note the worker's parent would
-        // not have printed.
+        // not have printed. Output written before the death is kept:
+        // the readers get a bounded moment to deliver it ahead of the
+        // Died event, so `echo before; kill -9 $$` cannot lose the
+        // chunk to a reader that had not been scheduled yet (observed
+        // on Windows CI at b2e9fd8, single stdout empty). A pipe a
+        // background descendant still holds bounds the wait, as the
+        // drain bounded the worker's.
         _ => {
+            let until = Instant::now() + Duration::from_millis(500);
+            while readers.busy() > 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let _ = events.send(Event::Died);
             crate::startup_trace::mark("c2-died-sent");
         }
@@ -601,6 +611,23 @@ impl SingleProcess {
                 break Status::Cancelled;
             }
             if SELF_KILLED.load(Ordering::Acquire) {
+                // The flag is set in the kill builtin, before the shell
+                // unwinds and before output written ahead of the kill
+                // has necessarily been delivered: drain events until
+                // the Died the execution thread sends after the
+                // readers, bounded, so that output is kept.
+                let until = Instant::now() + Duration::from_millis(500);
+                loop {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    match self.events.recv_timeout(left) {
+                        Ok(Event::Chunk(stream, bytes)) => sink(stream, &bytes),
+                        Ok(Event::Ready) => {}
+                        Ok(Event::Done(_)) | Ok(Event::Died) | Ok(Event::Ended) | Err(_) => break,
+                    }
+                }
                 break Status::WorkerDied;
             }
             let wait = (deadline - now).min(CANCEL_POLL);

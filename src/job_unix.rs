@@ -18,9 +18,9 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
-#[cfg(target_os = "linux")]
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The longest a process waiting for a tree to end waits before it looks
@@ -539,19 +539,31 @@ pub fn kill_process(pid: u32) {
     }
 }
 
-/// Threads parked by [`freeze_handler`], counted so the teardown can
-/// wait until every thread it signalled is actually parked before it
-/// kills a descendant and wakes the task waiting on it.
+/// The write end of the pipe [`freeze_handler`] acknowledges on, by
+/// thread id, so the teardown can wait until every thread it signalled
+/// is actually parked before it kills a descendant and wakes the task
+/// waiting on it. A bare count is not enough: a signalled thread that
+/// exited without taking the signal would let the count reach the
+/// number still alive while a background thread was still unparked
+/// (the `echo late` that survived at b0c7ade).
 #[cfg(target_os = "linux")]
-static FREEZE_PARKED: AtomicUsize = AtomicUsize::new(0);
+static FREEZE_ACK_FD: AtomicI32 = AtomicI32::new(-1);
 
 /// Parks the thread that receives the teardown freeze signal, for good:
 /// the caller ends the process immediately after, so the thread never
 /// resumes normal work. Only async-signal-safe operations: one atomic
-/// increment and `pause`.
+/// load, `gettid`, a four-byte `write` (atomic in a pipe), and `pause`.
 #[cfg(target_os = "linux")]
 extern "C" fn freeze_handler(_signal: i32) {
-    FREEZE_PARKED.fetch_add(1, Ordering::SeqCst);
+    let fd = FREEZE_ACK_FD.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: plain arguments; gettid cannot fail, and the write is
+        // four bytes into a pipe the teardown is draining.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+        // SAFETY: as above; a full pipe only loses the acknowledgement,
+        // and the teardown's bounded wait covers that.
+        unsafe { libc::write(fd, (&raw const tid).cast(), 4) };
+    }
     loop {
         // SAFETY: no preconditions; pause waits for a signal, and any
         // other signal's handler returning only re-enters the wait.
@@ -585,16 +597,40 @@ extern "C" fn freeze_handler(_signal: i32) {
 /// normal work: parked threads never resume.
 #[cfg(target_os = "linux")]
 pub fn stop_other_threads() {
+    // The acknowledgement pipe first, so no parked thread can write
+    // into a descriptor that is not there yet. Non-blocking and
+    // close-on-exec: the teardown polls it, and no descendant inherits
+    // it (they are stopped by now in any case).
+    let mut ack = [-1i32; 2];
+    // SAFETY: a two-element array for the pipe ends, plain flags.
+    if unsafe { libc::pipe2(ack.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0 {
+        FREEZE_ACK_FD.store(ack[1], Ordering::SeqCst);
+    }
     // SAFETY: installing the parking handler for the teardown signal;
     // nothing else in the process uses SIGUSR2.
     unsafe { libc::signal(libc::SIGUSR2, freeze_handler as *const () as usize) };
     let me = std::process::id() as i32;
     // SAFETY: plain arguments; gettid cannot fail.
     let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
-    let parked_at_start = FREEZE_PARKED.load(Ordering::SeqCst);
     let mut signalled: Vec<i32> = Vec::new();
+    let mut parked: Vec<i32> = Vec::new();
     let until = Instant::now() + Duration::from_secs(1);
     loop {
+        // Drain acknowledgements: four-byte thread ids, each written
+        // atomically by the handler that parked that thread.
+        if ack[0] >= 0 {
+            let mut buf = [0u8; 256];
+            loop {
+                // SAFETY: plain arguments on the pipe's read end.
+                let read = unsafe { libc::read(ack[0], buf.as_mut_ptr().cast(), buf.len()) };
+                if read <= 0 {
+                    break;
+                }
+                for chunk in buf[..read as usize].chunks_exact(4) {
+                    parked.push(i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                }
+            }
+        }
         let mut fresh = false;
         if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
             for entry in entries.flatten() {
@@ -611,12 +647,16 @@ pub fn stop_other_threads() {
                 }
             }
         }
-        let parked = FREEZE_PARKED.load(Ordering::SeqCst) - parked_at_start;
-        // A signalled thread still present is either parked or on its
-        // way; one that exited before taking the signal is done either
-        // way and must not hold the wait.
-        let alive = signalled.iter().filter(|tid| std::path::Path::new(&format!("/proc/self/task/{tid}")).exists()).count();
-        if (!fresh && parked >= alive) || Instant::now() >= until {
+        // Done when no new thread appeared and every signalled thread
+        // still present has acknowledged parking. One that exited
+        // before taking the signal is done either way and must not
+        // hold the wait; one still present without an acknowledgement
+        // is the background task this exists to freeze, so it holds
+        // the wait until it parks or the bound passes.
+        let waiting = signalled
+            .iter()
+            .any(|tid| !parked.contains(tid) && std::path::Path::new(&format!("/proc/self/task/{tid}")).exists());
+        if (!fresh && !waiting) || Instant::now() >= until {
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
