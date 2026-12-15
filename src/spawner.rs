@@ -258,7 +258,7 @@ impl StopGate {
         self.stopped.load(Ordering::Acquire)
     }
 
-    async fn wait(&self) {
+    pub(crate) async fn wait(&self) {
         loop {
             // Register before looking, so a stop between the look
             // and the wait still wakes this task.
