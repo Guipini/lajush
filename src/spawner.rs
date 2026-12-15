@@ -22,8 +22,8 @@
 //! The rejected future is dropped immediately, so pipes and shell clones
 //! it held are released even if nobody ever awaits its handle.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use brush_core::extensions::TaskSpawner;
 use brush_core::tasks::TaskHandle;
@@ -44,6 +44,32 @@ struct Admission {
     /// Tasks admitted and not yet finished, including any still queued
     /// on the blocking pool: the permit is taken before dispatch.
     active: AtomicUsize,
+    /// Set when the shell's engine is stopped for good (the MCP core's
+    /// in-process shell, [`crate::core_shell`]): a task that yields is
+    /// dropped where it stands instead of running its next command,
+    /// and no new task is admitted. A task that never yields cannot be
+    /// dropped this way; it keeps its thread, at lowered priority.
+    /// `None` where a process ends the shell instead (the worker, the
+    /// single-process run), so nothing there changes.
+    stop: Option<Arc<AtomicBool>>,
+    /// The blocking-pool threads running admitted tasks, named so a
+    /// stopped engine can lower their priority (see `stop`).
+    threads: Option<Arc<Mutex<Vec<u64>>>>,
+}
+
+/// A task thread's place in the registry, removed when the task ends.
+struct ThreadPlace {
+    threads: Arc<Mutex<Vec<u64>>>,
+    id: u64,
+}
+
+impl Drop for ThreadPlace {
+    fn drop(&mut self) {
+        let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(place) = threads.iter().position(|id| *id == self.id) {
+            threads.remove(place);
+        }
+    }
 }
 
 /// One admitted task's place, released when the task's closure ends,
@@ -69,7 +95,21 @@ impl ShellTaskSpawner {
     /// A spawner admitting at most `cap` shell tasks at once.
     pub fn new(cap: usize) -> Self {
         assert!((1..=config::MAX_SHELL_TASKS).contains(&cap), "shell task cap {cap} out of range");
-        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0) }) }
+        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: None, threads: None }) }
+    }
+
+    /// A spawner for a shell in this process that must be stoppable
+    /// without ending the process: setting `stop` drops every admitted
+    /// task that yields and admits no more, and `threads` names the
+    /// blocking-pool threads tasks run on.
+    pub(crate) fn with_stop(cap: usize, stop: Arc<AtomicBool>, threads: Arc<Mutex<Vec<u64>>>) -> Self {
+        assert!((1..=config::MAX_SHELL_TASKS).contains(&cap), "shell task cap {cap} out of range");
+        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: Some(stop), threads: Some(threads) }) }
+    }
+
+    /// Whether this spawner's engine has been stopped for good.
+    fn stopped(&self) -> bool {
+        self.inner.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Acquire))
     }
 
     /// Shell tasks admitted and not yet finished. The worker adds this to
@@ -93,25 +133,24 @@ impl ShellTaskSpawner {
     where
         T: Send + 'static,
     {
+        if self.stopped() {
+            drop(work);
+            return Err(self.inner.cap);
+        }
         let Some(permit) = self.try_acquire() else {
             drop(work);
             return Err(self.inner.cap);
         };
+        let threads = self.inner.threads.clone();
         Ok(tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            let _place = threads.map(|threads| {
+                let id = crate::job::current_thread_id();
+                threads.lock().unwrap_or_else(PoisonError::into_inner).push(id);
+                ThreadPlace { threads, id }
+            });
             work()
         }))
-    }
-
-    /// The handle for a task admitted under the cap: its output, or a
-    /// task error if it panicked. Dropping the handle does not stop the
-    /// task (a running blocking task cannot be aborted); the permit is
-    /// held by the task itself until it ends.
-    fn handle<T>(join: tokio::task::JoinHandle<T>) -> TaskHandle<T>
-    where
-        T: Send + 'static,
-    {
-        TaskHandle::from_future(async move { join.await.map_err(join_error) })
     }
 
     /// The handle for a rejected task: an error as soon as it is awaited,
@@ -138,11 +177,45 @@ impl ShellTaskSpawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
+        if self.stopped() {
+            drop(future);
+            return Self::stopped_handle();
+        }
         let runtime = tokio::runtime::Handle::current();
-        match self.dispatch(move || runtime.block_on(future)) {
-            Ok(join) => Self::handle(join),
+        let stop = self.inner.stop.clone();
+        let work = move || {
+            runtime.block_on(async move {
+                match stop {
+                    // The stop branch is polled first: a task woken by
+                    // its external child's death at the same moment the
+                    // engine stops must not run its next command.
+                    Some(stop) => {
+                        tokio::select! {
+                            biased;
+                            () = wait_stopped(stop) => None,
+                            output = future => Some(output),
+                        }
+                    }
+                    None => Some(future.await),
+                }
+            })
+        };
+        match self.dispatch(work) {
+            Ok(join) => TaskHandle::from_future(async move {
+                match join.await.map_err(join_error)? {
+                    Some(output) => Ok(output),
+                    None => Err(brush_core::ErrorKind::Interrupted.into()),
+                }
+            }),
+            Err(cap) if self.stopped() => Self::stopped_handle(),
             Err(cap) => Self::rejected(cap),
         }
+    }
+
+    /// The handle for a task offered after the engine stopped: an error
+    /// as soon as it is awaited, as a rejected task's is.
+    fn stopped_handle<T>() -> TaskHandle<T> {
+        TaskHandle::from_future(async move { Err(brush_core::ErrorKind::Interrupted.into()) })
     }
 }
 
@@ -159,9 +232,43 @@ pub fn shutdown_runtime(runtime: tokio::runtime::Runtime) {
     runtime.shutdown_timeout(std::time::Duration::ZERO);
 }
 
+/// Waits until `stop` is set, looking every few milliseconds: the flag
+/// is set by another thread with no runtime of its own to wake this
+/// one, and a stopped engine's tasks must fall promptly, before the
+/// external children being killed wake them into their next command.
+pub(crate) async fn wait_stopped(stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::Acquire) {
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
 fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
+    // An `exec` unwind (see [`crate::psub::ExecExit`]) is the shell
+    // ending, not a task error: pass it through the join so it reaches
+    // the engine boundary that reports the shell died, instead of
+    // becoming an ordinary command failure the shell could continue
+    // past.
+    if err.is_panic() {
+        let payload = err.into_panic();
+        if payload.downcast_ref::<crate::psub::ExecExit>().is_some() {
+            std::panic::panic_any(crate::psub::ExecExit);
+        }
+        return brush_core::ErrorKind::TaskError(Box::new(Panicked(payload))).into();
+    }
     brush_core::ErrorKind::TaskError(Box::new(err)).into()
 }
+
+/// A shell task that panicked, for the task error its waiter gets.
+#[derive(Debug)]
+struct Panicked(Box<dyn std::any::Any + Send>);
+
+impl std::fmt::Display for Panicked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a shell task panicked")
+    }
+}
+
+impl std::error::Error for Panicked {}
 
 impl TaskSpawner for ShellTaskSpawner {
     fn spawn<F>(&self, future: F) -> TaskHandle<F::Output>

@@ -3,10 +3,10 @@
 //! process when the program it would run is this process's own file
 //! (a single-file install, a build from source, the pointer's binary
 //! invoked directly): starting a second copy of the same program only
-//! to answer `initialize` and start the worker sat on every cold
-//! start. The worker a call runs in is still its own process, so a
-//! command's crash, timeout, cancellation and background work keep
-//! the worker's containment; only the MCP server layer moved. When
+//! to answer `initialize` sat on every cold start. The shell a call
+//! runs in is an engine in the core process itself, with no worker
+//! process (see [`crate::core_shell`], including the accepted
+//! hard-crash divergence). When
 //! the first core would run a different file than this process (the
 //! launcher relaying to the pointer's binary, a rollback), it stays
 //! a child `lajush core`, so the version served is always the
@@ -18,7 +18,7 @@
 //! download), the next request that comes while no request waits for its
 //! reply goes to a new core, run from a copy of that program: the copy is
 //! never renamed, so it stays the new core's own program file and the
-//! workers the core starts are of its own release. In the versioned layout
+//! shell it runs is of its own release. In the versioned layout
 //! the wait is for the pointer to move instead (see [`new_update`]), and the
 //! new core runs from the versioned binary directly: it is never replaced
 //! in place, so no copy is needed. The new core is first
@@ -92,8 +92,8 @@ struct Core {
 
 /// The first core in this process: the MCP server on threads of its
 /// own, fed lines by the relay and answering through [`LocalOutput`].
-/// Its workers are child processes in their own jobs, exactly as a
-/// core process's are, so they end with this process however it ends.
+/// Its shell engines run in this process; the programs they start
+/// are contained per engine and end with this process.
 struct LocalCore {
     input: Option<Sender<Vec<u8>>>,
     core: Arc<crate::mcp::Core>,
@@ -105,7 +105,7 @@ struct LocalCore {
 }
 
 impl LocalCore {
-    fn start(config: Config, program: &Path, shared: &Shared) -> Self {
+    fn start(config: Config, shared: &Shared) -> Self {
         let (tx, rx) = channel::<Vec<u8>>();
         let input: crate::mcp::ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.recv() {
             Ok(message) => {
@@ -115,8 +115,7 @@ impl LocalCore {
             // The relay closed the input: the server's input has ended.
             Err(_) => Ok(0),
         });
-        let worker = crate::session::WorkerProgram { program: program.to_path_buf(), args: vec!["worker".into()], envs: Vec::new() };
-        let core = Arc::new(crate::mcp::Core::new(config, worker));
+        let core = Arc::new(crate::mcp::Core::new(config));
         let output = Box::new(LocalOutput { shared: shared.clone(), line: Vec::new() });
         let server = Arc::new(crate::mcp::Server::new(core.clone(), input, output));
         let serving = server.serve_in_thread();
@@ -272,7 +271,7 @@ pub fn main(config: &Config) -> i32 {
         baseline: Some(baseline),
     };
     if own_file {
-        relay.local = Some(LocalCore::start(config.clone(), &relay.program, &relay.shared));
+        relay.local = Some(LocalCore::start(config.clone(), &relay.shared));
         lock(&relay.shared).current = Some(0);
     } else {
         if let Err(e) = relay.ensure_job() {
@@ -568,7 +567,7 @@ impl Relay {
         }
         join_output(output, self.ready);
         if let Some(copy) = copy {
-            // A copy still held (a worker the core started may run from
+            // A copy still held (a program a command started may run from
             // it) is removed by the next relay (remove_stale_copies).
             let _ = std::fs::remove_file(copy);
         }

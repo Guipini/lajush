@@ -14,6 +14,7 @@ pub mod cli;
 pub mod cmp;
 pub mod column;
 pub mod config;
+pub(crate) mod core_shell;
 pub(crate) mod count;
 pub mod cut;
 pub mod cygpath;

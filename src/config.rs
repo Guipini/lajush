@@ -12,7 +12,7 @@ use crate::output::OutputFiles;
 /// Validated runtime settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Largest frame between server and worker, in bytes (`LAJUSH_FRAME_LIMIT`).
+    /// Largest command frame, in bytes (`LAJUSH_FRAME_LIMIT`).
     pub frame_limit: u32,
     /// Time a command may run before it is stopped (`LAJUSH_TIMEOUT_MS`).
     pub timeout: CallTimeout,
@@ -52,7 +52,7 @@ pub struct Config {
     /// (`LAJUSH_DRAIN_MS`); a background process holding them past this is
     /// reported, not waited for.
     pub drain: Duration,
-    /// How long a new worker may take to say it is ready, and a relay's new
+    /// How long a new shell may take to say it is ready, and a relay's new
     /// core to answer `initialize`,
     /// (`LAJUSH_READY_MS`) before it is given up on.
     pub ready: Duration,
@@ -60,7 +60,7 @@ pub struct Config {
     /// by default one per logical processor.
     pub max_calls: usize,
     /// Most shell tasks (background jobs, pipeline stages, substitutions)
-    /// admitted at once in one worker (`LAJUSH_MAX_SHELL_TASKS`); a task
+    /// admitted at once in one shell (`LAJUSH_MAX_SHELL_TASKS`); a task
     /// past this is rejected, not queued. See [`crate::spawner`].
     pub max_shell_tasks: usize,
 }
@@ -121,7 +121,7 @@ fn is_pipe_name(name: &str) -> bool {
 /// Longest accepted output drain wait: one minute.
 pub const MAX_DRAIN: Duration = Duration::from_secs(60);
 
-/// Longest accepted worker start wait: ten minutes.
+/// Longest accepted shell start wait: ten minutes.
 pub const MAX_READY: Duration = Duration::from_secs(10 * 60);
 
 /// Smallest accepted frame limit: one output chunk must fit with room to spare.

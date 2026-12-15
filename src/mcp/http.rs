@@ -8,8 +8,13 @@
 //! /mcp` ends it. No server-sent stream is offered (`GET /mcp` is 405), which
 //! the specification allows.
 //!
-//! Every session is a [`Server`] of its own over one shared [`Core`]: the
-//! answers kept in memory and the warm workers serve them all.
+//! Every session is a [`Server`] of its own over a [`Core`] of its own,
+//! whose shell engines run in this server process: there is no worker
+//! process, and a hard crash, abort or self-kill in a command ends the
+//! server and every session with it (the accepted divergence, see
+//! [`crate::core_shell`]). The shell's version is this server's until
+//! the server is restarted; a new session does not pick up an update
+//! the install pointer moved to meanwhile.
 //!
 //! Only this computer is served: the address must be a loopback one, a
 //! request whose `Origin` is not `localhost` or a loopback address is
@@ -28,7 +33,6 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use super::{Core, ReadLine, Server};
-use crate::session::WorkerProgram;
 
 /// The most a request's headers and body may hold together.
 const MAX_REQUEST: usize = 16 * 1024 * 1024;
@@ -50,10 +54,8 @@ const RETRY_AFTER_SECS: u64 = 60;
 /// Serves MCP over HTTP at `address` until the process is stopped.
 ///
 /// Every session gets a [`Core`] of its own, created when the session
-/// starts, so a session's workers come from the version the install points
-/// at now (see [`WorkerProgram::current`]) rather than from the binary
-/// this server was started from. A session that is already connected keeps
-/// its own Core until it ends; it is not moved to a new version.
+/// starts. Its shell runs in this process, so its version is this
+/// server's until the server is restarted after an update.
 pub(super) fn main(config: super::Config, address: &str) -> u8 {
     let address: SocketAddr = match address.parse() {
         Ok(a) => a,
@@ -151,16 +153,14 @@ impl Service {
     /// Serves the requests of one connection, kept alive between them.
     fn connection(&self, stream: TcpStream) -> io::Result<()> {
         // One handle to the socket, for reading and writing both: a second
-        // handle from `try_clone` is inheritable on Windows, and a worker
-        // started while this connection is open (the first call starts one,
-        // or the replacement started after a call) inherits it and holds
+        // handle from `try_clone` is inheritable on Windows, and a program
+        // a command starts while this connection is open inherits it and holds
         // the connection open after this side has closed it, so the client
         // never sees the close and waits until its own timeout. The socket
         // `accept` returns is not inheritable, so one handle is enough: the
         // reply is written, this drops, and the client sees the end. That is
         // what runs 415, 418 and 423 showed: the failing step moved with
-        // the first worker start (initialize, the first call, initialize
-        // again) while every other test passed. The EOF probe in run #425
+        // the first such start while every other test passed. The EOF probe in run #425
         // confirmed it: the plain accepted socket gave EOF in 13.6us while
         // the cloned reader gave 5 bytes and no EOF within 2 s.
         let mut stream = BufReader::new(stream);
@@ -335,20 +335,12 @@ impl Service {
 }
 
 impl Session {
-    /// A session whose server runs on threads of its own until it ends. The
-    /// Core is created here, from the settings and the version the install
-    /// points at now, so a new session's workers come from the current
-    /// version rather than from the binary this server was started from.
-    /// A session that is already connected keeps its own Core until it
-    /// ends; it is not moved to a new version. The Core starts cold: no
-    /// worker process is started here, so `initialize` is answered at once
-    /// instead of waiting on one (starting a worker can stall on Windows,
-    /// and a stalled `initialize` is answered with nothing at all); the
-    /// worker starts with the session's first call.
+    /// A session whose server runs on threads of its own until it ends.
+    /// The Core starts cold: no shell is built here, so `initialize` is
+    /// answered at once; the shell builds with the session's first call.
     fn start(config: super::Config) -> io::Result<Arc<Self>> {
         super::trace(&format!("lajush: [{}ms] starting a session", super::stamp_ms()));
-        let program = WorkerProgram::current()?;
-        let core = Arc::new(Core::cold(config, program));
+        let core = Arc::new(Core::cold(config));
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {

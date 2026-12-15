@@ -1,10 +1,12 @@
 //! The shared execution core: one command in a fresh shell, its output
 //! streamed through pipes to a sink, and how it ended.
 //!
-//! Two adapters run commands through here. The worker ([`crate::worker`])
-//! serves the MCP server, `run_batch` and the fallback `run`: its sink
-//! sends [`crate::proto`] frames to the server, and it runs request after
-//! request in clones of one prepared shell. The single-process adapter
+//! Three adapters run commands through here. The MCP core's shell
+//! ([`crate::core_shell`]) runs in the core process: its sink sends
+//! chunks to the session over a channel, request after request in
+//! clones of one prepared shell. The worker ([`crate::worker`]) serves
+//! `run_batch` and the fallback `run`: its sink sends [`crate::proto`]
+//! frames to the CLI, likewise request after request. The single-process adapter
 //! ([`crate::single_process`], #26 C2) runs one `lajush run` command in
 //! the CLI process itself on Windows: its sink hands chunks to the CLI's
 //! output cap. Everything observable about the command — streams, stdin,
@@ -27,7 +29,7 @@ use crate::engine::Shell;
 use crate::session::Stream;
 
 /// Where a command's output bytes go, as they come: the request id (the
-/// worker's frame tag; the single-process adapter passes 0 and ignores
+/// call's tag; the single-process adapter passes 0 and ignores
 /// it), the stream, and the bytes. Called from reader threads, so it must
 /// be safe to call from several threads at once, and it must not block
 /// for long: a blocked sink fills the output pipe and stalls the command,
@@ -48,14 +50,27 @@ pub struct CoreOutcome {
     pub note: Option<String>,
 }
 
+/// How the core tells whether something besides this process's own idle
+/// state is still running that could hold a command's output pipes.
+pub enum Others<'a> {
+    /// The processes in this process's job before any command ran;
+    /// `None` when unknown. Background work is told from them by
+    /// exclusion: the worker (its job holds only itself) and the
+    /// single-process run (its job holds only itself).
+    OwnJob(Option<&'a [u32]>),
+    /// A check of the programs this shell started outside itself: the
+    /// MCP core's in-process shell, whose process's job holds other
+    /// cores and calls beside this one, so exclusion there would blame
+    /// this command for their work.
+    Check(&'a (dyn Fn() -> bool + Sync)),
+}
+
 /// One command to run.
 pub struct Call<'a> {
     pub id: u64,
     pub cwd: Option<&'a str>,
     pub command: &'a str,
-    /// The processes in this process's job before any command ran; `None`
-    /// when unknown. Background work is told from them by exclusion.
-    pub baseline: Option<&'a [u32]>,
+    pub others: Others<'a>,
 }
 
 /// How long a pipe reader that has finished reading gets to deliver its
@@ -122,12 +137,17 @@ pub fn background_work(async_tasks: usize, spawner: &crate::spawner::ShellTaskSp
 /// Whether anything besides this process's own idle state is running: an
 /// in-process task, or a process in its job that was not there before any
 /// command ran. Unknown counts as yes.
-fn others_running(baseline: Option<&[u32]>, spawner: &crate::spawner::ShellTaskSpawner) -> bool {
+fn others_running(others: &Others<'_>, spawner: &crate::spawner::ShellTaskSpawner) -> bool {
     if background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner) > 0 {
         return true;
     }
-    let (Some(baseline), Ok(ids)) = (baseline, crate::job::own_job_process_ids()) else { return true };
-    ids.iter().any(|id| baseline.binary_search(id).is_err())
+    match others {
+        Others::Check(check) => check(),
+        Others::OwnJob(baseline) => {
+            let (Some(baseline), Ok(ids)) = (baseline, crate::job::own_job_process_ids()) else { return true };
+            ids.iter().any(|id| baseline.binary_search(id).is_err())
+        }
+    }
 }
 
 /// Runs one command and returns how it ended. The output goes to the
@@ -145,7 +165,7 @@ pub async fn run_one(
     spawner: &crate::spawner::ShellTaskSpawner,
     call: Call<'_>,
 ) -> CoreOutcome {
-    let Call { id, cwd, command, baseline } = call;
+    let Call { id, cwd, command, others } = call;
     let fail = |message: String| CoreOutcome { exit: 1, pipes_closed: true, background: 0, note: Some(message) };
     let Prepared { mut shell, out: (out_r, out_w), err: (err_r, err_w), input } = match prepared {
         Ok(p) => p,
@@ -198,7 +218,7 @@ pub async fn run_one(
     // could hold it only has a late reader: wait for that reader. A handle
     // held outside this process's job is not seen here; the caller's call
     // deadline ends that wait.
-    if pipes_closed < 2 && !others_running(baseline, spawner) {
+    if pipes_closed < 2 && !others_running(&others, spawner) {
         while pipes_closed < 2 && closed.recv().is_ok() {
             pipes_closed += 1;
         }

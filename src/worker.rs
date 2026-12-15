@@ -27,7 +27,7 @@ use std::fs::File;
 use std::sync::{Arc, Mutex};
 
 use crate::config::Config;
-use crate::exec_core::{Call, Prepared, Readers};
+use crate::exec_core::{Call, Others, Prepared, Readers};
 use crate::frame::{read_frame, write_frame};
 use crate::proto::{Reply, Request, chunk_capacity};
 use crate::session::Stream;
@@ -164,7 +164,7 @@ pub fn main() -> u8 {
         };
         crate::startup_trace::mark("worker-request-received");
         let prepared = next.take().map_or_else(|| Prepared::from_template(&template, stdin.as_ref()), Ok);
-        let call = Call { id, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
+        let call = Call { id, cwd: cwd.as_deref(), command: &command, others: Others::OwnJob(Some(baseline.as_slice())) };
         let outcome = runtime.block_on(crate::exec_core::run_one(prepared, &config, &readers, &spawner, call));
         if let Some(note) = outcome.note {
             replies.send(Reply::Stderr { id, bytes: note.into_bytes() });

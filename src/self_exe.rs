@@ -41,7 +41,7 @@ pub fn path() -> std::io::Result<PathBuf> {
     Ok(moved().unwrap_or(exe))
 }
 
-/// The program to spawn workers from: the install's current version when
+/// The program a relay or update acts on: the install's current version when
 /// the versioned layout is in place (Phase 2), else this process's own
 /// file. The versioned layout is `<root>/<tag>/<exe>` with a pointer file
 /// `<root>/current` naming the current tag; this process's own file is

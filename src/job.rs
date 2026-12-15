@@ -25,8 +25,9 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentProcessId, INFINITE, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes, INFINITE, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_SET_INFORMATION, TerminateProcess, WaitForSingleObject,
 };
 
 /// A kill-on-close job.
@@ -78,6 +79,25 @@ impl Job {
     pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
         // SAFETY: both handles are open for the duration of the call.
         check(unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) })
+    }
+
+    /// Puts process `pid` (and the processes it starts from now on) in the
+    /// job: for a program the MCP core's shell started in this process
+    /// (see [`crate::psub::Containment`]), where there is no `Child` to
+    /// hand over, only the pid the launcher was given. A process that has
+    /// already ended, or that broke away from jobs, cannot be put in:
+    /// the caller records it and ends it by pid instead.
+    pub fn assign_pid(&self, pid: u32) -> io::Result<()> {
+        // SAFETY: plain arguments; the handle is checked, then closed once.
+        let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        if process.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: both handles are open for the duration of the call.
+        let assigned = check(unsafe { AssignProcessToJobObject(self.0, process) });
+        // SAFETY: `process` is open until it is closed here, once.
+        unsafe { CloseHandle(process) };
+        assigned
     }
 
     /// Puts this process (and the processes it starts from now on) in the
@@ -196,6 +216,51 @@ pub fn process_alive(pid: u32) -> bool {
         CloseHandle(process);
         !ended
     }
+}
+
+/// Process `pid`'s creation time, as a `FILETIME` count: with the pid it
+/// names one process for its whole life, so a pid recorded when a command
+/// started and found again at teardown is the same process, not a later
+/// one that reused the id.
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    // SAFETY: plain arguments; the handle is checked, then closed once.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return None;
+    }
+    // SAFETY: all-zero FILETIMEs are valid out parameters.
+    let (mut created, mut exited, mut kernel, mut user) =
+        unsafe { (std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed()) };
+    // SAFETY: `process` is open and the four times are writable.
+    let ok = unsafe { GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user) };
+    // SAFETY: `process` is open until it is closed here, once.
+    unsafe { CloseHandle(process) };
+    (ok != 0).then(|| (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+}
+
+/// This thread's id, for naming a thread whose priority may later be
+/// lowered (see [`lower_thread_priority`]).
+pub fn current_thread_id() -> u64 {
+    // SAFETY: no preconditions.
+    u64::from(unsafe { GetCurrentThreadId() })
+}
+
+/// Lowers thread `id` to idle priority, best-effort: a shell thread the
+/// MCP core could not stop (a busy loop that never yields, in a process
+/// that must live on) then burns only otherwise-idle processor time
+/// instead of starving the calls beside it. The thread is never raised
+/// again: its engine is retired for good when this is called.
+pub fn lower_thread_priority(id: u64) {
+    let Ok(id) = u32::try_from(id) else { return };
+    // SAFETY: plain arguments; the handle is checked, then closed once.
+    let thread = unsafe { OpenThread(THREAD_SET_INFORMATION, 0, id) };
+    if thread.is_null() {
+        return;
+    }
+    // SAFETY: `thread` is open for the duration of the call.
+    unsafe { SetThreadPriority(thread, THREAD_PRIORITY_IDLE) };
+    // SAFETY: `thread` is open until it is closed here, once.
+    unsafe { CloseHandle(thread) };
 }
 
 /// `FilePipeLocalInformation` in `FILE_INFORMATION_CLASS`.

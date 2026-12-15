@@ -13,12 +13,11 @@
 //!    path is replaced by the new release, a client of the new release gets
 //!    a *different* core (a different pipe name) and answers, while the old
 //!    core stays alive for its own client and drains once idle.
-//! 3. `http_new_session_uses_current_install` — an HTTP server started from
-//!    a versioned install serves a new session's workers from the version
-//!    the install pointer names *now*; moving the pointer moves the next
-//!    session's workers, and an already-connected session keeps its own
-//!    version. A server started from a plain single-file install (no
-//!    versioned layout) falls back to its own binary for new sessions.
+//! 3. `http_shell_runs_in_the_server_process` — an HTTP server's shell
+//!    runs in the server process itself (no worker process), so its
+//!    version is the server's until the server is restarted: moving the
+//!    install pointer does not move a new session, on a versioned
+//!    install or a plain single-file one.
 //!
 //! Which binaries run:
 //!
@@ -45,19 +44,17 @@
 //!   unit test `pipe::tests::the_name_is_versioned_by_release` (a pure
 //!   function, deterministic). These end-to-end tests prove the behaviour
 //!   with real binaries: a new release at the same install path gets a new
-//!   shared core, and a new HTTP session's workers come from the version
-//!   the pointer names. They cannot isolate the release tag from the
-//!   binary's length and modification time, which also feed the hash.
+//!   shared core, and an HTTP session's shell is the server process
+//!   itself. They cannot isolate the release tag from the binary's
+//!   length and modification time, which also feed the hash.
 //! * The HTTP test fabricates the versioned layout by hand (two version
-//!   directories plus a `current` pointer file). It proves the
-//!   `WorkerProgram::current` wiring; it does not prove the update path
-//!   that *creates* that layout, which is Hakim's Phase 2 (not landed
-//!   yet). Until that layout exists, a server started from a plain install
-//!   falls back to its own binary — the last part of test 3 asserts
-//!   exactly that fallback.
+//!   directories plus a `current` pointer file) and proves moving the
+//!   pointer does not move a new session's shell out of the server
+//!   process; the plain-install part asserts the same there.
 //!
-//! Linux only: the tests read `/proc` to tell which binary a core or a
-//! worker runs from. On other platforms this file compiles to nothing.
+//! Linux only: the tests read `/proc` to tell which binary a core runs
+//! from and whether a worker child exists. On other platforms this
+//! file compiles to nothing.
 
 #![cfg(target_os = "linux")]
 
@@ -212,7 +209,8 @@ fn parent_of(pid: u32) -> Option<u32> {
     fields.get(1)?.parse().ok()
 }
 
-/// Children of `pid` whose argv[1] is `want` (`core` or `worker`).
+/// Children of `pid` whose argv[1] is `want` (`core`, or `worker` when
+/// asserting none exists).
 fn children_named(pid: u32, want: &str) -> Vec<(u32, String, Vec<String>)> {
     all_pids()
         .into_iter()
@@ -227,8 +225,7 @@ fn children_named(pid: u32, want: &str) -> Vec<(u32, String, Vec<String>)> {
 /// `parent_of` used to read the state letter (the first field after the
 /// comm), which never parses as a pid, so it returned `None` for every
 /// process and `children_named` found nothing — the relay and HTTP tests
-/// then failed with "no core process" and "no worker process" while the
-/// cores and workers were running.
+/// then failed with "no core process" while the cores were running.
 #[test]
 fn parent_of_reports_the_real_parent() {
     let mut child = {
@@ -662,54 +659,20 @@ fn wait_for_http(addr: &str) {
     wait_until(Duration::from_secs(15), "the HTTP server to listen", || TcpStream::connect(addr).is_ok());
 }
 
-/// The worker processes of `server_pid` right now: children whose argv is
-/// `lajush worker`, each as (pid, exe path). A worker's argv names no
-/// session, so a session's workers are told apart by pid (see
-/// [`run_and_watch_workers`]).
-fn workers(server_pid: u32) -> Vec<(u32, String)> {
-    children_named(server_pid, "worker").into_iter().map(|(pid, exe, _)| (pid, exe)).collect()
-}
-
-/// Runs `sleep 6` on `session` in a thread and records every worker exe the
-/// server spawns while it runs; returns the run's output text.
-///
-/// `exclude` names the pids of workers that belong to earlier sessions.
-/// Workers are children of the server process with nothing in their argv
-/// naming a session, so a new session's workers are the ones that appear
-/// after it starts; an earlier session's idle warm worker stays alive (it
-/// keeps its own version) and must not be counted as this session's.
-fn run_and_watch_workers(addr: &str, token: &str, session: &str, server_pid: u32, exclude: &[u32]) -> (String, Vec<String>) {
-    let addr = addr.to_owned();
-    let token = token.to_owned();
-    let session = session.to_owned();
-    let handle = std::thread::spawn(move || {
-        let (_, _, reply) = http_post(
-            &addr,
-            &token,
-            Some(&session),
-            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                    "params": {"name": "run", "arguments": {"command": "sleep 6"}}}),
-        );
-        reply["result"]["content"]
-            .as_array()
-            .map(|items| items.iter().filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""))
-            .unwrap_or_default()
-    });
-    let mut seen: Vec<String> = Vec::new();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
-        for (pid, exe) in workers(server_pid) {
-            if !exclude.contains(&pid) && !seen.contains(&exe) {
-                seen.push(exe);
-            }
-        }
-        if !seen.is_empty() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let out = handle.join().unwrap();
-    (out, seen)
+/// Runs `echo $$` on `session` and returns the output text: the shell's
+/// pid, which is the server's own when the shell runs in-process.
+fn http_shell_pid(addr: &str, token: &str, session: &str) -> String {
+    let (_, _, reply) = http_post(
+        addr,
+        token,
+        Some(session),
+        &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "run", "arguments": {"command": "echo $$"}}}),
+    );
+    reply["result"]["content"]
+        .as_array()
+        .map(|items| items.iter().filter_map(|c| c.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join(""))
+        .unwrap_or_default()
 }
 
 fn http_initialize(addr: &str, token: &str) -> String {
@@ -729,11 +692,13 @@ fn http_initialize(addr: &str, token: &str) -> String {
     id
 }
 
-/// A new HTTP session's workers come from the version the install pointer
-/// names now; moving the pointer moves the next session, and a plain
-/// single-file install falls back to the server's own binary.
+/// An HTTP session's shell runs in the server process: no worker
+/// child, `$$` is the server's pid, and moving the install pointer
+/// does not move a new session — the shell's version is the server's
+/// until the server is restarted, on a versioned install and on a
+/// plain single-file one alike.
 #[test]
-fn http_new_session_uses_current_install() {
+fn http_shell_runs_in_the_server_process() {
     let dir = sandbox("http");
     let new = new_exe();
     println!("http: new={} [{}]", new.display(), version_line(&new));
@@ -766,36 +731,26 @@ fn http_new_session_uses_current_install() {
     let server_pid = server.id();
     wait_for_http(&addr);
 
-    // Session 1: the pointer names v0.0.8, so its workers come from v0.0.8.
     let session1 = http_initialize(&addr, token);
-    let (_, workers1) = run_and_watch_workers(&addr, token, &session1, server_pid, &[]);
-    assert!(!workers1.is_empty(), "no worker process was seen for session 1");
-    assert!(workers1.iter().all(|exe| Path::new(exe) == v8), "session 1 workers came from {workers1:?}, not {}", v8.display());
-    println!("http: session 1 workers from {}", v8.display());
+    let out = http_shell_pid(&addr, token, &session1);
+    assert_eq!(out.lines().next(), Some(server_pid.to_string().as_str()), "session 1 shell is not the server: {out}");
+    assert!(children_named(server_pid, "worker").is_empty(), "a worker child exists for session 1");
+    println!("http: session 1 shell is the server process {server_pid}");
 
-    // Move the pointer; the next session's workers must move with it.
+    // Move the pointer; a new session still runs in this server.
     std::fs::write(root.join("current"), "v0.0.9").unwrap();
-    // Session 1's idle warm worker stays alive under the server (it keeps
-    // its own version); remember its pid so it is not counted as session 2's.
-    let prior_workers: Vec<u32> = workers(server_pid).into_iter().map(|(pid, _)| pid).collect();
     let session2 = http_initialize(&addr, token);
-    let (_, workers2) = run_and_watch_workers(&addr, token, &session2, server_pid, &prior_workers);
-    assert!(!workers2.is_empty(), "no worker process was seen for session 2");
-    assert!(workers2.iter().all(|exe| Path::new(exe) == v9), "session 2 workers came from {workers2:?}, not {}", v9.display());
-    println!("http: session 2 workers from {}", v9.display());
-
-    // The first session still answers on its own version.
-    let (status, _, reply) = http_post(&addr, token, Some(&session1), &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list"}));
-    assert_eq!(status, 200, "session 1 stopped answering after the pointer moved: {status} {reply}");
-    assert!(reply.get("result").is_some(), "session 1 tools/list was an error: {reply}");
+    let out = http_shell_pid(&addr, token, &session2);
+    assert_eq!(out.lines().next(), Some(server_pid.to_string().as_str()), "session 2 shell moved with the pointer: {out}");
+    assert!(children_named(server_pid, "worker").is_empty(), "a worker child exists for session 2");
+    println!("http: session 2 shell stayed in the server after the pointer moved");
 
     http_delete(&addr, token, &session1);
     http_delete(&addr, token, &session2);
     let _ = server.kill();
     let _ = server.wait();
 
-    // No versioned layout: a plain single-file install falls back to the
-    // server's own binary for new sessions.
+    // A plain single-file install: the same.
     let plain = dir.join("plain").join("lajush");
     copy_exe(&new, &plain);
     let port2 = free_port();
@@ -819,17 +774,13 @@ fn http_new_session_uses_current_install() {
     let server2_pid = server2.id();
     wait_for_http(&addr2);
     let session3 = http_initialize(&addr2, token);
-    let (_, workers3) = run_and_watch_workers(&addr2, token, &session3, server2_pid, &[]);
-    assert!(!workers3.is_empty(), "no worker process was seen for the plain-install session");
-    assert!(
-        workers3.iter().all(|exe| Path::new(exe) == plain),
-        "plain-install session workers came from {workers3:?}, not {}",
-        plain.display()
-    );
-    println!("http: plain-install session workers fell back to {}", plain.display());
+    let out = http_shell_pid(&addr2, token, &session3);
+    assert_eq!(out.lines().next(), Some(server2_pid.to_string().as_str()), "plain-install shell is not the server: {out}");
+    assert!(children_named(server2_pid, "worker").is_empty(), "a worker child exists for the plain-install session");
+    println!("http: plain-install shell is the server process {server2_pid}");
     http_delete(&addr2, token, &session3);
     let _ = server2.kill();
     let _ = server2.wait();
-    println!("PASS: new HTTP sessions use the version the pointer names; plain installs fall back to the server binary.");
+    println!("PASS: HTTP shells run in the server process; the pointer does not move them.");
     let _ = std::fs::remove_dir_all(&dir);
 }

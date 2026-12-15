@@ -57,6 +57,21 @@ pub async fn new_shell_with_spawner(spawner: crate::spawner::ShellTaskSpawner) -
     new_named_shell_with_spawner(None, Vec::new(), spawner).await
 }
 
+/// The MCP core's in-process shell template: tasks admitted by
+/// `spawner`, programs started through `launcher` (which contains
+/// them), and the worker's passed-stdin variable removed from the
+/// shell's environment, as the worker removed it from its own before
+/// any command could see it. The core process's environment itself is
+/// left alone: other engines and the server still read it.
+pub(crate) async fn new_core_shell(
+    spawner: crate::spawner::ShellTaskSpawner,
+    launcher: crate::psub::Launcher,
+) -> Result<Shell, brush_core::Error> {
+    let mut shell = build_shell(None, Vec::new(), spawner, launcher).await?;
+    let _ = shell.env_mut().unset(crate::worker::STDIN_VAR);
+    Ok(shell)
+}
+
 /// Like [`new_shell`], with `$0` set to `name` (if given) and the positional
 /// parameters to `args`.
 pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<Shell, brush_core::Error> {
@@ -69,11 +84,21 @@ pub async fn new_named_shell_with_spawner(
     args: Vec<String>,
     spawner: crate::spawner::ShellTaskSpawner,
 ) -> Result<Shell, brush_core::Error> {
+    build_shell(name, args, spawner, crate::psub::Launcher::default()).await
+}
+
+async fn build_shell(
+    name: Option<String>,
+    args: Vec<String>,
+    spawner: crate::spawner::ShellTaskSpawner,
+    launcher: crate::psub::Launcher,
+) -> Result<Shell, brush_core::Error> {
     let mut shell = brush_core::Shell::builder_with_extensions::<Extensions>()
         .default_builtins(brush_builtins::BuiltinSet::BashMode)
         .maybe_shell_name(name)
         .shell_args(args)
         .task_spawner(spawner)
+        .process_launcher(launcher)
         .build()
         .await?;
     crate::startup_trace::mark("shell-brush-built");
