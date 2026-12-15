@@ -609,7 +609,7 @@ extern "C" fn freeze_handler(_signal: i32) {
 /// parked. The caller must end the process without returning to
 /// normal work: parked threads never resume.
 #[cfg(target_os = "linux")]
-pub fn stop_other_threads() {
+pub fn stop_other_threads(exclude: Option<i32>) {
     // The acknowledgement pipe first, so no parked thread can write
     // into a descriptor that is not there yet. Non-blocking and
     // close-on-exec: the teardown polls it, and no descendant inherits
@@ -648,7 +648,7 @@ pub fn stop_other_threads() {
         if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
             for entry in entries.flatten() {
                 let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-                if tid == mine || signalled.contains(&tid) {
+                if tid == mine || Some(tid) == exclude || signalled.contains(&tid) {
                     continue;
                 }
                 fresh = true;
@@ -684,7 +684,7 @@ pub fn stop_other_threads() {
 /// with; the teardown there keeps the kill-then-exit order and its
 /// small race. Single-process is a test path off Windows either way.
 #[cfg(not(target_os = "linux"))]
-pub fn stop_other_threads() {}
+pub fn stop_other_threads(_exclude: Option<i32>) {}
 
 /// Ends this process at once with `code`, running no destructors or
 /// exit handlers: the single-process teardown's last step, after the
@@ -734,6 +734,19 @@ pub fn set_child_subreaper() -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn set_child_subreaper() -> bool {
     false
+}
+
+/// This thread's id, for naming the thread a freeze must spare.
+#[cfg(target_os = "linux")]
+pub fn current_tid() -> i32 {
+    // SAFETY: plain arguments; gettid cannot fail.
+    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+}
+
+/// Off Linux the process id stands in; the freeze there is a no-op.
+#[cfg(not(target_os = "linux"))]
+pub fn current_tid() -> i32 {
+    std::process::id() as i32
 }
 
 /// Process `pid`'s command line, for teardown tracing: what the

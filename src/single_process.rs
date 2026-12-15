@@ -51,6 +51,8 @@
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(windows))]
+use std::sync::atomic::AtomicI32;
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::sync::{Arc, Once};
 
@@ -180,6 +182,14 @@ struct Containment {
     /// the fallback then.
     #[cfg(not(windows))]
     cgroup: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// The waiting thread's id, spared by the freeze the execution
+    /// thread runs before it reports the outcome: every other thread
+    /// parks then, so no background task can run its next command in
+    /// the window between the foreground ending and this process
+    /// ending (the `echo late` at 39e395e, written before the run
+    /// returned although every thread left at teardown was parked).
+    #[cfg(not(windows))]
+    waiting_tid: AtomicI32,
 }
 
 impl Containment {
@@ -249,7 +259,26 @@ impl Containment {
                     }
                 });
             }
-            Ok(Self { baseline, own_session, seen, tracking, cgroup })
+            Ok(Self { baseline, own_session, seen, tracking, cgroup, waiting_tid: AtomicI32::new(0) })
+        }
+    }
+
+    /// Records the waiting thread, so the outcome freeze spares it.
+    fn set_waiting_thread(&self) {
+        #[cfg(not(windows))]
+        self.waiting_tid.store(crate::job::current_tid(), Ordering::Release);
+    }
+
+    /// Parks every thread but this one and the waiting thread: called
+    /// by the execution thread just before it reports the outcome, so
+    /// a background task cannot run its next command while the caller
+    /// finishes the output and ends the process. On Windows the job
+    /// close ends the tree with the process and no freeze is needed.
+    fn freeze(&self) {
+        #[cfg(not(windows))]
+        {
+            let waiting = self.waiting_tid.load(Ordering::Acquire);
+            crate::job::stop_other_threads((waiting != 0).then_some(waiting));
         }
     }
 
@@ -330,7 +359,7 @@ impl Containment {
                 break;
             }
         }
-        crate::job::stop_other_threads();
+        crate::job::stop_other_threads(None);
         // Look once more with the threads parked: anything started
         // while they were parking is in this scan and ends too, and
         // nothing parked can start more after it.
@@ -544,6 +573,7 @@ pub fn try_start(command: &str, cwd: Option<&str>, stdin: Option<File>, frame_li
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     let exec = Exec {
+        containment: Arc::clone(&containment),
         command: command.to_owned(),
         cwd: cwd.map(str::to_owned),
         stdin,
@@ -613,6 +643,7 @@ pub fn note_self_kill(pid: u32) -> bool {
 
 /// What the execution thread owns.
 struct Exec {
+    containment: Arc<Containment>,
     command: String,
     cwd: Option<String>,
     stdin: Option<File>,
@@ -629,7 +660,7 @@ struct Exec {
 /// channel disconnects when the caller has already given up.
 fn exec_main(exec: Exec) {
     crate::startup_trace::mark("c2-exec-started");
-    let Exec { command, cwd, stdin, frame_limit, events, config, go } = exec;
+    let Exec { containment, command, cwd, stdin, frame_limit, events, config, go } = exec;
     let sink_events = events.clone();
     let sink: crate::exec_core::Sink = Arc::new(move |_id, stream, bytes| {
         // A full queue is the backpressure; a disconnected one means the
@@ -725,6 +756,7 @@ fn exec_main(exec: Exec) {
             if let Some(note) = &outcome.note {
                 let _ = events.send(Event::Chunk(Stream::Stderr, note.clone().into_bytes()));
             }
+            containment.freeze();
             crate::startup_trace::mark("c2-done-sent");
             let _ = events.send(Event::Done(CoreOutcome { note: None, ..outcome }));
         }
@@ -742,6 +774,7 @@ fn exec_main(exec: Exec) {
             while readers.busy() > 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             }
+            containment.freeze();
             crate::startup_trace::mark("c2-died-sent");
             let _ = events.send(Event::Died);
         }
@@ -781,6 +814,7 @@ impl SingleProcess {
         cancel: Option<&AtomicBool>,
         sink: &mut dyn FnMut(Stream, &[u8]),
     ) -> (Status, Instant) {
+        self.containment.set_waiting_thread();
         let start = Instant::now();
         let deadline = start + timeout.unwrap_or(self.timeout).get();
         // The frame limit still bounds the command, as it did when the
