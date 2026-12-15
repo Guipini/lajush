@@ -1,5 +1,17 @@
 //! `lajush mcp` with `LAJUSH_RELAY=on`: a relay between the client and a
-//! core of its own, a child `lajush core` that does the work.
+//! core of its own that does the work. The first core runs in this
+//! process when the program it would run is this process's own file
+//! (a single-file install, a build from source, the pointer's binary
+//! invoked directly): starting a second copy of the same program only
+//! to answer `initialize` and start the worker sat on every cold
+//! start. The worker a call runs in is still its own process, so a
+//! command's crash, timeout, cancellation and background work keep
+//! the worker's containment; only the MCP server layer moved. When
+//! the first core would run a different file than this process (the
+//! launcher relaying to the pointer's binary, a rollback), it stays
+//! a child `lajush core`, so the version served is always the
+//! pointer's, never the launcher's. A core moved to for an update is
+//! always a child process of the new program, as before.
 //!
 //! The relay passes every line through unchanged. Once a later program waits
 //! beside this one (where [`crate::update::staged`] leaves a checked
@@ -46,6 +58,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -75,6 +88,103 @@ struct Core {
     /// The copy of a program it runs from, removed once it has ended.
     copy: Option<PathBuf>,
     output: JoinHandle<()>,
+}
+
+/// The first core in this process: the MCP server on threads of its
+/// own, fed lines by the relay and answering through [`LocalOutput`].
+/// Its workers are child processes in their own jobs, exactly as a
+/// core process's are, so they end with this process however it ends.
+struct LocalCore {
+    input: Option<Sender<Vec<u8>>>,
+    core: Arc<crate::mcp::Core>,
+    /// Sent by the monitor thread once the serving threads have ended.
+    done: Receiver<()>,
+    /// Set when the relay ends this core on purpose, so the monitor
+    /// does not read its ending as a death.
+    ending: Arc<AtomicBool>,
+}
+
+impl LocalCore {
+    fn start(config: Config, program: &Path, shared: &Shared) -> Self {
+        let (tx, rx) = channel::<Vec<u8>>();
+        let input: crate::mcp::ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.recv() {
+            Ok(message) => {
+                line.extend_from_slice(&message);
+                Ok(message.len())
+            }
+            // The relay closed the input: the server's input has ended.
+            Err(_) => Ok(0),
+        });
+        let worker = crate::session::WorkerProgram { program: program.to_path_buf(), args: vec!["worker".into()], envs: Vec::new() };
+        let core = Arc::new(crate::mcp::Core::new(config, worker));
+        let output = Box::new(LocalOutput { shared: shared.clone(), line: Vec::new() });
+        let server = Arc::new(crate::mcp::Server::new(core.clone(), input, output));
+        let serving = server.serve_in_thread();
+        let ending = Arc::new(AtomicBool::new(false));
+        let (done_tx, done) = channel();
+        let (monitor_ending, monitor_shared) = (ending.clone(), shared.clone());
+        std::thread::spawn(move || {
+            let _ = serving.join();
+            // A serving thread that ends while this core is current
+            // and the relay is not ending is the in-process form of a
+            // core process dying: the relay ends, as it does then,
+            // instead of hanging with nobody answering. An old local
+            // core ending on its own is left, as an old child core is.
+            if !monitor_ending.load(Ordering::Acquire) {
+                let state = lock(&monitor_shared);
+                if state.current == Some(0) && !state.ending {
+                    eprintln!("lajush: the core ended");
+                    std::process::exit(1);
+                }
+            }
+            let _ = done_tx.send(());
+        });
+        Self { input: Some(tx), core, done, ending }
+    }
+
+    /// Ends this core: its input closes (running calls are cancelled,
+    /// as a core process's are when its input ends), the serving
+    /// threads are waited for, idle sessions are shut down with their
+    /// background work, and the counts line is written, as a core
+    /// process writes it when it ends.
+    fn end(mut self) {
+        self.ending.store(true, Ordering::Release);
+        drop(self.input.take());
+        let _ = self.done.recv();
+        self.core.shutdown_idle();
+        let _ = writeln!(io::stderr(), "lajush: {}", self.core.stats_line());
+    }
+}
+
+/// Where an in-process core's replies go: whole lines to the client,
+/// each leaving `pending` in the same step, as a child core's output
+/// thread passes its lines on.
+struct LocalOutput {
+    shared: Shared,
+    line: Vec<u8>,
+}
+
+impl Write for LocalOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.line.extend_from_slice(bytes);
+        while let Some(at) = self.line.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.line.drain(..=at).collect();
+            let message: Value = serde_json::from_slice(&line).unwrap_or(Value::Null);
+            let reply = message.get("id").filter(|_| message.get("method").is_none()).map(Value::to_string);
+            let mut state = lock(&self.shared);
+            if let Some(id) = reply {
+                state.pending.remove(&id);
+            }
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(&line).and_then(|()| stdout.flush());
+            drop(state);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// What the relay's threads share.
@@ -109,10 +219,14 @@ struct Start {
 struct Relay {
     /// This program: what the first core runs unless an update waits.
     program: PathBuf,
-    job: Job,
+    /// The job child cores end with; made only when a child core is
+    /// first needed, so an in-process first core pays nothing for it.
+    job: Option<Job>,
     shared: Shared,
     /// How long a new core may take to answer `initialize`.
     ready: Duration,
+    /// The first core, when it runs in this process (core number 0).
+    local: Option<LocalCore>,
     cores: Vec<Core>,
     /// The next core's number.
     next_core: usize,
@@ -136,21 +250,20 @@ pub fn main(config: &Config) -> i32 {
             return 1;
         }
     };
-    let job = match Job::new() {
-        Ok(j) => j,
-        Err(e) => {
-            eprintln!("lajush: cannot make a job for the core: {e}");
-            return 1;
-        }
-    };
     let shared = Shared::default();
     let ready = config.ready;
     let baseline = housekeeping(&program, config);
+    // The first core runs here when it would run this process's own
+    // file; from the launcher it would run the pointer's binary, a
+    // different file whose version must be the one served, so that
+    // core stays a child process.
+    let own_file = crate::self_exe::path().is_ok_and(|own| own == program || crate::layout::same_file(&own, &program));
     let mut relay = Relay {
         program,
-        job,
+        job: None,
         shared,
         ready,
+        local: None,
         cores: Vec::new(),
         next_core: 1,
         known: Known::default(),
@@ -158,14 +271,24 @@ pub fn main(config: &Config) -> i32 {
         said: Start::default(),
         baseline: Some(baseline),
     };
-    match start(&relay.program, None, 0, &relay.job, &relay.shared) {
-        Ok(core) => {
-            relay.cores.push(core);
-            lock(&relay.shared).current = Some(0);
-        }
-        Err(e) => {
-            eprintln!("lajush: cannot start a core: {e}");
+    if own_file {
+        relay.local = Some(LocalCore::start(config.clone(), &relay.program, &relay.shared));
+        lock(&relay.shared).current = Some(0);
+    } else {
+        if let Err(e) = relay.ensure_job() {
+            eprintln!("lajush: cannot make a job for the core: {e}");
             return 1;
+        }
+        let job = relay.job.as_ref().expect("the job was just made");
+        match start(&relay.program, None, 0, job, &relay.shared) {
+            Ok(core) => {
+                relay.cores.push(core);
+                lock(&relay.shared).current = Some(0);
+            }
+            Err(e) => {
+                eprintln!("lajush: cannot start a core: {e}");
+                return 1;
+            }
         }
     }
     let mut stdin = io::stdin().lock();
@@ -213,6 +336,14 @@ impl Relay {
         }
     }
 
+    /// Makes the child cores' job if it does not exist yet.
+    fn ensure_job(&mut self) -> io::Result<()> {
+        if self.job.is_none() {
+            self.job = Some(Job::new()?);
+        }
+        Ok(())
+    }
+
     /// Passes one line of the client's to the current core, after moving to
     /// a new update if the line is a request and no request waits.
     fn pass(&mut self, line: &[u8]) {
@@ -249,6 +380,14 @@ impl Relay {
         }
         let Some(current) = state.current else { return };
         drop(state);
+        if current == 0
+            && let Some(local) = &self.local
+        {
+            if let Some(input) = &local.input {
+                let _ = input.send(line.to_vec());
+            }
+            return;
+        }
         let Some(core) = self.cores.iter_mut().find(|core| core.id == current) else { return };
         let input = &mut core.input;
         // A core that has gone is seen to by its output's thread.
@@ -307,11 +446,13 @@ impl Relay {
     /// pointer only ever moves to a version that runs, and the binary is
     /// never replaced in place, so no copy is needed.
     fn start_copy(&mut self, update: &Path) -> io::Result<(Core, Value)> {
+        self.ensure_job()?;
         self.made += 1;
         let place = self.next_core;
         self.next_core += 1;
         if crate::layout::root_for(update).is_some() {
-            let mut core = start(update, None, place, &self.job, &self.shared)?;
+            let job = self.job.as_ref().expect("the job was just made");
+            let mut core = start(update, None, place, job, &self.shared)?;
             return match greet(&mut core, &self.said, place, &self.shared, self.ready) {
                 Ok(greeting) => Ok((core, greeting)),
                 Err(e) => {
@@ -326,7 +467,8 @@ impl Relay {
         let stem = self.program.file_stem().unwrap_or_default().to_string_lossy();
         let copy = self.program.with_file_name(format!("{stem}{COPY}{}-{}{}", std::process::id(), self.made, std::env::consts::EXE_SUFFIX));
         std::fs::copy(update, &copy)?;
-        let mut core = match start(&copy, Some(copy.clone()), place, &self.job, &self.shared) {
+        let job = self.job.as_ref().expect("the job was just made");
+        let mut core = match start(&copy, Some(copy.clone()), place, job, &self.shared) {
             Ok(core) => core,
             Err(e) => {
                 let _ = std::fs::remove_file(&copy);
@@ -387,9 +529,18 @@ impl Relay {
     fn end_oldest_past_cap(&mut self) {
         let current = lock(&self.shared).current;
         loop {
-            let old = self.cores.iter().filter(|core| Some(core.id) != current).count();
+            // An in-process first core past its move counts as an old
+            // core, and is the oldest of them.
+            let local_old = self.local.is_some() && current != Some(0);
+            let old = self.cores.iter().filter(|core| Some(core.id) != current).count() + usize::from(local_old);
             if old <= OLD_CORES_CAP {
                 return;
+            }
+            if local_old {
+                if let Some(local) = self.local.take() {
+                    local.end();
+                }
+                continue;
             }
             let Some(place) = self.cores.iter().position(|core| Some(core.id) != current) else { return };
             let core = self.cores.remove(place);
@@ -443,9 +594,11 @@ impl Relay {
             copies.extend(copy);
         }
         // What the cores started ends with them; the copies are free once it has.
-        let _ = self.job.terminate(0);
+        if let Some(job) = &self.job {
+            let _ = job.terminate(0);
+        }
         let until = Instant::now() + self.ready;
-        while self.job.active_processes().is_ok_and(|n| n > 0) && Instant::now() < until {
+        while self.job.as_ref().is_some_and(|job| job.active_processes().is_ok_and(|n| n > 0)) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(10));
         }
         // On Windows a program's file can stay open for a moment after its
@@ -455,6 +608,12 @@ impl Relay {
         for copy in copies {
             while std::fs::remove_file(&copy).is_err() && copy.exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        if let Some(local) = self.local {
+            local.end();
+            if current == Some(0) {
+                status = 0;
             }
         }
         status
@@ -1005,9 +1164,10 @@ mod tests {
         let program = crate::layout::version_exe(&root, "v0.0.8");
         let mut relay = Relay {
             program,
-            job: Job::new().unwrap(),
+            job: None,
             shared: Shared::default(),
             ready: Duration::from_millis(100),
+            local: None,
             cores: Vec::new(),
             next_core: 1,
             known: Known::default(),

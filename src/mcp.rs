@@ -446,7 +446,7 @@ impl Stats {
 
 /// What every client of this process shares: settings, kept answers,
 /// counts and the sessions that run commands.
-struct Core {
+pub(crate) struct Core {
     config: Config,
     /// Answers kept for read-only commands.
     cache: Cache,
@@ -458,7 +458,7 @@ struct Core {
 }
 
 impl Core {
-    fn new(config: Config, program: WorkerProgram) -> Self {
+    pub(crate) fn new(config: Config, program: WorkerProgram) -> Self {
         // The first session starts its worker now, so it is warm by the first call.
         let first = Session::new(config.clone(), program.clone());
         Self { cache: Cache::new(config.cache), stats: Stats::default(), config, program, idle: Mutex::new(vec![first]) }
@@ -510,6 +510,22 @@ impl Core {
         idle.push(session);
     }
 
+    /// Stops every idle session and waits for its workers, background
+    /// work included: how a relay ends a core it ran in this process,
+    /// as ending a core process ends its sessions by dropping them.
+    /// Call only once no call is running (the server thread joined).
+    pub(crate) fn shutdown_idle(&self) {
+        let idle = std::mem::take(&mut *self.idle.lock().unwrap_or_else(PoisonError::into_inner));
+        for mut session in idle {
+            session.shutdown();
+        }
+    }
+
+    /// The counts line a core process writes to stderr when it ends.
+    pub(crate) fn stats_line(&self) -> String {
+        self.stats.line()
+    }
+
     /// Runs one command in a session of its own, or answers it from the cache.
     fn run_command(&self, command: &str, cwd: Option<&str>, timeout: Option<CallTimeout>, cancel: &AtomicBool, cap: usize) -> Outcome {
         let wait = timeout.unwrap_or(self.config.timeout).get();
@@ -524,7 +540,7 @@ impl Core {
 
 /// One client: its turn to read, its calls and their notes, shared by the
 /// threads serving it.
-struct Server {
+pub(crate) struct Server {
     core: Arc<Core>,
     /// What each command gave last time, for notes in place of output sent before.
     same: Same,
@@ -583,7 +599,7 @@ impl Guesser {
 }
 
 /// Reads one line, with its `\n`, onto the end of the buffer; `Ok(0)` at the end.
-type ReadLine = Box<dyn FnMut(&mut Vec<u8>) -> io::Result<usize> + Send>;
+pub(crate) type ReadLine = Box<dyn FnMut(&mut Vec<u8>) -> io::Result<usize> + Send>;
 
 #[derive(Default)]
 struct State {
@@ -620,7 +636,7 @@ enum Message {
 }
 
 impl Server {
-    fn new(core: Arc<Core>, input: ReadLine, output: Box<dyn Write + Send>) -> Self {
+    pub(crate) fn new(core: Arc<Core>, input: ReadLine, output: Box<dyn Write + Send>) -> Self {
         let max_calls = core.config.max_calls;
         Self {
             same: Same::new(core.config.same_min, core.config.delta, core.config.output_files.clone()),
@@ -703,6 +719,18 @@ impl Server {
                 None => return,
             }
         }
+    }
+
+    /// Serves on a thread of its own until the input ends, then waits
+    /// for every serving thread: how a relay runs its first core in
+    /// this process (see [`crate::relay`]). The input ending cancels
+    /// running calls, exactly as stdin ending does for a core process.
+    pub(crate) fn serve_in_thread(self: Arc<Self>) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            self.spawn_follower(&mut self.state());
+            self.serve();
+            self.join_threads();
+        })
     }
 
     /// One serving thread: takes a call waiting for a thread if there is

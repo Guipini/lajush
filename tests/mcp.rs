@@ -1292,8 +1292,9 @@ fn children_of(pid: u32) -> Vec<(u32, String)> {
     all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name)).collect()
 }
 
-/// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own: a child
-/// process run from the same program file. Once a later program waits beside
+/// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own:
+/// in this process while it runs its own program file, so the only child
+/// is the worker. Once a later program waits beside
 /// it as `<program>.update` (where an update leaves one), the next call made
 /// while no call runs goes to a new core run from a copy of that program:
 /// answers kept in memory start again, while the earlier core stays, so the
@@ -1340,20 +1341,49 @@ fn a_relay_moves_to_an_update_between_calls() {
     assert!(!left.iter().any(|n| n.contains(".core")), "{left:?}");
 }
 
-/// A relay's core runs the calls (its workers are its own children) and
-/// ends with the relay, workers and all, even when the relay is killed.
+/// Background work left in the in-process first core goes on after a
+/// move to an update, as it did in an old child core: the local core
+/// stays alive beside the new one until the relay ends or the cap
+/// ends it.
+#[test]
+fn background_work_survives_a_relay_move_from_the_local_core() {
+    let dir = scratch("relay_bg");
+    let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
+    let cwd = dir.to_str().unwrap();
+    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on")], None);
+    let (text, _) = c.call(json!({"command": "(sleep 2; echo > late) >/dev/null 2>&1 &", "cwd": cwd}));
+    assert!(text.contains("background work still running"), "{text}");
+    // A later release beside the program, then a call that moves.
+    let mut later = std::fs::read(&program).unwrap();
+    later.push(0);
+    let update = dir.join(format!("lajush{}.update", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&update, later).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(c.call(json!({"command": "echo moved"})).0.lines().next(), Some("moved"));
+    wait_for_file(&dir.join("late"));
+    drop(c.stdin.take());
+    assert_eq!(c.child.wait().unwrap().code(), Some(0), "{:?}", c.stderr.lock().unwrap());
+}
+
+/// A relay's first core runs in the relay process (its worker is the
+/// relay's own child, no core process in between) and the worker ends
+/// with the relay, even when the relay is killed.
 #[cfg(windows)]
 #[test]
-fn a_relay_core_ends_with_its_relay() {
+fn a_relay_worker_ends_with_its_relay() {
     let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "on")]);
     let relay = c.child.id();
     assert_eq!(c.call(json!({"command": "echo hi"})).0.lines().next(), Some("hi"));
-    let cores = children_of(relay);
-    let workers: Vec<_> = cores.iter().flat_map(|(core, _)| children_of(*core)).collect();
-    assert!(cores.len() == 1 && !workers.is_empty(), "no core of its own: {cores:?}, below them {workers:?}");
+    let workers = children_of(relay);
+    assert!(workers.len() == 1, "one worker child and no core process: {workers:?}");
     c.child.kill().unwrap();
     c.child.wait().unwrap();
-    let all: Vec<u32> = cores.iter().chain(&workers).map(|(pid, _)| *pid).collect();
+    let all: Vec<u32> = workers.iter().map(|(pid, _)| *pid).collect();
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         let left: Vec<_> = lajush::job::processes().unwrap().into_iter().filter(|p| all.contains(&p.pid)).map(|p| p.name).collect();
