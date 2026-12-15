@@ -50,9 +50,9 @@
 //! a descendant scan, so it is not a production backend there.
 
 use std::fs::File;
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(windows))]
 use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::sync::{Arc, Once};
 
