@@ -89,8 +89,9 @@ impl Stream {
         match &self.file {
             None => (self.text.len() as u64 <= MAX_COMPARE_BYTES).then(|| self.text.clone().into_bytes()),
             Some(file) if file.whole => {
-                if std::fs::metadata(&file.path).is_none_or(|m| m.len() > MAX_COMPARE_BYTES) {
-                    return None;
+                match std::fs::metadata(&file.path) {
+                    Ok(m) if m.len() <= MAX_COMPARE_BYTES => {}
+                    _ => return None,
                 }
                 let mut bytes = Vec::new();
                 std::fs::File::open(&file.path).ok()?.take(MAX_COMPARE_BYTES + 1).read_to_end(&mut bytes).ok()?;
