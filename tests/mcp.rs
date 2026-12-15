@@ -1473,6 +1473,19 @@ fn http(
     what: &str,
     stderr: &Arc<Mutex<Vec<String>>>,
 ) -> (u16, Option<String>, String) {
+    let (status, session, _, body) = http_full(port, method, headers, body, what, stderr);
+    (status, session, body)
+}
+
+/// [`http`], with the reply head as well (for headers such as Retry-After).
+fn http_full(
+    port: u16,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+    what: &str,
+    stderr: &Arc<Mutex<Vec<String>>>,
+) -> (u16, Option<String>, String, String) {
     use std::io::Read;
     use std::net::SocketAddr;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -1521,7 +1534,60 @@ fn http(
     let body = String::from_utf8(body).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).map(str::to_owned);
-    (status, session, body.to_owned())
+    (status, session, head, body)
+}
+
+/// Starts `lajush mcp --http` on a free port with the given extra
+/// environment; returns the server, its port and its stderr lines.
+fn http_server(vars: &[(&str, &str)]) -> (Child, u16, Arc<Mutex<Vec<String>>>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lajush"));
+    command.args(["mcp", "--http", "127.0.0.1:0"]).env("LAJUSH_HTTP_TOKEN", "t0ken");
+    for (name, value) in vars {
+        command.env(name, value);
+    }
+    let mut server = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (first_tx, first_rx) = channel();
+    {
+        let stderr_lines = stderr_lines.clone();
+        let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            let mut first = Some(first_tx);
+            for line in lines {
+                match line {
+                    Ok(line) => {
+                        if let Some(tx) = first.take() {
+                            let _ = tx.send(line.clone());
+                        }
+                        stderr_lines.lock().unwrap().push(line);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let line = first_rx
+        .recv_timeout(HTTP_WAIT)
+        .unwrap_or_else(|_| panic!("the HTTP server printed no listen line; its stderr: {:?}", stderr_lines.lock().unwrap()));
+    let port: u16 = line.rsplit(':').next().unwrap().trim_end_matches("/mcp").parse().unwrap_or_else(|_| panic!("{line}"));
+    (server, port, stderr_lines)
+}
+
+fn stop_http_server(server: &mut Child) {
+    let _ = server.kill();
+    let until = Instant::now() + HTTP_WAIT;
+    loop {
+        match server.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => panic!("the HTTP server did not end within {HTTP_WAIT:?} of kill"),
+        }
+    }
+}
+
+fn http_initialize(port: u16, stderr: &Arc<Mutex<Vec<String>>>) -> (u16, Option<String>, String, String) {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}).to_string();
+    http_full(port, "POST", &[("Authorization", "Bearer t0ken")], &init, "initialize", stderr)
 }
 
 #[test]
@@ -1601,6 +1667,66 @@ fn http_serves_a_session_and_refuses_strangers() {
             Err(e) => panic!("waiting for the HTTP server failed: {e}"),
         }
     }
+}
+
+/// HTTP sessions are capped: the 65th initialize is refused with 503 and
+/// Retry-After instead of leaking another session for the process's life.
+#[test]
+fn http_sessions_are_capped_at_sixty_four() {
+    let (mut server, port, stderr) = http_server(&[]);
+    for i in 0..64 {
+        let (status, session, _, body) = http_initialize(port, &stderr);
+        assert_eq!(status, 200, "initialize {i}: {body}");
+        assert!(session.is_some(), "initialize {i} gave no session id");
+    }
+    let (status, _, head, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 503, "the 65th initialize: {head} {body}");
+    assert!(head.lines().any(|l| l.to_ascii_lowercase().starts_with("retry-after:")), "no Retry-After: {head}");
+    stop_http_server(&mut server);
+}
+
+/// An idle HTTP session expires (30 minutes by default;
+/// `LAJUSH_HTTP_IDLE_MS` shortens it here) and its id then 404s, while a
+/// session with a call still running is never expired under it.
+#[test]
+fn http_idle_sessions_expire_but_active_ones_do_not() {
+    let (mut server, port, stderr) = http_server(&[("LAJUSH_HTTP_IDLE_MS", "600")]);
+    let auth = ("Authorization", "Bearer t0ken");
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+
+    let (status, session, _, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 200, "{body}");
+    let idle = session.expect("a session id");
+    std::thread::sleep(Duration::from_millis(900));
+    let with = [auth, ("Mcp-Session-Id", idle.as_str())];
+    assert_eq!(http(port, "POST", &with, &initialized, "POST to an expired session", &stderr).0, 404, "the idle session expired");
+
+    let (status, session, _, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 200, "{body}");
+    let active = session.expect("a session id");
+    let call =
+        json!({"jsonrpc": "2.0", "id": "slow", "method": "tools/call", "params": {"name": "run", "arguments": {"command": "sleep 3; echo done"}}})
+            .to_string();
+    let (call_port, call_stderr, call_session) = (port, stderr.clone(), active.clone());
+    let running = std::thread::spawn(move || {
+        let with = [("Authorization", "Bearer t0ken"), ("Mcp-Session-Id", call_session.as_str())];
+        http(call_port, "POST", &with, &call, "the slow call", &call_stderr)
+    });
+    // Past the idle expiry, but the call is still running.
+    std::thread::sleep(Duration::from_millis(1200));
+    let with = [auth, ("Mcp-Session-Id", active.as_str())];
+    assert_eq!(http(port, "POST", &with, &initialized, "POST beside a running call", &stderr).0, 202, "an active session is not expired");
+    let (status, _, body) = running.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("done"), "{body}");
+    // Idle again since the call ended: now it expires.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        http(port, "POST", &with, &initialized, "POST after the call and the expiry", &stderr).0,
+        404,
+        "idle after the call, it expires"
+    );
+    stop_http_server(&mut server);
 }
 
 /// Calls waiting for a place are capped at four times `LAJUSH_MAX_CALLS`:
