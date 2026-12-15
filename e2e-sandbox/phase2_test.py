@@ -414,8 +414,10 @@ def main():
             out = relay.run("echo hello-from-old-core")
             check("hello-from-old-core" in out, "relay answers on the OLD core")
             old_cores = core_exes(relay_pid)
-            check(any(has_tag(exe, args.old_tag) for exe in old_cores),
-                  "relay's core runs from the OLD version: %s" % old_cores)
+            # The first core and its shell run in the relay process
+            # itself (the launcher exe, pointer on OLD): no child core.
+            check(len(old_cores) == 1 and pointer() == args.old_tag,
+                  "relay's first core is in the relay process on OLD: %s" % old_cores)
 
             # 3. Stage a corrupt newer version on its own: a fresh server
             # refuses it and keeps serving old.
@@ -448,8 +450,8 @@ def main():
             cores = core_exes(relay_pid)
             check(any(has_tag(exe, args.new_tag) for exe in cores),
                   "relay moved to a NEW core: %s" % cores)
-            check(any(has_tag(exe, args.old_tag) for exe in cores),
-                  "relay kept its OLD core idle: %s" % cores)
+            check(len(cores) >= 2,
+                  "relay kept its OLD local core beside the NEW child core: %s" % cores)
             if IS_LINUX:
                 sleeper = subprocess.Popen(
                     [launcher, "run", "sleep 30"],
@@ -501,8 +503,8 @@ def main():
             relay2.initialize()
             relay2.tools_list()
             cores = core_exes(relay2_pid)
-            check(any(has_tag(exe, args.new_tag) for exe in cores),
-                  "second relay's core runs from the NEW version: %s" % cores)
+            check(len(cores) == 1 and pointer() == args.new_tag,
+                  "second relay's first core is in the relay process on NEW: %s" % cores)
             proc = run_cmd([launcher, "update", "--rollback"], env)
             check(proc.returncode == 0 and ("rolled back to %s" % args.old_tag) in proc.stdout,
                   "rollback while a relay runs reports the OLD tag: %s%s" % (proc.stdout, proc.stderr))
