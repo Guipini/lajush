@@ -4,7 +4,7 @@ All notable changes to lajush are recorded here. Release notes in
 `release-notes/` carry the full evidence and limitations for each
 published version.
 
-## Unreleased
+## 0.0.10 — 2026-12-16
 
 ### Fixed
 
