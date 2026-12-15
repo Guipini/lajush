@@ -282,19 +282,30 @@ impl Readers {
         }
         let (queue, idle, busy) = (self.queue.clone(), self.idle.clone(), self.busy.clone());
         let (sink, chunk) = (self.sink.clone(), self.chunk);
-        std::thread::spawn(move || {
-            let mut buf = vec![0; chunk];
-            loop {
-                let job = match queue.lock() {
-                    Ok(q) => q.recv(),
-                    Err(_) => return,
-                };
-                let Ok(Some(job)) = job else { return };
-                read_to_end(job, &sink, &mut buf);
-                busy.fetch_sub(1, Ordering::AcqRel);
-                idle.fetch_add(1, Ordering::AcqRel);
-            }
-        });
+        std::thread::Builder::new()
+            .name("lajush-reader".into())
+            .spawn(move || {
+                let mut buf = vec![0; chunk];
+                loop {
+                    let job = match queue.lock() {
+                        Ok(q) => q.recv(),
+                        Err(_) => return,
+                    };
+                    let Ok(Some(job)) = job else { return };
+                    let closed = read_to_end(job, &sink, &mut buf);
+                    // Account before reporting the pipe closed: the
+                    // next command starts on that report, and if this
+                    // thread is not counted idle yet its `read` spawns
+                    // another reader instead of reserving this one —
+                    // a slow thread leak per command, invisible while
+                    // readers lived in a worker process, counted by
+                    // the soak now the shell is in the core.
+                    busy.fetch_sub(1, Ordering::AcqRel);
+                    idle.fetch_add(1, Ordering::AcqRel);
+                    let _ = closed.send(());
+                }
+            })
+            .expect("reader thread");
         if self.spawned.fetch_add(1, Ordering::AcqRel) == 1 {
             crate::startup_trace::mark(self.ready_mark);
         }
@@ -333,7 +344,7 @@ impl Drop for Readers {
 /// Sends what arrives on the job's pipe as chunks, then reports the pipe
 /// closed. A chunk is sent before the close is reported, so every chunk is
 /// ahead of the outcome the command returns after seeing the close.
-fn read_to_end(mut job: Job, sink: &Sink, buf: &mut [u8]) {
+fn read_to_end(mut job: Job, sink: &Sink, buf: &mut [u8]) -> Sender<()> {
     loop {
         let n = match job.pipe.read(buf) {
             Ok(0) | Err(_) => break,
@@ -342,5 +353,5 @@ fn read_to_end(mut job: Job, sink: &Sink, buf: &mut [u8]) {
         sink(job.id, if job.stdout { Stream::Stdout } else { Stream::Stderr }, &buf[..n]);
     }
     drop(job.pipe);
-    let _ = job.closed.send(());
+    job.closed
 }

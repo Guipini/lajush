@@ -378,7 +378,7 @@ fn the_shell_runs_in_the_core_process() {
 fn exec_does_not_end_the_server() {
     let mut c = Client::start();
     #[cfg(windows)]
-    let command = "exec $env:SystemRoot/System32/whoami.exe";
+    let command = "exec whoami.exe";
     #[cfg(unix)]
     let command = "exec /bin/true";
     let (text, error) = c.call(json!({"command": command}));
