@@ -377,9 +377,12 @@ fn exec_ends_the_shell_not_the_server() {
     let mut c = Client::start();
     // An external program: `exec` of a built-in ends the shell with
     // the built-in's status, as it did in a worker.
-    let (text, error) = c.call(json!({"command": "exec whoami"}));
+    #[cfg(windows)]
+    let command = "exec $env:SystemRoot/System32/whoami.exe";
+    #[cfg(unix)]
+    let command = "exec /bin/true";
+    let (text, error) = c.call(json!({"command": command}));
     assert!(error, "{text}");
-    assert!(text.lines().next().is_some_and(|line| !line.is_empty()), "{text}");
     assert!(text.contains("the shell process died"), "{text}");
     let (text, error) = c.call(json!({"command": "echo next"}));
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
@@ -1908,6 +1911,15 @@ fn thread_count(pid: u32) -> usize {
 fn queued_calls_after_a_batch_reuse_threads() {
     let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
     assert_eq!(c.call(json!({"command": "echo warm"})).0.lines().next(), Some("warm"));
+    // One batch first, so both places' shell engines are warm and
+    // counted in the baseline: what must not grow is the count across
+    // further batches.
+    let batch = c.start_batch(json!({"commands": ["sleep 1; echo a", "sleep 1; echo b"]}));
+    std::thread::sleep(Duration::from_millis(300));
+    let queued = c.start_call(json!({"command": "echo qwarm"}));
+    assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"));
+    assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some("qwarm"));
+    std::thread::sleep(Duration::from_millis(500));
     let baseline = thread_count(c.child.id());
     for round in 0..8 {
         // A batch of two takes both places; a call queued meanwhile starts

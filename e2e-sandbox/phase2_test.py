@@ -454,9 +454,9 @@ def main():
                   "relay kept its OLD local core beside the NEW child core: %s" % cores)
             if IS_LINUX:
                 sleeper = subprocess.Popen(
-                    [launcher, "run", "sleep 30"],
+                    [launcher, "run_batch", "sleep 30"],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    env=dict(env, LAJUSH_FORCE_WORKER="1"))
+                    env=env)
                 try:
                     exe = wait_for_worker(args.new_tag)
                     check(exe is not None,

@@ -242,8 +242,8 @@ struct Job {
 /// when none is idle. A pipe that a background process keeps open holds its
 /// thread, never the next command's output.
 pub struct Readers {
-    jobs: Sender<Job>,
-    queue: Arc<Mutex<Receiver<Job>>>,
+    jobs: Sender<Option<Job>>,
+    queue: Arc<Mutex<Receiver<Option<Job>>>>,
     idle: Arc<AtomicUsize>,
     /// Jobs handed out and not yet read to their end.
     busy: Arc<AtomicUsize>,
@@ -289,7 +289,7 @@ impl Readers {
                     Ok(q) => q.recv(),
                     Err(_) => return,
                 };
-                let Ok(job) = job else { return };
+                let Ok(Some(job)) = job else { return };
                 read_to_end(job, &sink, &mut buf);
                 busy.fetch_sub(1, Ordering::AcqRel);
                 idle.fetch_add(1, Ordering::AcqRel);
@@ -311,8 +311,22 @@ impl Readers {
         if !reserved {
             self.spawn_thread(false);
         }
-        // The receiving side lives as long as any reader thread does.
-        let _ = self.jobs.send(job);
+        let _ = self.jobs.send(Some(job));
+    }
+}
+
+impl Drop for Readers {
+    fn drop(&mut self) {
+        // Reader threads hold the receiving side, so dropping the
+        // sender alone never wakes them: in a worker process they died
+        // with the process, but an in-process engine's readers must end
+        // with the engine or every retired engine leaks its threads
+        // (the soak's thread growth). One poison job per thread
+        // started; a thread busy on a pipe a background process holds
+        // takes its poison once that pipe closes.
+        for _ in 0..self.spawned.load(Ordering::Acquire) {
+            let _ = self.jobs.send(None);
+        }
     }
 }
 
