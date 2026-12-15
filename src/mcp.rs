@@ -669,7 +669,9 @@ impl Server {
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
-        self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+        self.track(
+            std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"),
+        );
     }
 
     /// Keeps a thread's handle, pruning and joining the finished ones
@@ -898,7 +900,9 @@ impl Server {
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+            self.track(
+            std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"),
+        );
         }
     }
 
