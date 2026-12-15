@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-const REPLY_WAIT: Duration = Duration::from_secs(20);
+// Forty seconds: every test in this file runs beside the others on
+// a loaded CI runner, and a relay move starts a whole new core; a
+// twenty-second wait timed out on replies that were merely slow.
+const REPLY_WAIT: Duration = Duration::from_secs(40);
 /// How long one HTTP step may wait: the server answers in milliseconds
 /// when it is alive, so a wait this long means it never will. The server
 /// only closes the connection after it answers, and its wait for a
