@@ -1753,3 +1753,32 @@ fn calls_waiting_for_a_place_are_capped() {
         assert_eq!(result_of(&c.reply(id)).0.lines().next(), Some(format!("q{}", i + 1).as_str()));
     }
 }
+
+/// Threads of a process, from `/proc` (Linux).
+#[cfg(target_os = "linux")]
+fn thread_count(pid: u32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap()
+}
+
+/// Queued calls started when a batch gives its places back reuse a free
+/// thread instead of spawning a permanent new one each time, so the
+/// server's thread count is stable across many batches.
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_calls_after_a_batch_reuse_threads() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
+    assert_eq!(c.call(json!({"command": "echo warm"})).0.lines().next(), Some("warm"));
+    let baseline = thread_count(c.child.id());
+    for round in 0..8 {
+        // A batch of two takes both places; a call queued meanwhile starts
+        // in a place the batch gives back.
+        let batch = c.start_batch(json!({"commands": ["sleep 1; echo a", "sleep 1; echo b"]}));
+        std::thread::sleep(Duration::from_millis(300));
+        let queued = c.start_call(json!({"command": format!("echo q{round}")}));
+        assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"), "round {round}");
+        assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some(format!("q{round}").as_str()), "round {round}");
+    }
+    let after = thread_count(c.child.id());
+    assert!(after <= baseline + 2, "threads grew from {baseline} to {after} across batches");
+}
