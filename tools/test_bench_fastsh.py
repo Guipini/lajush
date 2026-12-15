@@ -121,7 +121,12 @@ class WarmBash(unittest.TestCase):
                 shell.close()
 
 
-@unittest.skipUnless(shutil.which("pwsh"), "pwsh not available")
+# Windows only: the pwsh lane is a Windows benchmark lane, and pwsh on
+# Linux does not emit the warm-shell marker for "-Command -" stdin
+# input (hung the ubuntu CI job on PR #69's first head). The ubuntu
+# runner image ships pwsh, so which("pwsh") alone is not enough.
+@unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"),
+                     "pwsh lane tests are Windows-only")
 class PwshGrepLane(unittest.TestCase):
     """The real lane, warm and cold, against the real fixture."""
 
@@ -199,7 +204,8 @@ class EndToEnd(unittest.TestCase):
         cell = summary["summary"][f"gitbash|warm|{GREP[0]}"]
         self.assertGreater(cell["out_chars_p50"], 0)
 
-    @unittest.skipUnless(shutil.which("pwsh"), "pwsh not available")
+    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"),
+                         "pwsh lane tests are Windows-only")
     def test_pwsh_lane_all_commands_pass(self):
         proc, raw, summary = self.run_harness("pwsh", [])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
