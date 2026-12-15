@@ -555,7 +555,9 @@ pub fn stop_other_threads() {
     let mut tids: Vec<i32> = Vec::new();
     if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
         for entry in entries.flatten() {
-            if let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) && tid != mine {
+            if let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok())
+                && tid != mine
+            {
                 tids.push(tid);
             }
         }

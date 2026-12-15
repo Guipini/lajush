@@ -60,7 +60,10 @@ fn normalized(bytes: &[u8]) -> Vec<u8> {
     let mut out = String::new();
     for line in text.lines() {
         let mut line = line.to_owned();
-        if line.contains("bytes cut") && let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) && a < b {
+        if line.contains("bytes cut")
+            && let (Some(a), Some(b)) = (line.find('"'), line.rfind('"'))
+            && a < b
+        {
             line.replace_range(a + 1..b, "FILE");
         }
         for marker in ["timed out after ", "died after "] {
