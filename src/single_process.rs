@@ -185,7 +185,7 @@ impl Containment {
         {
             let baseline = descendants();
             let own_session = crate::job::start_own_session();
-            let seen: SeenProcesses = Arc::new(Mutex::new(Vec::new()));
+            let seen: SeenProcesses = Arc::new(std::sync::Mutex::new(Vec::new()));
             let tracking = Arc::new(AtomicBool::new(true));
             // Record the tree while the command runs, so a descendant
             // that daemonizes out of both scans is still named at
