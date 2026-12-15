@@ -1,6 +1,7 @@
 //! `lajush mcp`: an MCP server on stdin and stdout with two tools, `run` and
-//! `run_batch`, backed by [`Session`]s. Messages are JSON-RPC 2.0, one per
-//! line.
+//! `run_batch`, backed by shell engines in this process
+//! ([`crate::core_shell`], no worker process). Messages are JSON-RPC 2.0,
+//! one per line.
 //!
 //! Calls run side by side, each in its own session, up to
 //! [`Config::max_calls`] commands at once; a call read past that waits in a
@@ -17,12 +18,16 @@
 //!
 //! A cancelled call gets no reply. When stdin ends, every running call is
 //! stopped, queued calls are dropped, and the server exits once those calls
-//! have ended, which closes every worker's job.
+//! have ended, ending the programs they started. A hard crash, abort or
+//! self-kill in a command ends this process and the whole session with it:
+//! the accepted divergence of running the shell here (see
+//! [`crate::core_shell`]).
 //!
 //! Sessions not in use are kept for the next calls, at most four of them
-//! (a further one is shut down, ending any background work it still held);
-//! only one of them keeps a warm worker, so a burst of calls leaves one
-//! idle worker, not one per call.
+//! (a further one is shut down, ending any background work it still held),
+//! each keeping its shell engine warm: rebuilding an engine per call
+//! churned runtimes and shell templates through the allocator, which
+//! the soak measured as steady RSS growth on Windows.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -35,9 +40,10 @@ use serde_json::{Map, Value, json};
 
 use crate::cache::Cache;
 use crate::config::{CallTimeout, Config, MAX_TIMEOUT};
+use crate::core_shell::CoreSession;
 use crate::output;
 use crate::same::{Note, Same};
-use crate::session::{Outcome, Session, Status, WorkerProgram};
+use crate::session::{Outcome, Status};
 
 /// The `run` tool's description, naming the system the commands run on.
 macro_rules! description {
@@ -114,6 +120,19 @@ pub(crate) const MIN_BATCH_SHARE: usize = 2048;
 /// or through a relay (`LAJUSH_SHARED`, `LAJUSH_RELAY`).
 mod http;
 
+/// Bounds the kept output files a little after start, off the cold
+/// path: the sweep walks a directory, and nothing in `initialize` or
+/// the first call depends on it. A server that ends before the delay
+/// leaves the bounding to the next server's sweep, as a server that
+/// ends at any point leaves its kept files to a later sweep (#54).
+pub(crate) fn sweep_later(files: &output::OutputFiles) {
+    let files = files.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        output::sweep(&files);
+    });
+}
+
 /// `lajush mcp --http <address>`: serves MCP over Streamable HTTP at
 /// `address`, every session over one core (see [`http`]).
 pub fn http_main(address: &str) -> i32 {
@@ -125,7 +144,7 @@ pub fn http_main(address: &str) -> i32 {
         }
     };
     crate::job::keep_std_handles_private();
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     i32::from(http::main(config, address))
 }
 
@@ -149,7 +168,8 @@ fn main_as(relaying: bool) -> i32 {
             return 2;
         }
     };
-    // Workers get their own pipes; none of them may also hold the client's.
+    // Programs a command starts get their own pipes; none of them may
+    // also hold the client's.
     crate::job::keep_std_handles_private();
     if relaying && config.shared {
         return i32::from(proxy(&config));
@@ -157,16 +177,9 @@ fn main_as(relaying: bool) -> i32 {
     if relaying && config.relay {
         return crate::relay::main(&config);
     }
-    let program = match WorkerProgram::this_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("lajush: cannot find this program: {e}");
-            return 1;
-        }
-    };
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     let input: ReadLine = Box::new(|line: &mut Vec<u8>| io::stdin().lock().read_until(b'\n', line));
-    let core = Arc::new(Core::new(config, program));
+    let core = Arc::new(Core::new(config));
     let server = Arc::new(Server::new(core.clone(), input, Box::new(io::stdout())));
     server.spawn_follower(&mut server.state());
     server.serve();
@@ -175,7 +188,8 @@ fn main_as(relaying: bool) -> i32 {
     // pointer from this one. A later sweep bounds them.
     // Nobody may be reading stderr any more.
     let _ = writeln!(io::stderr(), "lajush: {}", core.stats.line());
-    // Dropping the last handle drops every session, which closes every job.
+    // Dropping the last handle drops every session, which stops
+    // every engine and ends the programs they started.
     0
 }
 
@@ -292,13 +306,6 @@ pub fn core_main(name: &str) -> u8 {
         }
     };
     crate::job::keep_std_handles_private();
-    let program = match WorkerProgram::this_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("lajush: cannot find this program: {e}");
-            return 1;
-        }
-    };
     let mut listener = match crate::pipe::Listener::bind(name) {
         Ok(l) => l,
         Err(e) => {
@@ -307,9 +314,9 @@ pub fn core_main(name: &str) -> u8 {
             return 1;
         }
     };
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     let idle = config.core_idle;
-    let core = Arc::new(Core::new(config, program));
+    let core = Arc::new(Core::new(config));
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mut last_seen = Instant::now();
     let mut ending = false;
@@ -433,76 +440,85 @@ impl Stats {
 
 /// What every client of this process shares: settings, kept answers,
 /// counts and the sessions that run commands.
-struct Core {
+pub(crate) struct Core {
     config: Config,
     /// Answers kept for read-only commands.
     cache: Cache,
     /// Counts for the line written to stderr at the end.
     stats: Stats,
-    program: WorkerProgram,
     /// Sessions not in use.
-    idle: Mutex<Vec<Session>>,
+    idle: Mutex<Vec<CoreSession>>,
 }
 
 impl Core {
-    fn new(config: Config, program: WorkerProgram) -> Self {
-        // The first session starts its worker now, so it is warm by the first call.
-        let first = Session::new(config.clone(), program.clone());
-        Self { cache: Cache::new(config.cache), stats: Stats::default(), config, program, idle: Mutex::new(vec![first]) }
+    pub(crate) fn new(config: Config) -> Self {
+        // The first session's shell engine builds now, on its own
+        // thread, so it is warm by the first call.
+        let first = CoreSession::new(config.clone());
+        Self { cache: Cache::new(config.cache), stats: Stats::default(), config, idle: Mutex::new(vec![first]) }
     }
 
-    /// A core whose first session starts its worker only when a call needs
-    /// it ([`Session::cold`]): for an HTTP session, whose `initialize` must
-    /// not wait on starting a worker process. Starting one can stall on
-    /// Windows (a new process under a job object, a cold binary), and a
-    /// stalled `initialize` is answered with nothing at all; a call that
-    /// starts the worker instead waits at most `LAJUSH_READY_MS` and gets a
-    /// proper error when the worker will not start.
-    fn cold(config: Config, program: WorkerProgram) -> Self {
-        Self { cache: Cache::new(config.cache), stats: Stats::default(), config, program, idle: Mutex::new(Vec::new()) }
+    /// A core whose first session builds its shell only when a call
+    /// needs it ([`CoreSession::cold`]): for an HTTP session, whose
+    /// `initialize` must not wait on a shell build. A call that builds
+    /// the shell instead waits at most `LAJUSH_READY_MS` and gets a
+    /// proper error when the shell will not start.
+    fn cold(config: Config) -> Self {
+        Self { cache: Cache::new(config.cache), stats: Stats::default(), config, idle: Mutex::new(Vec::new()) }
     }
 
     /// A session for one command: a warm one if there is one.
-    fn take_session(&self) -> Session {
+    fn take_session(&self) -> CoreSession {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         // Sweep every idle session, not only the one taken: a retired
-        // worker whose background work ended in a session nobody reuses
-        // would otherwise sit as a zombie in the pool. Reaping only waits
-        // on workers whose jobs are already empty.
+        // engine whose background work ended in a session nobody
+        // reuses would otherwise sit in the pool for the core's life.
         for session in idle.iter_mut() {
             session.reap_retired();
         }
-        match idle.iter().rposition(Session::is_warm) {
+        match idle.iter().rposition(CoreSession::is_warm) {
             Some(i) => idle.swap_remove(i),
-            None => idle.pop().unwrap_or_else(|| Session::cold(self.config.clone(), self.program.clone())),
+            None => idle.pop().unwrap_or_else(|| CoreSession::cold(self.config.clone())),
         }
     }
 
-    /// Keeps a session for later; its worker is stopped when another idle
-    /// session already has one. At most [`IDLE_CAP`] sessions are kept: a
-    /// further one is shut down (stopped and waited for, background work
+    /// Keeps a session for later, its engine warm. At most [`IDLE_CAP`]
+    /// sessions are kept: a further one is shut down (background work
     /// it still held included) instead of pooled, so the pool cannot grow
     /// to peak concurrency and stay there. The cap decision is made under
     /// the lock; the shutdown itself waits with no lock held.
-    fn give_session(&self, mut session: Session) {
+    fn give_session(&self, mut session: CoreSession) {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
         if idle.len() >= IDLE_CAP {
             drop(idle);
             session.shutdown();
             return;
         }
-        if session.is_warm() && idle.iter().any(Session::is_warm) {
-            session.cool();
-        }
         idle.push(session);
     }
 
+    /// Stops every idle session, background work included: how a
+    /// relay ends a core it ran in this process,
+    /// as ending a core process ends its sessions by dropping them.
+    /// Call only once no call is running (the server thread joined).
+    pub(crate) fn shutdown_idle(&self) {
+        let idle = std::mem::take(&mut *self.idle.lock().unwrap_or_else(PoisonError::into_inner));
+        for mut session in idle {
+            session.shutdown();
+        }
+    }
+
+    /// The counts line a core process writes to stderr when it ends.
+    pub(crate) fn stats_line(&self) -> String {
+        self.stats.line()
+    }
+
     /// Runs one command in a session of its own, or answers it from the cache.
-    fn run_command(&self, command: &str, cwd: Option<&str>, timeout: Option<CallTimeout>, cancel: &AtomicBool, cap: usize) -> Outcome {
+    fn run_command(&self, command: &str, cwd: Option<&str>, timeout: Option<CallTimeout>, cancel: &Arc<AtomicBool>, cap: usize) -> Outcome {
         let wait = timeout.unwrap_or(self.config.timeout).get();
         self.cache.answer(command, cwd, cap, wait, cancel, || {
             let mut session = self.take_session();
-            let outcome = session.run_capped(command, cwd, timeout, Some(cancel), cap);
+            let outcome = session.run_capped(command, cwd, timeout, cancel, cap);
             self.give_session(session);
             outcome
         })
@@ -511,7 +527,7 @@ impl Core {
 
 /// One client: its turn to read, its calls and their notes, shared by the
 /// threads serving it.
-struct Server {
+pub(crate) struct Server {
     core: Arc<Core>,
     /// What each command gave last time, for notes in place of output sent before.
     same: Same,
@@ -570,7 +586,7 @@ impl Guesser {
 }
 
 /// Reads one line, with its `\n`, onto the end of the buffer; `Ok(0)` at the end.
-type ReadLine = Box<dyn FnMut(&mut Vec<u8>) -> io::Result<usize> + Send>;
+pub(crate) type ReadLine = Box<dyn FnMut(&mut Vec<u8>) -> io::Result<usize> + Send>;
 
 #[derive(Default)]
 struct State {
@@ -607,7 +623,7 @@ enum Message {
 }
 
 impl Server {
-    fn new(core: Arc<Core>, input: ReadLine, output: Box<dyn Write + Send>) -> Self {
+    pub(crate) fn new(core: Arc<Core>, input: ReadLine, output: Box<dyn Write + Send>) -> Self {
         let max_calls = core.config.max_calls;
         Self {
             same: Same::new(core.config.same_min, core.config.delta, core.config.output_files.clone()),
@@ -653,7 +669,7 @@ impl Server {
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
-        self.track(std::thread::spawn(move || server.serve()));
+        self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
     }
 
     /// Keeps a thread's handle, pruning and joining the finished ones
@@ -690,6 +706,18 @@ impl Server {
                 None => return,
             }
         }
+    }
+
+    /// Serves on a thread of its own until the input ends, then waits
+    /// for every serving thread: how a relay runs its first core in
+    /// this process (see [`crate::relay`]). The input ending cancels
+    /// running calls, exactly as stdin ending does for a core process.
+    pub(crate) fn serve_in_thread(self: Arc<Self>) -> JoinHandle<()> {
+        std::thread::spawn(move || {
+            self.spawn_follower(&mut self.state());
+            self.serve();
+            self.join_threads();
+        })
     }
 
     /// One serving thread: takes a call waiting for a thread if there is
@@ -870,7 +898,7 @@ impl Server {
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::spawn(move || server.serve()));
+            self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
         }
     }
 
@@ -1500,13 +1528,13 @@ mod tests {
     }
 
     /// Idle sessions are capped: extras are shut down instead of pooled,
-    /// so the pool (and any retired workers it holds) cannot grow to peak
+    /// so the pool (and any retired engines it holds) cannot grow to peak
     /// concurrency and stay there for the process's life.
     #[test]
     fn the_idle_session_pool_is_capped_at_four() {
-        let core = Core::cold(Config::default(), WorkerProgram::this_exe().unwrap());
+        let core = Core::cold(Config::default());
         for _ in 0..7 {
-            core.give_session(Session::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+            core.give_session(CoreSession::cold(Config::default()));
             assert!(core.idle.lock().unwrap().len() <= 4, "idle pool past the cap");
         }
         assert_eq!(core.idle.lock().unwrap().len(), 4);
@@ -1516,7 +1544,7 @@ mod tests {
     /// tracked, instead of the list growing for the server's life.
     #[test]
     fn finished_thread_handles_are_pruned() {
-        let core = Arc::new(Core::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+        let core = Arc::new(Core::cold(Config::default()));
         let input: ReadLine = Box::new(|_| Ok(0));
         let server = Server::new(core, input, Box::new(Vec::new()));
         for _ in 0..20 {

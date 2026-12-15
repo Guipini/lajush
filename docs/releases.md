@@ -8,31 +8,33 @@ The MCP server looks for a later release of its own lane at most once an hour (a
 
 `lajush install` writes the launcher's path into each client's settings, so clients keep launching the current version across updates; `lajush uninstall` takes those entries out again and leaves the install itself on disk. For a clean removal use the installer's uninstall mode (see the README): it runs `lajush uninstall`, then removes the launcher, `<prefix>/lib/lajush`, lajush's own `bash`/`sh` copies, the PATH entry and temporary output. By hand: delete `<prefix>/lib/lajush`, the launcher, and the `bash`/`sh` copies beside it. A single-file install still updates the old way: the download waits beside the program as `lajush.exe.update`, and the next server start puts it in the program's place once no other process runs the same program file.
 
-By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core of its own (a child `lajush core`) and moves to an update without a restart: once the pointer names a new version, the next request made while no reply is awaited goes to a new core run from that version's binary; a version that waits already when the relay starts is moved to on the client's first request, and a core that does not answer within `LAJUSH_READY_MS` is passed over. Earlier cores stay, so files their replies named stay readable and their background work goes on, at most two of them beside the current core: moving to a further update ends and waits for the oldest, whose background work ends with it, and an old core that dies on its own is reaped on the next request; answers kept in memory start again, and the client keeps the tool list it read first. `LAJUSH_SHARED=on` comes first.
+By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core of its own and moves to an update without a restart. The first core runs in the relay process when it would run the relay's own program file, shell included — there is no worker process, so a hard crash, abort or self-kill in a command ends the whole MCP session (see Known limitations in the README); from the launcher, whose core is the pointer's binary, and for every core moved to, the core is a child `lajush core` process: once the pointer names a new version, the next request made while no reply is awaited goes to a new core run from that version's binary; a version that waits already when the relay starts is moved to on the client's first request, and a core that does not answer within `LAJUSH_READY_MS` is passed over. Earlier cores stay, so files their replies named stay readable and their background work goes on, at most two of them beside the current core: moving to a further update ends and waits for the oldest, whose background work ends with it, and an old core that dies on its own is reaped on the next request; answers kept in memory start again, and the client keeps the tool list it read first. `LAJUSH_SHARED=on` comes first.
 
 ## v0.0.10 status: fixed, not fixed, and qualified
 
-- Fixed in v0.0.10: the v0.0.9 known limitations #21 (outer host
-  `ENOSPC`/`EPIPE`), D-2 scheduler starvation (#24), awk #15-#20 and
-  #36, and update/relay hardening (#25); resource caps and leak fixes
-  #49-#54; one-line install/update/uninstall for Windows x64 and Linux
-  x86_64 (#55, macOS not supported). See the
+- Fixed in v0.0.10: #21 outer-host `ENOSPC`/`EPIPE`, D-2 scheduler
+  starvation (#24), awk #15-#20 and #36, update/relay hardening (#25),
+  resource caps and leak fixes #49-#54, and one-line
+  install/update/uninstall for Windows x64 and Linux x86_64 (#55;
+  macOS not supported). See the
   [v0.0.10 release notes](../release-notes/v0.0.10.md).
-- Startup (#26, closed): the combined gate (median ≤22.408 ms,
-  p95 ≤24.650 ms, Git Bash ratio ≤1.00x, empty2 ratio ≤2.00x) passed
-  in 3/3 valid Windows CI sessions at n=120 per lane; current session
-  median 6.585 ms, p95 7.865 ms, Git Bash 0.2618x, empty2 0.8261x.
-  The absolute ≤5.0 ms target was not met and is not claimed
-  (NOT ACHIEVED).
-- Qualified, not unconditional: single-process `lajush run` on Windows
-  (C2) means a hard crash of the executed workload can take the parent
-  process down with it, where the previous two-process design isolated
-  it (`LAJUSH_FORCE_WORKER=1` restores a worker process). Accepted
+- Startup (#26, closed): the combined gate passed in 3/3 valid Windows
+  CI sessions. The absolute ≤5.0 ms target was not met and is not
+  claimed (NOT ACHIEVED).
+- Benchmark: pinned fastsh v1.5.0 bench run 49633653526 on the exact
+  pre-RC head won warm 4/4 and process-cold 4/4 on p50 and p95
+  (n=1000 per lane/command, 32,000 samples, 0 failures). Lajush output
+  was one character shorter per command, so output was not
+  byte-identical.
+- Qualified: single-process Windows `lajush run` and in-core MCP shell
+  remove worker isolation; hard crash/abort/self-kill can end the
+  parent/MCP session and concurrent calls, busy-loop shell threads
+  cannot be stopped in-process, and pre-containment/daemonized
+  descendants can escape containment. This divergence was accepted
   explicitly before release.
-- Not yet complete: the sustained ≥24-hour soak (#66) on the exact
-  v0.0.10 candidate, and the pinned fastsh v1.5.0 benchmark; no
-  v0.0.10-vs-fastsh speed claim is made until that benchmark is
-  verified.
+- Not complete: the 24-hour soak (#66) was owner-waived and remains
+  WAIVED/INCOMPLETE, not PASS (4,991.77 seconds, 99,660 operations,
+  0 errors, no zombies when stopped).
 
 ## v0.0.9 status: fixed, not fixed, and qualified
 

@@ -1,8 +1,9 @@
-//! The server's side of running commands: one warm worker at a time.
+//! Running commands in a warm worker process: one worker at a time.
 //!
 //! A [`Session`] keeps one `lajush worker` process ([`crate::worker`]) ready,
-//! each in its own kill-on-close [`Job`]. A session runs one call at a time;
-//! the MCP server keeps one session per call running at once. A call's
+//! each in its own kill-on-close [`Job`]. A session runs one call at a time.
+//! This is the CLI `run_batch` and fallback `run` path; the MCP core runs
+//! its shell in its own process instead ([`crate::core_shell`]). A call's
 //! deadline starts when the call starts running.
 //!
 //! After each call the worker is checked for work left behind: background
@@ -69,15 +70,6 @@ impl WorkerProgram {
     pub fn this_exe() -> std::io::Result<Self> {
         Ok(Self { program: crate::self_exe::path()?, args: vec!["worker".into()], envs: Vec::new() })
     }
-
-    /// The install's current version's `worker` mode, when the versioned
-    /// layout is in place, else this executable's. A long-lived server
-    /// (HTTP) calls this when a new session starts, so the session's
-    /// workers come from the version the install points at now, not from
-    /// the binary the server was started from.
-    pub fn current() -> std::io::Result<Self> {
-        Ok(Self { program: crate::self_exe::current_program()?, args: vec!["worker".into()], envs: Vec::new() })
-    }
 }
 
 /// Which of a command's output streams some bytes came on.
@@ -93,13 +85,15 @@ pub enum Status {
     /// The command ended with status `exit` and left nothing running.
     Done { exit: u8 },
     /// The command ended with status `exit` but left work running; that
-    /// work goes on, and the next call runs in a new worker.
+    /// work goes on, and the next call runs in a fresh shell.
     Background { exit: u8 },
     /// The deadline passed; the command and everything it started were stopped.
     Timeout,
     /// The caller cancelled; the command and everything it started were stopped.
     Cancelled,
-    /// The worker ended before the command finished.
+    /// The shell ended before the command finished: a worker process
+    /// died, or an in-process shell panicked or exec'd a program that
+    /// has ended.
     WorkerDied,
     /// The command could not be run.
     Error(String),
@@ -432,12 +426,6 @@ impl Session {
         // Dropping the receiver makes the frame reader drop what it reads.
         worker.events = None;
         self.retired.push(worker);
-    }
-
-    /// Lets go of retired workers whose work has ended, so a session
-    /// sitting idle does not hold their zombies until it is reused.
-    pub(crate) fn reap_retired(&mut self) {
-        self.reap();
     }
 
     /// Lets go of retired workers whose jobs are empty.

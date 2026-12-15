@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 const DETACHED_PROCESS: u32 = 0x0000_0008;
-const REPLY_WAIT: Duration = Duration::from_secs(20);
+// Forty seconds: every test in this file runs beside the others on
+// a loaded CI runner, and a relay move starts a whole new core; a
+// twenty-second wait timed out on replies that were merely slow.
+const REPLY_WAIT: Duration = Duration::from_secs(40);
 /// How long one HTTP step may wait: the server answers in milliseconds
 /// when it is alive, so a wait this long means it never will. The server
 /// only closes the connection after it answers, and its wait for a
@@ -350,6 +353,70 @@ fn renders_output_and_status() {
     assert_eq!((mask(&text).as_str(), error), ("before\n[timed out after N ms]", true));
 }
 
+/// The shell runs in the MCP core process itself, not in a worker process
+/// the core starts: `$$` is the server's own pid, with the relay off (the
+/// core is this process) and on (the first core runs in the relay process).
+/// A hard crash, abort or self-kill in a command therefore ends the whole
+/// MCP session and every call running beside it; that divergence is the
+/// accepted price of removing the worker from the cold path.
+#[test]
+fn the_shell_runs_in_the_core_process() {
+    for relay in ["off", "on"] {
+        let mut c = Client::start_env(0, &[("LAJUSH_RELAY", relay)]);
+        let server = c.child.id();
+        for _ in 0..2 {
+            let (text, error) = c.call(json!({"command": "echo $$"}));
+            assert!(!error, "relay {relay}: {text}");
+            assert_eq!(text.lines().next(), Some(server.to_string().as_str()), "relay {relay}: the shell is not in the core: {text}");
+        }
+    }
+}
+
+/// `exec` does not end the server: the program runs, its status is
+/// the call's, and the next call runs. (The shell clone is a
+/// subshell, so brush delegates `exec` to running the command, as it
+/// did in a worker; the containment launcher's exec path is the
+/// backstop for a shell that is not a subshell.)
+#[test]
+fn exec_does_not_end_the_server() {
+    let mut c = Client::start();
+    #[cfg(windows)]
+    let command = "exec whoami.exe";
+    #[cfg(unix)]
+    let command = "exec /bin/true";
+    let (text, error) = c.call(json!({"command": command}));
+    assert!(!error, "{text}");
+    assert!(text.contains("[exit 0"), "{text}");
+    let (text, error) = c.call(json!({"command": "echo next"}));
+    assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
+}
+
+/// A busy loop that never yields cannot be stopped in-process, but
+/// its call still times out and the next call runs in a fresh engine.
+#[test]
+fn a_busy_loop_times_out_and_the_next_call_runs() {
+    let mut c = Client::start();
+    let (text, error) = c.call(json!({"command": "while true; do :; done", "timeout_ms": 500}));
+    assert!(error && text.contains("timed out"), "{text}");
+    let (text, error) = c.call(json!({"command": "echo next"}));
+    assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
+}
+
+/// A timeout ends the external programs a command started, including
+/// a background descendant, so nothing it left writes later.
+#[test]
+fn a_timeout_ends_external_descendants() {
+    let dir = scratch("timeout_tree");
+    let cwd = dir.to_str().unwrap();
+    let mut c = Client::start();
+    let (text, error) = c.call(json!({"command": "(sleep 2; echo > late) & sleep 10", "cwd": cwd, "timeout_ms": 500}));
+    assert!(error && text.contains("timed out"), "{text}");
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(!dir.join("late").exists(), "a descendant of the timed-out command went on running");
+    let (text, _) = c.call(json!({"command": "echo next"}));
+    assert!(text.starts_with("next\n"), "{text}");
+}
+
 #[test]
 fn cwd_is_used() {
     let dir = scratch("cwd");
@@ -411,11 +478,12 @@ fn a_call_cancelled_while_queued_never_runs() {
     c.notify("notifications/cancelled", json!({"requestId": queued, "reason": "test"}));
     let (_, error) = result_of(&c.reply(first));
     assert!(!error);
-    // A call that reached the worker would have been stopped with it, so the
-    // next call would run in a new worker.
+    // The shell is the server process itself, before and after: a
+    // cancelled queued call stops nothing that was running.
     let pid = std::fs::read_to_string(dir.join("started")).unwrap();
     let (text, _) = c.call(json!({"command": "echo $$"}));
-    assert!(text.starts_with(&pid), "worker changed: {pid:?} then {text:?}");
+    assert!(text.starts_with(&pid), "shell pid changed: {pid:?} then {text:?}");
+    assert_eq!(pid.trim(), c.child.id().to_string(), "the shell is not the server: {pid:?}");
     assert!(!dir.join("queued").exists(), "a cancelled queued call ran");
 }
 
@@ -430,7 +498,8 @@ fn closing_stdin_mid_call_ends_the_server_and_its_tree() {
     let start = Instant::now();
     c.close_stdin();
     assert!(c.exited_within(Duration::from_secs(3)), "server still up after {:?}", start.elapsed());
-    assert!(!alive(pid), "worker {pid} outlived the server");
+    assert_eq!(pid, c.child.id(), "the shell was not the server process");
+    assert!(!alive(pid), "server {pid} still alive after exiting");
     std::thread::sleep(Duration::from_secs(3).saturating_sub(start.elapsed()));
     assert!(!dir.join("late").exists(), "background work outlived the server");
 }
@@ -541,8 +610,9 @@ fn closing_stdin_stops_every_running_call() {
     let pids: Vec<u32> = ["one", "two"].iter().map(|f| std::fs::read_to_string(dir.join(f)).unwrap().trim().parse().unwrap()).collect();
     c.close_stdin();
     assert!(c.exited_within(Duration::from_secs(3)), "server still up");
+    assert!(pids.iter().all(|pid| *pid == c.child.id()), "the shells were not the server process: {pids:?}");
     for pid in pids {
-        assert!(!alive(pid), "worker {pid} outlived the server");
+        assert!(!alive(pid), "server {pid} still alive after exiting");
     }
 }
 
@@ -1292,8 +1362,9 @@ fn children_of(pid: u32) -> Vec<(u32, String)> {
     all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name)).collect()
 }
 
-/// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own: a child
-/// process run from the same program file. Once a later program waits beside
+/// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own:
+/// in this process while it runs its own program file, shell included,
+/// so it has no lajush child at all. Once a later program waits beside
 /// it as `<program>.update` (where an update leaves one), the next call made
 /// while no call runs goes to a new core run from a copy of that program:
 /// answers kept in memory start again, while the earlier core stays, so the
@@ -1311,7 +1382,7 @@ fn a_relay_moves_to_an_update_between_calls() {
     let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on"), ("LAJUSH_SAME_MIN", "off")], None);
     let relay = c.child.id();
     let names = |pid| children_of(pid).into_iter().map(|(_, name)| name).collect::<Vec<_>>();
-    assert_eq!(names(relay), ["lajush.exe"]);
+    assert_eq!(names(relay), Vec::<String>::new(), "the first core and its shell are the relay process");
 
     let (first, _) = c.call(json!({"command": "cat f.txt", "cwd": cwd}));
     let (_, kept) = spill_marker(&first);
@@ -1327,10 +1398,10 @@ fn a_relay_moves_to_an_update_between_calls() {
     assert!(moved.starts_with("x\nx\n") && !moved.contains("cached"), "{moved}");
     assert!(kept.is_file(), "{} went with the move", kept.display());
     let cores = names(relay);
-    assert_eq!(cores.len(), 2, "{cores:?}");
+    assert_eq!(cores.len(), 1, "one child core after the move: {cores:?}");
     let (still, _) = c.call(json!({"command": "cat f.txt", "cwd": cwd}));
     assert!(still.ends_with(" · cached]"), "{still}");
-    assert_eq!(children_of(relay).len(), 2, "moved again with nothing new");
+    assert_eq!(children_of(relay).len(), 1, "moved again with nothing new");
 
     drop(c.stdin.take());
     let status = c.child.wait().unwrap();
@@ -1340,29 +1411,60 @@ fn a_relay_moves_to_an_update_between_calls() {
     assert!(!left.iter().any(|n| n.contains(".core")), "{left:?}");
 }
 
-/// A relay's core runs the calls (its workers are its own children) and
-/// ends with the relay, workers and all, even when the relay is killed.
+/// Background work left in the in-process first core goes on after a
+/// move to an update, as it did in an old child core: the local core
+/// stays alive beside the new one until the relay ends or the cap
+/// ends it.
+#[test]
+fn background_work_survives_a_relay_move_from_the_local_core() {
+    let dir = scratch("relay_bg");
+    let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
+    let cwd = dir.to_str().unwrap();
+    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on"), ("LAJUSH_READY_MS", "5000")], None);
+    let (text, _) = c.call(json!({"command": "(sleep 25; echo > late) >/dev/null 2>&1 &", "cwd": cwd}));
+    assert!(text.contains("background work still running"), "{text}");
+    // A later release beside the program, then a call that moves.
+    let mut later = std::fs::read(&program).unwrap();
+    later.push(0);
+    let update = dir.join(format!("lajush{}.update", std::env::consts::EXE_SUFFIX));
+    std::fs::write(&update, later).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // A move copies and starts a whole new core while every other
+    // test runs beside this one (see the cap test): give its reply
+    // longer than the usual wait, and the background work longer
+    // still, so `late` can only arrive after the move.
+    let moved = c.start_call(json!({"command": "echo moved"}));
+    std::thread::sleep(Duration::from_secs(15));
+    let (text, _) = result_of(&c.reply(moved));
+    assert_eq!(text.lines().next(), Some("moved"), "{text}");
+    // The new core process is a child of the relay (the local core and
+    // its shell are the relay itself): the move really happened.
+    let children = relay_core_pids(c.child.id());
+    assert!(!children.is_empty(), "no new core beside the local core: {children:?}; stderr {:?}", c.stderr.lock().unwrap());
+    wait_for_file(&dir.join("late"));
+    drop(c.stdin.take());
+    assert_eq!(c.child.wait().unwrap().code(), Some(0), "{:?}", c.stderr.lock().unwrap());
+}
+
+/// A relay's first core runs in the relay process, shell included:
+/// no worker child and no core process, and killing the relay leaves
+/// no lajush process behind.
 #[cfg(windows)]
 #[test]
-fn a_relay_core_ends_with_its_relay() {
+fn a_relay_has_no_worker_child() {
     let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "on")]);
     let relay = c.child.id();
     assert_eq!(c.call(json!({"command": "echo hi"})).0.lines().next(), Some("hi"));
-    let cores = children_of(relay);
-    let workers: Vec<_> = cores.iter().flat_map(|(core, _)| children_of(*core)).collect();
-    assert!(cores.len() == 1 && !workers.is_empty(), "no core of its own: {cores:?}, below them {workers:?}");
+    let children = children_of(relay);
+    assert!(children.is_empty(), "no worker child and no core process: {children:?}");
     c.child.kill().unwrap();
     c.child.wait().unwrap();
-    let all: Vec<u32> = cores.iter().chain(&workers).map(|(pid, _)| *pid).collect();
-    let until = Instant::now() + Duration::from_secs(5);
-    loop {
-        let left: Vec<_> = lajush::job::processes().unwrap().into_iter().filter(|p| all.contains(&p.pid)).map(|p| p.name).collect();
-        if left.is_empty() {
-            break;
-        }
-        assert!(Instant::now() < until, "outlived the relay: {left:?}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    assert!(children_of(relay).is_empty(), "a lajush child outlived the relay");
 }
 
 /// A relay moves only to a core that answers: an update that is not a
@@ -1439,13 +1541,16 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
     let mut c = Client::start_program(&program, 0, &vars, None);
     let relay = c.child.id();
     assert_eq!(c.call(json!({"command": "echo start"})).0.lines().next(), Some("start"));
-    assert_eq!(relay_core_pids(relay).len(), 1, "one core at the start");
-    let mut current = relay_core_pids(relay)[0];
+    assert_eq!(relay_core_pids(relay).len(), 0, "the first core is the relay process itself");
+    let mut current = relay;
 
-    // Four moves: 2, then 3 cores (two old + current), then still 3. A
+    // Four moves: 1 child core, then 2, then 3, then still 3 — the
+    // local core counts as an old core under the cap, and once it is
+    // ended at the cap the two old cores beside the current are both
+    // child cores. A
     // move can be passed over once under load (the new core not answering
     // in time); writing the update again with other bytes offers it again.
-    for (extra, want) in [(1usize, 2usize), (2, 3), (3, 3), (4, 3)] {
+    for (extra, want) in [(1usize, 1usize), (2, 2), (3, 3), (4, 3)] {
         let before = relay_core_pids(relay);
         let mut moved = None;
         for attempt in 0..5 {
@@ -1809,6 +1914,15 @@ fn thread_count(pid: u32) -> usize {
 fn queued_calls_after_a_batch_reuse_threads() {
     let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
     assert_eq!(c.call(json!({"command": "echo warm"})).0.lines().next(), Some("warm"));
+    // One batch first, so both places' shell engines are warm and
+    // counted in the baseline: what must not grow is the count across
+    // further batches.
+    let batch = c.start_batch(json!({"commands": ["sleep 1; echo a", "sleep 1; echo b"]}));
+    std::thread::sleep(Duration::from_millis(300));
+    let queued = c.start_call(json!({"command": "echo qwarm"}));
+    assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"));
+    assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some("qwarm"));
+    std::thread::sleep(Duration::from_millis(500));
     let baseline = thread_count(c.child.id());
     for round in 0..8 {
         // A batch of two takes both places; a call queued meanwhile starts
@@ -1819,17 +1933,19 @@ fn queued_calls_after_a_batch_reuse_threads() {
         assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"), "round {round}");
         assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some(format!("q{round}").as_str()), "round {round}");
     }
+    // Let stopped engines' threads end before counting.
+    std::thread::sleep(Duration::from_millis(500));
     let after = thread_count(c.child.id());
     assert!(after <= baseline + 2, "threads grew from {baseline} to {after} across batches");
 }
 
-/// Retired workers in idle pooled sessions are reaped when later calls
-/// take a session, not left as zombies until their own session is reused:
-/// background calls spread over several sessions, then plain calls after
-/// the background work ends must leave the server with no zombie child.
+/// Background work spread over several sessions leaves no zombie
+/// child of the server once it has ended and later calls have run:
+/// the external programs are the server's own children now, so an
+/// unreaped one would show here.
 #[cfg(target_os = "linux")]
 #[test]
-fn idle_pooled_sessions_do_not_hold_zombie_workers() {
+fn idle_pooled_sessions_do_not_hold_zombie_children() {
     let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "off"), ("LAJUSH_MAX_CALLS", "4")]);
     let ids: Vec<u64> = (0..4).map(|_| c.start_call(json!({"command": "sleep 1 >/dev/null 2>&1 & echo bg"}))).collect();
     for id in ids {

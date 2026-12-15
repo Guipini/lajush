@@ -1,4 +1,4 @@
-//! Messages between the MCP server and a worker, carried in
+//! Messages between the CLI and a worker (`run_batch`, fallback `run`), carried in
 //! [`crate::frame`] frames.
 //!
 //! The encoding is binary so output bytes pass through untouched: one tag

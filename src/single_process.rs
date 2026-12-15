@@ -62,7 +62,7 @@ type SeenProcesses = Arc<std::sync::Mutex<Vec<(u32, Option<u64>)>>>;
 use std::time::{Duration, Instant};
 
 use crate::config::{CallTimeout, Config};
-use crate::exec_core::{Call, CoreOutcome, Prepared, Readers};
+use crate::exec_core::{Call, CoreOutcome, Others, Prepared, Readers};
 use crate::proto::chunk_capacity;
 use crate::session::{Status, Stream};
 
@@ -753,7 +753,7 @@ fn exec_main(exec: Exec) {
         ids.sort_unstable();
         ids
     };
-    let call = Call { id: 0, cwd: cwd.as_deref(), command: &command, baseline: Some(baseline.as_slice()) };
+    let call = Call { id: 0, cwd: cwd.as_deref(), command: &command, others: Others::OwnJob(Some(baseline.as_slice())) };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         runtime.block_on(crate::exec_core::run_one(prepared, &config, &readers, &spawner, call))
     }));

@@ -749,6 +749,33 @@ pub fn current_tid() -> i32 {
     std::process::id() as i32
 }
 
+/// This thread's id, for naming a thread whose priority may later be
+/// lowered (see [`lower_thread_priority`]).
+pub fn current_thread_id() -> u64 {
+    u64::try_from(current_tid()).unwrap_or_default()
+}
+
+/// Lowers thread `id` to the lowest priority, best-effort: a shell
+/// thread the MCP core could not stop (a busy loop that never yields,
+/// in a process that must live on) then burns only otherwise-idle
+/// processor time instead of starving the calls beside it. The thread
+/// is never raised again: its engine is retired for good when this is
+/// called. Linux only: `setpriority` names a thread there; elsewhere
+/// it names a process, and lowering the whole core would be wrong.
+#[cfg(target_os = "linux")]
+pub fn lower_thread_priority(id: u64) {
+    if let Ok(id) = u32::try_from(id) {
+        // SAFETY: plain arguments; PRIO_PROCESS with a thread id names
+        // that thread on Linux.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, id, 19) };
+    }
+}
+
+/// Off Linux there is no per-thread priority to lower (see the Linux
+/// version); a busy shell thread there keeps its priority.
+#[cfg(not(target_os = "linux"))]
+pub fn lower_thread_priority(_id: u64) {}
+
 /// Process `pid`'s command line, for teardown tracing: what the
 /// single-process run is about to end, in its own words.
 pub fn process_cmdline(pid: u32) -> String {
