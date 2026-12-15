@@ -867,23 +867,32 @@ impl Server {
         }
     }
 
-    fn end(&self, flag: &Arc<AtomicBool>) {
-        self.state().running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
+    /// Unregisters a call, answering whether it was cancelled. The flag
+    /// is read under the state lock, where a cancel sets it, so a cancel
+    /// cannot land between the check and the unregistering.
+    fn end(&self, flag: &Arc<AtomicBool>) -> bool {
+        let mut state = self.state();
+        state.running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
+        flag.load(Ordering::Acquire)
     }
 
     /// Runs one `tools/call` and sends its reply, unless it was cancelled.
     fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         if name != "run" && name != "run_batch" {
-            self.end(flag);
-            return self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
+            if !self.end(flag) {
+                self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
+            }
+            return;
         }
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
             Some(other) => {
-                self.end(flag);
-                return self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}")));
+                if !self.end(flag) {
+                    self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}")));
+                }
+                return;
             }
         };
         if name == "run" { self.run(id, arguments, flag) } else { self.batch(id, arguments, flag) }
@@ -893,8 +902,10 @@ impl Server {
         let mut run = match RunArgs::parse(arguments) {
             Ok(run) => run,
             Err(message) => {
-                self.end(flag);
-                return self.send(&reply(&id, tool_result(&message, true)));
+                if !self.end(flag) {
+                    self.send(&reply(&id, tool_result(&message, true)));
+                }
+                return;
             }
         };
         self.default_cwd(&mut run.cwd);
@@ -903,9 +914,9 @@ impl Server {
             self.core.stats.guessed(hit, hit && self.core.cache.would_keep(&run.command, run.cwd.as_deref()));
         }
         let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, self.core.config.output_cap);
-        self.end(flag);
+        let cancelled = self.end(flag);
         // A cancelled request gets no reply.
-        if outcome.status != Status::Cancelled && !flag.load(Ordering::Acquire) {
+        if outcome.status != Status::Cancelled && !cancelled {
             let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
             let (text, is_error) = render(&outcome, note.as_ref());
             self.core.stats.count(Some(&outcome), note.as_ref(), text.len());
@@ -917,8 +928,10 @@ impl Server {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
             Err(message) => {
-                self.end(flag);
-                return self.send(&reply(&id, tool_result(&message, true)));
+                if !self.end(flag) {
+                    self.send(&reply(&id, tool_result(&message, true)));
+                }
+                return;
             }
         };
         self.default_cwd(&mut batch.cwd);
@@ -944,11 +957,11 @@ impl Server {
             }
         });
         self.give_places(extra);
-        self.end(flag);
+        let cancelled = self.end(flag);
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
         // A cancelled request gets no reply.
-        if flag.load(Ordering::Acquire) && outcomes.iter().any(|o| o.as_ref().is_none_or(|o| o.status == Status::Cancelled)) {
+        if cancelled && outcomes.iter().any(|o| o.as_ref().is_none_or(|o| o.status == Status::Cancelled)) {
             return;
         }
         let mut notes = Vec::with_capacity(count);
