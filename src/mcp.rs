@@ -578,7 +578,7 @@ struct State {
     /// Calls given a place by a batch giving its places back, waiting for
     /// a free thread to run them: a waiting thread is woken for one
     /// instead of a new permanent thread being spawned per call.
-    work: VecDeque<(Value, Value)>,
+    work: VecDeque<(Value, Value, Arc<AtomicBool>)>,
     /// The id and cancel flag of every running call.
     running: Vec<(Value, Arc<AtomicBool>)>,
     /// Stdin has ended.
@@ -696,14 +696,14 @@ impl Server {
                 if state.gone {
                     return;
                 }
-                if let Some((id, params)) = state.work.pop_front() {
+                if let Some((id, params, flag)) = state.work.pop_front() {
                     state.free_threads -= 1;
                     // Someone must go on reading while this thread runs the call.
                     if state.free_threads == 0 {
                         self.spawn_follower(&mut state);
                     }
                     drop(state);
-                    self.run_calls(id, params);
+                    self.run_calls(id, params, flag);
                     continue 'serve;
                 }
                 if !state.reading {
@@ -745,27 +745,34 @@ impl Server {
                         continue;
                     }
                     state.places += 1;
+                    // Registered running under the lock, so a cancel read
+                    // next cannot fall between the place and `begin`.
+                    let flag = Arc::new(AtomicBool::new(false));
+                    state.running.push((id.clone(), flag.clone()));
                     state.free_threads -= 1;
                     // Someone must go on reading while this thread runs the call.
                     if state.free_threads == 0 {
                         self.spawn_follower(&mut state);
                     }
                     drop(state);
-                    self.run_calls(id, params);
+                    self.run_calls(id, params, flag);
                 }
-                Message::Cancel(id) => match state.running.iter().find(|(running, _)| *running == id) {
-                    Some((_, flag)) => flag.store(true, Ordering::Release),
-                    None => {
+                Message::Cancel(id) => {
+                    if let Some(place) = state.work.iter().position(|(waiting, _, _)| *waiting == id) {
+                        // Promoted but not started: drop it and its running
+                        // entry, and give its place to a queued call.
+                        let (_, _, flag) = state.work.remove(place).unwrap();
+                        state.running.retain(|(_, running)| !Arc::ptr_eq(running, &flag));
+                        state.places -= 1;
+                        let spawns = self.promote(&mut state);
+                        drop(state);
+                        self.start_work_threads(spawns);
+                    } else if let Some((_, flag)) = state.running.iter().find(|(running, _)| *running == id) {
+                        flag.store(true, Ordering::Release);
+                    } else {
                         state.queue.retain(|(queued, _)| *queued != id);
-                        if let Some(place) = state.work.iter().position(|(waiting, _)| *waiting == id) {
-                            state.work.remove(place);
-                            state.places -= 1;
-                            let spawns = self.promote(&mut state);
-                            drop(state);
-                            self.start_work_threads(spawns);
-                        }
                     }
-                },
+                }
                 Message::Request(id, method, params) => {
                     drop(state);
                     self.answer(id, &method, &params);
@@ -780,12 +787,18 @@ impl Server {
     }
 
     /// Runs a call, then calls queued meanwhile, in the place the first took.
-    fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value) {
+    fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
-            self.call(id, &params);
+            self.call(id, &params, &flag);
             let mut state = self.state();
             match state.queue.pop_front() {
-                Some((next_id, next_params)) => (id, params) = (next_id, next_params),
+                Some((next_id, next_params)) => {
+                    // Registered under the lock as it leaves the queue, so
+                    // a cancel cannot fall between the two.
+                    flag = Arc::new(AtomicBool::new(state.gone));
+                    state.running.push((next_id.clone(), flag.clone()));
+                    (id, params) = (next_id, next_params);
+                }
                 None => {
                     state.places -= 1;
                     state.free_threads += 1;
@@ -826,6 +839,10 @@ impl Server {
             && let Some(call) = state.queue.pop_front()
         {
             state.places += 1;
+            // Registered running as it is promoted, so a cancel cannot
+            // fall between leaving the queue and starting.
+            let flag = Arc::new(AtomicBool::new(false));
+            state.running.push((call.0.clone(), flag.clone()));
             let waiting = state.free_threads.saturating_sub(usize::from(state.reading)).saturating_sub(state.work.len());
             if waiting == 0 {
                 // Counted free now, so the next decision sees it coming;
@@ -833,7 +850,7 @@ impl Server {
                 state.free_threads += 1;
                 spawns += 1;
             }
-            state.work.push_back(call);
+            state.work.push_back((call.0, call.1, flag));
         }
         if !state.work.is_empty() {
             self.turn.notify_all();
@@ -850,48 +867,43 @@ impl Server {
         }
     }
 
-    /// Notes a call as running, so it can be cancelled; `None` once stdin has ended.
-    fn begin(&self, id: &Value) -> Option<Arc<AtomicBool>> {
-        let mut state = self.state();
-        if state.gone {
-            return None;
-        }
-        let flag = Arc::new(AtomicBool::new(false));
-        state.running.push((id.clone(), flag.clone()));
-        Some(flag)
-    }
-
     fn end(&self, flag: &Arc<AtomicBool>) {
         self.state().running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
     }
 
     /// Runs one `tools/call` and sends its reply, unless it was cancelled.
-    fn call(self: &Arc<Self>, id: Value, params: &Value) {
+    fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         if name != "run" && name != "run_batch" {
+            self.end(flag);
             return self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
         }
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
-            Some(other) => return self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}"))),
+            Some(other) => {
+                self.end(flag);
+                return self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}")));
+            }
         };
-        if name == "run" { self.run(id, arguments) } else { self.batch(id, arguments) }
+        if name == "run" { self.run(id, arguments, flag) } else { self.batch(id, arguments, flag) }
     }
 
-    fn run(&self, id: Value, arguments: Map<String, Value>) {
+    fn run(&self, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut run = match RunArgs::parse(arguments) {
             Ok(run) => run,
-            Err(message) => return self.send(&reply(&id, tool_result(&message, true))),
+            Err(message) => {
+                self.end(flag);
+                return self.send(&reply(&id, tool_result(&message, true)));
+            }
         };
         self.default_cwd(&mut run.cwd);
-        let Some(flag) = self.begin(&id) else { return };
         let hit = self.guesser.lock().unwrap_or_else(PoisonError::into_inner).see(run.cwd.as_deref(), &run.command);
         if let Some(hit) = hit {
             self.core.stats.guessed(hit, hit && self.core.cache.would_keep(&run.command, run.cwd.as_deref()));
         }
-        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, &flag, self.core.config.output_cap);
-        self.end(&flag);
+        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, self.core.config.output_cap);
+        self.end(flag);
         // A cancelled request gets no reply.
         if outcome.status != Status::Cancelled {
             let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
@@ -901,13 +913,15 @@ impl Server {
         }
     }
 
-    fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>) {
+    fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
-            Err(message) => return self.send(&reply(&id, tool_result(&message, true))),
+            Err(message) => {
+                self.end(flag);
+                return self.send(&reply(&id, tool_result(&message, true)));
+            }
         };
         self.default_cwd(&mut batch.cwd);
-        let Some(flag) = self.begin(&id) else { return };
         let start = Instant::now();
         let count = batch.commands.len();
         let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
@@ -919,8 +933,8 @@ impl Server {
         std::thread::scope(|scope| {
             for _ in 0..=extra {
                 scope.spawn(|| {
-                    while let Some(i) = next_slot(&slots, &changed, &batch, &flag) {
-                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, &flag, share);
+                    while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
+                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share);
                         let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                         outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
                         slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
@@ -930,7 +944,7 @@ impl Server {
             }
         });
         self.give_places(extra);
-        self.end(&flag);
+        self.end(flag);
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
         // A cancelled request gets no reply.
