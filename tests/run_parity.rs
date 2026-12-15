@@ -396,14 +396,15 @@ fn background_work_ends_with_the_run() {
         let out = run_backend(single, &[&command], None, &[("LAJUSH_STARTUP_TRACE", "1")]);
         assert_eq!(text(&out.stdout), "started\n", "single={single}: {}", text(&out.stderr));
         assert!(out.elapsed < Duration::from_secs(10), "single={single}: {:?}", out.elapsed);
-        runs.push((single, out));
+        runs.push((single, out, late.exists()));
     }
     std::thread::sleep(Duration::from_secs(4));
-    for (single, out) in &runs {
+    for (single, out, existed_at_return) in &runs {
         let late = dir.join(if *single { "late-single.txt" } else { "late-worker.txt" });
+        let age = std::fs::metadata(&late).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default()).unwrap_or_default();
         assert!(
             !late.exists(),
-            "single={single} background work outlived the run: elapsed={:?} code={:?} late={:?} stderr={}",
+            "single={single} background work outlived the run: elapsed={:?} code={:?} existed_at_return={existed_at_return} late_age={age:?} late={:?} stderr={}",
             out.elapsed,
             out.code,
             std::fs::read_to_string(&late).unwrap_or_default(),
