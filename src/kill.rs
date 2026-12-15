@@ -129,6 +129,14 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         if signal == 0 {
             continue;
         }
+        // In a single-process `lajush run` (#26 C2) the shell is this
+        // process: ending it here would end lajush with no status
+        // mapping, no flushed output and no tree cleanup. Unwind to the
+        // execution boundary instead, which reports the worker-died
+        // status (137) the worker's parent reported for the same kill.
+        if crate::single_process::note_self_kill(pid) {
+            std::panic::panic_any(crate::single_process::SelfKill);
+        }
         let code = u32::try_from(128 + signal).unwrap_or(143);
         if let Err(e) = crate::job::terminate_process(pid, code) {
             let reason =

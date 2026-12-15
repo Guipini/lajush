@@ -130,8 +130,9 @@ fn run_keeps_status_streams_and_stdin() {
     assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "hello\n2\n".to_owned()), "{}", text(&out.stderr));
 }
 
-/// A command that ends its own shell ends the worker, not lajush; nothing
-/// the command started outlives lajush.
+/// A command that ends its own shell gets status 137 (the worker ends,
+/// or single-process intercepts its own `kill` builtin); nothing the
+/// command started outlives lajush.
 #[test]
 fn run_survives_its_shell_and_leaves_nothing_running() {
     let out = run_with(&["run", "kill -9 $$"], None);
@@ -170,8 +171,8 @@ fn sleep_grandchildren() -> Vec<u32> {
     found
 }
 
-/// `--cap 0` runs in a worker of its own too: a command that ends its shell
-/// ends the worker, not lajush, and killing lajush leaves nothing running.
+/// `--cap 0` is contained too: a command that ends its shell gets 137,
+/// and killing lajush leaves nothing running.
 #[test]
 fn run_cap_zero_survives_its_shell_and_leaves_nothing_running() {
     let out = run_with(&["run", "--cap", "0", "kill -9 $$"], None);
@@ -492,7 +493,8 @@ fn run_starts_its_worker_by_forking() {
 /// Startup trace v2 (#26 P0): every line carries pid and epoch_ms with
 /// the stage last, and the parent and worker marks share one epoch
 /// timeline, so a Windows trace (executed worker, own monotonic zero)
-/// can be merged. The stage boundaries P0 measures must all be present.
+/// can be merged. The stage boundaries P0 measures must all be present
+/// for the backend that ran.
 #[test]
 fn startup_trace_lines_carry_pid_epoch_and_stage_last() {
     let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", "true"]).output().expect("run lajush");
@@ -510,7 +512,24 @@ fn startup_trace_lines_carry_pid_epoch_and_stage_last() {
         pids.push(fields[2]);
         stages.push(fields[4]);
     }
-    for stage in [
+    // The stages of the backend that ran: single-process on Windows
+    // (#26 C2), the worker elsewhere. This also proves the dispatch:
+    // a silent fallback would show the other backend's stages.
+    #[cfg(windows)]
+    let expected = &[
+        "main",
+        "cli-command-settled",
+        "cli-program-loaded",
+        "c2-job-assigned",
+        "c2-exec-started",
+        "c2-readers-ready",
+        "c2-ready",
+        "c2-done-sent",
+        "c2-done-received",
+        "cli-dropped",
+    ][..];
+    #[cfg(not(windows))]
+    let expected = &[
         "main",
         "cli-command-settled",
         "cli-program-loaded",
@@ -525,12 +544,15 @@ fn startup_trace_lines_carry_pid_epoch_and_stage_last() {
         "worker-readers-ready",
         "worker-done-sent",
         "cli-dropped",
-    ] {
-        assert!(stages.contains(&stage), "missing {stage} in trace: {err}");
+    ][..];
+    for stage in expected {
+        assert!(stages.contains(stage), "missing {stage} in trace: {err}");
     }
-    // Parent and worker are two processes: at least two pids appear.
     pids.sort_unstable();
     pids.dedup();
+    #[cfg(windows)]
+    assert_eq!(pids.len(), 1, "single-process trace shows more than one process: {err}");
+    #[cfg(not(windows))]
     assert!(pids.len() >= 2, "trace shows one process only: {err}");
 }
 
