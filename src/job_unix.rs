@@ -18,6 +18,8 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -537,35 +539,87 @@ pub fn kill_process(pid: u32) {
     }
 }
 
-/// Stops every other thread of this process where it stands, so no
+/// Threads parked by [`freeze_handler`], counted so the teardown can
+/// wait until every thread it signalled is actually parked before it
+/// kills a descendant and wakes the task waiting on it.
+#[cfg(target_os = "linux")]
+static FREEZE_PARKED: AtomicUsize = AtomicUsize::new(0);
+
+/// Parks the thread that receives the teardown freeze signal, for good:
+/// the caller ends the process immediately after, so the thread never
+/// resumes normal work. Only async-signal-safe operations: one atomic
+/// increment and `pause`.
+#[cfg(target_os = "linux")]
+extern "C" fn freeze_handler(_signal: i32) {
+    FREEZE_PARKED.fetch_add(1, Ordering::SeqCst);
+    loop {
+        // SAFETY: no preconditions; pause waits for a signal, and any
+        // other signal's handler returning only re-enters the wait.
+        unsafe { libc::pause() };
+    }
+}
+
+/// Parks every other thread of this process where it stands, so no
 /// background shell task can run another command while the
 /// single-process run tears its tree down (#26 C2): killing a
 /// descendant first would wake the task waiting on it, which could then
 /// run its next command (`echo late > file` after a killed `sleep`) —
-/// in the worker that task died with the worker process. The thread
-/// list is gathered before the first stop, and nothing here allocates
-/// after it, so a thread stopped mid-allocation cannot deadlock the
-/// teardown. The caller must end the process without returning to
-/// normal work: stopped threads never resume.
+/// in the worker that task died with the worker process.
+///
+/// This must not use `SIGSTOP`: a stop signal's default action applies
+/// to the whole thread group even when `tgkill` names one thread, so
+/// the thread doing the teardown stopped with the rest whenever the
+/// stop landed before its `_exit` — the intermittent Linux CI hang at
+/// 81202f2/b2e9fd8, where simple single-process commands (`echo out`,
+/// `exit 300`) never ended. A caught signal is delivered to the named
+/// thread alone, so `SIGUSR2` with a parking handler freezes each
+/// other thread and leaves the caller running. The handler is
+/// installed only here, at teardown, after the command's outcome is
+/// claimed: during the command the signal keeps its default action, as
+/// in the worker.
+///
+/// The wait is bounded: a thread that cannot take the signal (blocked
+/// mask, uninterruptible sleep, already exiting) must not hold the
+/// teardown, and a signalled thread that has since exited counts as
+/// parked. The caller must end the process without returning to
+/// normal work: parked threads never resume.
 #[cfg(target_os = "linux")]
 pub fn stop_other_threads() {
+    // SAFETY: installing the parking handler for the teardown signal;
+    // nothing else in the process uses SIGUSR2.
+    unsafe { libc::signal(libc::SIGUSR2, freeze_handler as *const () as usize) };
     let me = std::process::id() as i32;
     // SAFETY: plain arguments; gettid cannot fail.
     let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
-    let mut tids: Vec<i32> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
-        for entry in entries.flatten() {
-            if let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok())
-                && tid != mine
-            {
-                tids.push(tid);
+    let parked_at_start = FREEZE_PARKED.load(Ordering::SeqCst);
+    let mut signalled: Vec<i32> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        let mut fresh = false;
+        if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
+            for entry in entries.flatten() {
+                let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+                if tid == mine || signalled.contains(&tid) {
+                    continue;
+                }
+                fresh = true;
+                // SAFETY: plain arguments; tgkill names the thread
+                // within this process, so a recycled tid cannot park
+                // another process's thread.
+                if unsafe { libc::syscall(libc::SYS_tgkill, me, tid, libc::SIGUSR2) } == 0 {
+                    signalled.push(tid);
+                }
             }
         }
-    }
-    for tid in tids {
-        // SAFETY: plain arguments; tgkill names the thread within this
-        // process, so a recycled tid cannot stop another process.
-        unsafe { libc::syscall(libc::SYS_tgkill, me, tid, libc::SIGSTOP) };
+        let parked = FREEZE_PARKED.load(Ordering::SeqCst) - parked_at_start;
+        // A signalled thread still present is either parked or on its
+        // way; one that exited before taking the signal is done either
+        // way and must not hold the wait.
+        let alive = signalled.iter().filter(|tid| std::path::Path::new(&format!("/proc/self/task/{tid}")).exists()).count();
+        if (!fresh && parked >= alive) || Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
