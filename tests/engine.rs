@@ -1711,10 +1711,14 @@ fn awk_dev_full_flush_failures_are_fatal() {
     // both pipes first at the end. All gawk 5.2.1's answers
     // with standard output redirected to a file.
     awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "after"; print "x" > "/dev/full"}'; echo rc=$?"#, "after\ny\nrc=2\n", flush);
+    // The pipe writes to a file here, not standard output: a
+    // `cat` to the same stdout races the buffered `after` line
+    // (CI at 42545d4 got "y\nafter\nrc=2\n"), while the fatal
+    // printf and the pipe still running are what this case pins.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{printf "" > "/dev/full"; print "y" | "cat"; print "after"; printf "%70000s", "" > "/dev/full"}'; echo rc=$?"#,
-        "after\ny\nrc=2\n",
+        r#"awk 'BEGIN{printf "" > "/dev/full"; print "y" | "cat > pipe-order.txt"; print "after"; printf "%70000s", "" > "/dev/full"}'; echo rc=$?; cat pipe-order.txt"#,
+        "after\nrc=2\ny\n",
         "awk: cmd. line:1: fatal: printf to \"/dev/full\" failed: No space left on device\n",
     );
     awk_case_exact(
