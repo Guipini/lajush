@@ -59,14 +59,18 @@ pub fn current_program() -> std::io::Result<PathBuf> {
 /// process's own file. The pointer is a plain file (not a symlink) so it
 /// works on Windows too, where symlinks need Developer Mode.
 fn current_install_exe_from(exe: &std::path::Path) -> Option<PathBuf> {
-    let name = exe.file_name()?;
-    let version_dir = exe.parent()?;
-    let root = version_dir.parent()?;
-    // The pointer is read and validated by the layout module, so this
-    // cannot drift from the tag rules swap_to and the shim use: a tag
-    // with a separator, a space, or `.`/`..` is refused there.
-    let tag = crate::layout::read_pointer(root)?;
-    let candidate = root.join(tag).join(name);
+    // The layout module finds the root from a versioned binary and from
+    // the launcher alike (`<prefix>/bin/lajush` -> `<prefix>/lib/lajush`),
+    // and reads and validates the pointer, so this cannot drift from
+    // the tag rules swap_to and the shim use: a tag with a separator, a
+    // space, or `.`/`..` is refused there. Naming the pointer's binary
+    // directly matters for speed as well as meaning: a relay started
+    // from the launcher used to start its first core from the launcher,
+    // whose shim then started the pointer's binary as a further
+    // process on the cold path.
+    let root = crate::layout::root_for(exe)?;
+    let tag = crate::layout::read_pointer(&root)?;
+    let candidate = crate::layout::version_exe(&root, &tag);
     candidate.is_file().then_some(candidate)
 }
 
@@ -168,5 +172,26 @@ mod tests {
         std::fs::remove_file(root.join("current")).unwrap();
         assert_eq!(current_install_exe_from(&exe8), None, "no pointer file, no install exe");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// From the launcher (`<prefix>/bin/lajush`, the path clients run)
+    /// the current program is the pointer's binary under
+    /// `<prefix>/lib/lajush`, named directly: a relay starting its
+    /// first core from the launcher would pay a shim process that
+    /// starts this same binary again.
+    #[test]
+    fn the_launcher_names_the_pointers_binary_directly() {
+        let prefix = std::env::temp_dir().join(format!("lajush-self-exe-launcher-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&prefix);
+        let root = prefix.join("lib").join("lajush");
+        let exe8 = root.join("v0.0.8").join("lajush");
+        std::fs::create_dir_all(exe8.parent().unwrap()).unwrap();
+        std::fs::write(&exe8, b"v8").unwrap();
+        std::fs::write(root.join("current"), "v0.0.8\n").unwrap();
+        let launcher = prefix.join("bin").join("lajush");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::write(&launcher, b"launcher").unwrap();
+        assert_eq!(current_install_exe_from(&launcher), Some(exe8));
+        let _ = std::fs::remove_dir_all(&prefix);
     }
 }

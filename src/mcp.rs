@@ -114,6 +114,19 @@ pub(crate) const MIN_BATCH_SHARE: usize = 2048;
 /// or through a relay (`LAJUSH_SHARED`, `LAJUSH_RELAY`).
 mod http;
 
+/// Bounds the kept output files a little after start, off the cold
+/// path: the sweep walks a directory, and nothing in `initialize` or
+/// the first call depends on it. A server that ends before the delay
+/// leaves the bounding to the next server's sweep, as a server that
+/// ends at any point leaves its kept files to a later sweep (#54).
+pub(crate) fn sweep_later(files: &output::OutputFiles) {
+    let files = files.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        output::sweep(&files);
+    });
+}
+
 /// `lajush mcp --http <address>`: serves MCP over Streamable HTTP at
 /// `address`, every session over one core (see [`http`]).
 pub fn http_main(address: &str) -> i32 {
@@ -125,7 +138,7 @@ pub fn http_main(address: &str) -> i32 {
         }
     };
     crate::job::keep_std_handles_private();
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     i32::from(http::main(config, address))
 }
 
@@ -164,7 +177,7 @@ fn main_as(relaying: bool) -> i32 {
             return 1;
         }
     };
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     let input: ReadLine = Box::new(|line: &mut Vec<u8>| io::stdin().lock().read_until(b'\n', line));
     let core = Arc::new(Core::new(config, program));
     let server = Arc::new(Server::new(core.clone(), input, Box::new(io::stdout())));
@@ -307,7 +320,7 @@ pub fn core_main(name: &str) -> u8 {
             return 1;
         }
     };
-    output::sweep(&config.output_files);
+    sweep_later(&config.output_files);
     let idle = config.core_idle;
     let core = Arc::new(Core::new(config, program));
     let clients = Arc::new(std::sync::atomic::AtomicUsize::new(0));

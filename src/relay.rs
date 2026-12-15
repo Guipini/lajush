@@ -27,6 +27,15 @@
 //! Every core is in a job that ends it with the relay. When the client's
 //! input ends, the relay ends the cores' input, waits for them, removes the
 //! copies and ends with the status of the core it last used.
+//!
+//! Nothing that only housekeeping needs sits on the cold path: removing
+//! stale copies, sweeping kept output files and hashing the current
+//! program (the baseline an update candidate is compared against) run
+//! on a delayed background thread, so `initialize` and the first call
+//! never wait on a directory walk or on reading and hashing a ~26 MB
+//! binary. A candidate update that appears before the baseline hash
+//! lands is still decided correctly: its own bytes are hashed then,
+//! and a move to identical bytes is at worst not skipped.
 
 use crate::config::Config;
 use crate::job::Job;
@@ -37,7 +46,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -50,6 +59,11 @@ const COPY: &str = ".core-";
 
 /// Old cores kept beside the current one; past this the oldest is ended.
 const OLD_CORES_CAP: usize = 2;
+
+/// How long housekeeping (stale copies, the kept-output sweep, the
+/// baseline hash) waits after start, so it cannot compete with
+/// `initialize` and the first call for the machine.
+const HOUSEKEEPING_DELAY: Duration = Duration::from_millis(250);
 
 /// One core: a child `lajush core`.
 struct Core {
@@ -107,6 +121,9 @@ struct Relay {
     /// How many copies this relay has made; the next copy's number.
     made: usize,
     said: Start,
+    /// The baseline hash of `program`, from the housekeeping thread
+    /// when it lands; taken once.
+    baseline: Option<Receiver<Option<String>>>,
 }
 
 /// Relays this process's stdin and stdout to a core of its own until stdin
@@ -119,7 +136,6 @@ pub fn main(config: &Config) -> i32 {
             return 1;
         }
     };
-    remove_stale_copies(&program);
     let job = match Job::new() {
         Ok(j) => j,
         Err(e) => {
@@ -129,8 +145,19 @@ pub fn main(config: &Config) -> i32 {
     };
     let shared = Shared::default();
     let ready = config.ready;
-    let mut relay =
-        Relay { program, job, shared, ready, cores: Vec::new(), next_core: 1, known: Known::default(), made: 0, said: Start::default() };
+    let baseline = housekeeping(&program, config);
+    let mut relay = Relay {
+        program,
+        job,
+        shared,
+        ready,
+        cores: Vec::new(),
+        next_core: 1,
+        known: Known::default(),
+        made: 0,
+        said: Start::default(),
+        baseline: Some(baseline),
+    };
     match start(&relay.program, None, 0, &relay.job, &relay.shared) {
         Ok(core) => {
             relay.cores.push(core);
@@ -156,7 +183,36 @@ pub fn main(config: &Config) -> i32 {
     relay.end()
 }
 
+/// The delayed housekeeping thread: stale copies beside `program`,
+/// the kept-output sweep, and the baseline hash of `program` (sent
+/// back for [`Known::baseline`]). Detached on purpose: a relay that
+/// ends before the delay leaves all three to the next relay, and
+/// ending never waits on them.
+fn housekeeping(program: &Path, config: &Config) -> Receiver<Option<String>> {
+    let (tx, rx) = channel();
+    let program = program.to_path_buf();
+    let files = config.output_files.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(HOUSEKEEPING_DELAY);
+        remove_stale_copies(&program);
+        crate::output::sweep(&files);
+        let hash = std::fs::read(&program).ok().map(|bytes| crate::update::sha256_hex(&bytes));
+        let _ = tx.send(hash);
+    });
+    rx
+}
+
 impl Relay {
+    /// Takes the baseline hash if the housekeeping thread has sent it.
+    fn check_baseline(&mut self) {
+        if let Some(rx) = &self.baseline
+            && let Ok(hash) = rx.try_recv()
+        {
+            self.known.baseline = hash;
+            self.baseline = None;
+        }
+    }
+
     /// Passes one line of the client's to the current core, after moving to
     /// a new update if the line is a request and no request waits.
     fn pass(&mut self, line: &[u8]) {
@@ -175,6 +231,7 @@ impl Relay {
             }
             _ => {}
         }
+        self.check_baseline();
         let idle = id.is_some() && lock(&self.shared).pending.is_empty();
         // A core moved to on `initialize` has answered it already, to the client.
         if idle
@@ -438,6 +495,38 @@ struct Known {
     /// a version the pointer names before its binary appears is logged
     /// once, not on every idle request while it stays missing.
     missing_logged: Option<String>,
+    /// The hash of the program the relay started from, once the
+    /// housekeeping thread has read it (see [`housekeeping`]). Until
+    /// it lands, `core_content`/`contents` may not know the starting
+    /// bytes yet: a candidate is then moved to rather than skipped as
+    /// identical, which is safe, and the first look never hashes.
+    baseline: Option<String>,
+}
+
+impl Known {
+    /// Folds the baseline hash in where it belongs: the starting
+    /// core's content in the versioned layout (only while that core
+    /// is still the one served, so a late baseline never overwrites
+    /// a moved-to core's hash), the program's own content beside a
+    /// single-file install.
+    fn apply_baseline(&mut self, program: &Path) {
+        let Some(hash) = self.baseline.clone() else { return };
+        if let Some(root) = crate::layout::root_for(program) {
+            if self.core_content.is_none() {
+                let own = program
+                    .parent()
+                    .and_then(|dir| dir.file_name())
+                    .and_then(|name| name.to_str())
+                    .filter(|name| program == crate::layout::version_exe(&root, name));
+                if own.is_some() && self.core_tag.as_deref() == own {
+                    self.core_content = Some(hash);
+                }
+            }
+        } else if !self.program_read {
+            self.program_read = true;
+            self.contents.insert(hash);
+        }
+    }
 }
 
 /// A file's write time and length, when both can be read: the cheap
@@ -462,13 +551,24 @@ fn stat_of(path: &Path) -> Option<(SystemTime, u64)> {
 /// and its content re-read when the stat changed or once a minute,
 /// so a same-size change with a preserved write time is caught as
 /// well, just not instantly.
+///
+/// The first look reads no binary at all: it learns the starting tag
+/// and stat only, and the starting bytes' hash arrives later from
+/// the housekeeping thread ([`Known::baseline`]). Hashing ~26 MB on
+/// `initialize` put that read on every cold start for a comparison
+/// only an actual candidate needs; a candidate that beats the
+/// baseline is hashed itself and moved to even if its bytes turn
+/// out identical, so the deferral can cost a pointless move, never
+/// a missed update.
 fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
+    known.apply_baseline(program);
     if let Some(root) = crate::layout::root_for(program) {
         let tag = crate::layout::read_pointer(&root)?;
         // The first look learns what the current core serves: the
         // version this process started from, or, when started from the
-        // launcher, the version the pointer names (the shim started
-        // that one).
+        // launcher, the version the pointer names (the first core runs
+        // that binary directly). Tag and stat only — no binary is read
+        // here; the content hash is the housekeeping baseline.
         if known.core_tag.is_none() {
             let own = program
                 .parent()
@@ -478,31 +578,18 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
                 .map(str::to_owned);
             match own {
                 Some(own) => {
-                    if let Ok(bytes) = std::fs::read(program) {
-                        known.core_content = Some(crate::update::sha256_hex(&bytes));
-                        known.core_stat = stat_of(program);
-                        known.core_checked = Some(Instant::now());
-                    }
+                    known.core_stat = stat_of(program);
+                    known.core_checked = Some(Instant::now());
                     known.core_tag = Some(own);
                 }
                 None => {
                     known.core_tag = Some(tag.clone());
-                    // The relay runs from the launcher, not from a
-                    // versioned binary, so the core it serves is the
-                    // version the pointer names (the shim started that
-                    // one): its bytes are the baseline the
-                    // identical-bytes skip below compares against.
-                    // Without this the skip never fires for a
-                    // launcher-started relay — core_content stays None
-                    // and every new tag looks like a move.
                     let exe = crate::layout::version_exe(&root, &tag);
-                    if let Ok(bytes) = std::fs::read(&exe) {
-                        known.core_content = Some(crate::update::sha256_hex(&bytes));
-                        known.core_stat = stat_of(&exe);
-                        known.core_checked = Some(Instant::now());
-                    }
+                    known.core_stat = stat_of(&exe);
+                    known.core_checked = Some(Instant::now());
                 }
             }
+            known.apply_baseline(program);
         }
         // The pointer names the version the core already runs,
         // including after a rollback to the relay's starting version.
@@ -535,9 +622,17 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
             };
             let hash = crate::update::sha256_hex(&bytes);
             known.pointer_tag = Some(tag);
+            let stat_changed = stat != known.core_stat;
             known.core_stat = stat;
             known.core_checked = Some(Instant::now());
             if known.core_content.as_deref() == Some(hash.as_str()) {
+                return None;
+            }
+            if known.core_content.is_none() && !stat_changed {
+                // The baseline never landed (its thread failed) and
+                // nothing about the file changed: adopt these bytes
+                // as the baseline instead of moving to them.
+                known.core_content = Some(hash);
                 return None;
             }
             known.core_content = Some(hash);
@@ -764,6 +859,8 @@ mod tests {
         let program = crate::layout::version_exe(&root, "v0.0.8");
         let mut known = Known::default();
         assert_eq!(new_update(&program, &mut known), None, "the pointer names the program's own version");
+        assert_eq!(known.core_content, None, "the first look hashes nothing; the baseline is deferred");
+        assert!(known.core_stat.is_some(), "the first look learns the stat latch");
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.9").unwrap();
         assert_eq!(new_update(&program, &mut known), Some(crate::layout::version_exe(&root, "v0.0.9")));
         assert_eq!(new_update(&program, &mut known), None, "looked at already: the pointer tag has not changed");
@@ -853,9 +950,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// A relay started from the launcher learns the running core's bytes
-    /// on its first look, so identical bytes under a new tag are skipped
-    /// there too — not only when the relay runs from a versioned binary.
+    /// A relay started from the launcher serves the pointer's binary
+    /// directly (its program is that binary), and once the deferred
+    /// baseline hash lands, identical bytes under a new tag are
+    /// skipped there too. Before it lands the first look knows the
+    /// tag and stat only.
     #[test]
     fn a_launcher_started_relay_skips_identical_bytes() {
         let dir = std::env::temp_dir().join(format!("lajush_relay_launcher_{}", std::process::id()));
@@ -865,13 +964,15 @@ mod tests {
         std::fs::create_dir_all(exe8.parent().unwrap()).unwrap();
         std::fs::write(&exe8, b"old").unwrap();
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
-        let program = dir.join("bin").join("lajush");
-        std::fs::create_dir_all(program.parent().unwrap()).unwrap();
-        std::fs::write(&program, b"launcher").unwrap();
+        let program = exe8.clone();
         let mut known = Known::default();
         assert_eq!(new_update(&program, &mut known), None, "the pointer names the running version");
+        assert_eq!(known.core_content, None, "no hash on the first look");
+        // The housekeeping baseline lands.
+        known.baseline = Some(crate::update::sha256_hex(b"old"));
+        assert_eq!(new_update(&program, &mut known), None, "still the running version");
         let old_hash = crate::update::sha256_hex(b"old");
-        assert_eq!(known.core_content.as_deref(), Some(old_hash.as_str()), "the first look learns the core's bytes");
+        assert_eq!(known.core_content.as_deref(), Some(old_hash.as_str()), "the baseline becomes the core's content");
         // Identical bytes under a new tag: no move.
         let exe10 = crate::layout::version_exe(&root, "v0.0.10");
         std::fs::create_dir_all(exe10.parent().unwrap()).unwrap();
@@ -915,6 +1016,7 @@ mod tests {
                 initialize: Some((b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}".to_vec(), "1".to_owned())),
                 initialized: None,
             },
+            baseline: None,
         };
         // The "new core" is a text file, so it cannot start.
         assert_eq!(relay.move_to_update(), None, "the new core cannot start");
