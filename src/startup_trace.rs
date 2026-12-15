@@ -66,30 +66,44 @@ fn format_line(elapsed_ms: f64, pid: u32, epoch_ms: f64, stage: &str) -> String 
 }
 
 /// Prints one trace line for `stage` when tracing is on, nothing otherwise.
-/// On Unix the line goes out in a single `write`, so in the usual case (a
-/// short line to a pipe, atomic up to `PIPE_BUF`) the marks of two
-/// processes sharing one standard error do not interleave mid-line, as
-/// split `eprintln!` writes once garbled them. Best-effort only: a partial
-/// write or `EINTR` drops the rest of the line without a retry, and the
-/// `PIPE_BUF` guarantee does not cover a file or a terminal. Off Unix
-/// there is no `libc` to write with (it is a `cfg(unix)` dependency), so
-/// the line goes through the standard error stream as it did before the
-/// single-write change, garble and all — this is diagnostics, never output
-/// a caller may rely on.
-// The count cast is to the platform's `size_t`, so it is only redundant
-// where that is `usize` itself.
-#[cfg_attr(unix, allow(clippy::unnecessary_cast))]
+/// The line goes out in a single direct write (see [`write_direct`]), so
+/// in the usual case (a short line to a pipe, atomic up to `PIPE_BUF`)
+/// the marks of two processes sharing one standard error do not
+/// interleave mid-line, as split `eprintln!` writes once garbled them.
 pub fn mark(stage: &str) {
     if enabled() {
         let line = format_line(start().elapsed().as_secs_f64() * 1000.0, std::process::id(), epoch_ms(), stage);
-        #[cfg(unix)]
-        // SAFETY: plain arguments; the write is one call, and a failure
-        // here is diagnostic only.
-        unsafe {
-            libc::write(2, line.as_ptr().cast(), line.len() as _);
-        }
-        #[cfg(not(unix))]
-        eprint!("{line}");
+        write_direct(line.as_bytes());
+    }
+}
+
+/// Writes `bytes` to standard error in one call, bypassing the standard
+/// library's stderr lock. Best-effort only: a partial write or `EINTR`
+/// drops the rest without a retry, and the `PIPE_BUF` guarantee does not
+/// cover a file or a terminal. This is diagnostics, never output a
+/// caller may rely on.
+///
+/// Bypassing the lock is load-bearing in a single-process `lajush run`
+/// (#26 C2): the waiting thread holds the stderr lock for the whole run,
+/// so a mark from the execution thread through `eprint!` waited on it
+/// until the ready deadline and the run failed with 125 — in the worker
+/// the same mark was in another process, with a lock of its own.
+// The count cast is to the platform's `size_t`, so it is only redundant
+// where that is `usize` itself.
+#[cfg_attr(unix, allow(clippy::unnecessary_cast))]
+pub fn write_direct(bytes: &[u8]) {
+    #[cfg(unix)]
+    // SAFETY: plain arguments; the write is one call, and a failure
+    // here is diagnostic only.
+    unsafe {
+        libc::write(2, bytes.as_ptr().cast(), bytes.len() as _);
+    }
+    #[cfg(windows)]
+    crate::job::write_stderr_direct(bytes);
+    #[cfg(not(any(unix, windows)))]
+    {
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(bytes);
     }
 }
 

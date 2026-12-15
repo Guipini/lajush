@@ -60,12 +60,8 @@ fn normalized(bytes: &[u8]) -> Vec<u8> {
     let mut out = String::new();
     for line in text.lines() {
         let mut line = line.to_owned();
-        if line.contains("bytes cut") {
-            if let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) {
-                if a < b {
-                    line.replace_range(a + 1..b, "FILE");
-                }
-            }
+        if line.contains("bytes cut") && let (Some(a), Some(b)) = (line.find('"'), line.rfind('"')) && a < b {
+            line.replace_range(a + 1..b, "FILE");
         }
         for marker in ["timed out after ", "died after "] {
             if let Some(at) = line.find(marker) {
@@ -302,16 +298,25 @@ fn output_streams_before_the_command_ends() {
             .expect("run lajush");
         let mut stdout = child.stdout.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
+        // The reader keeps the pipe open after the first chunk and reads
+        // to the end: dropping it here would close lajush's stdout under
+        // the second line, and 141 (reader gone) would be the right
+        // status, not the 0 this test asserts.
         std::thread::spawn(move || {
             let mut buf = [0u8; 64];
             let n = stdout.read(&mut buf).unwrap_or(0);
             let _ = tx.send(buf[..n].to_vec());
+            let mut rest = Vec::new();
+            let _ = stdout.read_to_end(&mut rest);
+            let _ = tx.send(rest);
         });
         let first =
             rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("single={single}: no output before the command ended"));
         assert_eq!(text(&first), "first\n", "single={single}");
         let out = child.wait_with_output().unwrap();
         assert_eq!(out.status.code(), Some(0), "single={single}");
+        let rest = rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| panic!("single={single}: no output after the first chunk"));
+        assert_eq!(text(&rest), "second\n", "single={single}");
     }
 }
 

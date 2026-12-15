@@ -395,7 +395,7 @@ impl RunBackend {
             }
             Self::Single(single) => {
                 let code = finish_output();
-                single.finish(status, code)
+                single.finish(code)
             }
         }
     }

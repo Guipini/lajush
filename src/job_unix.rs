@@ -515,6 +515,73 @@ pub fn terminate_process(pid: u32, _exit_code: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Stops process `pid` where it stands (`SIGSTOP`), without waiting: it
+/// starts nothing more, and a shell task waiting on it does not wake.
+/// Best-effort, for the single-process run's teardown (#26 C2), where the
+/// process is about to end and only the order of deaths matters.
+pub fn stop_process(pid: u32) {
+    if let Ok(id) = i32::try_from(pid) {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(id, libc::SIGSTOP) };
+    }
+}
+
+/// Ends process `pid` (`SIGKILL`), without waiting for it to be reaped:
+/// the caller ends this process immediately after, and the descendant's
+/// death does not need this process to observe it. Best-effort, as
+/// [`stop_process`].
+pub fn kill_process(pid: u32) {
+    if let Ok(id) = i32::try_from(pid) {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(id, libc::SIGKILL) };
+    }
+}
+
+/// Stops every other thread of this process where it stands, so no
+/// background shell task can run another command while the
+/// single-process run tears its tree down (#26 C2): killing a
+/// descendant first would wake the task waiting on it, which could then
+/// run its next command (`echo late > file` after a killed `sleep`) —
+/// in the worker that task died with the worker process. The thread
+/// list is gathered before the first stop, and nothing here allocates
+/// after it, so a thread stopped mid-allocation cannot deadlock the
+/// teardown. The caller must end the process without returning to
+/// normal work: stopped threads never resume.
+#[cfg(target_os = "linux")]
+pub fn stop_other_threads() {
+    let me = std::process::id() as i32;
+    // SAFETY: plain arguments; gettid cannot fail.
+    let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+    let mut tids: Vec<i32> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
+        for entry in entries.flatten() {
+            if let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) && tid != mine {
+                tids.push(tid);
+            }
+        }
+    }
+    for tid in tids {
+        // SAFETY: plain arguments; tgkill names the thread within this
+        // process, so a recycled tid cannot stop another process.
+        unsafe { libc::syscall(libc::SYS_tgkill, me, tid, libc::SIGSTOP) };
+    }
+}
+
+/// Off Linux there is no per-thread stop to freeze a background task
+/// with; the teardown there keeps the kill-then-exit order and its
+/// small race. Single-process is a test path off Windows either way.
+#[cfg(not(target_os = "linux"))]
+pub fn stop_other_threads() {}
+
+/// Ends this process at once with `code`, running no destructors or
+/// exit handlers: the single-process teardown's last step, after the
+/// output is flushed and the other threads are stopped, where a normal
+/// exit could wait on a lock a stopped thread holds.
+pub fn exit_now(code: i32) -> ! {
+    // SAFETY: plain argument; _exit never returns.
+    unsafe { libc::_exit(code) }
+}
+
 /// Whether process `pid` still runs, as `kill(pid, 0)` asks: one this
 /// process may not signal counts as running.
 pub fn process_alive(pid: u32) -> bool {

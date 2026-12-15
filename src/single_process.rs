@@ -15,9 +15,11 @@
 //! this process joins a kill-on-close job of its own ([`Containment`]),
 //! so every descendant is in the job from its first instruction — no
 //! spawn/assign race — and nothing the command started outlives this
-//! process: descendants are ended by name when the command ends, times
-//! out or is cancelled, and the job handle, leaked on purpose, is closed
-//! by the operating system as this process ends, killing anything left.
+//! process: when the command ends, times out or is cancelled, this
+//! process ends, the operating system closes the job handle it leaked
+//! on purpose, and the tree ends in that same instant — a background
+//! task in this process gets no window to run on after a descendant's
+//! death, as it got none when the worker died.
 //! If the job cannot be made or joined, nothing has run yet and the
 //! caller falls back to the worker; once joined there is no fallback,
 //! because a command must never run twice.
@@ -125,10 +127,22 @@ fn wanted() -> bool {
 /// off Windows (the forced test path) descendants are found by scanning
 /// for them instead, against the baseline taken before the command ran.
 struct Containment {
+    /// The kill-on-close job this process joined. Held open, never read
+    /// after the join: ending this process closes the last handle (the
+    /// job is unnamed and its handle is not inheritable, so no descendant
+    /// holds another), and that close ends the whole tree in the same
+    /// instant the background tasks in this process die — there is no
+    /// order in which a descendant's death can wake one to run on.
+    /// Killing descendants by name first, then exiting, gave exactly
+    /// that window: the poll between the kill and the exit let a
+    /// background task run its next command (observed on Windows and
+    /// Linux CI at f25b43c, `echo late` after a killed `sleep`).
     #[cfg(windows)]
+    #[allow(dead_code)]
     job: crate::job::Job,
-    /// Processes that were already here before the command: this process
-    /// on Windows; its descendants (normally none) off it.
+    /// Processes that were already here before the command: its
+    /// descendants (normally none) off Windows.
+    #[cfg(not(windows))]
     baseline: Vec<u32>,
 }
 
@@ -141,7 +155,7 @@ impl Containment {
             let job = crate::job::Job::new()?;
             job.assign_self()?;
             crate::startup_trace::mark("c2-job-assigned");
-            Ok(Self { job, baseline: vec![std::process::id()] })
+            Ok(Self { job })
         }
         #[cfg(not(windows))]
         {
@@ -149,45 +163,60 @@ impl Containment {
         }
     }
 
-    /// The processes the command left running: in the job (or descended
-    /// from this process) and not in the baseline.
-    fn extras(&self) -> Vec<u32> {
+    /// Ends this process with `code`, and everything the command left
+    /// running with it. Never returns: this process is spent, and
+    /// returning would give background tasks a window the worker's
+    /// death never gave them. The caller has already finished and
+    /// flushed the output.
+    fn end_process(&self, code: i32) -> ! {
         #[cfg(windows)]
-        let ids = self.job.process_ids().unwrap_or_default();
+        {
+            // Nothing to kill by name: process exit closes the job's
+            // last handle and the tree ends with this process (see the
+            // field docs), console host included.
+            std::process::exit(code)
+        }
         #[cfg(not(windows))]
-        let ids = descendants();
-        let me = std::process::id();
-        ids.into_iter().filter(|id| *id != me && !self.baseline.contains(id)).collect()
+        {
+            self.end_tree();
+            crate::job::exit_now(code)
+        }
     }
 
-    /// Ends everything the command left running, by name, until none is
-    /// left or a bound passes: a descendant spawning while it dies is
-    /// caught by the next look, and the job's kill-on-close (Windows) is
-    /// the backstop at process exit for anything past the bound. A lone
-    /// console host beside a clean command is left, as the worker's
-    /// release left it: it ends with this process.
-    fn terminate_descendants(&self, clean: bool) {
+    /// The processes the command left running: descended from this
+    /// process and not in the baseline.
+    #[cfg(not(windows))]
+    fn extras(&self) -> Vec<u32> {
+        let me = std::process::id();
+        descendants().into_iter().filter(|id| *id != me && !self.baseline.contains(id)).collect()
+    }
+
+    /// Ends everything the command left running, in an order that gives
+    /// no background task a window to run on: descendants are stopped
+    /// where they stand (they start nothing more, and a task waiting on
+    /// one does not wake), this process's other threads are stopped (a
+    /// background task cannot run its next command), and only then are
+    /// the descendants killed. The scan repeats while new descendants
+    /// appear — one spawning before its stop landed is caught by the
+    /// next look — bounded, as the worker's teardown was.
+    #[cfg(not(windows))]
+    fn end_tree(&self) {
         let until = Instant::now() + Duration::from_secs(2);
+        let mut extras = self.extras();
         loop {
-            let extras = self.extras();
-            let left: Vec<u32> = if clean {
-                // Alone but for a verified console host is clean, as in
-                // `Worker::release`; anything else is leftover work.
-                match extras.as_slice() {
-                    [] => Vec::new(),
-                    [only] if crate::job::is_console_host(*only) => Vec::new(),
-                    _ => extras,
-                }
-            } else {
-                extras
-            };
-            if left.is_empty() || Instant::now() >= until {
-                return;
+            for pid in &extras {
+                crate::job::stop_process(*pid);
             }
-            for pid in left {
-                let _ = crate::job::terminate_process(pid, 1);
+            let now = self.extras();
+            let grew = now.iter().any(|pid| !extras.contains(pid));
+            extras = now;
+            if !grew || Instant::now() >= until {
+                break;
             }
-            std::thread::sleep(Duration::from_millis(10));
+        }
+        crate::job::stop_other_threads();
+        for pid in &extras {
+            crate::job::kill_process(*pid);
         }
     }
 }
@@ -341,13 +370,16 @@ pub fn try_start(command: &str, cwd: Option<&str>, stdin: Option<File>, frame_li
 /// in the worker they went to its null device. The hook stays silent
 /// while single-process is active, except under startup tracing, where
 /// the worker's stderr was inherited and its panics were visible too.
+/// The traced panic goes out through the direct write, not the previous
+/// hook: that hook takes the stderr lock the waiting thread holds for
+/// the whole run, and a panic that waited on it would never reach the
+/// execution boundary that reports it.
 fn install_panic_hook() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
+        std::panic::set_hook(Box::new(|info| {
             if crate::startup_trace::is_enabled() {
-                previous(info);
+                crate::startup_trace::write_direct(format!("{info}\n").as_bytes());
             }
         }));
     });
@@ -587,27 +619,24 @@ impl SingleProcess {
         };
         // One outcome, claimed so the watchdog cannot turn a finished
         // command into a timeout while the caller finishes its output.
-        // The tree is ended in `finish`, at the last moment: ending a
-        // descendant here would wake the in-process background task
-        // waiting on it, which could then run its next command (the
-        // `echo late > file` after a killed `sleep`) while the caller
-        // is still finishing the cap. In the worker that task died with
-        // the worker process; here it dies with this process, so the
-        // descendant kill and the exit must be back to back.
+        // The tree is ended in `finish`, at the last moment, together
+        // with this process: ending a descendant earlier would wake the
+        // in-process background task waiting on it, which could then
+        // run its next command (the `echo late > file` after a killed
+        // `sleep`) while the caller is still finishing the cap. In the
+        // worker that task died with the worker process; here it dies
+        // with this process, in the same instant as the tree.
         self.claim();
         (status, start)
     }
 
-    /// Ends the run: the tree the command left, then this process with
-    /// `code`, back to back (see the claim in `run_raw`). A clean
-    /// command leaves nothing running; anything the job still holds is
-    /// leftover work and ends, as the worker's release stopped a worker
-    /// that was not alone. Never returns: this process is spent, and
-    /// returning would give background tasks a window the worker's
-    /// death never gave them.
-    pub fn finish(self, status: &Status, code: u8) -> ! {
-        self.containment.terminate_descendants(matches!(status, Status::Done { .. }));
-        std::process::exit(i32::from(code));
+    /// Ends the run: this process with `code`, and the tree the command
+    /// left with it, in the same instant (see [`Containment::end_process`]
+    /// and the claim in `run_raw`). Clean or not, nothing the command
+    /// started outlives the run, as nothing outlived the worker.
+    /// Never returns.
+    pub fn finish(self, code: u8) -> ! {
+        self.containment.end_process(i32::from(code))
     }
 
     fn claim(&self) {
@@ -637,8 +666,7 @@ impl SingleProcess {
             if claimed.load(Ordering::Acquire) {
                 return;
             }
-            containment.terminate_descendants(false);
-            std::process::exit(124);
+            containment.end_process(124);
         });
     }
 }
