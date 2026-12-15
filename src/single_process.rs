@@ -378,6 +378,13 @@ impl Containment {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
+            for task in tasks.flatten() {
+                let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
+                let comm = comm.trim().replace(char::is_whitespace, "-");
+                crate::startup_trace::mark(&format!("c2-after-kill-thread-{}-{comm}", task.file_name().to_string_lossy()));
+            }
+        }
         // Leave the cgroup and remove it: anything still in it after
         // the wait is killed by name from `cgroup.procs` first, so a
         // daemon that outlived the scans does not outlive the run,
