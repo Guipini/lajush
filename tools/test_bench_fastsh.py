@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -80,6 +81,65 @@ class OutputSizes(unittest.TestCase):
         self.assertEqual(bench.output_sizes("abc"), (3, 3))
         self.assertEqual(bench.output_sizes("é"), (1, 2))
         self.assertEqual(bench.output_sizes(""), (0, 0))
+
+
+class ColdTeardown(unittest.TestCase):
+    """Cold MCP timing excludes teardown (the docstring contract).
+
+    Regression: cold_call closed the server in a finally inside the
+    timed callable, so kill+wait sat in every cold MCP sample while
+    the methodology said teardown was excluded.
+    """
+
+    def test_close_happens_after_the_interval_ends(self):
+        closed = []
+
+        class FakeMcp:
+            def __init__(self, exe, arg, work, env):
+                pass
+
+            def call(self, cmd):
+                return "hello-agent", False, None
+
+            def close(self):
+                time.sleep(0.05)
+                closed.append(True)
+
+        text, failed, detail, ms, error = bench.measure(
+            lambda: bench.cold_mcp("exe", "command", ".", {}, "true",
+                                   factory=FakeMcp))
+        self.assertEqual((text, failed, detail, error),
+                         ("hello-agent", False, None, None))
+        self.assertEqual(closed, [True], "teardown still happens")
+        self.assertLess(ms, 40, "the 50 ms close is outside the interval")
+
+    def test_a_failed_cold_attempt_still_excludes_close(self):
+        class FakeMcp:
+            def __init__(self, exe, arg, work, env):
+                pass
+
+            def call(self, cmd):
+                raise RuntimeError("server ended")
+
+            def close(self):
+                time.sleep(0.05)
+
+        text, failed, detail, ms, error = bench.measure(
+            lambda: bench.cold_mcp("exe", "command", ".", {}, "true",
+                                   factory=FakeMcp))
+        self.assertTrue(failed)
+        self.assertIn("server ended", error)
+        self.assertLess(ms, 40)
+
+    def test_relayoff_lane_environment(self):
+        base = {"LAJUSH_CACHE": "off", "LAJUSH_SAME_MIN": "off"}
+        self.assertEqual(bench.lane_env("lajush", base), base)
+        env = bench.lane_env("lajush-relayoff", base)
+        self.assertEqual(env["LAJUSH_RELAY"], "off")
+        self.assertEqual(env["LAJUSH_SHARED"], "off")
+        self.assertEqual(env["LAJUSH_CACHE"], "off")
+        self.assertNotIn("LAJUSH_RELAY", base, "the base is not mutated")
+        self.assertIn("lajush-relayoff", bench.LANES)
 
 
 class FreshNative(unittest.TestCase):

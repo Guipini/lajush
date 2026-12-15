@@ -28,7 +28,14 @@ Methodology (Brian gate, 15 Dec 2026):
   lanes are reference baselines over a different interface.
   Configurations measured: LAJUSH_CACHE=off, LAJUSH_SAME_MIN=off (every
   lajush call does the work), FASTSH_NO_METRICS=1; not necessarily
-  default user configurations.
+  default user configurations. The diagnostic lane `lajush-relayoff`
+  additionally sets LAJUSH_RELAY=off and LAJUSH_SHARED=off, so a cold
+  sample is the MCP server plus its worker with no relay/core process
+  in front: run it beside `lajush` (for example
+  --lanes lajush,lajush-relayoff,fastsh) to price the relay layer.
+  It is a diagnostic, not a shipped configuration, and adding it
+  changes the lane rotation, so its run is not the pinned 4-lane
+  comparison.
 - Counterbalanced batches of 50 (20 rotations per cell, exact ordinal
   balance for 4 lanes). Outliers kept; failures counted, never
   replaced. Scheduled = attempted + unattempted; attempted =
@@ -124,6 +131,60 @@ def check_sample(expected, text, failed, detail):
 def output_sizes(text):
     """(chars, utf-8 bytes) of the text returned to the caller."""
     return len(text), len(text.encode("utf-8", "surrogatepass"))
+
+
+LANES = ("lajush", "lajush-relayoff", "fastsh", "gitbash", "pwsh")
+
+
+def lane_env(lane, base):
+    """The lajush environment for `lane`, over the shared `base`."""
+    env = dict(base)
+    if lane == "lajush-relayoff":
+        env.update({"LAJUSH_RELAY": "off", "LAJUSH_SHARED": "off"})
+    return env
+
+
+def measure(fn):
+    """Run `fn` inside the timing interval; return its sample.
+
+    `fn` returns (text, failed, detail), or that plus the
+    perf_counter_ns instant its interval ended (cold MCP, whose
+    teardown must stay outside), or that plus an error string for a
+    sample that raised before it could return. Returns
+    (text, failed, detail, ms, error).
+    """
+    start = time.perf_counter_ns()
+    try:
+        out = fn()
+    except Exception as exc:
+        ms = (time.perf_counter_ns() - start) / 1e6
+        return "", True, None, ms, f"{type(exc).__name__}: {exc}"[:500]
+    end = out[3] if len(out) > 3 else time.perf_counter_ns()
+    error = out[4] if len(out) > 4 else None
+    return out[0], out[1], out[2], (end - start) / 1e6, error
+
+
+def cold_mcp(exe, arg, work, env, cmd, factory=None):
+    """One process-cold MCP sample: spawn, initialize, first call.
+
+    The interval ends when the complete matching command response is
+    received (or the attempt fails); closing the server is teardown
+    and happens after that instant is taken, per the timing contract
+    in the module docstring. Returns the 5-tuple `measure` accepts.
+    """
+    factory = Mcp if factory is None else factory
+    server = None
+    try:
+        server = factory(exe, arg, work, env)
+        text, failed, detail = server.call(cmd)
+        return text, failed, detail, time.perf_counter_ns(), None
+    except Exception as exc:
+        end = time.perf_counter_ns()
+        error = f"{type(exc).__name__}: {exc}"[:500]
+        return "", True, None, end, error
+    finally:
+        if server is not None:
+            server.close()
 
 
 class Mcp:
@@ -300,6 +361,9 @@ def main():
     ap.add_argument("--lajush-sha", default=os.environ.get("GITHUB_SHA", "unknown"))
     args = ap.parse_args()
     lanes = args.lanes.split(",")
+    unknown = [lane for lane in lanes if lane not in LANES]
+    if unknown:
+        ap.error(f"unknown lane(s) {unknown}; lanes are {', '.join(LANES)}")
 
     work = Path(tempfile.mkdtemp(prefix="lajush-bench-"))
     (work / "f300.txt").write_bytes(
@@ -308,8 +372,8 @@ def main():
     lajush_env = {"LAJUSH_CACHE": "off", "LAJUSH_SAME_MIN": "off"}
 
     def warm_runner(lane):
-        if lane == "lajush":
-            m = Mcp(args.lajush, "command", work, lajush_env)
+        if lane in ("lajush", "lajush-relayoff"):
+            m = Mcp(args.lajush, "command", work, lane_env(lane, lajush_env))
             return lambda c: m.call(c[0]), m.close
         if lane == "fastsh":
             m = Mcp(args.fastsh, "cmd", work, {})
@@ -323,18 +387,11 @@ def main():
         return lambda c: w.call(c[1]), w.close
 
     def cold_call(lane, cmd):
-        if lane == "lajush":
-            m = Mcp(args.lajush, "command", work, lajush_env)
-            try:
-                return m.call(cmd[0])
-            finally:
-                m.close()
+        if lane in ("lajush", "lajush-relayoff"):
+            return cold_mcp(args.lajush, "command", work,
+                            lane_env(lane, lajush_env), cmd[0])
         if lane == "fastsh":
-            m = Mcp(args.fastsh, "cmd", work, {})
-            try:
-                return m.call(cmd[0])
-            finally:
-                m.close()
+            return cold_mcp(args.fastsh, "cmd", work, {}, cmd[0])
         if lane == "gitbash":
             return fresh_native([args.git_bash, "-c"], cmd[0], work)
         return fresh_native(
@@ -350,16 +407,11 @@ def main():
     checkpoint = open(out_dir / "bench-raw.jsonl", "w")
 
     def record(lane, temperature, cmd, fn):
-        start = time.perf_counter_ns()
-        try:
-            text, failed, detail = fn()
-            error = None
-        except Exception as exc:
-            text, failed, detail = "", True, None
-            error = f"{type(exc).__name__}: {exc}"[:500]
-        # Interval stops here: validation and output sizing are outside
-        # the measured time, per the timing contract above.
-        ms = (time.perf_counter_ns() - start) / 1e6
+        # measure stops the interval where the timing contract says:
+        # at the complete response for cold MCP (teardown after it),
+        # at return for the other lanes. Validation and output sizing
+        # stay outside either way.
+        text, failed, detail, ms, error = measure(fn)
         if error is None:
             ok, error = check_sample(cmd[2], text, failed, detail)
         else:
@@ -458,9 +510,14 @@ def main():
         "cpu_count": os.cpu_count(),
         "n_per_lane_command_temperature": args.n,
         "percentile": "nearest-rank over successful samples",
+        "lanes": lanes,
         "cold_definition": "fresh process spawn+initialize+first completed "
-                           "command; MCP teardown excluded, native ends at "
-                           "process exit; not filesystem/machine cold",
+                           "command; MCP teardown excluded (the interval "
+                           "ends at the complete response, before close), "
+                           "native ends at process exit; not "
+                           "filesystem/machine cold. lajush-relayoff is a "
+                           "diagnostic lane (LAJUSH_RELAY=off, "
+                           "LAJUSH_SHARED=off), not the shipped default",
         "output_size": "out_chars/out_bytes per raw row = size of text "
                        "returned to the caller (MCP tool-result text; "
                        "shell stdout without completion marker), sized "

@@ -4,7 +4,7 @@
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
 
-A fast, native command runner for AI agents on Windows (and, newer, Linux). One Rust executable runs bash command lines in a bash-compatible shell kept warm in a worker process, with built-ins that start no new process per command, and serves them over MCP as two tools, `run` and `run_batch`.
+A fast, native command runner for AI agents on Windows (and, newer, Linux). One Rust executable runs bash command lines in a bash-compatible shell kept warm in the MCP core process itself (no worker process), with built-ins that start no new process per command, and serves them over MCP as two tools, `run` and `run_batch`.
 
 ## Install
 
@@ -79,7 +79,7 @@ lajush --version       print the version, lane and build
 
 An MCP client starts it as `lajush.exe mcp`. The `run` tool takes `command`, and optionally `cwd` and `timeout_ms`. It replies with stdout, then stderr after a `[stderr]` line, then a status line such as `[exit 0 · 12 ms]`. Each call gets a fresh shell. Calls sent together run side by side, up to `LAJUSH_MAX_CALLS` commands at once (one per logical processor by default); later calls wait their turn in a queue of at most four times that many calls, and a call past that is refused with an error at once. `run_batch` takes `commands`, a list of command lines run side by side, with an optional shared `cwd` and `timeout_ms`, `fail_fast` (do not start what still waits once one fails) and `after` (for each command, the numbers of earlier commands it waits for; one waiting on a command that did not exit 0 is not run); it replies with each command's part in the order given, then a `[batch: …]` summary, and is an error only when no command exited 0. Replies leave out colour codes and text a carriage return overwrites. A stream longer than `LAJUSH_OUTPUT_CAP` bytes (4 KiB by default) keeps its first and last lines, and a `[... lines A-B of N cut: <command> ...]` line gives the command that prints the part cut from a file holding all of it. The files go in `LAJUSH_OUTPUT_DIR` (default `%TEMP%\lajush-output`), hold at most `LAJUSH_OUTPUT_FILE_CAP` bytes each (16 MiB by default) and `LAJUSH_OUTPUT_TOTAL_CAP` bytes together (256 MiB by default; the oldest go first). They survive the server or command ending, so a file a reply named can still be read in a later session; a later start removes ones older than a day and bounds the total, oldest first. That retention is best-effort, not a promise a file is there for a day. A cut output also gets `[summary: …]` lines when its lines name files or hold error or warning lines (none for plain numbers such as `seq`): the files named, with counts, and the error and warning lines counted, at most five quoted with their line numbers from the part cut, errors first and spread over that part so a middle error is shown. When a command run again in the same folder gives the same status and output as last time, and that output is at least `LAJUSH_SAME_MIN` bytes (1024 by default; `off` turns this off), the reply carries a `[same output as …]` note naming a file that holds it instead of the output. When it gives a different stdout instead and the lines that changed (two lines around each, as unified-diff hunks) are under half of it and smaller than the reply they replace, the reply carries those lines under a `[stdout changed since …]` line naming a file that holds all of it, including when the output was cut both times and the change sits in the cut middle (the whole kept files are compared, up to 4 MiB and 100,000 lines each). When the changed lines cannot be shown and the output is cut, a notice that it changed, or that the cut part could not be compared, stands above the cut output instead of repeating the same head and tail silently. `LAJUSH_DELTA=off` turns the changed lines off (the notice stays); `LAJUSH_SAME_MIN=off` turns both notes off. A pipeline of plain words joined by `|`, made of read-only built-ins (`cat`, `head`, `tail`, `wc`, `grep`, `sort`, `uniq`, `cut`, `tr`, `seq`, `echo`, `sed -n N,Mp`, `rev`, `strings`, `cmp`, `diff`, `column`, `file`, `od`, `tac`, `base64`, the `*sum` checksums without `-c`, and `jq` or `yq` with a filter that reads no clock, environment or further input) reading at least one existing file, is answered from memory while each file is still the same file with the same size and times (`· cached` in the status line); a file written in the last two seconds is never cached, identical calls running together share one run, and `LAJUSH_CACHE=off` turns this off. When the server ends it writes one line to stderr counting its calls, cached answers, notes and deltas, its guesses at each next `run` call (the call that followed the same one last time; none is run, they are only counted: how many were right, and how many of those the cache could have answered ahead), and the bytes commands wrote against the bytes it sent.
 
-`lajush mcp --http 127.0.0.1:<port>` serves the same tools over MCP's Streamable HTTP transport at `http://127.0.0.1:<port>/mcp`, for clients that reach a server by URL: each session (begun by `initialize`, named in the `Mcp-Session-Id` header) is a server of its own over one shared core, a request is answered in the response body, and no server-sent stream is offered. It serves this computer only: the address must be a loopback one, a request with an `Origin` other than `localhost` or a loopback address is refused, and every request needs `Authorization: Bearer <token>`, the token in `LAJUSH_HTTP_TOKEN` or, when that is not set, one printed on stderr at start. At most 64 sessions live at once (a further `initialize` gets `503` with `Retry-After`), and a session idle for 30 minutes (`LAJUSH_HTTP_IDLE_MS` sets the idle time) is ended when the next message is posted; a session with a request still running is never expired.
+`lajush mcp --http 127.0.0.1:<port>` serves the same tools over MCP's Streamable HTTP transport at `http://127.0.0.1:<port>/mcp`, for clients that reach a server by URL: each session (begun by `initialize`, named in the `Mcp-Session-Id` header) is a server of its own over a core of its own, whose shell runs in the HTTP server process — so its version is the server's until the server is restarted after an update, a request is answered in the response body, and no server-sent stream is offered. It serves this computer only: the address must be a loopback one, a request with an `Origin` other than `localhost` or a loopback address is refused, and every request needs `Authorization: Bearer <token>`, the token in `LAJUSH_HTTP_TOKEN` or, when that is not set, one printed on stderr at start. At most 64 sessions live at once (a further `initialize` gets `503` with `Retry-After`), and a session idle for 30 minutes (`LAJUSH_HTTP_IDLE_MS` sets the idle time) is ended when the next message is posted; a session with a request still running is never expired.
 
 With `LAJUSH_SHARED=on`, `lajush mcp` becomes a thin relay to one core shared by every client started the same way: the same program file, user, elevation and environment, which together name the core's pipe (`LAJUSH_PIPE` names it instead). The first client starts the core; answers kept in memory serve every client, while each client keeps its own same-output notes, runs commands without `cwd` in the folder it was started in (a relative `cwd` is taken from there), and runs as many commands at once as its own `LAJUSH_MAX_CALLS` allows. Commands run with the environment of the client that started the core, so clients share a core only when their environments match, unless `LAJUSH_PIPE` joins them. The pipe admits only the user (at high integrity when elevated) and no remote client, and a client talks only to a core that runs the same program file. The core ends once no client has been connected for `LAJUSH_CORE_IDLE_MS` (ten minutes by default).
 
@@ -133,14 +133,27 @@ Known, tracked, and not fixed in v0.0.9 (full detail in the
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
 later jobs (D-2, #24, fixed on `dev` towards v0.0.10). Up to 48
-concurrent shell tasks are admitted per worker by default; set
+concurrent shell tasks are admitted per shell engine by default; set
 `LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
 Tasks past the limit are rejected rather than queued for admission, and
 nested commands and pipeline stages also consume capacity, so lowering
 the limit may make complex commands fail under concurrency. The limit
-does not guarantee CPU availability and does not add cancellation of a
-running shell task: an internal busy-loop job still ends only when its
-worker is terminated.
+does not guarantee CPU availability.
+
+- MCP shell containment: the MCP shell runs in the core process, with
+  no worker process. A hard crash, abort or self-kill in a command
+  (`kill -9 $$`, `taskkill /F /PID $$`, another program ending the
+  core) ends the whole MCP session and every call running beside it,
+  where a worker's death was one call's outcome. A busy-loop shell
+  task that never yields cannot be stopped in-process: its call still
+  times out or cancels and the next call runs in a fresh engine, but
+  the abandoned thread keeps a processor at lowered priority until
+  the core ends, and repeated busy-loop timeouts leave one such
+  thread each. Programs a command starts are contained per engine
+  (a Windows job, recorded pids on Unix); one that starts another in
+  the moment before it is contained, or daemonizes out of the parent
+  chain on Unix, can escape that containment. The HTTP server's shell
+  version is the server's until it is restarted after an update.
 
 ## Documentation
 

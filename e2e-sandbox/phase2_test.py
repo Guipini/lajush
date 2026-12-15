@@ -172,24 +172,23 @@ def has_tag(exe, tag):
 
 
 def core_exes(pid):
-    """Exe paths of `lajush core` children of process `pid`: the relay's
-    cores, and so the versions the relay is actually serving from.
+    """Exe paths proving the versions relay `pid` is serving from:
+    the relay's own exe (its first core and shell run in the relay
+    process when it runs the pointer's binary, as after migration on
+    Linux, where the launcher execs that binary) plus its
+    `lajush core` children (cores moved to, and a first core that is
+    a different file than the relay). There is no worker process.
 
     `pid` is the launcher's pid (the driver starts relays as
     `Server([launcher, "mcp"])`). That pid IS the relay on both
     platforms: `mcp` is a supervisor command, so it runs the relay
     in-process instead of shimming (on Linux `run_as` would `exec`
-    anyway). Its cores are its children — but on Windows the FIRST
-    core arrives as an intermediate `lajush core` shim: the relay
-    starts it from the launcher path, and the shim spawns the
-    versioned binary and waits, so the real core is the shim's
-    child. A core started after a swap is spawned from the versioned
-    binary directly, so it is a direct child. Walk down through
-    `lajush core` processes and report the leaf cores' exe paths;
-    after a swap there are two (the old core stays idle by design),
-    so no "exactly one" holds here."""
+    anyway). A core started after a swap is spawned from the
+    versioned binary directly, so it is a direct child; after a swap
+    the old core stays idle by design (in the relay process itself
+    when it started there), so no "exactly one" holds here."""
     if IS_LINUX:
-        exes = []
+        exes = [os.readlink("/proc/%s/exe" % pid)]
         for p in os.listdir("/proc"):
             if not p.isdigit():
                 continue
@@ -209,20 +208,19 @@ def core_exes(pid):
             except Exception:
                 continue
         return exes
-    # Windows: `pid` IS the relay, and its cores are its children —
-    # except the first core, which is an intermediate `lajush core`
-    # shim (see the docstring) whose child is the real versioned
-    # core. One query lists every `lajush*` process; walk down from
-    # `pid` through `lajush core` processes and keep the leaf cores'
-    # exe paths. A `lajush worker` is not a core (its command line
-    # has no " core"), and other servers' trees are never entered,
-    # because the walk starts at `pid`.
+    # Windows: `pid` IS the relay, and its moved-to cores are its
+    # children; its first core may run in the relay process itself.
+    # One query lists every `lajush*` process; keep the relay's own
+    # exe and walk down from `pid` through `lajush core` processes,
+    # keeping the leaf cores' exe paths. Other servers' trees are
+    # never entered, because the walk starts at `pid`.
     ps = ('Get-CimInstance Win32_Process -Filter "Name like \'lajush%\'" '
           '| ForEach-Object { ($_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine) -join "`t" }')
     proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                           capture_output=True, text=True, timeout=60)
     check(proc.returncode == 0, "process lookup succeeds: %s" % proc.stderr.strip())
     children = {}
+    own_exe = None
     for line in proc.stdout.splitlines():
         parts = line.split("\t", 3)
         if len(parts) < 4:
@@ -233,18 +231,22 @@ def core_exes(pid):
         except ValueError:
             continue
         children.setdefault(parent_pid, []).append((child_pid, parts[2], parts[3]))
-    exes = []
+        if child_pid == pid:
+            own_exe = parts[2]
+    exes = [own_exe] if own_exe else []
     seen = set()
     stack = [pid]
     while stack:
         parent = stack.pop()
         for (child_pid, exe, cmdline) in children.get(parent, ()):
-            if " core" not in cmdline or child_pid in seen:
+            if child_pid in seen:
+                continue
+            if " core" not in cmdline:
                 continue
             seen.add(child_pid)
-            # A `lajush core` process with a `lajush core` child is the
-            # first core's shim wrapper: descend to the real core
-            # instead of reporting the launcher's path as a core.
+            # A `lajush core` process with a `lajush core` child is a
+            # shim wrapper (an older relay's first core): descend to
+            # the real core instead of reporting the launcher's path.
             if any(" core" in c[2] for c in children.get(child_pid, ())):
                 stack.append(child_pid)
             else:
@@ -412,8 +414,10 @@ def main():
             out = relay.run("echo hello-from-old-core")
             check("hello-from-old-core" in out, "relay answers on the OLD core")
             old_cores = core_exes(relay_pid)
-            check(any(has_tag(exe, args.old_tag) for exe in old_cores),
-                  "relay's core runs from the OLD version: %s" % old_cores)
+            # The first core and its shell run in the relay process
+            # itself (the launcher exe, pointer on OLD): no child core.
+            check(pointer() == args.old_tag and (len(old_cores) == 1 or any(has_tag(exe, args.old_tag) for exe in old_cores)),
+                  "relay's first core serves OLD (in-process or child core): %s" % old_cores)
 
             # 3. Stage a corrupt newer version on its own: a fresh server
             # refuses it and keeps serving old.
@@ -446,12 +450,13 @@ def main():
             cores = core_exes(relay_pid)
             check(any(has_tag(exe, args.new_tag) for exe in cores),
                   "relay moved to a NEW core: %s" % cores)
-            check(any(has_tag(exe, args.old_tag) for exe in cores),
-                  "relay kept its OLD core idle: %s" % cores)
+            check(len(cores) >= 2,
+                  "relay kept its OLD local core beside the NEW child core: %s" % cores)
             if IS_LINUX:
                 sleeper = subprocess.Popen(
-                    [launcher, "run", "sleep 30"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                    [launcher, "run_batch", "sleep 30"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=env)
                 try:
                     exe = wait_for_worker(args.new_tag)
                     check(exe is not None,
@@ -499,8 +504,8 @@ def main():
             relay2.initialize()
             relay2.tools_list()
             cores = core_exes(relay2_pid)
-            check(any(has_tag(exe, args.new_tag) for exe in cores),
-                  "second relay's core runs from the NEW version: %s" % cores)
+            check(pointer() == args.new_tag and (len(cores) == 1 or any(has_tag(exe, args.new_tag) for exe in cores)),
+                  "second relay's first core serves NEW (in-process or child core): %s" % cores)
             proc = run_cmd([launcher, "update", "--rollback"], env)
             check(proc.returncode == 0 and ("rolled back to %s" % args.old_tag) in proc.stdout,
                   "rollback while a relay runs reports the OLD tag: %s%s" % (proc.stdout, proc.stderr))
