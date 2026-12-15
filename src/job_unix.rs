@@ -717,6 +717,18 @@ pub fn process_parent_session(pid: u32) -> Option<(u32, i32)> {
     proc_stat_light(pid).map(|s| (s.parent, s.session))
 }
 
+/// Process `pid`'s start time in clock ticks since boot (field 22 of
+/// `/proc/<pid>/stat`): with the pid it names one process for its whole
+/// life, so a pid recorded during a command and found again at teardown
+/// is the same process, not a later one that reused the id.
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = text.rsplit_once(')').map(|(_, rest)| rest)?;
+    // Fields after the name start at field 3 (state); start time is
+    // field 22, the twentieth of them.
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// The ids of the running processes in this process's own session.
 pub fn own_job_process_ids() -> io::Result<Vec<u32>> {
     // SAFETY: no preconditions.

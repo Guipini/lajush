@@ -52,6 +52,8 @@
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
+#[cfg(not(windows))]
+use std::sync::Mutex;
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
@@ -152,6 +154,18 @@ struct Containment {
     /// not start a session; the descendant scan is the fallback.
     #[cfg(not(windows))]
     own_session: bool,
+    /// Every process seen in the tree while the command ran, by pid and
+    /// start time: a descendant that daemonizes — reparents to init and
+    /// starts its own session — leaves both scans before teardown, but
+    /// it was in the tree when it started, and the tracker that records
+    /// these saw it then (the `echo late` at 4ef4fea: the one extra
+    /// found at teardown was killed and confirmed gone, and the late
+    /// file was written anyway by something no longer in the tree).
+    #[cfg(not(windows))]
+    seen: Arc<Mutex<Vec<(u32, Option<u64>)>>>,
+    /// Whether the tracker thread is still recording.
+    #[cfg(not(windows))]
+    tracking: Arc<AtomicBool>,
 }
 
 impl Containment {
@@ -169,7 +183,30 @@ impl Containment {
         {
             let baseline = descendants();
             let own_session = crate::job::start_own_session();
-            Ok(Self { baseline, own_session })
+            let seen: Arc<Mutex<Vec<(u32, Option<u64>)>>> = Arc::new(Mutex::new(Vec::new()));
+            let tracking = Arc::new(AtomicBool::new(true));
+            // Record the tree while the command runs, so a descendant
+            // that daemonizes out of both scans is still named at
+            // teardown (see `seen`). One scan a millisecond: this is
+            // the forced test path off Windows, and a daemon can leave
+            // the tree within a millisecond of starting.
+            {
+                let (seen, tracking, baseline) = (Arc::clone(&seen), Arc::clone(&tracking), baseline.clone());
+                let me = std::process::id();
+                let _ = std::thread::Builder::new().name("lajush-c2-track".into()).spawn(move || {
+                    while tracking.load(Ordering::Acquire) {
+                        for pid in scan_extras(me, &baseline, own_session) {
+                            let start = crate::job::process_start_time(pid);
+                            let mut seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                            if !seen.iter().any(|(seen_pid, seen_start)| *seen_pid == pid && *seen_start == start) {
+                                seen.push((pid, start));
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+            }
+            Ok(Self { baseline, own_session, seen, tracking })
         }
     }
 
@@ -200,10 +237,18 @@ impl Containment {
     #[cfg(not(windows))]
     fn extras(&self) -> Vec<u32> {
         let me = std::process::id();
-        if self.own_session {
-            return crate::job::own_job_process_ids().unwrap_or_default().into_iter().filter(|id| *id != me).collect();
+        let mut extras = scan_extras(me, &self.baseline, self.own_session);
+        // Plus everything the tracker saw while the command ran and
+        // that is still the same process (pid and start time): a
+        // daemonized descendant is in neither scan now, but it was
+        // recorded before it left.
+        let seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (pid, start) in seen.iter() {
+            if !extras.contains(pid) && crate::job::process_start_time(*pid) == *start && start.is_some() {
+                extras.push(*pid);
+            }
         }
-        descendants().into_iter().filter(|id| *id != me && !self.baseline.contains(id)).collect()
+        extras
     }
 
     /// Ends everything the command left running, in an order that gives
@@ -216,6 +261,7 @@ impl Containment {
     /// next look — bounded, as the worker's teardown was.
     #[cfg(not(windows))]
     fn end_tree(&self) {
+        self.tracking.store(false, Ordering::Release);
         crate::startup_trace::mark("c2-end-tree");
         let until = Instant::now() + Duration::from_secs(2);
         let mut extras = self.extras();
@@ -268,6 +314,17 @@ impl Containment {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// The command's tree right now, off Windows: this process's session
+/// when it leads its own (a reparented descendant is still in it),
+/// otherwise its descendants past the baseline.
+#[cfg(not(windows))]
+fn scan_extras(me: u32, baseline: &[u32], own_session: bool) -> Vec<u32> {
+    if own_session {
+        return crate::job::own_job_process_ids().unwrap_or_default().into_iter().filter(|id| *id != me).collect();
+    }
+    descendants().into_iter().filter(|id| *id != me && !baseline.contains(id)).collect()
 }
 
 /// This process's descendants, by parent chain in `/proc` (off Windows;
