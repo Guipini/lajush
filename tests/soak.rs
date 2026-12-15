@@ -132,7 +132,8 @@ fn sample(pid: u32) -> (u64, usize) {
     #[cfg(windows)]
     {
         let script = format!("$p = Get-Process -Id {pid}; \"$($p.WorkingSet64) $($p.Threads.Count)\"");
-        let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap_or_else(|_| panic!("cannot sample {pid}"));
+        let out =
+            Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap_or_else(|_| panic!("cannot sample {pid}"));
         assert!(out.status.success(), "cannot sample {pid}: {}", String::from_utf8_lossy(&out.stderr));
         let text = String::from_utf8_lossy(&out.stdout);
         let mut fields = text.split_whitespace();
