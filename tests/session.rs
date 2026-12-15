@@ -221,7 +221,10 @@ fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
         // this worker is checked.)
         #[cfg(target_os = "linux")]
         let alive = {
-            assert!(std::path::Path::new("/proc/self").try_exists().expect("cannot check /proc"), "no /proc to check the oldest worker with");
+            assert!(
+                std::path::Path::new("/proc/self").try_exists().expect("cannot check /proc"),
+                "no /proc to check the oldest worker with"
+            );
             std::path::Path::new(&format!("/proc/{_oldest_worker}")).try_exists().expect("cannot check the oldest worker")
         };
         #[cfg(windows)]
