@@ -49,6 +49,12 @@ jobs:
         env:
           LAJUSH_RELAY: "on"
         run: cargo test --locked --no-fail-fast --test mcp
+      # P0-C leak/zombie soak, smaller than the 100k-operation artifact run.
+      - name: Soak
+        if: ${{ !cancelled() }}
+        env:
+          LAJUSH_SOAK_OPS: "20000"
+        run: cargo test --locked --test soak -- --ignored --nocapture
       # Release binary for the Part 2 deep-test (PR #3): the test job builds
       # debug only, so build release first, then upload it.
       - name: Build release binary
@@ -85,6 +91,12 @@ jobs:
       - name: Test
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
+      # P0-C leak/zombie soak, smaller than the 100k-operation artifact run.
+      - name: Soak
+        if: ${{ !cancelled() }}
+        env:
+          LAJUSH_SOAK_OPS: "20000"
+        run: cargo test --locked --test soak -- --ignored --nocapture
       # Release binary for the Part 2 deep-test (PR #3): the test job builds
       # debug only, so build release first, then upload it.
       - name: Build release binary

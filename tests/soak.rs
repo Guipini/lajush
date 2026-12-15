@@ -1,0 +1,250 @@
+//! P0-C leak/zombie soak: many mixed MCP operations against one server,
+//! sampling its memory, threads and children as it goes.
+//!
+//! Ignored by default. CI runs it with `LAJUSH_SOAK_OPS` set smaller; the
+//! 100k-operation run is made against the Linux CI artifact:
+//!
+//! `cargo test --test soak -- --ignored --nocapture`
+//!
+//! Pass criteria, set before the run: every operation is answered (a
+//! queue-cap refusal counts as answered, and must be rare), the server's
+//! RSS after warm-up grows by less than 5 MiB per 10k operations and less
+//! than 32 MiB in all, its thread count stays within 4 of the warm-up
+//! count, and it holds no zombie child at the end (Unix). A 24-hour soak
+//! is a separate, longer run of the same shape; this test does not claim it.
+
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+struct Server {
+    child: Child,
+    stdin: std::process::ChildStdin,
+    lines: Receiver<Value>,
+    next_id: u64,
+}
+
+impl Server {
+    fn start() -> Self {
+        // `LAJUSH_SOAK_BIN` runs the soak against a downloaded CI artifact
+        // instead of the binary cargo built for this test.
+        let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+        let mut child = Command::new(program)
+            .arg("mcp")
+            .env("LAJUSH_RELAY", "off")
+            .env("LAJUSH_DRAIN_MS", "50")
+            .env("LAJUSH_MAX_CALLS", "4")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (tx, lines) = channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if tx.send(serde_json::from_str(&line).expect("each line is JSON")).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut server = Self { stdin: child.stdin.take().unwrap(), child, lines, next_id: 1 };
+        let init = json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "soak", "version": "0"}});
+        server.request("initialize", init);
+        server.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}));
+        server
+    }
+
+    fn send(&mut self, message: &Value) {
+        writeln!(self.stdin, "{message}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.reply(id)
+    }
+
+    fn reply(&mut self, id: u64) -> Value {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let message = self.lines.recv_timeout(left).unwrap_or_else(|e| panic!("no reply to {id}: {e:?}"));
+            if message.get("id") == Some(&json!(id)) {
+                return message;
+            }
+        }
+    }
+
+    /// One batch of calls sent together, then every reply read: returns how
+    /// many were refused by the queue cap.
+    fn batch(&mut self, commands: &[(String, Option<u64>)]) -> usize {
+        let mut ids = Vec::new();
+        for (command, timeout_ms) in commands {
+            let id = self.next_id;
+            self.next_id += 1;
+            ids.push(id);
+            let mut arguments = json!({"command": command});
+            if let Some(ms) = timeout_ms {
+                arguments["timeout_ms"] = json!(ms);
+            }
+            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "run", "arguments": arguments}}));
+        }
+        let mut refused = 0;
+        let mut seen = std::collections::HashSet::new();
+        let until = Instant::now() + Duration::from_secs(120);
+        while seen.len() < ids.len() {
+            let left = until.saturating_duration_since(Instant::now());
+            let message = self.lines.recv_timeout(left).unwrap_or_else(|e| panic!("soak batch stalled: {e:?}"));
+            if let Some(id) = message.get("id").and_then(Value::as_u64)
+                && ids.contains(&id)
+            {
+                if message.get("error").is_some() {
+                    refused += 1;
+                }
+                seen.insert(id);
+            }
+        }
+        refused
+    }
+}
+
+/// RSS in bytes and thread count of `pid`: `/proc` on Unix, the process
+/// counters on Windows. A failed sample is zeroes and fails the slope
+/// criteria rather than skipping them.
+fn sample(pid: u32) -> (u64, usize) {
+    #[cfg(unix)]
+    {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
+        let rss_kib: u64 = status
+            .lines()
+            .find_map(|l| l.strip_prefix("VmRSS:"))
+            .and_then(|v| v.trim().trim_end_matches("kB").trim().parse().ok())
+            .unwrap_or(0);
+        let threads: usize = status.lines().find_map(|l| l.strip_prefix("Threads:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        (rss_kib * 1024, threads)
+    }
+    #[cfg(windows)]
+    {
+        let script = format!("$p = Get-Process -Id {pid}; \"$($p.WorkingSet64) $($p.Threads.Count)\"");
+        let out =
+            Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap_or_else(|_| panic!("cannot sample {pid}"));
+        assert!(out.status.success(), "cannot sample {pid}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut fields = text.split_whitespace();
+        let rss: u64 = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let threads: usize = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        assert!(rss > 0 && threads > 0, "empty sample for {pid}: {text}");
+        (rss, threads)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        (0, 0)
+    }
+}
+
+/// Zombie children of `pid` (Unix; Windows has no zombie state, so the
+/// list is empty there and the RSS/thread criteria carry the check).
+fn zombies(pid: u32) -> Vec<u32> {
+    #[cfg(unix)]
+    {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+            let mut fields = rest.split_whitespace();
+            let (Some(state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
+            if state == "Z" && ppid.parse::<u32>() == Ok(pid) {
+                found.push(entry.file_name().to_string_lossy().parse().unwrap_or(0));
+            }
+        }
+        found
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        Vec::new()
+    }
+}
+
+#[test]
+#[ignore = "soak: run with --ignored; LAJUSH_SOAK_OPS sets the operation count"]
+fn mixed_operations_do_not_leak() {
+    let ops: usize = std::env::var("LAJUSH_SOAK_OPS").ok().and_then(|v| v.parse().ok()).unwrap_or(100_000);
+    let mut server = Server::start();
+    let pid = server.child.id();
+    let start = Instant::now();
+    let mut refused = 0usize;
+    let mut samples: Vec<(usize, u64, usize)> = Vec::new();
+    // One batch fits the places plus the wait queue (4 + 4x4), so a refusal
+    // means the queue cap itself misbehaved, not that the soak overfilled it.
+    let batch_size = 20;
+    let mut done = 0usize;
+    while done < ops {
+        let mut commands = Vec::new();
+        for i in done..(done + batch_size).min(ops) {
+            // Mostly echo; background work and timeouts mixed in, so
+            // retired workers, the queue and the idle pool all turn over.
+            let command = match i % 1000 {
+                999 => ("sleep 2; echo late".to_owned(), Some(50)),
+                500 => ("sleep 5 >/dev/null 2>&1 & echo bg".to_owned(), None),
+                _ => (format!("echo soak-{i}"), None),
+            };
+            commands.push(command);
+        }
+        refused += server.batch(&commands);
+        done += commands.len();
+        if done % 5_000 < batch_size || done == ops {
+            let (rss, threads) = sample(pid);
+            samples.push((done, rss, threads));
+            let mib = rss / (1024 * 1024);
+            println!("soak: {done}/{ops} ops, RSS {mib} MiB, {threads} threads, {refused} refused, {:?} elapsed", start.elapsed());
+        }
+    }
+    // A cancel of a running call, then a normal call still answers.
+    let id = server.next_id;
+    server.next_id += 1;
+    let slow = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "run", "arguments": {"command": "sleep 10"}}});
+    server.send(&slow);
+    std::thread::sleep(Duration::from_millis(300));
+    server.send(&json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}}));
+    let reply = server.request("tools/call", json!({"name": "run", "arguments": {"command": "echo after-cancel"}}));
+    assert!(reply.to_string().contains("after-cancel"), "{reply}");
+
+    // Reaping is polled on later work, so a just-ended worker may sit as
+    // a zombie briefly; it must clear, not persist.
+    let mut zombie_list = zombies(pid);
+    let settle_until = Instant::now() + Duration::from_secs(10);
+    while !zombie_list.is_empty() && Instant::now() < settle_until {
+        std::thread::sleep(Duration::from_millis(250));
+        let _ = server.request("tools/call", json!({"name": "run", "arguments": {"command": "echo settle"}}));
+        zombie_list = zombies(pid);
+    }
+    println!("soak: done {ops} ops in {:?}, {refused} refused, zombies {zombie_list:?}", start.elapsed());
+    for (at, rss, threads) in &samples {
+        println!("soak sample: {at} ops RSS {rss} threads {threads}");
+    }
+    assert!(refused * 100 < ops, "too many queue refusals: {refused}/{ops}");
+    assert!(zombie_list.is_empty(), "zombie children of the server: {zombie_list:?}");
+    if samples.len() >= 3 {
+        // Warm-up is the second sample; slope from there to the end.
+        let (warm_at, warm_rss, warm_threads) = samples[1];
+        let (end_at, end_rss, end_threads) = *samples.last().unwrap();
+        let growth = end_rss.saturating_sub(warm_rss);
+        let per_10k = growth.saturating_mul(10_000) / (end_at - warm_at).max(1) as u64;
+        println!(
+            "soak slope: {growth} bytes from {warm_at} to {end_at} ops ({per_10k} bytes per 10k), threads {warm_threads} -> {end_threads}"
+        );
+        assert!(per_10k < 5 * 1024 * 1024, "RSS slope {per_10k} bytes per 10k ops");
+        assert!(growth < 32 * 1024 * 1024, "RSS grew {growth} bytes after warm-up");
+        assert!(end_threads <= warm_threads + 4, "threads grew {warm_threads} -> {end_threads}");
+    }
+    drop(server.stdin);
+    let _ = server.child.wait();
+}

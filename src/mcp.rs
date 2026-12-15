@@ -465,6 +465,13 @@ impl Core {
     /// A session for one command: a warm one if there is one.
     fn take_session(&self) -> Session {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        // Sweep every idle session, not only the one taken: a retired
+        // worker whose background work ended in a session nobody reuses
+        // would otherwise sit as a zombie in the pool. Reaping only waits
+        // on workers whose jobs are already empty.
+        for session in idle.iter_mut() {
+            session.reap_retired();
+        }
         match idle.iter().rposition(Session::is_warm) {
             Some(i) => idle.swap_remove(i),
             None => idle.pop().unwrap_or_else(|| Session::cold(self.config.clone(), self.program.clone())),
