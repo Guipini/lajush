@@ -778,7 +778,18 @@ fn exec_main(exec: Exec) {
             let _ = events.send(Event::Died);
         }
     }
-    crate::spawner::shutdown_runtime(runtime);
+    // Leak the runtime instead of shutting it down: this process ends
+    // in `finish`, and shutting the runtime down here first woke the
+    // background task waiting on its `sleep` child — the child wait
+    // ended with the runtime, the shell ran its next command, and
+    // `echo late` wrote its file before teardown froze any thread
+    // (the Linux `background_work_ends_with_the_run` failure through
+    // f380a42: extra `lajush sleep 2` killed and confirmed gone, only
+    // the watchdog thread left to park, late file written anyway).
+    // Leaked, the background task stays parked on its child until
+    // teardown freezes its thread and ends the tree with the process,
+    // as the worker's death ended it.
+    std::mem::forget(runtime);
 }
 
 impl SingleProcess {
