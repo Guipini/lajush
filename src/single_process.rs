@@ -535,7 +535,6 @@ impl SingleProcess {
             let by = deadline.min(ready_by);
             if now >= by {
                 self.claim();
-                self.containment.terminate_descendants(false);
                 return if deadline < ready_by {
                     (Status::Timeout, start)
                 } else {
@@ -586,17 +585,29 @@ impl SingleProcess {
                 Ok(Event::Ready) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
         };
-        // One outcome, claimed before cleanup so the watchdog cannot
-        // turn a finished command into a timeout while its tree ends.
+        // One outcome, claimed so the watchdog cannot turn a finished
+        // command into a timeout while the caller finishes its output.
+        // The tree is ended in `finish`, at the last moment: ending a
+        // descendant here would wake the in-process background task
+        // waiting on it, which could then run its next command (the
+        // `echo late > file` after a killed `sleep`) while the caller
+        // is still finishing the cap. In the worker that task died with
+        // the worker process; here it dies with this process, so the
+        // descendant kill and the exit must be back to back.
         self.claim();
-        match status {
-            // A clean command leaves nothing running; anything the job
-            // still holds is leftover work and ends, as the worker's
-            // release stopped a worker that was not alone.
-            Status::Done { .. } => self.containment.terminate_descendants(true),
-            _ => self.containment.terminate_descendants(false),
-        }
         (status, start)
+    }
+
+    /// Ends the run: the tree the command left, then this process with
+    /// `code`, back to back (see the claim in `run_raw`). A clean
+    /// command leaves nothing running; anything the job still holds is
+    /// leftover work and ends, as the worker's release stopped a worker
+    /// that was not alone. Never returns: this process is spent, and
+    /// returning would give background tasks a window the worker's
+    /// death never gave them.
+    pub fn finish(self, status: &Status, code: u8) -> ! {
+        self.containment.terminate_descendants(matches!(status, Status::Done { .. }));
+        std::process::exit(i32::from(code));
     }
 
     fn claim(&self) {

@@ -270,7 +270,7 @@ pub fn run(args: &[&str]) -> u8 {
             if let Some(raw) = stdin_raw {
                 program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
             }
-            (RunBackend::Worker(Session::single_forked_early(frame_limit, program)), stdin_file)
+            (RunBackend::Worker(Box::new(Session::single_forked_early(frame_limit, program))), stdin_file)
         }
     };
     crate::startup_trace::mark("cli-session");
@@ -310,11 +310,12 @@ pub fn run(args: &[&str]) -> u8 {
             }
         });
         crate::startup_trace::mark("cli-run-raw-done");
-        backend.finish(&status);
         drop(stdin);
         crate::startup_trace::mark("cli-dropped");
-        let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
-        return host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code);
+        return backend.finish(&status, || {
+            let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+            host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+        });
     }
     let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
     let mut err = RawCap::new(std::io::stderr().lock(), cap, files);
@@ -331,13 +332,14 @@ pub fn run(args: &[&str]) -> u8 {
         }
     });
     crate::startup_trace::mark("cli-run-raw-done");
-    backend.finish(&status);
     drop(stdin);
     crate::startup_trace::mark("cli-dropped");
-    let (_out, out_error) = out.finish();
-    let (mut err, err_error) = err.finish();
-    let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
-    host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+    backend.finish(&status, || {
+        let (_out, out_error) = out.finish();
+        let (mut err, err_error) = err.finish();
+        let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+        host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+    })
 }
 
 /// Where one `lajush run` command runs: in this process
@@ -345,7 +347,7 @@ pub fn run(args: &[&str]) -> u8 {
 /// session. Both answer the same `run_raw` contract, so everything
 /// around them — cap, streams, statuses — is shared.
 enum RunBackend {
-    Worker(Session),
+    Worker(Box<Session>),
     Single(Box<crate::single_process::SingleProcess>),
 }
 
@@ -373,11 +375,15 @@ impl RunBackend {
         }
     }
 
-    /// Ends the backend after the call. A clean worker is let go instead
-    /// of stopped: it exits by itself once its requests end. Anything
-    /// else ends everything the command left running, as before.
-    /// Single-process already ended its tree inside `run_raw`.
-    fn finish(self, status: &Status) {
+    /// Ends the backend after the call, around `finish_output` (the cap
+    /// finish and exit-status computation, which returns the code).
+    /// A clean worker is let go instead of stopped, before the output
+    /// finishes, as before: it exits by itself once its requests end,
+    /// and anything else ends everything the command left running.
+    /// Single-process finishes the output first, then ends its tree and
+    /// the process back to back, so a background task woken by its
+    /// descendant's death gets no window to run on.
+    fn finish(self, status: &Status, finish_output: impl FnOnce() -> u8) -> u8 {
         match self {
             Self::Worker(session) => {
                 if matches!(status, Status::Done { .. }) {
@@ -385,8 +391,12 @@ impl RunBackend {
                 } else {
                     drop(session);
                 }
+                finish_output()
             }
-            Self::Single(single) => drop(single),
+            Self::Single(single) => {
+                let code = finish_output();
+                single.finish(status, code)
+            }
         }
     }
 }
