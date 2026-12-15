@@ -173,11 +173,11 @@ def has_tag(exe, tag):
 
 def core_exes(pid):
     """Exe paths proving the versions relay `pid` is serving from:
-    its `lajush core` children, plus a `lajush worker` child directly
-    under the relay, which is the worker of a first core running in
-    the relay process (the launcher and the pointer binary are the
-    same file after migration on Linux, so that core is in-process
-    and its worker runs from the pointer's binary).
+    the relay's own exe (its first core and shell run in the relay
+    process when it runs the pointer's binary, as after migration on
+    Linux, where the launcher execs that binary) plus its
+    `lajush core` children (cores moved to, and a first core that is
+    a different file than the relay). There is no worker process.
 
     `pid` is the launcher's pid (the driver starts relays as
     `Server([launcher, "mcp"])`). That pid IS the relay on both
@@ -185,10 +185,10 @@ def core_exes(pid):
     in-process instead of shimming (on Linux `run_as` would `exec`
     anyway). A core started after a swap is spawned from the
     versioned binary directly, so it is a direct child; after a swap
-    the old core (or its worker) stays idle by design, so no
-    "exactly one" holds here."""
+    the old core stays idle by design (in the relay process itself
+    when it started there), so no "exactly one" holds here."""
     if IS_LINUX:
-        exes = []
+        exes = [os.readlink("/proc/%s/exe" % pid)]
         for p in os.listdir("/proc"):
             if not p.isdigit():
                 continue
@@ -203,23 +203,24 @@ def core_exes(pid):
                     continue
                 with open("/proc/%s/cmdline" % p, "rb") as f:
                     parts = f.read().split(b"\0")
-                if len(parts) >= 2 and parts[1] in (b"core", b"worker") and b"lajush" in parts[0]:
+                if len(parts) >= 2 and parts[1] == b"core" and b"lajush" in parts[0]:
                     exes.append(os.readlink("/proc/%s/exe" % p))
             except Exception:
                 continue
         return exes
-    # Windows: `pid` IS the relay, and its cores are its children,
-    # as is the worker of an in-process first core. One query lists
-    # every `lajush*` process; walk down from `pid` through
-    # `lajush core` processes and keep the leaf cores' and the
-    # relay's own worker's exe paths. Other servers' trees are never
-    # entered, because the walk starts at `pid`.
+    # Windows: `pid` IS the relay, and its moved-to cores are its
+    # children; its first core may run in the relay process itself.
+    # One query lists every `lajush*` process; keep the relay's own
+    # exe and walk down from `pid` through `lajush core` processes,
+    # keeping the leaf cores' exe paths. Other servers' trees are
+    # never entered, because the walk starts at `pid`.
     ps = ('Get-CimInstance Win32_Process -Filter "Name like \'lajush%\'" '
           '| ForEach-Object { ($_.ProcessId, $_.ParentProcessId, $_.ExecutablePath, $_.CommandLine) -join "`t" }')
     proc = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
                           capture_output=True, text=True, timeout=60)
     check(proc.returncode == 0, "process lookup succeeds: %s" % proc.stderr.strip())
     children = {}
+    own_exe = None
     for line in proc.stdout.splitlines():
         parts = line.split("\t", 3)
         if len(parts) < 4:
@@ -230,19 +231,15 @@ def core_exes(pid):
         except ValueError:
             continue
         children.setdefault(parent_pid, []).append((child_pid, parts[2], parts[3]))
-    exes = []
+        if child_pid == pid:
+            own_exe = parts[2]
+    exes = [own_exe] if own_exe else []
     seen = set()
     stack = [pid]
     while stack:
         parent = stack.pop()
         for (child_pid, exe, cmdline) in children.get(parent, ()):
             if child_pid in seen:
-                continue
-            if " worker" in cmdline and parent == pid:
-                # The in-process first core's worker, run from the
-                # pointer's binary: it names the version served.
-                seen.add(child_pid)
-                exes.append(exe)
                 continue
             if " core" not in cmdline:
                 continue
