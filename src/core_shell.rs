@@ -14,7 +14,7 @@
 //! cannot. Programs the shell starts are contained per engine
 //! ([`crate::psub::Containment`]): a timeout, a cancellation, retiring
 //! past the cap, or the session ending ends them and their trees. A
-//! call that leaves work running retires its engine (at most 16 kept,
+//! call that leaves work running retires its engine (one kept,
 //! oldest stopped first), and a replacement builds at once, so the
 //! next call is warm. A recoverable panic in the shell reports the
 //! shell died and the next call runs in a fresh engine.
@@ -33,7 +33,7 @@
 //! [`crate::psub::Containment`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -309,7 +309,7 @@ struct Shared {
 /// One shell engine: its thread, and the channels to it.
 struct Engine {
     shared: Arc<Shared>,
-    requests: Option<Sender<Request>>,
+    requests: Option<tokio::sync::mpsc::UnboundedSender<Request>>,
     events: Option<Receiver<Event>>,
     ready: bool,
     stopped: bool,
@@ -333,7 +333,7 @@ impl Engine {
             done: AtomicBool::new(false),
             threads: Arc::new(Mutex::new(Vec::new())),
         });
-        let (requests, requests_rx) = channel::<Request>();
+        let (requests, requests_rx) = tokio::sync::mpsc::unbounded_channel::<Request>();
         let (events_tx, events) = sync_channel::<Event>(EVENT_QUEUE);
         if shared.containment.stopped() {
             // The job could not be made: no thread, no shell, and the
@@ -437,12 +437,20 @@ fn install_panic_hook() {
 
 /// The engine thread: builds the runtime, template shell and readers,
 /// says it is ready, then runs requests until they end or it is
-/// stopped. Background work left by a call keeps running on the
-/// runtime after the call; when the requests end, the thread waits
-/// until that work and the output pipes are done, then ends. A stop
-/// ends it sooner: the runtime is shut down without waiting for tasks
-/// that cannot be dropped (a busy loop keeps its thread, lowered).
-fn engine_main(config: Config, shared: Arc<Shared>, requests: Receiver<Request>, events: SyncSender<Event>) {
+/// stopped. The request loop itself runs on the runtime: a
+/// current-thread runtime only drives its timers, child waits and
+/// background tasks while it is being polled, so blocking the thread
+/// on a channel between calls would leave background work asleep and
+/// finished programs unreaped (zombies beside an idle pooled
+/// session). A stop ends it sooner: the runtime is shut down without
+/// waiting for tasks that cannot be dropped (a busy loop keeps its
+/// thread, lowered).
+fn engine_main(
+    config: Config,
+    shared: Arc<Shared>,
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<Request>,
+    events: SyncSender<Event>,
+) {
     crate::startup_trace::mark("core-shell-main");
     shared.threads.lock().unwrap_or_else(PoisonError::into_inner).push(crate::job::current_thread_id());
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(&config, &shared, &events)));
@@ -461,85 +469,79 @@ fn engine_main(config: Config, shared: Arc<Shared>, requests: Receiver<Request>,
         return;
     }
     crate::startup_trace::mark("core-shell-ready-sent");
-    loop {
-        let request = match requests.recv() {
-            Ok(request) => request,
-            // The session retired or stopped this engine: leave once
-            // background work has ended, or at once when stopped.
-            Err(_) => {
-                wait_until_idle(&runtime, &readers, &spawner, &shared);
-                end_engine(runtime, &shared);
-                return;
-            }
-        };
-        if shared.stop.is_stopped() {
-            end_engine(runtime, &shared);
-            return;
-        }
-        let prepared = next.take().map_or_else(|| Prepared::from_template(&template, None), Ok);
-        let containment = shared.containment.clone();
-        let check = move || containment.has_live();
-        let call = Call { id: request.id, cwd: request.cwd.as_deref(), command: &request.command, others: Others::Check(&check) };
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            runtime.block_on(async {
-                tokio::select! {
+    let shared_loop = shared.clone();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(async {
+            loop {
+                let request = tokio::select! {
+                    biased;
+                    () = shared_loop.stop.wait() => return,
+                    request = requests.recv() => match request {
+                        Some(request) => request,
+                        // The session retired or stopped this engine:
+                        // leave once background work has ended, or at
+                        // once when stopped.
+                        None => {
+                            wait_until_idle(&readers, &spawner, &shared_loop).await;
+                            return;
+                        }
+                    },
+                };
+                if shared_loop.stop.is_stopped() {
+                    return;
+                }
+                let prepared = next.take().map_or_else(|| Prepared::from_template(&template, None), Ok);
+                let containment = shared_loop.containment.clone();
+                let check = move || containment.has_live();
+                let call = Call { id: request.id, cwd: request.cwd.as_deref(), command: &request.command, others: Others::Check(&check) };
+                let outcome = tokio::select! {
                     biased;
                     // The stop, the deadline and the caller's cancel
                     // are polled before the command: a command woken
                     // by its child's death at the same moment must not
                     // run its next step.
-                    () = wait_to_stop(&shared.stop, &request.cancel, request.deadline) => None,
+                    () = wait_to_stop(&shared_loop.stop, &request.cancel, request.deadline) => None,
                     outcome = crate::exec_core::run_one(prepared, &config, &readers, &spawner, call) => Some(outcome),
+                };
+                match outcome {
+                    Some(outcome) => {
+                        if let Some(note) = outcome.note {
+                            send_chunk(&shared_loop, &events, request.id, Stream::Stderr, note.into_bytes());
+                        }
+                        let _ = events.send(Event::Done {
+                            id: request.id,
+                            exit: outcome.exit,
+                            pipes_closed: outcome.pipes_closed,
+                            background: outcome.background,
+                        });
+                        crate::startup_trace::mark("core-shell-done-sent");
+                    }
+                    // Stopped, timed out or cancelled inside the
+                    // engine: the session has the outcome from its
+                    // own deadline and cancel flag, and stops this
+                    // engine. Nothing more is sent.
+                    None => return,
                 }
-            })
-        }));
-        match outcome {
-            Ok(Some(outcome)) => {
-                if let Some(note) = outcome.note {
-                    send_chunk(&shared, &events, request.id, Stream::Stderr, note.into_bytes());
+                // The next call's shell copy, made while this engine
+                // waits — unless it was retired or stopped meanwhile.
+                if !shared_loop.drop_output.load(Ordering::Acquire) && !shared_loop.stop.is_stopped() {
+                    next = Prepared::from_template(&template, None).ok();
                 }
-                let _ = events.send(Event::Done {
-                    id: request.id,
-                    exit: outcome.exit,
-                    pipes_closed: outcome.pipes_closed,
-                    background: outcome.background,
-                });
-                crate::startup_trace::mark("core-shell-done-sent");
             }
-            // Stopped, timed out or cancelled inside the engine: the
-            // session has the outcome from its own deadline and cancel
-            // flag, and stops this engine. Nothing more is sent.
-            Ok(None) => {
-                end_engine(runtime, &shared);
-                return;
-            }
-            // The shell panicked, or exec'd a program that has ended:
-            // the shell died. Output written before the death is kept:
-            // the readers get a bounded moment to deliver it ahead of
-            // the Died, as the single-process run gave them.
-            Err(_) => {
-                let until = Instant::now() + Duration::from_millis(500);
-                while readers.busy() > 0 && Instant::now() < until {
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-                let _ = events.send(Event::Died);
-                end_engine(runtime, &shared);
-                return;
-            }
+        })
+    }));
+    if outcome.is_err() {
+        // The shell panicked, or exec'd a program that has ended: the
+        // shell died. Output written before the death is kept: the
+        // readers get a bounded moment to deliver it ahead of the
+        // Died, as the single-process run gave them.
+        let until = Instant::now() + Duration::from_millis(500);
+        while readers.busy() > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
         }
-        // The next call's shell copy, made while this engine waits —
-        // unless it was retired or stopped meanwhile.
-        if !shared.drop_output.load(Ordering::Acquire) && !shared.stop.is_stopped() {
-            let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Prepared::from_template(&template, None)));
-            match prepared {
-                Ok(prepared) => next = prepared.ok(),
-                Err(_) => {
-                    end_engine(runtime, &shared);
-                    return;
-                }
-            }
-        }
+        let _ = events.send(Event::Died);
     }
+    end_engine(runtime, &shared);
 }
 
 /// Builds an engine's runtime, spawner, template shell and readers.
@@ -614,11 +616,12 @@ async fn wait_to_stop(stop: &crate::spawner::StopGate, cancel: &Arc<AtomicBool>,
 /// Waits until no in-process task is running and no output pipe is
 /// still held open, or the engine is stopped: a retired engine's
 /// background work goes on until it ends or the session stops it.
-fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner: &crate::spawner::ShellTaskSpawner, shared: &Shared) {
+async fn wait_until_idle(readers: &Readers, spawner: &crate::spawner::ShellTaskSpawner, shared: &Shared) {
     while !shared.stop.is_stopped()
-        && (crate::exec_core::background_work(runtime.metrics().num_alive_tasks(), spawner) > 0 || readers.busy() > 0)
+        && (crate::exec_core::background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner) > 0
+            || readers.busy() > 0)
     {
-        std::thread::sleep(IDLE_POLL);
+        tokio::time::sleep(IDLE_POLL).await;
     }
 }
 
