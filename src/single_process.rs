@@ -314,13 +314,18 @@ impl Containment {
         // that is still the same process (pid and start time): a
         // daemonized descendant is in neither scan now, but it was
         // recorded before it left.
-        let seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (pid, start) in seen.iter() {
-            if !extras.contains(pid) && crate::job::process_start_time(*pid) == *start && start.is_some() {
-                extras.push(*pid);
+        // Try-lock only: the outcome freeze may have parked the
+        // tracker while it held this mutex, and a parked thread never
+        // releases it, so waiting here would deadlock teardown
+        // (Brian HOLD at 5148a79). The scans and cgroup still name
+        // the tree when the recorded list cannot be read.
+        if let Ok(seen) = self.seen.try_lock() {
+            for (pid, start) in seen.iter() {
+                if !extras.contains(pid) && crate::job::process_start_time(*pid) == *start && start.is_some() {
+                    extras.push(*pid);
+                }
             }
         }
-        drop(seen);
         // Plus everything still in the cgroup: a daemonized descendant
         // is in neither scan and may have beaten the tracker, but it
         // inherited the group and stays in it.
@@ -368,8 +373,7 @@ impl Containment {
                 extras.push(pid);
             }
         }
-        {
-            let seen = self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Ok(seen) = self.seen.try_lock() {
             crate::startup_trace::mark(&format!("c2-seen-{}", seen.len()));
             for (pid, start) in seen.iter() {
                 let (parent, session) = crate::job::process_parent_session(*pid).unwrap_or((0, 0));
@@ -377,6 +381,8 @@ impl Containment {
                 let same = crate::job::process_start_time(*pid) == *start && start.is_some();
                 crate::startup_trace::mark(&format!("c2-seen-{pid}-parent-{parent}-session-{session}-{image}-same-{same}"));
             }
+        } else {
+            crate::startup_trace::mark("c2-seen-locked");
         }
         crate::startup_trace::mark(&format!("c2-tree-kill-{}", extras.len()));
         for pid in &extras {
