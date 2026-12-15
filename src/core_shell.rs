@@ -224,7 +224,7 @@ impl CoreSession {
         match status {
             Status::Done { .. } => self.current = Some(engine),
             Status::Background { .. } => self.retire(engine),
-            _ => engine.stop(),
+            _ => engine.stop_and_wait(),
         }
         self.replace();
         (status, start)
@@ -398,6 +398,19 @@ impl Engine {
         }
         self.requests = None;
         self.events = None;
+    }
+
+    /// Stops, then waits a bounded moment for the engine thread to
+    /// end: a timed-out or cancelled call's reply should not leave
+    /// the old engine's threads still ending beside its replacement
+    /// (the soak sampled exactly that overlap). A busy loop outlasts
+    /// the bound and is left lowered, as [`Engine::stop`] leaves it.
+    fn stop_and_wait(&mut self) {
+        self.stop();
+        let until = Instant::now() + Duration::from_millis(500);
+        while !self.shared.done.load(Ordering::Acquire) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
