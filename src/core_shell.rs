@@ -53,12 +53,12 @@ const EVENT_QUEUE: usize = 64;
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// Retired engines kept per session; past this the oldest is stopped,
-/// ending its background work. Two, not the worker session's sixteen:
+/// ending its background work. One, not the worker session's sixteen:
 /// a retired worker was another process, a retired engine is threads
 /// and a runtime in this one, and background work that outlasts the
 /// gap between background calls would otherwise pile engines up in
 /// the core (the soak's thread growth).
-const RETIRED_CAP: usize = 2;
+const RETIRED_CAP: usize = 1;
 
 /// How often a retired engine checks whether its background work ended.
 const IDLE_POLL: Duration = Duration::from_millis(100);
