@@ -246,6 +246,27 @@ impl Containment {
             crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}"));
             crate::job::kill_process(*pid);
         }
+        // Wait until the tree is actually gone before ending this
+        // process, as the worker's job termination waited: a kill
+        // signalled but not yet delivered when this process exited
+        // left the descendant alive to run its next command after
+        // reparenting (`echo late` at 83652e4, extra lajush child
+        // killed at 262 ms, late file written anyway). The threads
+        // are parked, so waiting here gives no background task a
+        // window; the bound keeps a process that cannot die from
+        // holding the teardown.
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            let alive: Vec<u32> = extras.iter().copied().filter(|pid| crate::job::process_alive(*pid)).collect();
+            if alive.is_empty() || Instant::now() >= until {
+                crate::startup_trace::mark(&format!("c2-tree-alive-{}", alive.len()));
+                break;
+            }
+            for pid in &alive {
+                crate::job::kill_process(*pid);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }
 
