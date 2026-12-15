@@ -716,6 +716,26 @@ pub fn pipe_reader_gone(fd: RawFd) -> bool {
     ready == 1 && poll.revents & libc::POLLERR != 0
 }
 
+/// Marks this process a child subreaper: orphaned descendants reparent
+/// to it instead of init, so a daemonized descendant — double-forked,
+/// own session — stays in this process's descendant scan and children
+/// files at teardown instead of leaving every scan (the `echo late`
+/// at e41d8ec: cgroup unavailable on the runner, busy tracker recorded
+/// only the one extra, it was killed and confirmed gone, and the late
+/// file was written anyway). True when the mark took.
+#[cfg(target_os = "linux")]
+pub fn set_child_subreaper() -> bool {
+    // SAFETY: plain arguments; PR_SET_CHILD_SUBREAPER takes the value
+    // in the second argument and ignores the rest.
+    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0 }
+}
+
+/// Off Linux there is no subreaper mark to take.
+#[cfg(not(target_os = "linux"))]
+pub fn set_child_subreaper() -> bool {
+    false
+}
+
 /// Process `pid`'s parent and session, for teardown tracing: which
 /// process the single-process run is about to end, and where it sits.
 pub fn process_parent_session(pid: u32) -> Option<(u32, i32)> {

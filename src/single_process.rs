@@ -198,6 +198,8 @@ impl Containment {
             let baseline = descendants();
             let cgroup = make_cgroup();
             crate::startup_trace::mark(if cgroup.is_some() { "c2-cgroup-ok" } else { "c2-cgroup-none" });
+            let subreaper = crate::job::set_child_subreaper();
+            crate::startup_trace::mark(if subreaper { "c2-subreaper-ok" } else { "c2-subreaper-none" });
             let own_session = crate::job::start_own_session();
             let seen: SeenProcesses = Arc::new(std::sync::Mutex::new(Vec::new()));
             let tracking = Arc::new(AtomicBool::new(true));
