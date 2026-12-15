@@ -193,6 +193,54 @@ fn a_retired_worker_is_reaped_once_its_work_ends() {
     let _ = std::fs::remove_file(&file);
 }
 
+/// Retired workers are capped: past 16 the oldest is stopped (FIFO), so its
+/// background work ends instead of workers piling up for the session's life.
+#[test]
+fn retired_workers_are_capped_at_sixteen_oldest_stopped_first() {
+    let file = std::env::temp_dir().join(format!("lajush_session_retired_cap_{}", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let path = file.to_str().unwrap().replace('\\', "/");
+    let mut s = session(&[("LAJUSH_DRAIN_MS", "50")]);
+    // The oldest background job would write the file after 30 s if left
+    // alone; the cap must stop it long before that, however slow the
+    // sixteen calls after it are.
+    let o = s.run(&format!("echo $$; (sleep 30; echo x > '{path}') >/dev/null 2>&1 &"), None, None, None);
+    assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
+    let _oldest_worker: u32 = o.stdout.trim().parse().unwrap();
+    for _ in 0..16 {
+        let o = s.run("sleep 30 >/dev/null 2>&1 &", None, None, None);
+        assert_eq!(o.status, Status::Background { exit: 0 }, "{o:?}");
+        assert!(s.retired() <= 16, "retired workers grew past the cap: {}", s.retired());
+    }
+    assert_eq!(s.retired(), 16);
+    assert!(!file.exists(), "the oldest background work was not stopped at the cap");
+    {
+        // The oldest worker was stopped and waited for at the cap: it is
+        // gone, not running and not a zombie, on either platform. (Other
+        // tests in this process may leave zombies of their own, so only
+        // this worker is checked.)
+        #[cfg(target_os = "linux")]
+        let alive = {
+            assert!(
+                std::path::Path::new("/proc/self").try_exists().expect("cannot check /proc"),
+                "no /proc to check the oldest worker with"
+            );
+            std::path::Path::new(&format!("/proc/{_oldest_worker}")).try_exists().expect("cannot check the oldest worker")
+        };
+        #[cfg(windows)]
+        let alive = {
+            let out = std::process::Command::new("tasklist").args(["/FI", &format!("PID eq {_oldest_worker}"), "/NH"]).output().unwrap();
+            assert!(out.status.success(), "tasklist failed: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).contains(&_oldest_worker.to_string())
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let alive = false;
+        assert!(!alive, "oldest worker {_oldest_worker} still there after the cap");
+    }
+    s.shutdown();
+    let _ = std::fs::remove_file(&file);
+}
+
 #[test]
 fn steady_output_does_not_hold_off_cancel_or_the_deadline() {
     let mut s = session(&[]);
