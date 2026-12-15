@@ -221,7 +221,15 @@ impl Containment {
                                 seen.push((pid, start));
                             }
                         }
-                        std::thread::sleep(Duration::from_millis(1));
+                        // No sleep: a descendant can fork, daemonize
+                        // and reparent inside a millisecond, leaving
+                        // its parent's children file before a sleeping
+                        // tracker looks again (the `echo late` at
+                        // 4838afc, seen-1 the extra itself and nothing
+                        // it started). This is the forced test path
+                        // off Windows; yielding keeps the walk from
+                        // starving the command it watches.
+                        std::thread::yield_now();
                     }
                 });
             }
