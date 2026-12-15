@@ -669,6 +669,11 @@ pub fn stop_other_threads() {
         let waiting = signalled.iter().any(|tid| !parked.contains(tid) && std::path::Path::new(&format!("/proc/self/task/{tid}")).exists());
         if (!fresh && !waiting) || Instant::now() >= until {
             crate::startup_trace::mark(&format!("c2-parked-{}-of-{}", parked.len(), signalled.len()));
+            for tid in &signalled {
+                let comm = std::fs::read_to_string(format!("/proc/self/task/{tid}/comm")).unwrap_or_default();
+                let comm = comm.trim().replace(char::is_whitespace, "-");
+                crate::startup_trace::mark(&format!("c2-thread-{tid}-{comm}-parked-{}", parked.contains(tid)));
+            }
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
