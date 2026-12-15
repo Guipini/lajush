@@ -428,12 +428,6 @@ impl Session {
         self.retired.push(worker);
     }
 
-    /// Lets go of retired workers whose work has ended, so a session
-    /// sitting idle does not hold their zombies until it is reused.
-    pub(crate) fn reap_retired(&mut self) {
-        self.reap();
-    }
-
     /// Lets go of retired workers whose jobs are empty.
     fn reap(&mut self) {
         self.retired.retain_mut(|w| {

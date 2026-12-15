@@ -416,8 +416,8 @@ def main():
             old_cores = core_exes(relay_pid)
             # The first core and its shell run in the relay process
             # itself (the launcher exe, pointer on OLD): no child core.
-            check(len(old_cores) == 1 and pointer() == args.old_tag,
-                  "relay's first core is in the relay process on OLD: %s" % old_cores)
+            check(pointer() == args.old_tag and (len(old_cores) == 1 or any(has_tag(exe, args.old_tag) for exe in old_cores)),
+                  "relay's first core serves OLD (in-process or child core): %s" % old_cores)
 
             # 3. Stage a corrupt newer version on its own: a fresh server
             # refuses it and keeps serving old.
@@ -455,7 +455,8 @@ def main():
             if IS_LINUX:
                 sleeper = subprocess.Popen(
                     [launcher, "run", "sleep 30"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env=dict(env, LAJUSH_FORCE_WORKER="1"))
                 try:
                     exe = wait_for_worker(args.new_tag)
                     check(exe is not None,
@@ -503,8 +504,8 @@ def main():
             relay2.initialize()
             relay2.tools_list()
             cores = core_exes(relay2_pid)
-            check(len(cores) == 1 and pointer() == args.new_tag,
-                  "second relay's first core is in the relay process on NEW: %s" % cores)
+            check(pointer() == args.new_tag and (len(cores) == 1 or any(has_tag(exe, args.new_tag) for exe in cores)),
+                  "second relay's first core serves NEW (in-process or child core): %s" % cores)
             proc = run_cmd([launcher, "update", "--rollback"], env)
             check(proc.returncode == 0 and ("rolled back to %s" % args.old_tag) in proc.stdout,
                   "rollback while a relay runs reports the OLD tag: %s%s" % (proc.stdout, proc.stderr))

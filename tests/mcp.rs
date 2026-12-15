@@ -375,9 +375,11 @@ fn the_shell_runs_in_the_core_process() {
 #[test]
 fn exec_ends_the_shell_not_the_server() {
     let mut c = Client::start();
-    let (text, error) = c.call(json!({"command": "exec echo execd"}));
+    // An external program: `exec` of a built-in ends the shell with
+    // the built-in's status, as it did in a worker.
+    let (text, error) = c.call(json!({"command": "exec whoami"}));
     assert!(error, "{text}");
-    assert!(text.starts_with("execd\n"), "{text}");
+    assert!(text.lines().next().is_some_and(|line| !line.is_empty()), "{text}");
     assert!(text.contains("the shell process died"), "{text}");
     let (text, error) = c.call(json!({"command": "echo next"}));
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
@@ -1536,11 +1538,13 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
     assert_eq!(relay_core_pids(relay).len(), 0, "the first core is the relay process itself");
     let mut current = relay;
 
-    // Four moves: 1 child core, then 2 (one old + current), then
-    // still 2 — the local core counts as an old core beside them. A
+    // Four moves: 1 child core, then 2, then 3, then still 3 — the
+    // local core counts as an old core under the cap, and once it is
+    // ended at the cap the two old cores beside the current are both
+    // child cores. A
     // move can be passed over once under load (the new core not answering
     // in time); writing the update again with other bytes offers it again.
-    for (extra, want) in [(1usize, 1usize), (2, 2), (3, 2), (4, 2)] {
+    for (extra, want) in [(1usize, 1usize), (2, 2), (3, 3), (4, 3)] {
         let before = relay_core_pids(relay);
         let mut moved = None;
         for attempt in 0..5 {

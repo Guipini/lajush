@@ -24,9 +24,10 @@
 //! [`crate::core_shell`]).
 //!
 //! Sessions not in use are kept for the next calls, at most four of them
-//! (a further one is shut down, ending any background work it still held);
-//! only one of them keeps a warm shell engine, so a burst of calls leaves
-//! one idle engine, not one per call.
+//! (a further one is shut down, ending any background work it still held),
+//! each keeping its shell engine warm: rebuilding an engine per call
+//! churned runtimes and shell templates through the allocator, which
+//! the soak measured as steady RSS growth on Windows.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -481,8 +482,7 @@ impl Core {
         }
     }
 
-    /// Keeps a session for later; its engine is stopped when another
-    /// idle session already has a warm one. At most [`IDLE_CAP`]
+    /// Keeps a session for later, its engine warm. At most [`IDLE_CAP`]
     /// sessions are kept: a further one is shut down (background work
     /// it still held included) instead of pooled, so the pool cannot grow
     /// to peak concurrency and stay there. The cap decision is made under
@@ -493,9 +493,6 @@ impl Core {
             drop(idle);
             session.shutdown();
             return;
-        }
-        if session.is_warm() && idle.iter().any(CoreSession::is_warm) {
-            session.cool();
         }
         idle.push(session);
     }

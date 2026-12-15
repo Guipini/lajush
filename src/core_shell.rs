@@ -88,16 +88,6 @@ impl CoreSession {
         self.current.as_ref().is_some_and(|engine| !engine.shared.done.load(Ordering::Acquire))
     }
 
-    /// Stops the engine kept for the next call, and lets go of retired
-    /// engines whose work has ended. Work still running in retired
-    /// engines goes on until the session is shut down or dropped.
-    pub(crate) fn cool(&mut self) {
-        if let Some(mut engine) = self.current.take() {
-            engine.stop();
-        }
-        self.reap();
-    }
-
     /// Stops every engine this session still holds, background work
     /// included, without waiting for a thread that cannot be stopped
     /// (a busy loop; see the module documentation).
@@ -281,8 +271,17 @@ struct Request {
 /// What an engine thread passes back.
 enum Event {
     Ready,
-    Chunk { id: u64, stream: Stream, bytes: Vec<u8> },
-    Done { id: u64, exit: u8, pipes_closed: bool, background: u32 },
+    Chunk {
+        id: u64,
+        stream: Stream,
+        bytes: Vec<u8>,
+    },
+    Done {
+        id: u64,
+        exit: u8,
+        pipes_closed: bool,
+        background: u32,
+    },
     /// The shell panicked, or exec'd a program that has ended.
     Died,
     /// The engine never built, or its thread ended.
@@ -547,9 +546,8 @@ fn build(
     crate::startup_trace::mark("core-shell-runtime");
     let spawner = crate::spawner::ShellTaskSpawner::with_stop(config.max_shell_tasks, shared.stop.clone(), shared.threads.clone());
     let launcher = Launcher::with_containment(shared.containment.clone());
-    let template = runtime
-        .block_on(crate::engine::new_core_shell(spawner.clone(), launcher))
-        .map_err(|e| format!("cannot create shell: {e}"))?;
+    let template =
+        runtime.block_on(crate::engine::new_core_shell(spawner.clone(), launcher)).map_err(|e| format!("cannot create shell: {e}"))?;
     crate::startup_trace::mark("core-shell-shell");
     let sink_events = events.clone();
     let sink_shared = shared.clone();
