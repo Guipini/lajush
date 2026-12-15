@@ -1420,7 +1420,12 @@ fn a_relay_caps_old_cores_and_reaps_dead_ones() {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
-            let (text, _) = c.call(json!({"command": format!("echo move{extra}")}));
+            // A move copies and starts a whole new core while every other
+            // test runs beside this one: give its reply longer than the
+            // usual wait (an early reply is kept by the client).
+            let call = c.start_call(json!({"command": format!("echo move{extra}")}));
+            std::thread::sleep(Duration::from_secs(15));
+            let (text, _) = result_of(&c.reply(call));
             assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
             moved = relay_core_pids(relay).into_iter().find(|pid| !before.contains(pid));
             if moved.is_some() {
