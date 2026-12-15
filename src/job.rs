@@ -80,6 +80,21 @@ impl Job {
         check(unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) })
     }
 
+    /// Puts this process (and the processes it starts from now on) in the
+    /// job: the single-process `lajush run` (#26 C2) contains its command's
+    /// whole tree this way, as a worker's job contains the worker's. There
+    /// is no leaving a job once joined, and dropping this job while this
+    /// process is in it would kill this process too (kill-on-close), so the
+    /// caller must leak the handle and end descendants by name instead;
+    /// the operating system closes the handle as this process ends, which
+    /// is the backstop that ends anything left. A process already in a
+    /// job joins this one nested inside it, where the outer job allows.
+    pub fn assign_self(&self) -> io::Result<()> {
+        // SAFETY: both handles are open for the duration of the call; the
+        // current-process pseudo-handle is always valid.
+        check(unsafe { AssignProcessToJobObject(self.0, GetCurrentProcess()) })
+    }
+
     /// Kills every process in the job.
     pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         // SAFETY: the job handle is open.

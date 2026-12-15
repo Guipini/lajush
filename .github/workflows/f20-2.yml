@@ -539,6 +539,21 @@ jobs:
                "session-release-disarmed", "cli-dropped", "parent"),
               ("parent main->cli-dropped (traced total)", "main",
                "cli-dropped", "parent"),
+              # C2 single-process segments (#26): same pid throughout,
+              # so parent and worker pid selection above reads the one
+              # process. Worker segments stay for a forced-worker run;
+              # whichever backend did not run counts invalid, never
+              # clamped.
+              ("c2 cli-program-loaded->c2-job-assigned",
+               "cli-program-loaded", "c2-job-assigned", "parent"),
+              ("c2 c2-exec-started->c2-ready", "c2-exec-started",
+               "c2-ready", "parent"),
+              ("c2 c2-ready->c2-done-sent", "c2-ready", "c2-done-sent",
+               "parent"),
+              ("c2 c2-done-sent->c2-done-received", "c2-done-sent",
+               "c2-done-received", "parent"),
+              ("c2 cli-prepared->cli-dropped", "cli-prepared",
+               "cli-dropped", "parent"),
           ]
           trace_runs = []
           if not problems:
@@ -623,8 +638,20 @@ jobs:
                   else:
                       summary_lines.append(
                           f"| {name} | - | - | 0 | {seg['invalid']} |")
+          # Backend proof for the gate lane (#26 C2): the traced runs
+          # name the backend that actually ran, from marks the measured
+          # lane never pays for (tracing off there).
+          traced_stages = [m["stage"] for run in trace_runs
+                           for m in run["marks"]]
+          backend = ("single-process (c2-job-assigned in trace)"
+                     if "c2-job-assigned" in traced_stages else
+                     "worker (worker-ready in trace)"
+                     if "worker-ready" in traced_stages else
+                     "unknown (no backend mark in trace)")
+          result["backend"] = backend
           summary_lines += [
               "",
+              f"Backend: {backend}.",
               f"SHA {result['github']['sha']} head "
               f"{result['github']['head_sha']} binary sha256 "
               f"{result.get('binary', {}).get('sha256')} runner "
