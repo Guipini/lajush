@@ -357,56 +357,17 @@ impl Containment {
             crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}-{cmdline}"));
             crate::job::kill_process(*pid);
         }
-        // Wait until the tree is actually gone before ending this
-        // process, as the worker's job termination waited: a kill
-        // signalled but not yet delivered when this process exited
-        // left the descendant alive to run its next command after
-        // reparenting (`echo late` at 83652e4, extra lajush child
-        // killed at 262 ms, late file written anyway). The threads
-        // are parked, so waiting here gives no background task a
-        // window; the bound keeps a process that cannot die from
-        // holding the teardown.
-        let until = Instant::now() + Duration::from_secs(2);
-        loop {
-            let alive: Vec<u32> = extras.iter().copied().filter(|pid| crate::job::process_alive(*pid)).collect();
-            if alive.is_empty() || Instant::now() >= until {
-                crate::startup_trace::mark(&format!("c2-tree-alive-{}", alive.len()));
-                break;
-            }
-            for pid in &alive {
-                crate::job::kill_process(*pid);
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        if let Ok(tasks) = std::fs::read_dir("/proc/self/task") {
-            for task in tasks.flatten() {
-                let comm = std::fs::read_to_string(task.path().join("comm")).unwrap_or_default();
-                let comm = comm.trim().replace(char::is_whitespace, "-");
-                crate::startup_trace::mark(&format!("c2-after-kill-thread-{}-{comm}", task.file_name().to_string_lossy()));
-            }
-        }
-        // Leave the cgroup and remove it: anything still in it after
-        // the wait is killed by name from `cgroup.procs` first, so a
-        // daemon that outlived the scans does not outlive the run,
-        // and no empty group is left behind for the next run.
-        if let Some((group, parent)) = &self.cgroup {
-            let me = std::process::id();
-            for pid in cgroup_pids(group) {
-                if pid != me {
-                    crate::job::kill_process(pid);
-                }
-            }
-            let _ = std::fs::write(parent.join("cgroup.procs"), me.to_string());
-            let until = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < until && !cgroup_pids(group).is_empty() {
-                for pid in cgroup_pids(group) {
-                    crate::job::kill_process(pid);
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            crate::startup_trace::mark(&format!("c2-cgroup-left-{}", cgroup_pids(group).len()));
-            let _ = std::fs::remove_dir(group);
-        }
+        // Return at once so the caller ends this process in the same
+        // instant: waiting here for the tree to be gone gave the
+        // background task the window it needed — its `sleep` child
+        // died, the task woke despite the freeze, and `echo late`
+        // wrote its file before this process exited (existed_at_return
+        // at 1da8dd7, parked 4 of 4, extra `lajush sleep 2` killed and
+        // confirmed gone, late file already written). A SIGKILL
+        // signalled to a stopped descendant is delivered by the kernel
+        // whether or not this process stays to watch it die, and the
+        // background task dies with this process before it can run
+        // its next command, as it died with the worker.
     }
 }
 
