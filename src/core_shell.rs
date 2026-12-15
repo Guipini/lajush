@@ -16,9 +16,8 @@
 //! past the cap, or the session ending ends them and their trees. A
 //! call that leaves work running retires its engine (at most 16 kept,
 //! oldest stopped first), and a replacement builds at once, so the
-//! next call is warm. A recoverable panic in the shell, and an `exec`
-//! whose program has ended, report the shell died and the next call
-//! runs in a fresh engine.
+//! next call is warm. A recoverable panic in the shell reports the
+//! shell died and the next call runs in a fresh engine.
 //!
 //! What cannot be contained in one process, accepted by the owner when
 //! the worker was removed: a hard crash, an abort, or a command ending
@@ -594,10 +593,14 @@ fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner
     }
 }
 
-/// Ends an engine thread: the runtime is shut down without waiting for
-/// tasks that cannot be dropped, and the engine is marked done so its
-/// session can reap or replace it.
+/// Ends an engine thread: the runtime is shut down, waiting a bounded
+/// moment for its threads to actually end — with no wait they linger
+/// in the blocking pool's keep-alive, and retired engines pile threads
+/// up in the core process (the soak's thread growth; a worker's threads
+/// died with its process). A task that cannot be dropped (a busy loop)
+/// outlasts the bound and keeps its thread, lowered. The engine is
+/// marked done so its session can reap or replace it.
 fn end_engine(runtime: tokio::runtime::Runtime, shared: &Shared) {
-    crate::spawner::shutdown_runtime(runtime);
+    runtime.shutdown_timeout(Duration::from_secs(2));
     shared.done.store(true, Ordering::Release);
 }

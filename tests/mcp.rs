@@ -369,21 +369,21 @@ fn the_shell_runs_in_the_core_process() {
     }
 }
 
-/// `exec` runs its program and ends the shell, not the server: the
-/// program's output is kept, the call reports the shell died (as a
-/// worker that exec'd was reported), and the next call runs.
+/// `exec` does not end the server: the program runs, its status is
+/// the call's, and the next call runs. (The shell clone is a
+/// subshell, so brush delegates `exec` to running the command, as it
+/// did in a worker; the containment launcher's exec path is the
+/// backstop for a shell that is not a subshell.)
 #[test]
-fn exec_ends_the_shell_not_the_server() {
+fn exec_does_not_end_the_server() {
     let mut c = Client::start();
-    // An external program: `exec` of a built-in ends the shell with
-    // the built-in's status, as it did in a worker.
     #[cfg(windows)]
     let command = "exec $env:SystemRoot/System32/whoami.exe";
     #[cfg(unix)]
     let command = "exec /bin/true";
     let (text, error) = c.call(json!({"command": command}));
-    assert!(error, "{text}");
-    assert!(text.contains("the shell process died"), "{text}");
+    assert!(!error, "{text}");
+    assert!(text.contains("[exit 0"), "{text}");
     let (text, error) = c.call(json!({"command": "echo next"}));
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
 }
