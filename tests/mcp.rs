@@ -350,6 +350,25 @@ fn renders_output_and_status() {
     assert_eq!((mask(&text).as_str(), error), ("before\n[timed out after N ms]", true));
 }
 
+/// The shell runs in the MCP core process itself, not in a worker process
+/// the core starts: `$$` is the server's own pid, with the relay off (the
+/// core is this process) and on (the first core runs in the relay process).
+/// A hard crash, abort or self-kill in a command therefore ends the whole
+/// MCP session and every call running beside it; that divergence is the
+/// accepted price of removing the worker from the cold path.
+#[test]
+fn the_shell_runs_in_the_core_process() {
+    for relay in ["off", "on"] {
+        let mut c = Client::start_env(0, &[("LAJUSH_RELAY", relay)]);
+        let server = c.child.id();
+        for _ in 0..2 {
+            let (text, error) = c.call(json!({"command": "echo $$"}));
+            assert!(!error, "relay {relay}: {text}");
+            assert_eq!(text.lines().next(), Some(server.to_string().as_str()), "relay {relay}: the shell is not in the core: {text}");
+        }
+    }
+}
+
 #[test]
 fn cwd_is_used() {
     let dir = scratch("cwd");
