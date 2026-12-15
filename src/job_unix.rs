@@ -220,6 +220,19 @@ pub fn join_named(_name: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// Makes this process the leader of a session of its own, so everything
+/// it starts is in that session and can be found by
+/// [`own_job_process_ids`] even if it is reparented out of the
+/// descendant chain. False when this process already leads its process
+/// group and cannot start a session; the caller then falls back to the
+/// descendant scan. For the single-process run's containment off
+/// Windows (#26 C2), where there is no job to join: the worker gets
+/// this isolation from [`prepare`] instead.
+pub fn start_own_session() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { libc::setsid() != -1 }
+}
+
 /// Sends `signal` to process `pid`.
 pub fn send_signal(pid: u32, signal: u32) -> io::Result<()> {
     let (Ok(pid), Ok(sig)) = (i32::try_from(pid), i32::try_from(signal)) else {
@@ -626,8 +639,8 @@ pub fn stop_other_threads() {
                 if read <= 0 {
                     break;
                 }
-                for chunk in buf[..read as usize].chunks_exact(4) {
-                    parked.push(i32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+                for chunk in buf[..read as usize].as_chunks::<4>().0 {
+                    parked.push(i32::from_ne_bytes(*chunk));
                 }
             }
         }
@@ -653,9 +666,7 @@ pub fn stop_other_threads() {
         // hold the wait; one still present without an acknowledgement
         // is the background task this exists to freeze, so it holds
         // the wait until it parks or the bound passes.
-        let waiting = signalled
-            .iter()
-            .any(|tid| !parked.contains(tid) && std::path::Path::new(&format!("/proc/self/task/{tid}")).exists());
+        let waiting = signalled.iter().any(|tid| !parked.contains(tid) && std::path::Path::new(&format!("/proc/self/task/{tid}")).exists());
         if (!fresh && !waiting) || Instant::now() >= until {
             return;
         }

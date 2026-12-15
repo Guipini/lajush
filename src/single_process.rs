@@ -144,6 +144,14 @@ struct Containment {
     /// descendants (normally none) off Windows.
     #[cfg(not(windows))]
     baseline: Vec<u32>,
+    /// Whether this process leads a session of its own off Windows, so
+    /// the command's tree is found by session — including a descendant
+    /// reparented out of the parent chain, which the descendant scan
+    /// alone misses — as the worker's tree is found by its session.
+    /// False when this process already led its process group and could
+    /// not start a session; the descendant scan is the fallback.
+    #[cfg(not(windows))]
+    own_session: bool,
 }
 
 impl Containment {
@@ -159,7 +167,9 @@ impl Containment {
         }
         #[cfg(not(windows))]
         {
-            Ok(Self { baseline: descendants() })
+            let baseline = descendants();
+            let own_session = crate::job::start_own_session();
+            Ok(Self { baseline, own_session })
         }
     }
 
@@ -183,11 +193,16 @@ impl Containment {
         }
     }
 
-    /// The processes the command left running: descended from this
-    /// process and not in the baseline.
+    /// The processes the command left running: in this process's own
+    /// session when it has one (which catches a descendant reparented
+    /// out of the parent chain), otherwise descended from this process
+    /// and not in the baseline.
     #[cfg(not(windows))]
     fn extras(&self) -> Vec<u32> {
         let me = std::process::id();
+        if self.own_session {
+            return crate::job::own_job_process_ids().unwrap_or_default().into_iter().filter(|id| *id != me).collect();
+        }
         descendants().into_iter().filter(|id| *id != me && !self.baseline.contains(id)).collect()
     }
 
@@ -215,6 +230,14 @@ impl Containment {
             }
         }
         crate::job::stop_other_threads();
+        // Look once more with the threads parked: anything started
+        // while they were parking is in this scan and ends too, and
+        // nothing parked can start more after it.
+        for pid in self.extras() {
+            if !extras.contains(&pid) {
+                extras.push(pid);
+            }
+        }
         for pid in &extras {
             crate::job::kill_process(*pid);
         }
@@ -478,11 +501,15 @@ fn exec_main(exec: Exec) {
     }
     let prepared = Prepared::with_shell(shell, stdin);
     crate::startup_trace::mark("c2-prepared");
+    // Marks go out before the event they name: the waiting thread can
+    // finish the run and end the process as soon as the event lands,
+    // and a mark after the send was lost to that exit (c2-done-sent
+    // missing on Windows CI at 0d32c80).
+    crate::startup_trace::mark("c2-ready");
     if events.send(Event::Ready).is_err() {
         crate::spawner::shutdown_runtime(runtime);
         return;
     }
-    crate::startup_trace::mark("c2-ready");
     // The waiting thread checks the command's size and the ready
     // deadline before saying go, as the session did before sending the
     // request: the command must not run before those checks pass.
@@ -491,10 +518,11 @@ fn exec_main(exec: Exec) {
         return;
     }
     // The processes in the job before the command ran: this process
-    // alone on Windows, where the job was made for it. Off Windows the
-    // session was not made for the command, so everything already in it
-    // is baseline and only what the command starts counts as background
-    // work. Sorted: the core binary-searches it.
+    // alone on Windows, where the job was made for it, and off Windows
+    // when containment started a session of its own. When it could not,
+    // everything already in the shared session is baseline and only
+    // what the command starts counts as background work. Sorted: the
+    // core binary-searches it.
     #[cfg(windows)]
     let baseline: Vec<u32> = vec![std::process::id()];
     #[cfg(not(windows))]
@@ -512,8 +540,8 @@ fn exec_main(exec: Exec) {
             if let Some(note) = &outcome.note {
                 let _ = events.send(Event::Chunk(Stream::Stderr, note.clone().into_bytes()));
             }
-            let _ = events.send(Event::Done(CoreOutcome { note: None, ..outcome }));
             crate::startup_trace::mark("c2-done-sent");
+            let _ = events.send(Event::Done(CoreOutcome { note: None, ..outcome }));
         }
         // The shell killed itself, or panicked mid-command: the
         // worker-died status, with no note the worker's parent would
@@ -529,8 +557,8 @@ fn exec_main(exec: Exec) {
             while readers.busy() > 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            let _ = events.send(Event::Died);
             crate::startup_trace::mark("c2-died-sent");
+            let _ = events.send(Event::Died);
         }
     }
     crate::spawner::shutdown_runtime(runtime);
