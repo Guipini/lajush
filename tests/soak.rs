@@ -114,8 +114,9 @@ impl Server {
     }
 }
 
-/// RSS in bytes and thread count of `pid` (Unix; zeroes elsewhere, where
-/// the criteria that need them are skipped and said so in the output).
+/// RSS in bytes and thread count of `pid`: `/proc` on Unix, the process
+/// counters on Windows. A failed sample is zeroes and fails the slope
+/// criteria rather than skipping them.
 fn sample(pid: u32) -> (u64, usize) {
     #[cfg(unix)]
     {
@@ -128,14 +129,27 @@ fn sample(pid: u32) -> (u64, usize) {
         let threads: usize = status.lines().find_map(|l| l.strip_prefix("Threads:")).and_then(|v| v.trim().parse().ok()).unwrap_or(0);
         (rss_kib * 1024, threads)
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        let script = format!("$p = Get-Process -Id {pid}; \"$($p.WorkingSet64) $($p.Threads.Count)\"");
+        let out = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap_or_else(|_| panic!("cannot sample {pid}"));
+        assert!(out.status.success(), "cannot sample {pid}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut fields = text.split_whitespace();
+        let rss: u64 = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let threads: usize = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        assert!(rss > 0 && threads > 0, "empty sample for {pid}: {text}");
+        (rss, threads)
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
         (0, 0)
     }
 }
 
-/// Zombie children of `pid` (Unix).
+/// Zombie children of `pid` (Unix; Windows has no zombie state, so the
+/// list is empty there and the RSS/thread criteria carry the check).
 fn zombies(pid: u32) -> Vec<u32> {
     #[cfg(unix)]
     {
@@ -217,7 +231,7 @@ fn mixed_operations_do_not_leak() {
     }
     assert!(refused * 100 < ops, "too many queue refusals: {refused}/{ops}");
     assert!(zombie_list.is_empty(), "zombie children of the server: {zombie_list:?}");
-    if cfg!(unix) && samples.len() >= 3 {
+    if samples.len() >= 3 {
         // Warm-up is the second sample; slope from there to the end.
         let (warm_at, warm_rss, warm_threads) = samples[1];
         let (end_at, end_rss, end_threads) = *samples.last().unwrap();
