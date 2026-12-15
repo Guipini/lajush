@@ -530,12 +530,20 @@ fn build(
     shared: &Arc<Shared>,
     events: &SyncSender<Event>,
 ) -> Result<(tokio::runtime::Runtime, crate::spawner::ShellTaskSpawner, crate::engine::Shell, Readers), String> {
-    // The worker's runtime shape, unchanged: two async threads, shell
-    // tasks on the blocking pool (see `crate::worker`).
+    // The worker's runtime shape: two async threads, shell tasks on
+    // the blocking pool (see `crate::worker`) — but a short blocking
+    // keep-alive. The pool grows to the deepest nesting a burst of
+    // calls reaches and, at tokio's ten-second default, holds those
+    // threads (and their stacks) long after the burst: in a worker
+    // process that was invisible, in the core it is the soak's thread
+    // and RSS growth. A quarter second still covers back-to-back
+    // calls; a thread that does lapse respawns on the next task.
     let threads = shared.threads.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(2)
+        .thread_name("lajush-core-rt")
+        .thread_keep_alive(Duration::from_millis(250))
         .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
         .on_thread_start(move || {
             threads.lock().unwrap_or_else(PoisonError::into_inner).push(crate::job::current_thread_id());
