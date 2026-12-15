@@ -168,6 +168,18 @@ struct Containment {
     /// Whether the tracker thread is still recording.
     #[cfg(not(windows))]
     tracking: Arc<AtomicBool>,
+    /// A cgroup v2 group this process moved itself into before the
+    /// command ran, when the system let it: every descendant inherits
+    /// it, daemonized or not, so teardown names the whole tree from
+    /// `cgroup.procs` instead of racing a tracker against a double
+    /// fork (the `echo late` at e893f22: busy tracker recorded only
+    /// the one extra, it was killed and confirmed gone, and the late
+    /// file was written anyway). The parent group is kept so this
+    /// process can move back out and remove the group at teardown.
+    /// `None` when no group could be made; the scans and tracker are
+    /// the fallback then.
+    #[cfg(not(windows))]
+    cgroup: Option<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
 impl Containment {
@@ -184,6 +196,8 @@ impl Containment {
         #[cfg(not(windows))]
         {
             let baseline = descendants();
+            let cgroup = make_cgroup();
+            crate::startup_trace::mark(if cgroup.is_some() { "c2-cgroup-ok" } else { "c2-cgroup-none" });
             let own_session = crate::job::start_own_session();
             let seen: SeenProcesses = Arc::new(std::sync::Mutex::new(Vec::new()));
             let tracking = Arc::new(AtomicBool::new(true));
@@ -233,7 +247,7 @@ impl Containment {
                     }
                 });
             }
-            Ok(Self { baseline, own_session, seen, tracking })
+            Ok(Self { baseline, own_session, seen, tracking, cgroup })
         }
     }
 
@@ -273,6 +287,17 @@ impl Containment {
         for (pid, start) in seen.iter() {
             if !extras.contains(pid) && crate::job::process_start_time(*pid) == *start && start.is_some() {
                 extras.push(*pid);
+            }
+        }
+        drop(seen);
+        // Plus everything still in the cgroup: a daemonized descendant
+        // is in neither scan and may have beaten the tracker, but it
+        // inherited the group and stays in it.
+        if let Some((group, _)) = &self.cgroup {
+            for pid in cgroup_pids(group) {
+                if pid != me && !extras.contains(&pid) {
+                    extras.push(pid);
+                }
             }
         }
         extras
@@ -350,7 +375,56 @@ impl Containment {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
+        // Leave the cgroup and remove it: anything still in it after
+        // the wait is killed by name from `cgroup.procs` first, so a
+        // daemon that outlived the scans does not outlive the run,
+        // and no empty group is left behind for the next run.
+        if let Some((group, parent)) = &self.cgroup {
+            let me = std::process::id();
+            for pid in cgroup_pids(group) {
+                if pid != me {
+                    crate::job::kill_process(pid);
+                }
+            }
+            let _ = std::fs::write(parent.join("cgroup.procs"), me.to_string());
+            let until = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < until && !cgroup_pids(group).is_empty() {
+                for pid in cgroup_pids(group) {
+                    crate::job::kill_process(pid);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            crate::startup_trace::mark(&format!("c2-cgroup-left-{}", cgroup_pids(group).len()));
+            let _ = std::fs::remove_dir(group);
+        }
     }
+}
+
+/// Makes a cgroup v2 group under this process's current group and
+/// moves this process into it, so every descendant the command starts
+/// inherits it however it daemonizes. Returns the group and its
+/// parent, or `None` when the system does not let this process make
+/// or join a group (no cgroup v2, no delegation): containment then
+/// falls back to the scans and tracker, as before.
+#[cfg(not(windows))]
+fn make_cgroup() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let current = text.lines().find_map(|line| line.strip_prefix("0::"))?;
+    let parent = std::path::Path::new("/sys/fs/cgroup").join(current.trim_start_matches('/'));
+    let group = parent.join(format!("lajush-c2-{}", std::process::id()));
+    std::fs::create_dir(&group).ok()?;
+    if std::fs::write(group.join("cgroup.procs"), std::process::id().to_string()).is_err() {
+        let _ = std::fs::remove_dir(&group);
+        return None;
+    }
+    Some((group, parent))
+}
+
+/// The processes in cgroup `group` right now.
+#[cfg(not(windows))]
+fn cgroup_pids(group: &std::path::Path) -> Vec<u32> {
+    let Ok(text) = std::fs::read_to_string(group.join("cgroup.procs")) else { return Vec::new() };
+    text.split_whitespace().filter_map(|n| n.parse().ok()).collect()
 }
 
 /// The command's tree right now, off Windows: this process's session
