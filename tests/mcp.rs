@@ -1394,6 +1394,104 @@ fn a_relay_stays_when_an_update_does_not_answer() {
     assert_eq!(said.matches("cannot move to").count(), 2, "{said}");
 }
 
+/// The cores a relay process holds: its direct lajush children.
+fn relay_core_pids(relay: u32) -> Vec<u32> {
+    #[cfg(windows)]
+    {
+        children_of(relay).into_iter().map(|(pid, _)| pid).collect()
+    }
+    #[cfg(unix)]
+    {
+        let mut pids = Vec::new();
+        for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+            let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+            let mut fields = rest.split_whitespace();
+            let (Some(_state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
+            if ppid.parse::<u32>() == Ok(relay)
+                && let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>()
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+}
+
+fn kill_pid(pid: u32) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+}
+
+/// A relay keeps at most two old cores beside the current one: moving to a
+/// further update ends and waits for the oldest (FIFO), so repeated
+/// updates do not pile up core processes. An old core that dies on its own
+/// is reaped on the next request, not left a zombie until the relay ends.
+#[test]
+fn a_relay_caps_old_cores_and_reaps_dead_ones() {
+    let dir = scratch("relay_cap");
+    let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
+    let update = dir.join(format!("lajush{}.update", std::env::consts::EXE_SUFFIX));
+    let vars = [("LAJUSH_RELAY", "on"), ("LAJUSH_READY_MS", "5000")];
+    let mut c = Client::start_program(&program, 0, &vars, None);
+    let relay = c.child.id();
+    assert_eq!(c.call(json!({"command": "echo start"})).0.lines().next(), Some("start"));
+    assert_eq!(relay_core_pids(relay).len(), 1, "one core at the start");
+    let mut current = relay_core_pids(relay)[0];
+
+    // Four moves: 2, then 3 cores (two old + current), then still 3. A
+    // move can be passed over once under load (the new core not answering
+    // in time); writing the update again with other bytes offers it again.
+    for (extra, want) in [(1usize, 2usize), (2, 3), (3, 3), (4, 3)] {
+        let before = relay_core_pids(relay);
+        let mut moved = None;
+        for attempt in 0..5 {
+            let mut later = std::fs::read(&program).unwrap();
+            later.extend(std::iter::repeat_n(0u8, extra + attempt * 10));
+            std::fs::write(&update, later).unwrap();
+            // A staged update is a program: executable, as the updater
+            // leaves it. Writing it here would otherwise leave it 0644
+            // on Unix and the relay's copy of it could not start.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            // A move copies and starts a whole new core while every other
+            // test runs beside this one: give its reply longer than the
+            // usual wait (an early reply is kept by the client).
+            let call = c.start_call(json!({"command": format!("echo move{extra}")}));
+            std::thread::sleep(Duration::from_secs(15));
+            let (text, _) = result_of(&c.reply(call));
+            assert_eq!(text.lines().next(), Some(format!("move{extra}").as_str()), "{text}");
+            moved = relay_core_pids(relay).into_iter().find(|pid| !before.contains(pid));
+            if moved.is_some() {
+                break;
+            }
+        }
+        current =
+            moved.unwrap_or_else(|| panic!("no move {extra}; cores {:?}; stderr {:?}", relay_core_pids(relay), c.stderr.lock().unwrap()));
+        assert_eq!(relay_core_pids(relay).len(), want, "cores after move {extra}: {:?}", relay_core_pids(relay));
+    }
+
+    // Kill an old core (not the current one, the newest): the next request
+    // reaps it instead of leaving it held until the relay ends.
+    let cores = relay_core_pids(relay);
+    let old = *cores.iter().find(|&&pid| pid != current).unwrap();
+    kill_pid(old);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(c.call(json!({"command": "echo after"})).0.lines().next(), Some("after"));
+    assert!(!relay_core_pids(relay).contains(&old), "the dead old core {old} was not reaped: {:?}", relay_core_pids(relay));
+    #[cfg(unix)]
+    assert!(!Path::new(&format!("/proc/{old}")).exists(), "the dead old core {old} is still there (a zombie?)");
+
+    drop(c.stdin.take());
+    assert_eq!(c.child.wait().unwrap().code(), Some(0), "{:?}", c.stderr.lock().unwrap());
+}
+
 /// One HTTP exchange with `lajush mcp --http`: the status, the session id
 /// header, and the body. Every wait is bounded by [`HTTP_WAIT`]: a request
 /// the server never answers fails here with `what` naming the step,
@@ -1415,6 +1513,19 @@ fn http(
     what: &str,
     stderr: &Arc<Mutex<Vec<String>>>,
 ) -> (u16, Option<String>, String) {
+    let (status, session, _, body) = http_full(port, method, headers, body, what, stderr);
+    (status, session, body)
+}
+
+/// [`http`], with the reply head as well (for headers such as Retry-After).
+fn http_full(
+    port: u16,
+    method: &str,
+    headers: &[(&str, &str)],
+    body: &str,
+    what: &str,
+    stderr: &Arc<Mutex<Vec<String>>>,
+) -> (u16, Option<String>, String, String) {
     use std::io::Read;
     use std::net::SocketAddr;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
@@ -1463,7 +1574,60 @@ fn http(
     let body = String::from_utf8(body).unwrap();
     let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
     let session = head.lines().find_map(|l| l.strip_prefix("Mcp-Session-Id: ")).map(str::to_owned);
-    (status, session, body.to_owned())
+    (status, session, head, body)
+}
+
+/// Starts `lajush mcp --http` on a free port with the given extra
+/// environment; returns the server, its port and its stderr lines.
+fn http_server(vars: &[(&str, &str)]) -> (Child, u16, Arc<Mutex<Vec<String>>>) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_lajush"));
+    command.args(["mcp", "--http", "127.0.0.1:0"]).env("LAJUSH_HTTP_TOKEN", "t0ken");
+    for (name, value) in vars {
+        command.env(name, value);
+    }
+    let mut server = command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let stderr_lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (first_tx, first_rx) = channel();
+    {
+        let stderr_lines = stderr_lines.clone();
+        let lines = BufReader::new(server.stderr.take().unwrap()).lines();
+        std::thread::spawn(move || {
+            let mut first = Some(first_tx);
+            for line in lines {
+                match line {
+                    Ok(line) => {
+                        if let Some(tx) = first.take() {
+                            let _ = tx.send(line.clone());
+                        }
+                        stderr_lines.lock().unwrap().push(line);
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
+    let line = first_rx
+        .recv_timeout(HTTP_WAIT)
+        .unwrap_or_else(|_| panic!("the HTTP server printed no listen line; its stderr: {:?}", stderr_lines.lock().unwrap()));
+    let port: u16 = line.rsplit(':').next().unwrap().trim_end_matches("/mcp").parse().unwrap_or_else(|_| panic!("{line}"));
+    (server, port, stderr_lines)
+}
+
+fn stop_http_server(server: &mut Child) {
+    let _ = server.kill();
+    let until = Instant::now() + HTTP_WAIT;
+    loop {
+        match server.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(50)),
+            _ => panic!("the HTTP server did not end within {HTTP_WAIT:?} of kill"),
+        }
+    }
+}
+
+fn http_initialize(port: u16, stderr: &Arc<Mutex<Vec<String>>>) -> (u16, Option<String>, String, String) {
+    let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}).to_string();
+    http_full(port, "POST", &[("Authorization", "Bearer t0ken")], &init, "initialize", stderr)
 }
 
 #[test]
@@ -1543,4 +1707,118 @@ fn http_serves_a_session_and_refuses_strangers() {
             Err(e) => panic!("waiting for the HTTP server failed: {e}"),
         }
     }
+}
+
+/// HTTP sessions are capped: the 65th initialize is refused with 503 and
+/// Retry-After instead of leaking another session for the process's life.
+#[test]
+fn http_sessions_are_capped_at_sixty_four() {
+    let (mut server, port, stderr) = http_server(&[]);
+    for i in 0..64 {
+        let (status, session, _, body) = http_initialize(port, &stderr);
+        assert_eq!(status, 200, "initialize {i}: {body}");
+        assert!(session.is_some(), "initialize {i} gave no session id");
+    }
+    let (status, _, head, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 503, "the 65th initialize: {head} {body}");
+    assert!(head.lines().any(|l| l.to_ascii_lowercase().starts_with("retry-after:")), "no Retry-After: {head}");
+    stop_http_server(&mut server);
+}
+
+/// An idle HTTP session expires (30 minutes by default;
+/// `LAJUSH_HTTP_IDLE_MS` shortens it here) and its id then 404s, while a
+/// session with a call still running is never expired under it.
+#[test]
+fn http_idle_sessions_expire_but_active_ones_do_not() {
+    let (mut server, port, stderr) = http_server(&[("LAJUSH_HTTP_IDLE_MS", "600")]);
+    let auth = ("Authorization", "Bearer t0ken");
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+
+    let (status, session, _, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 200, "{body}");
+    let idle = session.expect("a session id");
+    std::thread::sleep(Duration::from_millis(900));
+    let with = [auth, ("Mcp-Session-Id", idle.as_str())];
+    assert_eq!(http(port, "POST", &with, &initialized, "POST to an expired session", &stderr).0, 404, "the idle session expired");
+
+    let (status, session, _, body) = http_initialize(port, &stderr);
+    assert_eq!(status, 200, "{body}");
+    let active = session.expect("a session id");
+    let call =
+        json!({"jsonrpc": "2.0", "id": "slow", "method": "tools/call", "params": {"name": "run", "arguments": {"command": "sleep 3; echo done"}}})
+            .to_string();
+    let (call_port, call_stderr, call_session) = (port, stderr.clone(), active.clone());
+    let running = std::thread::spawn(move || {
+        let with = [("Authorization", "Bearer t0ken"), ("Mcp-Session-Id", call_session.as_str())];
+        http(call_port, "POST", &with, &call, "the slow call", &call_stderr)
+    });
+    // Past the idle expiry, but the call is still running.
+    std::thread::sleep(Duration::from_millis(1200));
+    let with = [auth, ("Mcp-Session-Id", active.as_str())];
+    assert_eq!(http(port, "POST", &with, &initialized, "POST beside a running call", &stderr).0, 202, "an active session is not expired");
+    let (status, _, body) = running.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("done"), "{body}");
+    // Idle again since the call ended: now it expires.
+    std::thread::sleep(Duration::from_millis(900));
+    assert_eq!(
+        http(port, "POST", &with, &initialized, "POST after the call and the expiry", &stderr).0,
+        404,
+        "idle after the call, it expires"
+    );
+    stop_http_server(&mut server);
+}
+
+/// Calls waiting for a place are capped at four times `LAJUSH_MAX_CALLS`:
+/// past that a call is refused with an error at once, instead of the queue
+/// (and the server's memory) growing without bound.
+#[test]
+fn calls_waiting_for_a_place_are_capped() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "1"), ("LAJUSH_RELAY", "off")]);
+    let slow = c.start_call(json!({"command": "sleep 3; echo slow"}));
+    // Let the slow call take the only place.
+    std::thread::sleep(Duration::from_millis(700));
+    let mut queued = Vec::new();
+    for i in 1..=4 {
+        queued.push(c.start_call(json!({"command": format!("echo q{i}")})));
+    }
+    let refused = c.start_call(json!({"command": "echo refused"}));
+    // The refusal comes back at once, while the slow call still runs; the
+    // queued calls' replies are kept by the client meanwhile if any came.
+    let reply = c.reply(refused);
+    let message = reply["error"]["message"].as_str().unwrap_or_else(|| panic!("no error reply for the call past the queue cap: {reply}"));
+    assert!(message.contains("too many"), "{reply}");
+    assert_eq!(result_of(&c.reply(slow)).0.lines().next(), Some("slow"));
+    for (i, id) in queued.into_iter().enumerate() {
+        assert_eq!(result_of(&c.reply(id)).0.lines().next(), Some(format!("q{}", i + 1).as_str()));
+    }
+}
+
+/// Threads of a process, from `/proc` (Linux).
+#[cfg(target_os = "linux")]
+fn thread_count(pid: u32) -> usize {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    status.lines().find_map(|l| l.strip_prefix("Threads:")).unwrap().trim().parse().unwrap()
+}
+
+/// Queued calls started when a batch gives its places back reuse a free
+/// thread instead of spawning a permanent new one each time, so the
+/// server's thread count is stable across many batches.
+#[cfg(target_os = "linux")]
+#[test]
+fn queued_calls_after_a_batch_reuse_threads() {
+    let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "2"), ("LAJUSH_RELAY", "off")]);
+    assert_eq!(c.call(json!({"command": "echo warm"})).0.lines().next(), Some("warm"));
+    let baseline = thread_count(c.child.id());
+    for round in 0..8 {
+        // A batch of two takes both places; a call queued meanwhile starts
+        // in a place the batch gives back.
+        let batch = c.start_batch(json!({"commands": ["sleep 1; echo a", "sleep 1; echo b"]}));
+        std::thread::sleep(Duration::from_millis(300));
+        let queued = c.start_call(json!({"command": format!("echo q{round}")}));
+        assert!(result_of(&c.reply(batch)).0.contains("[batch: 2 commands, 2 exited 0"), "round {round}");
+        assert_eq!(result_of(&c.reply(queued)).0.lines().next(), Some(format!("q{round}").as_str()), "round {round}");
+    }
+    let after = thread_count(c.child.id());
+    assert!(after <= baseline + 2, "threads grew from {baseline} to {after} across batches");
 }

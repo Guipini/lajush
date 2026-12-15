@@ -10,7 +10,10 @@
 //! were not there when it started. A worker with any of these is retired:
 //! its request stream is closed, so it exits once that work ends, and its
 //! frames are still read (and dropped) so it never blocks on them. Its job
-//! is closed once no process is left in it. A worker that times out, is
+//! is closed once no process is left in it. At most 16 retired workers are
+//! kept per session: retiring one more stops and waits for the oldest
+//! (FIFO), so that oldest background work ends instead of retired workers
+//! piling up for the session's life. A worker that times out, is
 //! cancelled or dies is stopped with its whole process tree. In every case a
 //! replacement starts at once, so it is usually ready for the next call.
 //!
@@ -48,6 +51,9 @@ const EVENT_QUEUE: usize = 64;
 
 /// How often a waiting call looks at its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
+
+/// Retired workers kept per session; past this the oldest is stopped.
+const RETIRED_CAP: usize = 16;
 
 /// How to start a worker process.
 #[derive(Clone)]
@@ -413,8 +419,15 @@ impl Session {
     }
 
     /// Closes the request stream of a worker with work left, and keeps its
-    /// job open until that work ends.
+    /// job open until that work ends. Finished retired workers are reaped
+    /// first; past [`RETIRED_CAP`] the oldest is stopped and waited for
+    /// (FIFO), ending its background work, so retired workers cannot pile
+    /// up without bound over a long session.
     fn retire(&mut self, mut worker: Worker) {
+        self.reap();
+        while self.retired.len() >= RETIRED_CAP {
+            self.retired.remove(0).stop();
+        }
         worker.requests = None;
         // Dropping the receiver makes the frame reader drop what it reads.
         worker.events = None;
@@ -425,7 +438,8 @@ impl Session {
     fn reap(&mut self) {
         self.retired.retain_mut(|w| {
             let done = matches!(w.job.active_processes(), Ok(0));
-            if done {
+            if done && w.child.wait().is_err() {
+                let _ = w.child.kill();
                 let _ = w.child.wait();
             }
             !done
@@ -812,10 +826,18 @@ impl Worker {
         crate::startup_trace::mark("session-release-done");
     }
 
-    /// Stops the worker and everything it started.
+    /// Stops the worker and everything it started, and waits for it, so
+    /// no zombie is left. If ending the job fails, the worker itself is
+    /// killed; if waiting fails, it is killed and waited for again — a
+    /// failed stop must still settle the child's lifecycle.
     fn stop(mut self) {
-        let _ = self.job.terminate(1);
-        let _ = self.child.wait();
+        if self.job.terminate(1).is_err() {
+            let _ = self.child.kill();
+        }
+        if self.child.wait().is_err() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

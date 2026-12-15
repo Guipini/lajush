@@ -1,0 +1,39 @@
+# Native macOS refusal leg for the one-line installer. macOS is not
+# supported (no macOS release asset); this proves install.sh refuses
+# clearly on a real macOS runner and installs nothing. Separate and
+# non-blocking for the ci workflow because macOS arm64 hosted runners
+# were capacity-cancelled while queued on 15 Dec 2026; a genuine
+# failure here is still a failure (no continue-on-error), and native
+# verification stays outstanding until a run completes.
+name: macos-refusal
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - e2e-sandbox/installer_test.py
+      - .github/workflows/macos-refusal.yml
+
+permissions:
+  contents: read
+
+jobs:
+  refusal:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: macOS refusal (no macOS asset, not macOS support)
+        run: |
+          set -o pipefail
+          python3 e2e-sandbox/installer_test.py --expect-refusal 2>&1 | tee installer-e2e.log
+      - name: Record the evidence
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Installer macOS native refusal"
+            echo '```'
+            if [ -f installer-e2e.log ]; then cat installer-e2e.log; else echo "(no driver log)"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -4,8 +4,9 @@
 //!
 //! Calls run side by side, each in its own session, up to
 //! [`Config::max_calls`] commands at once; a call read past that waits in a
-//! queue. A batch holds one place for itself and takes more while they are
-//! free, so it never waits on itself.
+//! queue of at most four times `max_calls` calls, and a call past that is
+//! refused with an error at once. A batch holds one place for itself and
+//! takes more while they are free, so it never waits on itself.
 //!
 //! Speed: threads take turns as the reader of stdin (the Leader/Followers
 //! pattern). The thread that reads a call gives the reader's turn to a
@@ -18,8 +19,10 @@
 //! stopped, queued calls are dropped, and the server exits once those calls
 //! have ended, which closes every worker's job.
 //!
-//! Sessions not in use are kept for the next calls; only one of them keeps a
-//! warm worker, so a burst of calls leaves one idle worker, not one per call.
+//! Sessions not in use are kept for the next calls, at most four of them
+//! (a further one is shut down, ending any background work it still held);
+//! only one of them keeps a warm worker, so a burst of calls leaves one
+//! idle worker, not one per call.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -95,6 +98,14 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
+const SERVER_ERROR: i64 = -32000;
+
+/// Calls that may wait for a place, per place (`max_calls`): past this a
+/// call is refused instead of queued.
+const QUEUE_PER_PLACE: usize = 4;
+
+/// Idle sessions kept for the next calls; extras are shut down.
+const IDLE_CAP: usize = 4;
 
 /// Least output kept per command of a batch, whatever its size.
 pub(crate) const MIN_BATCH_SHARE: usize = 2048;
@@ -461,9 +472,18 @@ impl Core {
     }
 
     /// Keeps a session for later; its worker is stopped when another idle
-    /// session already has one.
+    /// session already has one. At most [`IDLE_CAP`] sessions are kept: a
+    /// further one is shut down (stopped and waited for, background work
+    /// it still held included) instead of pooled, so the pool cannot grow
+    /// to peak concurrency and stay there. The cap decision is made under
+    /// the lock; the shutdown itself waits with no lock held.
     fn give_session(&self, mut session: Session) {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        if idle.len() >= IDLE_CAP {
+            drop(idle);
+            session.shutdown();
+            return;
+        }
         if session.is_warm() && idle.iter().any(Session::is_warm) {
             session.cool();
         }
@@ -555,6 +575,10 @@ struct State {
     places: usize,
     /// Calls read while every place was taken.
     queue: VecDeque<(Value, Value)>,
+    /// Calls given a place by a batch giving its places back, waiting for
+    /// a free thread to run them: a waiting thread is woken for one
+    /// instead of a new permanent thread being spawned per call.
+    work: VecDeque<(Value, Value, Arc<AtomicBool>)>,
     /// The id and cancel flag of every running call.
     running: Vec<(Value, Arc<AtomicBool>)>,
     /// Stdin has ended.
@@ -625,8 +649,27 @@ impl Server {
         self.track(std::thread::spawn(move || server.serve()));
     }
 
+    /// Keeps a thread's handle, pruning and joining the finished ones
+    /// first (joined with the lock dropped), so the list cannot grow for
+    /// the server's life.
     fn track(&self, thread: JoinHandle<()>) {
-        self.threads.lock().unwrap_or_else(PoisonError::into_inner).push(thread);
+        let finished = {
+            let mut threads = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+            threads.push(thread);
+            let mut finished = Vec::new();
+            let mut i = 0;
+            while i < threads.len() {
+                if threads[i].is_finished() {
+                    finished.push(threads.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            finished
+        };
+        for thread in finished {
+            let _ = thread.join();
+        }
     }
 
     /// Waits for every other thread; none starts once stdin has ended.
@@ -642,17 +685,31 @@ impl Server {
         }
     }
 
-    /// One serving thread: waits for the reader's turn, reads one message,
-    /// gives the turn away, and acts on the message itself.
+    /// One serving thread: takes a call waiting for a thread if there is
+    /// one, else waits for the reader's turn, reads one message, gives
+    /// the turn away, and acts on the message itself.
     fn serve(self: &Arc<Self>) {
         let mut line = Vec::new();
-        loop {
+        'serve: loop {
             let mut state = self.state();
-            while state.reading && !state.gone {
+            loop {
+                if state.gone {
+                    return;
+                }
+                if let Some((id, params, flag)) = state.work.pop_front() {
+                    state.free_threads -= 1;
+                    // Someone must go on reading while this thread runs the call.
+                    if state.free_threads == 0 {
+                        self.spawn_follower(&mut state);
+                    }
+                    drop(state);
+                    self.run_calls(id, params, flag);
+                    continue 'serve;
+                }
+                if !state.reading {
+                    break;
+                }
                 state = self.turn.wait(state).unwrap_or_else(PoisonError::into_inner);
-            }
-            if state.gone {
-                return;
             }
             state.reading = true;
             drop(state);
@@ -668,6 +725,7 @@ impl Server {
             if matches!(read, Ok(0) | Err(_)) {
                 state.gone = true;
                 state.queue.clear();
+                state.work.clear();
                 for (_, flag) in &state.running {
                     flag.store(true, Ordering::Release);
                 }
@@ -678,22 +736,43 @@ impl Server {
             match classify(&line) {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
+                        if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
+                            drop(state);
+                            self.send(&error(&id, SERVER_ERROR, "too many calls waiting for a place; try again once some have finished"));
+                            continue;
+                        }
                         state.queue.push_back((id, params));
                         continue;
                     }
                     state.places += 1;
+                    // Registered running under the lock, so a cancel read
+                    // next cannot fall between the place and `begin`.
+                    let flag = Arc::new(AtomicBool::new(false));
+                    state.running.push((id.clone(), flag.clone()));
                     state.free_threads -= 1;
                     // Someone must go on reading while this thread runs the call.
                     if state.free_threads == 0 {
                         self.spawn_follower(&mut state);
                     }
                     drop(state);
-                    self.run_calls(id, params);
+                    self.run_calls(id, params, flag);
                 }
-                Message::Cancel(id) => match state.running.iter().find(|(running, _)| *running == id) {
-                    Some((_, flag)) => flag.store(true, Ordering::Release),
-                    None => state.queue.retain(|(queued, _)| *queued != id),
-                },
+                Message::Cancel(id) => {
+                    if let Some(place) = state.work.iter().position(|(waiting, _, _)| *waiting == id) {
+                        // Promoted but not started: drop it and its running
+                        // entry, and give its place to a queued call.
+                        let (_, _, flag) = state.work.remove(place).unwrap();
+                        state.running.retain(|(_, running)| !Arc::ptr_eq(running, &flag));
+                        state.places -= 1;
+                        let spawns = self.promote(&mut state);
+                        drop(state);
+                        self.start_work_threads(spawns);
+                    } else if let Some((_, flag)) = state.running.iter().find(|(running, _)| *running == id) {
+                        flag.store(true, Ordering::Release);
+                    } else {
+                        state.queue.retain(|(queued, _)| *queued != id);
+                    }
+                }
                 Message::Request(id, method, params) => {
                     drop(state);
                     self.answer(id, &method, &params);
@@ -708,12 +787,18 @@ impl Server {
     }
 
     /// Runs a call, then calls queued meanwhile, in the place the first took.
-    fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value) {
+    fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
-            self.call(id, &params);
+            self.call(id, &params, &flag);
             let mut state = self.state();
             match state.queue.pop_front() {
-                Some((next_id, next_params)) => (id, params) = (next_id, next_params),
+                Some((next_id, next_params)) => {
+                    // Registered under the lock as it leaves the queue, so
+                    // a cancel cannot fall between the two.
+                    flag = Arc::new(AtomicBool::new(state.gone));
+                    state.running.push((next_id.clone(), flag.clone()));
+                    (id, params) = (next_id, next_params);
+                }
                 None => {
                     state.places -= 1;
                     state.free_threads += 1;
@@ -731,66 +816,107 @@ impl Server {
         got
     }
 
-    /// Gives back places a batch took; queued calls start in them at once.
+    /// Gives back places a batch took; queued calls start in them at once,
+    /// on a free thread woken for the work where one waits.
     fn give_places(self: &Arc<Self>, count: usize) {
-        let mut state = self.state();
-        state.places -= count;
+        let spawns = {
+            let mut state = self.state();
+            state.places -= count;
+            self.promote(&mut state)
+        };
+        self.start_work_threads(spawns);
+    }
+
+    /// Moves queued calls into free places as work for a free thread,
+    /// deciding under the state lock how many new threads must start so
+    /// no wakeup is lost: a thread is spawned only when no waiting free
+    /// thread can take the work (the reader does not count, and work
+    /// already waiting claims a thread each). Returns that count; the
+    /// caller starts them with the lock dropped and wakes the waiters.
+    fn promote(&self, state: &mut State) -> usize {
+        let mut spawns = 0;
         while state.places < self.max_calls
-            && let Some((id, params)) = state.queue.pop_front()
+            && let Some(call) = state.queue.pop_front()
         {
             state.places += 1;
+            // Registered running as it is promoted, so a cancel cannot
+            // fall between leaving the queue and starting.
+            let flag = Arc::new(AtomicBool::new(false));
+            state.running.push((call.0.clone(), flag.clone()));
+            let waiting = state.free_threads.saturating_sub(usize::from(state.reading)).saturating_sub(state.work.len());
+            if waiting == 0 {
+                // Counted free now, so the next decision sees it coming;
+                // it stops being free when it takes the work.
+                state.free_threads += 1;
+                spawns += 1;
+            }
+            state.work.push_back((call.0, call.1, flag));
+        }
+        if !state.work.is_empty() {
+            self.turn.notify_all();
+        }
+        spawns
+    }
+
+    /// Starts the threads [`Server::promote`] decided on; each serves, so
+    /// it takes waiting work first and then reads like any other thread.
+    fn start_work_threads(self: &Arc<Self>, spawns: usize) {
+        for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::spawn(move || {
-                server.run_calls(id, params);
-                server.serve();
-            }));
+            self.track(std::thread::spawn(move || server.serve()));
         }
     }
 
-    /// Notes a call as running, so it can be cancelled; `None` once stdin has ended.
-    fn begin(&self, id: &Value) -> Option<Arc<AtomicBool>> {
+    /// Unregisters a call, answering whether it was cancelled. The flag
+    /// is read under the state lock, where a cancel sets it, so a cancel
+    /// cannot land between the check and the unregistering.
+    fn end(&self, flag: &Arc<AtomicBool>) -> bool {
         let mut state = self.state();
-        if state.gone {
-            return None;
-        }
-        let flag = Arc::new(AtomicBool::new(false));
-        state.running.push((id.clone(), flag.clone()));
-        Some(flag)
-    }
-
-    fn end(&self, flag: &Arc<AtomicBool>) {
-        self.state().running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
+        state.running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
+        flag.load(Ordering::Acquire)
     }
 
     /// Runs one `tools/call` and sends its reply, unless it was cancelled.
-    fn call(self: &Arc<Self>, id: Value, params: &Value) {
+    fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         if name != "run" && name != "run_batch" {
-            return self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
+            if !self.end(flag) {
+                self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
+            }
+            return;
         }
         let arguments = match params.get("arguments") {
             None | Some(Value::Null) => Map::new(),
             Some(Value::Object(map)) => map.clone(),
-            Some(other) => return self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}"))),
+            Some(other) => {
+                if !self.end(flag) {
+                    self.send(&error(&id, INVALID_PARAMS, &format!("`arguments` must be an object, not {other}")));
+                }
+                return;
+            }
         };
-        if name == "run" { self.run(id, arguments) } else { self.batch(id, arguments) }
+        if name == "run" { self.run(id, arguments, flag) } else { self.batch(id, arguments, flag) }
     }
 
-    fn run(&self, id: Value, arguments: Map<String, Value>) {
+    fn run(&self, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut run = match RunArgs::parse(arguments) {
             Ok(run) => run,
-            Err(message) => return self.send(&reply(&id, tool_result(&message, true))),
+            Err(message) => {
+                if !self.end(flag) {
+                    self.send(&reply(&id, tool_result(&message, true)));
+                }
+                return;
+            }
         };
         self.default_cwd(&mut run.cwd);
-        let Some(flag) = self.begin(&id) else { return };
         let hit = self.guesser.lock().unwrap_or_else(PoisonError::into_inner).see(run.cwd.as_deref(), &run.command);
         if let Some(hit) = hit {
             self.core.stats.guessed(hit, hit && self.core.cache.would_keep(&run.command, run.cwd.as_deref()));
         }
-        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, &flag, self.core.config.output_cap);
-        self.end(&flag);
+        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, self.core.config.output_cap);
+        let cancelled = self.end(flag);
         // A cancelled request gets no reply.
-        if outcome.status != Status::Cancelled {
+        if outcome.status != Status::Cancelled && !cancelled {
             let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
             let (text, is_error) = render(&outcome, note.as_ref());
             self.core.stats.count(Some(&outcome), note.as_ref(), text.len());
@@ -798,13 +924,17 @@ impl Server {
         }
     }
 
-    fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>) {
+    fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
-            Err(message) => return self.send(&reply(&id, tool_result(&message, true))),
+            Err(message) => {
+                if !self.end(flag) {
+                    self.send(&reply(&id, tool_result(&message, true)));
+                }
+                return;
+            }
         };
         self.default_cwd(&mut batch.cwd);
-        let Some(flag) = self.begin(&id) else { return };
         let start = Instant::now();
         let count = batch.commands.len();
         let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
@@ -816,8 +946,8 @@ impl Server {
         std::thread::scope(|scope| {
             for _ in 0..=extra {
                 scope.spawn(|| {
-                    while let Some(i) = next_slot(&slots, &changed, &batch, &flag) {
-                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, &flag, share);
+                    while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
+                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share);
                         let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                         outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
                         slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
@@ -827,11 +957,11 @@ impl Server {
             }
         });
         self.give_places(extra);
-        self.end(&flag);
+        let cancelled = self.end(flag);
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
         // A cancelled request gets no reply.
-        if flag.load(Ordering::Acquire) && outcomes.iter().any(|o| o.as_ref().is_none_or(|o| o.status == Status::Cancelled)) {
+        if cancelled {
             return;
         }
         let mut notes = Vec::with_capacity(count);
@@ -1360,6 +1490,36 @@ mod tests {
         assert!(check_after(vec![vec![1]], 2).unwrap_err().contains("entry 1 may name only earlier commands (1 to 0), not 1"));
         assert!(check_after(vec![vec![], vec![2]], 2).unwrap_err().contains("entry 2 may name only earlier commands (1 to 1), not 2"));
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
+    }
+
+    /// Idle sessions are capped: extras are shut down instead of pooled,
+    /// so the pool (and any retired workers it holds) cannot grow to peak
+    /// concurrency and stay there for the process's life.
+    #[test]
+    fn the_idle_session_pool_is_capped_at_four() {
+        let core = Core::cold(Config::default(), WorkerProgram::this_exe().unwrap());
+        for _ in 0..7 {
+            core.give_session(Session::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+            assert!(core.idle.lock().unwrap().len() <= 4, "idle pool past the cap");
+        }
+        assert_eq!(core.idle.lock().unwrap().len(), 4);
+    }
+
+    /// Finished thread handles are pruned (and joined) when a new thread is
+    /// tracked, instead of the list growing for the server's life.
+    #[test]
+    fn finished_thread_handles_are_pruned() {
+        let core = Arc::new(Core::cold(Config::default(), WorkerProgram::this_exe().unwrap()));
+        let input: ReadLine = Box::new(|_| Ok(0));
+        let server = Server::new(core, input, Box::new(Vec::new()));
+        for _ in 0..20 {
+            let thread = std::thread::spawn(|| {});
+            while !thread.is_finished() {
+                std::thread::yield_now();
+            }
+            server.track(thread);
+            assert!(server.threads.lock().unwrap().len() <= 1, "finished handles kept: {}", server.threads.lock().unwrap().len());
+        }
     }
 
     #[test]

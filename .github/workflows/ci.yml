@@ -180,3 +180,59 @@ jobs:
             if [ -f shim-e2e.log ]; then tail -n 60 shim-e2e.log; else echo "(no driver log)"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+  # One-line installer end to end: a fixture release is built from the
+  # CI-built binary, then install / corrupt-checksum refusal / update /
+  # uninstall / reinstall run against it. macOS has no release asset and
+  # is not supported: the ubuntu leg proves the refusal branch with uname
+  # stubbed to Darwin (synthetic, not native macOS validation), and the
+  # separate macos-refusal workflow runs the native leg when a macOS
+  # runner can be acquired (arm64 capacity cancellations 15 Dec 2026).
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust 1.99.0
+        shell: bash
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustc --version
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.0-
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Installer end to end (install, refusal, update, uninstall, reinstall)
+        shell: bash
+        run: |
+          bin=target/release/lajush
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          python3 e2e-sandbox/installer_test.py --binary "$bin" 2>&1 | tee installer-e2e.log
+          code="${PIPESTATUS[0]}"
+          test "$code" -eq 0
+      - name: macOS refusal branch, uname stubbed to Darwin (synthetic)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          set -o pipefail
+          python3 e2e-sandbox/installer_test.py --expect-refusal-stubbed 2>&1 | tee -a installer-e2e.log
+      - name: Record the evidence
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          {
+            echo "## Installer e2e (${{ matrix.os }})"
+            echo '```'
+            if [ -f installer-e2e.log ]; then cat installer-e2e.log; else echo "(no driver log)"; fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

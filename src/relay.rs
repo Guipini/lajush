@@ -11,9 +11,14 @@
 //! new core runs from the versioned binary directly: it is never replaced
 //! in place, so no copy is needed. The new core is first
 //! told what the client said when it started (`initialize`, whose reply the
-//! relay keeps, and `notifications/initialized`). The earlier core stays,
-//! idle, until the relay ends, so the files its replies named stay readable
-//! and work it left running goes on. A core that does not answer
+//! relay keeps, and `notifications/initialized`). Earlier cores stay, idle,
+//! so the files their replies named stay readable and work they left
+//! running goes on — at most two of them beside the current core: moving
+//! to a further update ends and waits for the oldest (FIFO), and that
+//! oldest core's background work ends with it, instead of every update
+//! leaving one more core process alive until the relay ends. An old core
+//! that dies on its own is reaped on the next request or move, not left a
+//! zombie until the relay ends. A core that does not answer
 //! `initialize` within `LAJUSH_READY_MS` is passed over and the running one
 //! stays. An update that waits already when the relay starts (another
 //! session's program kept it from its place) is moved to on `initialize`,
@@ -43,8 +48,14 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 /// name of a copy a core runs from: `lajush.core-1234-1.exe` (no `.exe` on Unix).
 const COPY: &str = ".core-";
 
+/// Old cores kept beside the current one; past this the oldest is ended.
+const OLD_CORES_CAP: usize = 2;
+
 /// One core: a child `lajush core`.
 struct Core {
+    /// Its number, never reused: cores are named by this, not by their
+    /// place in the list, so ending an old core moves no other core.
+    id: usize,
     process: Child,
     input: ChildStdin,
     /// The copy of a program it runs from, removed once it has ended.
@@ -57,7 +68,7 @@ struct Core {
 struct State {
     /// The ids of the client's requests that no core has answered yet.
     pending: HashSet<String>,
-    /// The core the client's lines go to, by its place among the cores.
+    /// The core the client's lines go to, by its number.
     current: Option<usize>,
     /// A new core's `initialize`: the core, the request's id and where its
     /// reply goes, instead of to the client.
@@ -89,6 +100,8 @@ struct Relay {
     /// How long a new core may take to answer `initialize`.
     ready: Duration,
     cores: Vec<Core>,
+    /// The next core's number.
+    next_core: usize,
     /// The updates looked at already.
     known: Known,
     /// How many copies this relay has made; the next copy's number.
@@ -116,7 +129,8 @@ pub fn main(config: &Config) -> i32 {
     };
     let shared = Shared::default();
     let ready = config.ready;
-    let mut relay = Relay { program, job, shared, ready, cores: Vec::new(), known: Known::default(), made: 0, said: Start::default() };
+    let mut relay =
+        Relay { program, job, shared, ready, cores: Vec::new(), next_core: 1, known: Known::default(), made: 0, said: Start::default() };
     match start(&relay.program, None, 0, &relay.job, &relay.shared) {
         Ok(core) => {
             relay.cores.push(core);
@@ -146,6 +160,7 @@ impl Relay {
     /// Passes one line of the client's to the current core, after moving to
     /// a new update if the line is a request and no request waits.
     fn pass(&mut self, line: &[u8]) {
+        self.reap_dead_old_cores();
         let message: Value = serde_json::from_slice(line).unwrap_or(Value::Null);
         let method = message.get("method").and_then(Value::as_str);
         let id = message.get("id").filter(|_| method.is_some()).map(Value::to_string);
@@ -177,7 +192,8 @@ impl Relay {
         }
         let Some(current) = state.current else { return };
         drop(state);
-        let input = &mut self.cores[current].input;
+        let Some(core) = self.cores.iter_mut().find(|core| core.id == current) else { return };
+        let input = &mut core.input;
         // A core that has gone is seen to by its output's thread.
         let _ = input.write_all(line).and_then(|()| input.flush());
     }
@@ -200,8 +216,11 @@ impl Relay {
         let update = new_update(&self.program, &mut self.known)?;
         match self.start_copy(&update) {
             Ok((core, greeting)) => {
+                let current = core.id;
                 self.cores.push(core);
-                lock(&self.shared).current = Some(self.cores.len() - 1);
+                lock(&self.shared).current = Some(current);
+                self.reap_dead_old_cores();
+                self.end_oldest_past_cap();
                 Some(greeting)
             }
             Err(e) => {
@@ -232,8 +251,9 @@ impl Relay {
     /// never replaced in place, so no copy is needed.
     fn start_copy(&mut self, update: &Path) -> io::Result<(Core, Value)> {
         self.made += 1;
+        let place = self.next_core;
+        self.next_core += 1;
         if crate::layout::root_for(update).is_some() {
-            let place = self.cores.len();
             let mut core = start(update, None, place, &self.job, &self.shared)?;
             return match greet(&mut core, &self.said, place, &self.shared, self.ready) {
                 Ok(greeting) => Ok((core, greeting)),
@@ -241,6 +261,7 @@ impl Relay {
                     lock(&self.shared).held = None;
                     let _ = core.process.kill();
                     let _ = core.process.wait();
+                    join_output(core.output, self.ready);
                     Err(e)
                 }
             };
@@ -248,7 +269,6 @@ impl Relay {
         let stem = self.program.file_stem().unwrap_or_default().to_string_lossy();
         let copy = self.program.with_file_name(format!("{stem}{COPY}{}-{}{}", std::process::id(), self.made, std::env::consts::EXE_SUFFIX));
         std::fs::copy(update, &copy)?;
-        let place = self.cores.len();
         let mut core = match start(&copy, Some(copy.clone()), place, &self.job, &self.shared) {
             Ok(core) => core,
             Err(e) => {
@@ -262,9 +282,87 @@ impl Relay {
                 lock(&self.shared).held = None;
                 let _ = core.process.kill();
                 let _ = core.process.wait();
+                join_output(core.output, self.ready);
                 let _ = std::fs::remove_file(&copy);
                 Err(e)
             }
+        }
+    }
+
+    /// Reaps old cores that have died on their own, so none sits a zombie
+    /// (Unix) or a held handle (Windows) until the relay ends. The
+    /// current core is left: its output thread ends the relay if it dies.
+    /// Called on every request and move; the waits happen with no lock held.
+    fn reap_dead_old_cores(&mut self) {
+        let current = lock(&self.shared).current;
+        let mut place = 0;
+        while place < self.cores.len() {
+            if Some(self.cores[place].id) == current {
+                place += 1;
+                continue;
+            }
+            match self.cores[place].process.try_wait() {
+                Ok(Some(_)) => {
+                    let core = self.cores.remove(place);
+                    join_output(core.output, self.ready);
+                    if let Some(copy) = core.copy {
+                        let _ = std::fs::remove_file(copy);
+                    }
+                }
+                Ok(None) => place += 1,
+                Err(_) => {
+                    // Its state cannot be read: settle it as ended.
+                    let mut core = self.cores.remove(place);
+                    let _ = core.process.kill();
+                    let _ = core.process.wait();
+                    join_output(core.output, self.ready);
+                    if let Some(copy) = core.copy {
+                        let _ = std::fs::remove_file(copy);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ends and waits for the oldest old cores past [`OLD_CORES_CAP`]
+    /// (FIFO): their background work ends with them. The current core and
+    /// the two newest old cores keep theirs, as before.
+    fn end_oldest_past_cap(&mut self) {
+        let current = lock(&self.shared).current;
+        loop {
+            let old = self.cores.iter().filter(|core| Some(core.id) != current).count();
+            if old <= OLD_CORES_CAP {
+                return;
+            }
+            let Some(place) = self.cores.iter().position(|core| Some(core.id) != current) else { return };
+            let core = self.cores.remove(place);
+            self.end_core(core);
+        }
+    }
+
+    /// Ends one old core: its input closes, it is given the ready time to
+    /// end by itself, then it is killed and waited for, its output thread
+    /// joined and its copy removed. No lock is held while waiting.
+    fn end_core(&self, core: Core) {
+        let Core { mut process, input, copy, output, .. } = core;
+        drop(input);
+        let until = Instant::now() + self.ready;
+        loop {
+            match process.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = process.kill();
+                    let _ = process.wait();
+                    break;
+                }
+            }
+        }
+        join_output(output, self.ready);
+        if let Some(copy) = copy {
+            // A copy still held (a worker the core started may run from
+            // it) is removed by the next relay (remove_stale_copies).
+            let _ = std::fs::remove_file(copy);
         }
     }
 
@@ -277,12 +375,12 @@ impl Relay {
             state.current
         };
         let (mut status, mut copies) = (1, Vec::new());
-        for (place, core) in self.cores.into_iter().enumerate() {
-            let Core { mut process, input, copy, output } = core;
+        for core in self.cores {
+            let Core { id, mut process, input, copy, output } = core;
             drop(input);
             let code = process.wait().ok().and_then(|s| s.code());
-            let _ = output.join();
-            if Some(place) == current {
+            join_output(output, self.ready);
+            if Some(id) == current {
                 status = code.unwrap_or(1);
             }
             copies.extend(copy);
@@ -503,6 +601,21 @@ fn new_update(program: &Path, known: &mut Known) -> Option<PathBuf> {
     known.contents.insert(crate::update::sha256_hex(&bytes)).then_some(update)
 }
 
+/// Joins a core's output thread, waiting at most `grace`: a descendant
+/// the core started may hold its stdout pipe open past the core's end,
+/// and joining without a bound would stall the relay on it. Past the
+/// grace the thread is detached; it ends when the pipe finally closes,
+/// dropping whatever it reads meanwhile (it is not the current core).
+fn join_output(output: JoinHandle<()>, grace: Duration) {
+    let until = Instant::now() + grace;
+    while !output.is_finished() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if output.is_finished() {
+        let _ = output.join();
+    }
+}
+
 /// Says to a new core what the client said when it started, keeping the
 /// reply to `initialize` from the client: it is returned.
 fn greet(core: &mut Core, said: &Start, place: usize, shared: &Shared, ready: Duration) -> io::Result<Value> {
@@ -523,6 +636,7 @@ fn greet(core: &mut Core, said: &Start, place: usize, shared: &Shared, ready: Du
 }
 
 /// Starts core number `place` from `program`, in `job`, its output passed on.
+/// The number is the core's name for its whole life (see [`Core::id`]).
 fn start(program: &Path, copy: Option<PathBuf>, place: usize, job: &Job, shared: &Shared) -> io::Result<Core> {
     let mut command = Command::new(program);
     command.arg("core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -541,7 +655,7 @@ fn start(program: &Path, copy: Option<PathBuf>, place: usize, job: &Job, shared:
     };
     let shared = shared.clone();
     let output = std::thread::spawn(move || pass_on(out, place, &shared));
-    Ok(Core { process, input, copy, output })
+    Ok(Core { id: place, process, input, copy, output })
 }
 
 /// Passes core number `place`'s lines to the client: replies to the
@@ -794,6 +908,7 @@ mod tests {
             shared: Shared::default(),
             ready: Duration::from_millis(100),
             cores: Vec::new(),
+            next_core: 1,
             known: Known::default(),
             made: 0,
             said: Start {
