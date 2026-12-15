@@ -1506,26 +1506,6 @@ mod tests {
         assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
-    /// A retired worker in an idle session nobody takes is reaped when
-    /// another session is taken, instead of sitting as a zombie in the
-    /// pool until its own session happens to be reused.
-    #[test]
-    fn taking_a_session_reaps_retired_workers_in_the_others() {
-        let core = Core::new(Config::default(), WorkerProgram::this_exe().unwrap());
-        let mut session = Session::cold(Config::default(), WorkerProgram::this_exe().unwrap());
-        let outcome = session.run("sleep 1 >/dev/null 2>&1 & echo bg", None, None, None);
-        assert!(matches!(outcome.status, Status::Background { .. }), "{:?}", outcome.status);
-        assert_eq!(session.retired(), 1);
-        core.give_session(session);
-        // Let the background work end; the warm first session is the one
-        // taken, so only the sweep can reap the pooled session's worker.
-        std::thread::sleep(Duration::from_millis(1500));
-        let taken = core.take_session();
-        assert!(taken.is_warm());
-        let idle = core.idle.lock().unwrap();
-        assert_eq!(idle.len(), 1);
-        assert_eq!(idle[0].retired(), 0, "retired worker left unreaped in the idle pool");
-    }
 
     /// Finished thread handles are pruned (and joined) when a new thread is
     /// tracked, instead of the list growing for the server's life.

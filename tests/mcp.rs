@@ -1782,3 +1782,35 @@ fn queued_calls_after_a_batch_reuse_threads() {
     let after = thread_count(c.child.id());
     assert!(after <= baseline + 2, "threads grew from {baseline} to {after} across batches");
 }
+
+/// Retired workers in idle pooled sessions are reaped when later calls
+/// take a session, not left as zombies until their own session is reused:
+/// background calls spread over several sessions, then plain calls after
+/// the background work ends must leave the server with no zombie child.
+#[cfg(target_os = "linux")]
+#[test]
+fn idle_pooled_sessions_do_not_hold_zombie_workers() {
+    let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "off"), ("LAJUSH_MAX_CALLS", "4")]);
+    let ids: Vec<u64> = (0..4).map(|_| c.start_call(json!({"command": "sleep 1 >/dev/null 2>&1 & echo bg"}))).collect();
+    for id in ids {
+        let (text, is_error) = result_of(&c.reply(id));
+        assert!(!is_error && text.contains("bg"), "{text}");
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    for _ in 0..4 {
+        let (text, is_error) = c.call(json!({"command": "echo settle"}));
+        assert!(!is_error && text.contains("settle"), "{text}");
+    }
+    let server = c.child.id();
+    let mut zombies = Vec::new();
+    for entry in std::fs::read_dir("/proc").unwrap().flatten() {
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let Some((_, rest)) = stat.rsplit_once(") ") else { continue };
+        let mut fields = rest.split_whitespace();
+        let (Some(state), Some(ppid)) = (fields.next(), fields.next()) else { continue };
+        if state == "Z" && ppid.parse::<u32>() == Ok(server) {
+            zombies.push(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    assert!(zombies.is_empty(), "zombie children of the server: {zombies:?}");
+}
