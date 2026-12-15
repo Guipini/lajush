@@ -905,7 +905,7 @@ impl Server {
         let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, self.core.config.output_cap);
         self.end(flag);
         // A cancelled request gets no reply.
-        if outcome.status != Status::Cancelled {
+        if outcome.status != Status::Cancelled && !flag.load(Ordering::Acquire) {
             let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
             let (text, is_error) = render(&outcome, note.as_ref());
             self.core.stats.count(Some(&outcome), note.as_ref(), text.len());
