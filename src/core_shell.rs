@@ -615,6 +615,6 @@ fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner
 /// outlasts the bound and keeps its thread, lowered. The engine is
 /// marked done so its session can reap or replace it.
 fn end_engine(runtime: tokio::runtime::Runtime, shared: &Shared) {
-    runtime.shutdown_timeout(Duration::from_secs(2));
+    runtime.shutdown_timeout(Duration::from_millis(250));
     shared.done.store(true, Ordering::Release);
 }
