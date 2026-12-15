@@ -93,7 +93,7 @@ pub(super) fn main(config: super::Config, address: &str) -> u8 {
         },
         Err(_) => IDLE_EXPIRY,
     };
-    let service = Arc::new(Service { config, token, idle, sessions: Mutex::new(HashMap::new()) });
+    let service = Arc::new(Service { config, token, idle, sessions: Mutex::new(HashMap::new()), starting: AtomicUsize::new(0) });
     for result in listener.incoming() {
         let stream = match result {
             Ok(stream) => stream,
@@ -121,6 +121,10 @@ struct Service {
     /// How long a session may sit idle before it is ended.
     idle: Duration,
     sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// Places reserved by `initialize`s whose session is still starting:
+    /// counted against the cap under the sessions lock, so concurrent
+    /// initializes cannot each start a session past it.
+    starting: AtomicUsize,
 }
 
 /// One client's session: a server of its own, fed message by message.
@@ -203,33 +207,41 @@ impl Service {
         let method = message.get("method").and_then(Value::as_str);
         let (session, new_id) = match (method, session_id) {
             (Some("initialize"), _) => {
-                let id = new_id();
-                let session = match Session::start(self.config.clone()) {
-                    Ok(s) => s,
-                    Err(e) => return error(500, &format!("cannot start a session: {e}")),
-                };
-                // Prune, the cap check and the insert under one lock, so
-                // concurrent initializes cannot pass the cap together.
-                let (placed, expired) = {
+                // Reserve a place before starting anything: prune, the cap
+                // check and the reservation under one lock, so concurrent
+                // initializes cannot each start a session past the cap.
+                let (reserved, expired) = {
                     let mut sessions = self.lock();
                     let expired = self.prune_locked(&mut sessions, Instant::now());
-                    let placed = sessions.len() < MAX_SESSIONS;
-                    if placed {
-                        // Counted active under the lock, so no concurrent
-                        // prune can expire it before its first request runs.
-                        session.begin();
-                        sessions.insert(id.clone(), session.clone());
+                    let reserved = sessions.len() + self.starting.load(Ordering::Acquire) < MAX_SESSIONS;
+                    if reserved {
+                        self.starting.fetch_add(1, Ordering::AcqRel);
                     }
-                    (placed, expired)
+                    (reserved, expired)
                 };
                 for old in expired {
                     old.end();
                 }
-                if !placed {
-                    session.end();
+                if !reserved {
                     let (status, mut headers, body) = error(503, "too many sessions; end one or wait for one to expire");
                     headers.push(("Retry-After".to_owned(), RETRY_AFTER_SECS.to_string()));
                     return (status, headers, body);
+                }
+                let id = new_id();
+                let session = match Session::start(self.config.clone()) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.starting.fetch_sub(1, Ordering::AcqRel);
+                        return error(500, &format!("cannot start a session: {e}"));
+                    }
+                };
+                {
+                    let mut sessions = self.lock();
+                    // Counted active under the lock, so no concurrent
+                    // prune can expire it before its first request runs.
+                    session.begin();
+                    sessions.insert(id.clone(), session.clone());
+                    self.starting.fetch_sub(1, Ordering::AcqRel);
                 }
                 (session, Some(id))
             }
@@ -528,6 +540,7 @@ mod tests {
             token: String::new(),
             idle: Duration::from_secs(60),
             sessions: Mutex::new(HashMap::new()),
+            starting: AtomicUsize::new(0),
         };
         let old = Instant::now() - Duration::from_secs(3600);
         let session =
