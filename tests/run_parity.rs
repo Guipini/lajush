@@ -45,11 +45,54 @@ fn run_backend(single: bool, args: &[&str], stdin: Option<&[u8]>, envs: &[(&str,
         command.env(name, value);
     }
     let mut child = command.spawn().expect("run lajush");
-    if let Some(bytes) = stdin {
-        child.stdin.take().unwrap().write_all(bytes).unwrap();
+    // Bounded, with the streams read on their own threads: a run that
+    // hangs, or a descendant left holding a stream pipe after lajush
+    // ends, fails here naming the case instead of hanging the whole
+    // suite (observed on Linux CI at 81202f2, where the Test step ran
+    // past 35 minutes with no test named).
+    let stdin_thread = stdin.map(|bytes| {
+        let mut pipe = child.stdin.take().unwrap();
+        let bytes = bytes.to_vec();
+        std::thread::spawn(move || {
+            let _ = pipe.write_all(&bytes);
+        })
+    });
+    let (stdout_tx, stdout_rx) = std::sync::mpsc::channel();
+    let mut stdout_pipe = child.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut bytes);
+        let _ = stdout_tx.send(bytes);
+    });
+    let (stderr_tx, stderr_rx) = std::sync::mpsc::channel();
+    let mut stderr_pipe = child.stderr.take().unwrap();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut bytes);
+        let _ = stderr_tx.send(bytes);
+    });
+    let deadline = start + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("single={single} args={args:?}: lajush did not end within 60s");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = stdout_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| panic!("single={single} args={args:?}: stdout pipe still held open after lajush ended"));
+    let stderr = stderr_rx
+        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .unwrap_or_else(|_| panic!("single={single} args={args:?}: stderr pipe still held open after lajush ended"));
+    if let Some(thread) = stdin_thread {
+        let _ = thread.join();
     }
-    let out = child.wait_with_output().unwrap();
-    Ran { code: out.status.code(), stdout: out.stdout, stderr: out.stderr, elapsed: start.elapsed() }
+    Ran { code: status.code(), stdout, stderr, elapsed: start.elapsed() }
 }
 
 /// Bytes with the parts that legitimately differ between two runs made
