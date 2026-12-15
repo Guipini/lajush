@@ -52,16 +52,11 @@
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
-use std::sync::{
-    Arc,
-    #[cfg(not(windows))]
-    Mutex,
-    Once,
-};
+use std::sync::{Arc, Once};
 
 /// Processes recorded while a command ran: pid and start time.
 #[cfg(not(windows))]
-type SeenProcesses = Arc<Mutex<Vec<(u32, Option<u64>)>>>;
+type SeenProcesses = Arc<std::sync::Mutex<Vec<(u32, Option<u64>)>>>;
 use std::time::{Duration, Instant};
 
 use crate::config::{CallTimeout, Config};
