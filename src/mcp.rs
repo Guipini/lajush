@@ -961,7 +961,7 @@ impl Server {
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
         // A cancelled request gets no reply.
-        if cancelled && outcomes.iter().any(|o| o.as_ref().is_none_or(|o| o.status == Status::Cancelled)) {
+        if cancelled {
             return;
         }
         let mut notes = Vec::with_capacity(count);
