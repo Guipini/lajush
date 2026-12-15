@@ -10,12 +10,19 @@
 //! A cut stream counts as the same only when both files hold all of it and
 //! their bytes are equal.
 //!
-//! When the stdout differs instead, neither was cut, and the lines that
-//! changed (with [`DELTA_CONTEXT`] lines around each, as unified-diff
-//! hunks) are under half of it, the reply carries those lines under a line
-//! naming a file that holds all of it ([`crate::config::Config::delta`]).
+//! When the stdout differs instead and the lines that changed (with
+//! [`DELTA_CONTEXT`] lines around each, as unified-diff hunks) are under
+//! half of it and smaller than the reply it replaces, the reply carries
+//! those lines under a line naming a file that holds all of it
+//! ([`crate::config::Config::delta`]). That holds when the output was cut
+//! both times too, comparing the whole kept files within a bounded budget:
+//! a change hidden in the cut middle is shown, never silently repeated as
+//! the same head and tail (#54). When the changed lines cannot be shown
+//! and the current output is cut, a notice that it changed (or that the
+//! cut part could not be compared) stands above the cut output instead.
 
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
@@ -32,6 +39,13 @@ const BYTES: usize = 4 * 1024 * 1024;
 /// Lines of context around each change a changed output is sent as.
 const DELTA_CONTEXT: usize = 2;
 
+/// Most bytes of each stdout a changed-output comparison reads. Past it
+/// the change is named, not shown line by line (#54).
+const MAX_COMPARE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Most lines of each stdout a changed-output comparison diffs.
+const MAX_COMPARE_LINES: usize = 100_000;
+
 /// A note standing for output sent before.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Note {
@@ -40,6 +54,9 @@ pub struct Note {
     pub covers_stderr: bool,
     /// The note holds the lines that changed, not a pointer to output sent before.
     pub delta: bool,
+    /// The note stands above the output instead of replacing it: a change
+    /// that cannot be shown line by line, over the cut output (#54).
+    pub prepend: bool,
 }
 
 /// One stream as a reply gave it: its text, and its file when it was cut.
@@ -61,6 +78,35 @@ impl Stream {
             (None, None) => self.text == other.text,
             (Some(a), Some(b)) => a.whole && b.whole && same_bytes(&a.path, &b.path),
             _ => false,
+        }
+    }
+
+    /// All of the stream, when it is at hand within the comparison budget:
+    /// the text of one that was not cut, the whole kept file of one that
+    /// was. `None` past the budget, when the file holds only part of it, or
+    /// when the file cannot be read.
+    fn whole_bytes(&self) -> Option<Vec<u8>> {
+        match &self.file {
+            None => (self.text.len() as u64 <= MAX_COMPARE_BYTES).then(|| self.text.clone().into_bytes()),
+            Some(file) if file.whole => {
+                match std::fs::metadata(&file.path) {
+                    Ok(m) if m.len() <= MAX_COMPARE_BYTES => {}
+                    _ => return None,
+                }
+                let mut bytes = Vec::new();
+                std::fs::File::open(&file.path).ok()?.take(MAX_COMPARE_BYTES + 1).read_to_end(&mut bytes).ok()?;
+                (bytes.len() as u64 <= MAX_COMPARE_BYTES).then_some(bytes)
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// Whether all of the stream is at hand in principle, budget aside, so
+    /// a difference from another complete stream is known, not guessed.
+    fn complete(&self) -> bool {
+        match &self.file {
+            None => true,
+            Some(file) => file.whole && file.path.exists(),
         }
     }
 }
@@ -114,7 +160,8 @@ impl Same {
         let stderr = Stream::of(&outcome.stderr, outcome.stderr_file.as_ref());
         let size = outcome.stdout.len() + outcome.stderr.len();
         // Files are compared without the lock held.
-        let same = previous.as_ref().is_some_and(|p| p.exit == exit && p.stdout.same_as(&stdout) && p.stderr.same_as(&stderr));
+        let stdout_same = previous.as_ref().is_some_and(|p| p.stdout.same_as(&stdout));
+        let same = previous.as_ref().is_some_and(|p| p.exit == exit && stdout_same && p.stderr.same_as(&stderr));
         let mut entry =
             Last { command: command.to_owned(), cwd: cwd.map(str::to_owned), exit, stdout, stderr, at: Instant::now(), note_file: None };
         let note = match previous {
@@ -123,7 +170,10 @@ impl Same {
                 entry.note_file = p.note_file.filter(|f| f.exists());
                 self.write_note(outcome, &mut entry)
             }
-            Some(p) if self.delta && !same && outcome.stdout.len() >= min => self.delta_note(&p, outcome),
+            // A changed stdout is named even with delta off when it is cut:
+            // delta off turns off the changed lines, not the warning that
+            // the cut part changed (#54).
+            Some(p) if !stdout_same && outcome.stdout.len() >= min => self.delta_note(&p, outcome, &entry.stdout),
             _ => None,
         };
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
@@ -137,22 +187,59 @@ impl Same {
     }
 
     /// The lines of `outcome`'s stdout that changed since `previous` gave
-    /// its own, under a line naming a file that holds all of it; `None` when
-    /// either stdout was cut, they are the same, or the changed lines with
-    /// their context are not under half of it.
-    fn delta_note(&self, previous: &Last, outcome: &Outcome) -> Option<Note> {
-        if previous.stdout.file.is_some() || outcome.stdout_file.is_some() || previous.stdout.text == outcome.stdout {
+    /// its own, under a line naming a file that holds all of it. The whole
+    /// kept files are compared when the output was cut, within the
+    /// comparison budget, so a middle change is shown (#54). When the
+    /// changed lines cannot be shown and the current output is cut, a
+    /// notice stands above it: that it changed, when that is known, or
+    /// that the cut part could not be compared, when it is not. `None`
+    /// when the current output is sent whole anyway, so the change is
+    /// there to see.
+    fn delta_note(&self, previous: &Last, outcome: &Outcome, current: &Stream) -> Option<Note> {
+        let ago = previous.at.elapsed().as_secs();
+        let cut = outcome.stdout_file.is_some();
+        let notice = |text: String| Some(Note { text, covers_stderr: false, delta: true, prepend: true });
+        let (Some(before), Some(now)) = (previous.stdout.whole_bytes(), current.whole_bytes()) else {
+            if !cut {
+                return None;
+            }
+            if previous.stdout.complete() && current.complete() {
+                return notice(format!("[stdout changed since {ago} s ago; the changed lines are not shown: too large to compare]"));
+            }
+            // Not known to have changed: say only that the part a reply
+            // leaves out could not be checked, and only when the part it
+            // shows looks the same as last time.
+            if previous.stdout.text == outcome.stdout {
+                return notice(format!("[stdout may have changed since {ago} s ago; the cut part could not be compared with last time]"));
+            }
+            return None;
+        };
+        if before == now {
             return None;
         }
-        let hunks = crate::diff::unified_hunks(previous.stdout.text.as_bytes(), outcome.stdout.as_bytes(), DELTA_CONTEXT);
-        if hunks.is_empty() || hunks.len() * 2 >= outcome.stdout.len() {
-            return None;
+        let lines = |bytes: &[u8]| bytes.iter().filter(|&&b| b == b'\n').count();
+        if self.delta && lines(&before) <= MAX_COMPARE_LINES && lines(&now) <= MAX_COMPARE_LINES {
+            let hunks = crate::diff::unified_hunks(&before, &now, DELTA_CONTEXT);
+            let path = match &outcome.stdout_file {
+                Some(file) => output::slashed(&file.path),
+                None => output::slashed(&output::keep_text(&self.files, &outcome.stdout).ok()?),
+            };
+            let count = lines(&now) + usize::from(!now.is_empty() && now.last() != Some(&b'\n'));
+            let head = format!("[stdout changed since {ago} s ago; all {count} lines in \"{path}\"; changed lines:]\n");
+            // Worth sending only when it saves against both the whole
+            // output and the cut reply it replaces.
+            if !hunks.is_empty() && hunks.len() * 2 < now.len() && head.len() + hunks.len() < outcome.stdout.len() {
+                let mut text = head;
+                text.push_str(&String::from_utf8_lossy(&hunks));
+                return Some(Note { text, covers_stderr: false, delta: true, prepend: false });
+            }
         }
-        let path = output::slashed(&output::keep_text(&self.files, &outcome.stdout).ok()?);
-        let (ago, lines) = (previous.at.elapsed().as_secs(), outcome.stdout.lines().count());
-        let mut text = format!("[stdout changed since {ago} s ago; all {lines} lines in \"{path}\"; changed lines:]\n");
-        text.push_str(&String::from_utf8_lossy(&hunks));
-        Some(Note { text, covers_stderr: false, delta: true })
+        if cut {
+            let why = if self.delta { "too much changed" } else { "changed lines are turned off" };
+            notice(format!("[stdout changed since {ago} s ago; the changed lines are not shown: {why}]"))
+        } else {
+            None
+        }
     }
 
     /// The note for `outcome`, first given at `entry.at`, naming the files
@@ -176,7 +263,7 @@ impl Same {
             if !stdout_kept {
                 return None;
             }
-            return Some(Note { text, covers_stderr: outcome.stderr_file.is_some(), delta: false });
+            return Some(Note { text, covers_stderr: outcome.stderr_file.is_some(), delta: false, prepend: false });
         }
         let mut all = outcome.stdout.clone();
         if !outcome.stderr.is_empty() {
@@ -191,7 +278,12 @@ impl Same {
         }
         let path = output::slashed(entry.note_file.as_ref()?);
         let (lines, bytes) = (all.lines().count(), all.len());
-        Some(Note { text: format!("{head}: {lines} lines, {bytes} bytes, in \"{path}\"]"), covers_stderr: true, delta: false })
+        Some(Note {
+            text: format!("{head}: {lines} lines, {bytes} bytes, in \"{path}\"]"),
+            covers_stderr: true,
+            delta: false,
+            prepend: false,
+        })
     }
 }
 

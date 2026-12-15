@@ -175,7 +175,7 @@ fn load_config() -> Result<Config, u8> {
         eprintln!("lajush: {}", e.0);
         2
     })?;
-    output::sweep(&config.output_files.dir);
+    output::sweep(&config.output_files);
     Ok(config)
 }
 
@@ -478,7 +478,7 @@ impl<W: Write> RawCap<W> {
             output::keep_under_cap(&self.files);
             // The head and what is held are every byte so far: nothing was
             // cut yet, so the summary fed them covers the whole stream.
-            let mut summary = Summary::new(self.half);
+            let mut summary = Summary::new();
             summary.feed(&self.head);
             summary.feed(a);
             summary.feed(b);

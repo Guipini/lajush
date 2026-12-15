@@ -8,10 +8,12 @@
 //! Up to the cap all of that is kept. Past it the first and the last whole
 //! lines that fit in half the cap each are kept, and a line naming the lines
 //! cut stands between them; one line longer than the cap is cut by bytes
-//! instead. All the raw bytes then go to a file the line names, removed when
-//! the server ends ([`remove_kept_files`]), so the agent can read exactly the
-//! part it needs. Bytes are decoded only at the end, so a character split
-//! across chunks is never broken.
+//! instead. All the raw bytes then go to a file the line names, so the agent
+//! can read exactly the part it needs, in this session or a later one: the
+//! file survives the server ending (#54) until a later [`sweep`] removes it
+//! as older than a day or past the total cap, oldest first. Retention is
+//! best-effort, not a promise the file is there for a day. Bytes are decoded
+//! only at the end, so a character split across chunks is never broken.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -28,8 +30,8 @@ pub struct OutputFiles {
     pub dir: PathBuf,
     /// Most bytes one file holds; output past it is not kept.
     pub file_cap: u64,
-    /// Most bytes all of this server's files in the folder hold; past it the
-    /// oldest are removed as new ones are made.
+    /// Most bytes all kept files in the folder hold together; past it the
+    /// oldest are removed as new ones are made and at each [`sweep`].
     pub total_cap: u64,
 }
 
@@ -44,26 +46,45 @@ const RAW_HOLD: usize = 1024 * 1024;
 /// overwrite it; past it the line is kept as it stands.
 const LINE_HOLD: usize = 64 * 1024;
 
-/// Age past which a kept file left by a server that ended without removing
-/// its files is removed by [`sweep`].
+/// Age past which a kept file is removed by [`sweep`].
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A kept file younger than this is never evicted by another process's
+/// [`sweep`] for the total cap: a reply naming it may still be read. The
+/// cap across processes is therefore best-effort, not a hard bound while
+/// many servers write at once.
+const EVICT_GRACE: Duration = Duration::from_secs(5 * 60);
 
 /// Files kept by this process and not yet removed.
 static KEPT: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Makes a new file in `files.dir` to keep output in, listed for
-/// [`remove_kept_files`]. A name already taken by a stale file an earlier
-/// server left behind is skipped for the next number, so a cut output still
-/// gets its file (and its `[summary:]` lines) instead of failing on the
-/// collision: pids are reused, and files younger than a day survive
-/// [`sweep`], so `<pid>-<n>` can already exist when a new server starts.
+/// Creates `path` for kept output, private to its owner where the system
+/// has file modes: kept output can hold anything a command printed, and it
+/// now outlives the server (#54).
+fn create_private(path: &Path) -> std::io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
+}
+
+/// Makes a new file in `files.dir` to keep output in. A name already taken
+/// by a file an earlier server left behind is skipped for the next number,
+/// so a cut output still gets its file (and its `[summary:]` lines) instead
+/// of failing on the collision: pids are reused, and files younger than a
+/// day survive [`sweep`], so `<pid>-<n>` can already exist when a new
+/// server starts.
 pub(crate) fn new_kept_file(files: &OutputFiles) -> std::io::Result<(PathBuf, File)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(&files.dir)?;
     for _ in 0..1024 {
         let name = format!("{PREFIX}{}-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let path = files.dir.join(name);
-        match File::options().write(true).create_new(true).open(&path) {
+        match create_private(&path) {
             Ok(file) => {
                 KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
                 return Ok((path, file));
@@ -100,22 +121,44 @@ pub(crate) fn keep_under_cap(files: &OutputFiles) {
     }
 }
 
-/// Removes every file this process kept.
-pub fn remove_kept_files() {
-    for path in KEPT.lock().unwrap_or_else(PoisonError::into_inner).drain(..) {
-        let _ = std::fs::remove_file(path);
-    }
-}
-
-/// Removes kept files in `dir` older than a day: those of a server that was
-/// stopped before it could remove them.
-pub fn sweep(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+/// Bounds the kept files in `files.dir` across processes (#54): removes
+/// ones older than a day, then, while together they hold more than
+/// `files.total_cap` bytes, the oldest first. One written in the last
+/// [`EVICT_GRACE`] is not evicted for the cap, so a pointer a live reply
+/// just named is not pulled away; the cap is best-effort while servers run
+/// side by side. Only lajush's own kept files are touched, and a symlink
+/// is never followed or removed.
+pub fn sweep(files: &OutputFiles) {
+    let Ok(entries) = std::fs::read_dir(&files.dir) else { return };
     let now = SystemTime::now();
+    let mut kept: Vec<(SystemTime, u64, PathBuf, bool)> = Vec::new();
     for entry in entries.flatten() {
-        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > STALE));
-        if old && entry.file_name().to_string_lossy().starts_with(PREFIX) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(PREFIX) {
+            continue;
+        }
+        // symlink_metadata: a link wearing a kept file's name is not one.
+        let Ok(meta) = entry.path().symlink_metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else { continue };
+        if now.duration_since(modified).is_ok_and(|age| age > STALE) {
             let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        let evictable = now.duration_since(modified).is_ok_and(|age| age > EVICT_GRACE);
+        kept.push((modified, meta.len(), entry.path(), evictable));
+    }
+    let mut total: u64 = kept.iter().map(|&(_, n, _, _)| n).sum();
+    kept.sort_by_key(|&(modified, _, _, _)| modified);
+    for (_, n, path, evictable) in kept {
+        if total <= files.total_cap {
+            break;
+        }
+        if evictable && std::fs::remove_file(&path).is_ok() {
+            total -= n;
         }
     }
 }
@@ -231,7 +274,7 @@ impl Capped {
         let over = self.total + bytes.len() as u64 > (self.head_cap + self.tail_cap) as u64;
         if over && self.summary.is_none() && !matches!(self.raw, Raw::Off) {
             // Nothing is cut yet: the head and the tail hold all of it so far.
-            let mut summary = Summary::new(self.head_cap);
+            let mut summary = Summary::new();
             summary.feed(&self.head);
             let (front, back) = self.tail.as_slices();
             summary.feed(front);
@@ -334,8 +377,13 @@ impl Capped {
     }
 }
 
-/// Most error and warning lines a summary quotes.
+/// Most error and warning lines a summary quotes, errors first.
 const QUOTED: usize = 5;
+
+/// Most quote candidates of each kind a summary keeps while gathering.
+/// Past it the kept candidates are thinned to every other one, so they
+/// still cover the whole stream instead of only its start (#54).
+const CANDIDATES: usize = 256;
 
 /// Most files a summary names.
 const NAMED: usize = 8;
@@ -343,22 +391,22 @@ const NAMED: usize = 8;
 /// Most bytes of a cut output a summary reads.
 const SUMMARY_SCAN: u64 = 4 * 1024 * 1024;
 
-/// A quoted error or warning line: its number, whether it ended inside the
-/// head a reply keeps, and its text.
-type Quote = (u64, bool, String);
+/// A quoted error or warning line: its number and its text.
+type Quote = (u64, String);
 
 /// The lines summing up a cut output, gathered as the output comes, so that
 /// nothing is read back once the command has ended (that read held up the
 /// reply after a timeout). When most lines start with a file name (as `grep
 /// -n` and compilers print them), the files most named, with their counts;
-/// and the error and warning lines, counted, a few quoted with their line
-/// numbers: errors first, then warnings, from the lines a reply leaves out,
-/// since it shows the others. Only the first [`SUMMARY_SCAN`] bytes count.
+/// and the error and warning lines, counted, at most [`QUOTED`] quoted with
+/// their line numbers from the lines a reply leaves out, since it shows the
+/// others: errors first, warnings only in slots errors leave, spread over
+/// the part cut so a middle error is shown, not only the first few (#54).
+/// Only the first [`SUMMARY_SCAN`] bytes count.
 ///
 /// Also used by CLI `run` ([`crate::cli`]): its raw cap feeds the same
 /// summary, so a cut run prints the same `[summary:]` lines as the MCP path.
 pub(crate) struct Summary {
-    head_cap: u64,
     /// The line still coming.
     partial: Vec<u8>,
     /// Bytes in the whole lines counted, and whether more came past the scan.
@@ -370,16 +418,15 @@ pub(crate) struct Summary {
     files: std::collections::HashMap<Vec<u8>, (usize, usize)>,
     errors: usize,
     warnings: usize,
-    /// The first few quotable lines of each kind ending in the head, and the
-    /// first few past it.
+    /// Quotable lines of each kind, thinned as they grow past
+    /// [`CANDIDATES`] so they cover the whole stream.
     error_lines: Vec<Quote>,
     warning_lines: Vec<Quote>,
 }
 
 impl Summary {
-    pub(crate) fn new(head_cap: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            head_cap: head_cap as u64,
             partial: Vec::new(),
             read: 0,
             over: false,
@@ -432,11 +479,17 @@ impl Summary {
             None => return,
         };
         *count += 1;
-        let in_head = self.read <= self.head_cap;
-        if quotes.iter().filter(|q| q.1 == in_head).count() < QUOTED {
-            let shown: String = String::from_utf8_lossy(line).trim().chars().take(160).collect();
-            quotes.push((self.lines, in_head, shown));
+        if quotes.len() >= CANDIDATES {
+            // Thin to every other candidate: the ones kept still span the
+            // stream so far, and newer ones keep arriving at full density.
+            let mut at = 0;
+            quotes.retain(|_| {
+                at += 1;
+                at % 2 == 1
+            });
         }
+        let shown: String = String::from_utf8_lossy(line).trim().chars().take(160).collect();
+        quotes.push((self.lines, shown));
     }
 
     /// The summary lines, quoting from the lines `cut` (first and last,
@@ -445,18 +498,13 @@ impl Summary {
     pub(crate) fn render(mut self, cut: Option<(u64, u64)>) -> String {
         if !self.over && !self.partial.is_empty() {
             let line = std::mem::take(&mut self.partial);
-            // Unended, so never inside the head a reply keeps.
             self.read += line.len() as u64 + 1;
             self.count(&line);
         }
         let scope = if self.over { format!(" (first {} bytes read)", self.read) } else { String::new() };
-        let quotable = |quotes: Vec<Quote>| -> Vec<(u64, String)> {
-            let wanted = |n: u64| cut.is_none_or(|(first, end)| (first..=end).contains(&n));
-            quotes.into_iter().filter(|q| wanted(q.0)).take(QUOTED).map(|(n, _, shown)| (n, shown)).collect()
-        };
-        let mut quoted = quotable(self.error_lines);
-        let mut warning_lines = quotable(self.warning_lines);
-        warning_lines.truncate(QUOTED - quoted.len());
+        // Errors first; warnings fill only the slots errors leave (#54).
+        let mut quoted = spread(self.error_lines, cut, QUOTED);
+        let mut warning_lines = spread(self.warning_lines, cut, QUOTED - quoted.len());
         quoted.append(&mut warning_lines);
         quoted.sort_unstable_by_key(|&(number, _)| number);
         let mut out = String::new();
@@ -484,6 +532,47 @@ impl Summary {
         }
         out
     }
+}
+
+/// Up to `limit` of `quotes` from the lines `cut` leaves out (all of them
+/// when `cut` is `None`, the byte-cut case), spread by line position over
+/// that part: the candidate nearest each of the first, quarter, middle,
+/// three-quarter and last positions, so a middle error is quoted instead
+/// of only the first few cut (#54). Deterministic; ties go to the earlier
+/// line. Fewer candidates than the limit are all kept.
+fn spread(quotes: Vec<Quote>, cut: Option<(u64, u64)>, limit: usize) -> Vec<Quote> {
+    let wanted = |n: u64| cut.is_none_or(|(first, end)| (first..=end).contains(&n));
+    let pool: Vec<Quote> = quotes.into_iter().filter(|q| wanted(q.0)).collect();
+    if pool.len() <= limit {
+        return pool;
+    }
+    let (first, last) = (pool.first().unwrap().0, pool.last().unwrap().0);
+    let mut chosen: Vec<usize> = Vec::new();
+    for step in 0..limit {
+        // A limit of 1 takes the middle candidate.
+        let target = if limit == 1 { first + (last - first) / 2 } else { first + (last - first) * step as u64 / (limit - 1) as u64 };
+        let nearest =
+            pool.iter().enumerate().filter(|(i, _)| !chosen.contains(i)).min_by_key(|&(_, q)| (q.0.abs_diff(target), q.0)).map(|(i, _)| i);
+        if let Some(i) = nearest {
+            chosen.push(i);
+        }
+    }
+    // A target landing on an already-chosen candidate leaves a slot: fill
+    // it with the candidate farthest from every chosen line.
+    while chosen.len() < limit {
+        let farthest = pool
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !chosen.contains(i))
+            .max_by_key(|&(_, q)| (chosen.iter().map(|&c| q.0.abs_diff(pool[c].0)).min().unwrap_or(u64::MAX), std::cmp::Reverse(q.0)))
+            .map(|(i, _)| i);
+        match farthest {
+            Some(i) => chosen.push(i),
+            None => break,
+        }
+    }
+    chosen.sort_unstable();
+    chosen.into_iter().map(|i| pool[i].clone()).collect()
 }
 
 /// Whether `hay` holds `needle`, ASCII case ignored.
@@ -523,14 +612,39 @@ fn file_named(line: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
+/// Whether `line` holds `level` as a standalone uppercase token, as log
+/// lines print it (`ERROR code=…`, `[WARN] …`): bounded by bytes that are
+/// not letters, digits or `_`, so `ERRORS`, `HAS_ERROR_FLAG` and
+/// `MYERROR` do not count, and a zero counter (`ERROR=0`) does not either.
+/// Bare lowercase words are not levels: `error handling completed` and
+/// `no errors found` stay uncounted (#54).
+fn has_level(line: &[u8], level: &[u8]) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    line.windows(level.len()).enumerate().any(|(i, w)| {
+        w == level
+            && (i == 0 || !word(line[i - 1]))
+            && match line.get(i + level.len()).copied() {
+                None => true,
+                Some(b) if word(b) => false,
+                // A counter reading zero is a count, not a report.
+                Some(b'=') => {
+                    !(line.get(i + level.len() + 1) == Some(&b'0')
+                        && line.get(i + level.len() + 2).is_none_or(|&b| !b.is_ascii_digit() && b != b'.'))
+                }
+                Some(_) => true,
+            }
+    })
+}
+
 /// Whether a line reports an error (`Some(true)`) or a warning
-/// (`Some(false)`), as compilers, test runners and tools print them.
+/// (`Some(false)`), as compilers, test runners, tools and logs print them.
+/// A line holding both is an error.
 fn issue(line: &[u8]) -> Option<bool> {
     const ERRORS: [&[u8]; 4] = [b"error:", b"error[", b"panicked at", b"fatal:"];
     const WARNINGS: [&[u8]; 2] = [b"warning:", b"warning["];
-    if ERRORS.iter().any(|e| holds(line, e)) || line.windows(6).any(|w| w == b"FAILED") {
+    if ERRORS.iter().any(|e| holds(line, e)) || line.windows(6).any(|w| w == b"FAILED") || has_level(line, b"ERROR") {
         Some(true)
-    } else if WARNINGS.iter().any(|w| holds(line, w)) {
+    } else if WARNINGS.iter().any(|w| holds(line, w)) || has_level(line, b"WARN") || has_level(line, b"WARNING") {
         Some(false)
     } else {
         None
@@ -550,12 +664,13 @@ pub fn slashed(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Keeps `text` in a new file under `files`, removed when the server ends.
+/// Keeps `text` in a new file under `files`, surviving the server (#54)
+/// until a later [`sweep`] bounds it.
 pub fn keep_text(files: &OutputFiles, text: &str) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(&files.dir)?;
     let path = files.dir.join(format!("{PREFIX}{}-note-{}.txt", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut file = File::options().write(true).create_new(true).open(&path)?;
+    let mut file = create_private(&path)?;
     KEPT.lock().unwrap_or_else(PoisonError::into_inner).push(path.clone());
     file.write_all(text.as_bytes())?;
     keep_under_cap(files);
@@ -1013,11 +1128,13 @@ mod tests {
         }
         c.push(text.as_bytes());
         let out = c.finish();
+        // Errors first; the three warning slots left spread over the cut
+        // warnings (first, middle, last), not the first three.
         let want = [
             "[summary: 2 error lines, 10 warning lines]",
             "[line 100: warning: middle 100]",
-            "[line 101: warning: middle 101]",
-            "[line 102: warning: middle 102]",
+            "[line 103: warning: middle 103]",
+            "[line 106: warning: middle 106]",
             "[line 150: error: a]",
             "[line 151: error: b]",
         ];
@@ -1083,6 +1200,145 @@ mod tests {
         c.push(text.as_bytes());
         let out = c.finish();
         assert_eq!(summary(&out), ["[summary: 1 error line]", "[line 150: error: boom]"], "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// #54: uppercase `ERROR` lines without a colon are error lines, and
+    /// the quotes spread over the cut part so a middle error is shown, not
+    /// only the first few cut.
+    #[test]
+    fn a_cut_log_of_uppercase_errors_quotes_a_middle_one() {
+        let files = files_in("summary_uppercase");
+        let mut c = Capped::with_files(4096, &files);
+        let mut text = String::new();
+        for i in 1..=5000 {
+            if i % 25 == 0 {
+                text.push_str(&format!("ERROR code=ERR{i:04} path=/srv/app/file{i}.rs detail=failure-{i}\n"));
+            } else {
+                text.push_str(&format!("INFO request {i} ok latency_ms={}\n", i % 89));
+            }
+        }
+        text.push_str("summary: 200 errors in 5000 lines\n");
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 200 error lines]"), "{out}");
+        assert!(shown.iter().any(|l| l.contains("ERR2500")), "{shown:?}");
+        assert!(shown.len() <= 6, "at most five quotes: {shown:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// The uppercase level tokens stand alone: counters and names holding
+    /// them are not issues, and bare lowercase words are not either.
+    #[test]
+    fn uppercase_level_tokens_stand_alone() {
+        let files = files_in("summary_levels");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            match i {
+                120 => text.push_str("ERROR code=ERR1 failed\n"),
+                121 => text.push_str("[ERROR] request failed\n"),
+                122 => text.push_str("12:34:56 ERROR timeout\n"),
+                130 => text.push_str("WARN retrying\n"),
+                131 => text.push_str("[WARNING] deprecated\n"),
+                140 => text.push_str("ERRORS=0\n"),
+                141 => text.push_str("ERROR=0 WARN=0\n"),
+                142 => text.push_str("HAS_ERROR_FLAG=1 MYERROR x\n"),
+                143 => text.push_str("no errors found\n"),
+                144 => text.push_str("error handling completed\n"),
+                _ => text.push_str(&format!("step {i}\n")),
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert_eq!(summary(&out).first(), Some(&"[summary: 3 error lines, 2 warning lines]"), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// Warnings never take a quote slot an error could use (#54, build.log).
+    #[test]
+    fn warnings_do_not_take_error_quote_slots() {
+        let files = files_in("summary_error_slots");
+        let mut c = Capped::with_files(200, &files);
+        let mut text = String::new();
+        for i in 1..=300 {
+            match i {
+                100..=109 => text.push_str(&format!("warning: w{i}\n")),
+                150..=159 => text.push_str(&format!("error: e{i}\n")),
+                _ => text.push_str(&format!("step {i}\n")),
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 10 error lines, 10 warning lines]"), "{out}");
+        assert_eq!(shown.len(), 6, "five quotes: {shown:?}");
+        assert!(shown[1..].iter().all(|l| l.contains("error: e")), "{shown:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// Quote candidates cover a long stream, not only its first errors:
+    /// with 2,000 errors cut, one near the middle is quoted.
+    #[test]
+    fn summary_quotes_cover_a_long_stream() {
+        let files = files_in("summary_long");
+        let mut c = Capped::with_files(4096, &files);
+        let mut text = String::new();
+        for i in 1..=20_000 {
+            if i % 10 == 0 {
+                text.push_str(&format!("ERROR code=ERR{i} failed\n"));
+            } else {
+                text.push_str(&format!("INFO request {i} ok\n"));
+            }
+        }
+        c.push(text.as_bytes());
+        let out = c.finish();
+        let shown = summary(&out);
+        assert_eq!(shown.first(), Some(&"[summary: 2000 error lines]"), "{shown:?}");
+        let numbers: Vec<u64> = shown[1..]
+            .iter()
+            .filter_map(|l| l.strip_prefix("[line ").and_then(|r| r.split(':').next()).and_then(|n| n.parse().ok()))
+            .collect();
+        assert!(numbers.iter().any(|n| (9_000..=11_000).contains(n)), "{numbers:?}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// #54: kept files survive the server; a later sweep removes ones older
+    /// than a day and, past the total cap, the oldest first, but never one
+    /// that is not lajush's.
+    #[test]
+    fn sweep_bounds_kept_files_across_processes() {
+        let files = OutputFiles { total_cap: 1000, ..files_in("sweep_cap") };
+        std::fs::create_dir_all(&files.dir).unwrap();
+        let aged = |name: &str, bytes: usize, hours: u64| {
+            let path = files.dir.join(name);
+            std::fs::write(&path, vec![b'x'; bytes]).unwrap();
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(SystemTime::now() - Duration::from_secs(hours * 3600)).unwrap();
+            path
+        };
+        let stale = aged("lajush-output-999999-0.txt", 10, 25);
+        let oldest = aged("lajush-output-999999-1.txt", 600, 3);
+        let newer = aged("lajush-output-999999-2.txt", 600, 2);
+        let unrelated = aged("other.txt", 600, 30);
+        sweep(&files);
+        assert!(!stale.exists(), "older than a day");
+        assert!(!oldest.exists(), "oldest past the total cap");
+        assert!(newer.exists(), "under the cap once the oldest goes");
+        assert!(unrelated.exists(), "not a kept file");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let files = files_in("private");
+        let mut c = Capped::with_files(100, &files);
+        c.push("x\n".repeat(1000).as_bytes());
+        let path = c.finish_kept().1.unwrap().path;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&files.dir);
     }
 

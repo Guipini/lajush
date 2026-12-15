@@ -693,7 +693,7 @@ fn kept_ends(text: &str) -> (&str, &str) {
 
 /// Output past the cap keeps whole lines from its start and end, at most
 /// half the cap each, names the lines cut, and keeps all of it in a file
-/// the reply names, removed when the server ends. Overwritten progress
+/// the reply names, still there after the server ends (#54). Overwritten progress
 /// lines are dropped before the cap is counted. The cap is 4 KiB a stream
 /// by default.
 #[test]
@@ -734,8 +734,11 @@ fn long_output_is_cut_by_lines_and_kept_whole_in_a_file() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), full);
     c.close_stdin();
     assert!(c.exited_within(Duration::from_secs(10)));
-    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
-    assert!(left.is_empty(), "{left:?}");
+    // #54: the files replies named survive the server, so a pointer from
+    // an earlier session still reads; a later sweep bounds them.
+    let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    assert!(!left.is_empty(), "kept files went with the server");
+    assert!(left.iter().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t == full)), "{left:?}");
     // The default cap.
     let mut c = Client::start_env(0, &[("LAJUSH_OUTPUT_DIR", dir_text)]);
     let (text, _) = c.call(json!({"command": "seq 1 20000"}));
@@ -863,11 +866,10 @@ fn a_repeated_output_is_named_not_sent_again() {
 }
 
 /// When the same command in the same folder gives a different stdout, of at
-/// least `LAJUSH_SAME_MIN` bytes and cut neither time, the reply holds only
-/// the lines that changed, as unified-diff hunks with two lines around each,
-/// under a line naming a file that holds all of it. Where the hunks would
-/// not be under half the output, it is sent whole. `LAJUSH_DELTA=off` sends
-/// it whole always.
+/// least `LAJUSH_SAME_MIN` bytes, the reply holds only the lines that
+/// changed, as unified-diff hunks with two lines around each, under a line
+/// naming a file that holds all of it. Where the hunks would not be under
+/// half the output, it is sent whole. `LAJUSH_DELTA=off` sends it whole.
 #[test]
 fn a_changed_output_is_sent_as_the_lines_that_changed() {
     let dir = scratch("delta");
@@ -919,6 +921,44 @@ fn a_changed_output_is_sent_as_the_lines_that_changed() {
     let out = Command::new(env!("CARGO_BIN_EXE_lajush")).arg("mcp").env("LAJUSH_DELTA", "maybe").stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("LAJUSH_DELTA"), "{out:?}");
+}
+
+/// #54: a changed output that was cut both times is not sent again as the
+/// same head and tail with the change hidden in the cut middle. A small
+/// middle change comes as the changed lines; a change too large for that
+/// comes with a notice that it changed, above the cut output. Stderr is
+/// sent as usual either way.
+#[test]
+fn a_changed_cut_output_shows_or_names_the_change() {
+    let dir = scratch("delta_cut");
+    let out = scratch("delta_cut_out");
+    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_CACHE", "off")];
+    let mut c = Client::start_env(0, &vars);
+    let cwd = dir.to_str().unwrap();
+    let mut call = |command: &str| c.call(json!({"command": command, "cwd": cwd})).0;
+    let lines = |middle: &str| -> String {
+        (1..=1000).map(|i| if i == 500 { format!("{middle}\n") } else { format!("delta line {i} value {i}\n") }).collect()
+    };
+
+    std::fs::write(dir.join("f.txt"), lines("delta line 500 value 500")).unwrap();
+    let first = call("cat f.txt; echo warn >&2");
+    assert!(first.contains("[... lines ") && !first.contains("99999"), "{first}");
+    std::fs::write(dir.join("f.txt"), lines("delta line 500 value 99999 CHANGED")).unwrap();
+    let second = call("cat f.txt; echo warn >&2");
+    assert!(second.starts_with("[stdout changed since "), "{second}");
+    assert!(second.contains("99999 CHANGED"), "{second}");
+    assert!(second.contains("[stderr]\nwarn\n"), "{second}");
+    assert!(same_note(&second).is_none(), "{second}");
+
+    // Every line changed: too much for changed lines, so a notice stands
+    // above the cut output instead of silence.
+    let all = lines("delta line 500 value 500").replace("delta line", "DELTA LINE");
+    std::fs::write(dir.join("f.txt"), &all).unwrap();
+    let third = call("cat f.txt; echo warn >&2");
+    assert!(third.starts_with("[stdout changed since "), "{third}");
+    assert!(third.contains("not shown"), "{third}");
+    assert!(third.contains("[... lines ") && third.contains("DELTA LINE 1 value 1"), "{third}");
+    assert!(third.contains("[stderr]\nwarn\n"), "{third}");
 }
 
 /// Sets `path`'s last write time `secs` seconds in the past, as an old file
@@ -1201,10 +1241,10 @@ fn the_server_counts_its_guesses_at_the_next_command() {
     assert!(line.contains(", 3 guesses at the next command, 2 right (1 could be answered ahead)"), "{line}");
 }
 
-/// With nobody reading its stderr any more, the server still ends cleanly
-/// and removes its kept files.
+/// With nobody reading its stderr any more, the server still ends cleanly;
+/// the file its reply named stays for a later reader (#54).
 #[test]
-fn a_closed_stderr_does_not_stop_the_server_cleaning_up() {
+fn a_closed_stderr_does_not_stop_the_server_ending() {
     let dir = scratch("closed_stderr");
     let out = dir.join("out");
     let mut child = Command::new(env!("CARGO_BIN_EXE_lajush"))
@@ -1241,7 +1281,7 @@ fn a_closed_stderr_does_not_stop_the_server_cleaning_up() {
     drop(stdin);
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
-    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "the named file survives the server");
 }
 
 /// The lajush processes whose parent is `pid` (not, say, a `conhost.exe`):
