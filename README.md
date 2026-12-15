@@ -1,6 +1,6 @@
 # lajush
 
-> **Work in progress (v0.0.9).** v0.0.9 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below and the [v0.0.9 release notes](release-notes/v0.0.9.md). Interfaces, output and numbers below may change.
+> **Work in progress (v0.0.10).** v0.0.10 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below and the [v0.0.10 release notes](release-notes/v0.0.10.md). Interfaces, output and numbers below may change.
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
 
@@ -103,7 +103,7 @@ fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. On t
 
 ### On Linux (measured here, 12 Dec 2026)
 
-lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.9 measurement — v0.0.9 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
+lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.10 measurement — v0.0.10 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
 
 Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
@@ -111,28 +111,37 @@ What it costs you: each call gets a fresh shell, so `cd` and variables do not ca
 
 ## Known limitations
 
-Known, tracked, and not fixed in v0.0.9 (full detail in the
-[v0.0.9 release notes](release-notes/v0.0.9.md) and
+Known, tracked, and not fixed in v0.0.10 (full detail in the
+[v0.0.10 release notes](release-notes/v0.0.10.md) and
 [Releases and updates](docs/releases.md)):
 
-- Performance: the F20-2 fresh-process startup ratio gate passed
-  (0.9462x against Git Bash), but the absolute ≤5.0 ms startup target
-  was not met and is not claimed; the F20-1 startup result is a
-  qualified pass, not an unconditional one. Unreleased dev work (#26)
-  measured on a GitHub Windows runner, same-runner A/B n=120 per lane:
-  `lajush run true` median 31.804 ms against the base build's
-  32.825 ms (0.9689x) and Git Bash's 34.428 ms (0.9238x); an empty
-  two-process baseline took 11.692 ms in the same session. The
-  absolute ≤5.0 ms target is still not met (NOT ACHIEVED) and #26
-  stays open. The current #26 gate is the combined one: median
-  ≤22.408 ms, p95 ≤24.650 ms, Git Bash ratio ≤1.00x and empty2 ratio
-  ≤2.00x, passing 3/3 Windows CI sessions at n=120 per lane. Latest
-  measured: median 24.394 ms and empty2 ratio 2.78–2.85x, so the
-  combined gate has NOT passed yet.
+- Performance (#26, closed): the combined startup gate passed in 3/3
+  valid Windows CI sessions at n=120 per lane (gate: median
+  ≤22.408 ms, p95 ≤24.650 ms, Git Bash ratio ≤1.00x, empty2 ratio
+  ≤2.00x). The current session measured `lajush run` median 6.585 ms,
+  p95 7.865 ms, Git Bash ratio 0.2618x and empty2 ratio 0.8261x. The
+  absolute ≤5.0 ms fresh-process startup target was still not met and
+  is not claimed (NOT ACHIEVED); #26 closed on the combined gate, not
+  on the 5 ms target.
+- Single-process `run` crash behaviour (C2): on Windows `lajush run`
+  now runs in lajush's own process for startup speed, so a hard crash
+  or abort of the executed workload can take the parent process down
+  with it, where the previous two-process design isolated it. The
+  native termination status stands, final output may be lost, and the
+  job still ends the process tree. `LAJUSH_FORCE_WORKER=1` runs it in
+  a worker process instead. This divergence was accepted explicitly
+  before release; it is not hidden.
+- Long-duration endurance (#66): the sustained ≥24-hour soak on the
+  exact v0.0.10 release candidate is the remaining RC gate; until it
+  passes, endurance validation is not complete. The CI mixed-operation
+  soak (20,000 operations per run) and a 100,000-operation artifact
+  soak are operation-count evidence, not a substitute for 24 hours.
+- macOS is not supported: there is no macOS asset and the installer
+  refuses there.
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
-later jobs (D-2, #24, fixed on `dev` towards v0.0.10). Up to 48
+later jobs (D-2, #24, fixed in v0.0.10). Up to 48
 concurrent shell tasks are admitted per worker by default; set
 `LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
 Tasks past the limit are rejected rather than queued for admission, and

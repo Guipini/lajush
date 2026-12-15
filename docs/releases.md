@@ -10,6 +10,30 @@ The MCP server looks for a later release of its own lane at most once an hour (a
 
 By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core of its own (a child `lajush core`) and moves to an update without a restart: once the pointer names a new version, the next request made while no reply is awaited goes to a new core run from that version's binary; a version that waits already when the relay starts is moved to on the client's first request, and a core that does not answer within `LAJUSH_READY_MS` is passed over. Earlier cores stay, so files their replies named stay readable and their background work goes on, at most two of them beside the current core: moving to a further update ends and waits for the oldest, whose background work ends with it, and an old core that dies on its own is reaped on the next request; answers kept in memory start again, and the client keeps the tool list it read first. `LAJUSH_SHARED=on` comes first.
 
+## v0.0.10 status: fixed, not fixed, and qualified
+
+- Fixed in v0.0.10: the v0.0.9 known limitations #21 (outer host
+  `ENOSPC`/`EPIPE`), D-2 scheduler starvation (#24), awk #15-#20 and
+  #36, and update/relay hardening (#25); resource caps and leak fixes
+  #49-#54; one-line install/update/uninstall for Windows x64 and Linux
+  x86_64 (#55, macOS not supported). See the
+  [v0.0.10 release notes](../release-notes/v0.0.10.md).
+- Startup (#26, closed): the combined gate (median ≤22.408 ms,
+  p95 ≤24.650 ms, Git Bash ratio ≤1.00x, empty2 ratio ≤2.00x) passed
+  in 3/3 valid Windows CI sessions at n=120 per lane; current session
+  median 6.585 ms, p95 7.865 ms, Git Bash 0.2618x, empty2 0.8261x.
+  The absolute ≤5.0 ms target was not met and is not claimed
+  (NOT ACHIEVED).
+- Qualified, not unconditional: single-process `lajush run` on Windows
+  (C2) means a hard crash of the executed workload can take the parent
+  process down with it, where the previous two-process design isolated
+  it (`LAJUSH_FORCE_WORKER=1` restores a worker process). Accepted
+  explicitly before release.
+- Not yet complete: the sustained ≥24-hour soak (#66) on the exact
+  v0.0.10 candidate, and the pinned fastsh v1.5.0 benchmark; no
+  v0.0.10-vs-fastsh speed claim is made until that benchmark is
+  verified.
+
 ## v0.0.9 status: fixed, not fixed, and qualified
 
 - Fixed in v0.0.9: awk flush/finalisation errors on the covered redirect

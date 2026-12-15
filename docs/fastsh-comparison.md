@@ -7,8 +7,9 @@
 
 Note (14 Dec 2026): the measurements in this document were made with
 lajush v0.0.8 on 12 Dec 2026. They are a historical measurement record,
-not v0.0.9 results; v0.0.9 comparison numbers will be published only
-after a new measurement run on v0.0.9.
+not v0.0.10 results; v0.0.10 comparison numbers will be published only
+after a new measurement run on v0.0.10 (the pinned fastsh v1.5.0
+benchmark; until it is verified, no v0.0.10-vs-fastsh claim is made).
 
 
 Comparison Lead: Imran. Date: 12 December 2026. lajush v0.0.8

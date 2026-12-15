@@ -11,7 +11,7 @@
 # Environment:
 #   LAJUSH_PREFIX               install prefix
 #                               (default: %LOCALAPPDATA%\lajush)
-#   LAJUSH_VERSION              release tag to install, e.g. v0.0.9
+#   LAJUSH_VERSION              release tag to install, e.g. v0.0.10
 #                               (default: the latest stable release)
 #   LAJUSH_NO_CLIENT_INSTALL=1  install the program only; do not run
 #                               `lajush install` (agent-client setup)
@@ -122,7 +122,7 @@ function Invoke-InstallFromRelease {
         $base = $env:LAJUSH_RELEASE_BASE_URL.TrimEnd("/")
     } elseif ($env:LAJUSH_VERSION) {
         if ($env:LAJUSH_VERSION -notmatch '^v\d+\.\d+\.\d+') {
-            Die "LAJUSH_VERSION must look like v0.0.9, got: $($env:LAJUSH_VERSION)"
+            Die "LAJUSH_VERSION must look like v0.0.10, got: $($env:LAJUSH_VERSION)"
         }
         $base = "https://github.com/UntaDotMy/lajush/releases/download/$($env:LAJUSH_VERSION)"
     } else {
