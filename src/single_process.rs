@@ -216,6 +216,7 @@ impl Containment {
     /// next look — bounded, as the worker's teardown was.
     #[cfg(not(windows))]
     fn end_tree(&self) {
+        crate::startup_trace::mark("c2-end-tree");
         let until = Instant::now() + Duration::from_secs(2);
         let mut extras = self.extras();
         loop {
@@ -238,6 +239,7 @@ impl Containment {
                 extras.push(pid);
             }
         }
+        crate::startup_trace::mark(&format!("c2-tree-kill-{}", extras.len()));
         for pid in &extras {
             crate::job::kill_process(*pid);
         }

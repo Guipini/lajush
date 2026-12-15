@@ -389,16 +389,26 @@ fn repeated_runs_match() {
 fn background_work_ends_with_the_run() {
     let dir = std::env::temp_dir().join(format!("lajush_parity_bg_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let mut runs = Vec::new();
     for single in [false, true] {
         let late = dir.join(if single { "late-single.txt" } else { "late-worker.txt" });
         let command = format!("(sleep 2; echo late > '{}') >/dev/null 2>&1 & echo started", late.display().to_string().replace('\\', "/"));
-        let out = run_backend(single, &[&command], None, &[]);
+        let out = run_backend(single, &[&command], None, &[("LAJUSH_STARTUP_TRACE", "1")]);
         assert_eq!(text(&out.stdout), "started\n", "single={single}: {}", text(&out.stderr));
         assert!(out.elapsed < Duration::from_secs(10), "single={single}: {:?}", out.elapsed);
+        runs.push((single, out));
     }
     std::thread::sleep(Duration::from_secs(4));
-    assert!(!dir.join("late-worker.txt").exists(), "worker background work outlived the run");
-    assert!(!dir.join("late-single.txt").exists(), "single-process background work outlived the run");
+    for (single, out) in &runs {
+        let late = dir.join(if *single { "late-single.txt" } else { "late-worker.txt" });
+        assert!(
+            !late.exists(),
+            "single={single} background work outlived the run: elapsed={:?} code={:?} stderr={}",
+            out.elapsed,
+            out.code,
+            text(&out.stderr)
+        );
+    }
     let _ = std::fs::remove_dir_all(dir);
     // Holding the pipe: the drain wait bounds it, either way.
     let out = parity(&["(sleep 5; echo late) & echo started"], None, &[("LAJUSH_DRAIN_MS", "200")]);
