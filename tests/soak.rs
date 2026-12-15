@@ -227,11 +227,7 @@ fn mixed_operations_do_not_leak() {
             let (rss, threads) = sample(pid);
             samples.push((done, rss, threads));
             let mib = rss / (1024 * 1024);
-            println!(
-                "soak: {done}/{ops} ops, RSS {mib} MiB, {threads} threads, {refused} refused, {:?} elapsed{}",
-                start.elapsed(),
-                thread_names(pid)
-            );
+            println!("soak: {done}/{ops} ops, RSS {mib} MiB, {threads} threads, {refused} refused, {:?} elapsed{}", start.elapsed(), thread_names(pid));
         }
     }
     // A cancel of a running call, then a normal call still answers.
