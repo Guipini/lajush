@@ -1351,8 +1351,8 @@ fn background_work_survives_a_relay_move_from_the_local_core() {
     let program = dir.join(format!("lajush{}", std::env::consts::EXE_SUFFIX));
     std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
     let cwd = dir.to_str().unwrap();
-    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on")], None);
-    let (text, _) = c.call(json!({"command": "(sleep 2; echo > late) >/dev/null 2>&1 &", "cwd": cwd}));
+    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on"), ("LAJUSH_READY_MS", "5000")], None);
+    let (text, _) = c.call(json!({"command": "(sleep 25; echo > late) >/dev/null 2>&1 &", "cwd": cwd}));
     assert!(text.contains("background work still running"), "{text}");
     // A later release beside the program, then a call that moves.
     let mut later = std::fs::read(&program).unwrap();
@@ -1364,7 +1364,18 @@ fn background_work_survives_a_relay_move_from_the_local_core() {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&update, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    assert_eq!(c.call(json!({"command": "echo moved"})).0.lines().next(), Some("moved"));
+    // A move copies and starts a whole new core while every other
+    // test runs beside this one (see the cap test): give its reply
+    // longer than the usual wait, and the background work longer
+    // still, so `late` can only arrive after the move.
+    let moved = c.start_call(json!({"command": "echo moved"}));
+    std::thread::sleep(Duration::from_secs(15));
+    let (text, _) = result_of(&c.reply(moved));
+    assert_eq!(text.lines().next(), Some("moved"), "{text}");
+    // The local core's two workers (the retired background one and
+    // its spare) plus the new core process: the move really happened.
+    let children = relay_core_pids(c.child.id());
+    assert!(children.len() >= 3, "no new core beside the local workers: {children:?}; stderr {:?}", c.stderr.lock().unwrap());
     wait_for_file(&dir.join("late"));
     drop(c.stdin.take());
     assert_eq!(c.child.wait().unwrap().code(), Some(0), "{:?}", c.stderr.lock().unwrap());
