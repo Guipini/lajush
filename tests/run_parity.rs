@@ -403,9 +403,10 @@ fn background_work_ends_with_the_run() {
         let late = dir.join(if *single { "late-single.txt" } else { "late-worker.txt" });
         assert!(
             !late.exists(),
-            "single={single} background work outlived the run: elapsed={:?} code={:?} stderr={}",
+            "single={single} background work outlived the run: elapsed={:?} code={:?} late={:?} stderr={}",
             out.elapsed,
             out.code,
+            std::fs::read_to_string(&late).unwrap_or_default(),
             text(&out.stderr)
         );
     }

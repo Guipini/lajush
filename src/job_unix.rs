@@ -711,6 +711,12 @@ pub fn pipe_reader_gone(fd: RawFd) -> bool {
     ready == 1 && poll.revents & libc::POLLERR != 0
 }
 
+/// Process `pid`'s parent and session, for teardown tracing: which
+/// process the single-process run is about to end, and where it sits.
+pub fn process_parent_session(pid: u32) -> Option<(u32, i32)> {
+    proc_stat_light(pid).map(|s| (s.parent, s.session))
+}
+
 /// The ids of the running processes in this process's own session.
 pub fn own_job_process_ids() -> io::Result<Vec<u32>> {
     // SAFETY: no preconditions.

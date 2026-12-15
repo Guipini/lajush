@@ -241,6 +241,9 @@ impl Containment {
         }
         crate::startup_trace::mark(&format!("c2-tree-kill-{}", extras.len()));
         for pid in &extras {
+            let (parent, session) = crate::job::process_parent_session(*pid).unwrap_or((0, 0));
+            let image = crate::job::image_basename(*pid).unwrap_or_default().replace(char::is_whitespace, "-");
+            crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}"));
             crate::job::kill_process(*pid);
         }
     }
