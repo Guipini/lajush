@@ -465,6 +465,13 @@ impl Core {
     /// A session for one command: a warm one if there is one.
     fn take_session(&self) -> Session {
         let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
+        // Sweep every idle session, not only the one taken: a retired
+        // worker whose background work ended in a session nobody reuses
+        // would otherwise sit as a zombie in the pool. Reaping only waits
+        // on workers whose jobs are already empty.
+        for session in idle.iter_mut() {
+            session.reap_retired();
+        }
         match idle.iter().rposition(Session::is_warm) {
             Some(i) => idle.swap_remove(i),
             None => idle.pop().unwrap_or_else(|| Session::cold(self.config.clone(), self.program.clone())),
@@ -1497,6 +1504,27 @@ mod tests {
             assert!(core.idle.lock().unwrap().len() <= 4, "idle pool past the cap");
         }
         assert_eq!(core.idle.lock().unwrap().len(), 4);
+    }
+
+    /// A retired worker in an idle session nobody takes is reaped when
+    /// another session is taken, instead of sitting as a zombie in the
+    /// pool until its own session happens to be reused.
+    #[test]
+    fn taking_a_session_reaps_retired_workers_in_the_others() {
+        let core = Core::new(Config::default(), WorkerProgram::this_exe().unwrap());
+        let mut session = Session::cold(Config::default(), WorkerProgram::this_exe().unwrap());
+        let outcome = session.run("sleep 1 >/dev/null 2>&1 & echo bg", None, None, None);
+        assert!(matches!(outcome.status, Status::Background { .. }), "{:?}", outcome.status);
+        assert_eq!(session.retired(), 1);
+        core.give_session(session);
+        // Let the background work end; the warm first session is the one
+        // taken, so only the sweep can reap the pooled session's worker.
+        std::thread::sleep(Duration::from_millis(1500));
+        let taken = core.take_session();
+        assert!(taken.is_warm());
+        let idle = core.idle.lock().unwrap();
+        assert_eq!(idle.len(), 1);
+        assert_eq!(idle[0].retired(), 0, "retired worker left unreaped in the idle pool");
     }
 
     /// Finished thread handles are pruned (and joined) when a new thread is
