@@ -13,8 +13,8 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, ERROR_ACCESS_DENIED, ERROR_MORE_DATA, HANDLE, HANDLE_FLAG_INHERIT,
     INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
-use windows_sys::Win32::System::Console::{GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, WriteFile};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -78,6 +78,21 @@ impl Job {
     pub fn assign(&self, child: &std::process::Child) -> io::Result<()> {
         // SAFETY: both handles are open for the duration of the call.
         check(unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) })
+    }
+
+    /// Puts this process (and the processes it starts from now on) in the
+    /// job: the single-process `lajush run` (#26 C2) contains its command's
+    /// whole tree this way, as a worker's job contains the worker's. There
+    /// is no leaving a job once joined, and dropping this job while this
+    /// process is in it would kill this process too (kill-on-close), so the
+    /// caller must leak the handle and end the process itself: the
+    /// operating system closes the handle as the process ends, and that
+    /// close ends everything the command left. A process already in a
+    /// job joins this one nested inside it, where the outer job allows.
+    pub fn assign_self(&self) -> io::Result<()> {
+        // SAFETY: both handles are open for the duration of the call; the
+        // current-process pseudo-handle is always valid.
+        check(unsafe { AssignProcessToJobObject(self.0, GetCurrentProcess()) })
     }
 
     /// Kills every process in the job.
@@ -400,6 +415,26 @@ pub fn keep_std_handles_private() {
     let _ = make_uninheritable(&io::stdin());
     let _ = make_uninheritable(&io::stdout());
     let _ = make_uninheritable(&io::stderr());
+}
+
+/// Writes `bytes` to standard error in one call, without the standard
+/// library's stderr lock: diagnostics from a thread of a single-process
+/// `lajush run` (#26 C2) must not wait on that lock, which the waiting
+/// thread holds for the whole run — a trace mark that waited on it held
+/// the shell build until the ready deadline and the run failed with 125
+/// (observed on Windows CI, and in all 30 traced f20-2 runs at f25b43c).
+/// Best-effort: a partial write or an error drops the rest, as the Unix
+/// trace write does.
+pub fn write_stderr_direct(bytes: &[u8]) {
+    // SAFETY: GetStdHandle has no preconditions.
+    let handle = unsafe { GetStdHandle(STD_ERROR_HANDLE) };
+    if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+        return;
+    }
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    // SAFETY: `handle` is the standard error slot and `bytes` outlives
+    // the call; a synchronous handle needs no overlapped structure.
+    unsafe { WriteFile(handle, bytes.as_ptr(), len, std::ptr::null_mut(), std::ptr::null_mut()) };
 }
 
 /// A copy of this process's standard input that processes started later

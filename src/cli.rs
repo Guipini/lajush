@@ -2,21 +2,25 @@
 //! worker, output cap and summaries (see [`crate::mcp`]), for a caller that
 //! runs lajush as a program.
 //!
-//! The command runs in a worker of its own ([`Session::single_forked`]),
-//! started by forking this process so the second dynamic load is skipped;
-//! the worker is still a process of its own, so a command that ends its
-//! shell (`kill -9 $$`) ends the worker, not lajush, and everything the
-//! command started ends when lajush does: nothing is left running. `run`
-//! passes its own standard input on to the command; `run_batch` gives its
-//! commands none, as the MCP tools do.
+//! On Windows the command runs in this process
+//! ([`crate::single_process`], #26 C2), contained in a job of its own so
+//! everything it started ends when lajush does; elsewhere, and under
+//! `LAJUSH_FORCE_WORKER=1`, it runs in a worker of its own
+//! ([`Session::single_forked_early`]), started by forking this process
+//! where that is possible so the second dynamic load is skipped. Either
+//! way a command that ends its shell (`kill -9 $$`) gets status 137 and
+//! nothing it started is left running, and the cap, streams and statuses
+//! below are the same code for both backends. `run` passes its own
+//! standard input on to the command; `run_batch` gives its commands
+//! none, as the MCP tools do, and always uses workers.
 //!
 //! `run` writes the command's bytes unchanged, the first half of the cap as
 //! they come. Past the cap the first and last parts stay, with a line naming
 //! the file that holds all of it and a `[summary:]` of what was cut, as the
 //! MCP tool does ([`crate::output`]). Files older than a day are removed when lajush
 //! next runs. `--cap 0` writes the command's bytes unchanged as they come,
-//! with no cap and no file: the command still runs in the worker, so it
-//! cannot end lajush or leave work running either.
+//! with no cap and no file: the command still runs contained, so it
+//! cannot leave work running either.
 
 use std::collections::VecDeque;
 use std::io::{self, Write};
@@ -48,7 +52,10 @@ Runs a bash command line in a fresh shell and exits with its status.
                       for one longer than the system lets an argument be
   --help              show this text
 
-The command gets this program's standard input. Exit status: the command's;
+The command gets this program's standard input. On Windows it runs in this
+process, contained so nothing it starts outlives lajush;
+LAJUSH_FORCE_WORKER=1 runs it in a worker process instead, as it does on
+other systems. Exit status: the command's;
 124 when it timed out; 125 when it could not run; 137 when its shell was killed;
 141 when the reader of standard output or standard error closed the pipe;
 2 when writing standard output or standard error failed otherwise.";
@@ -234,9 +241,6 @@ pub fn run(args: &[&str]) -> u8 {
     };
     // Standard input is passed on unless --file - has read it.
     let stdin = if args.file.as_deref() == Some("-") { None } else { crate::job::inheritable_stdin().ok() };
-    if let Some((_, raw)) = &stdin {
-        program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
-    }
     let frame_limit = match Config::frame_limit_from_env() {
         Ok(limit) => limit,
         Err(e) => {
@@ -245,14 +249,30 @@ pub fn run(args: &[&str]) -> u8 {
         }
     };
     crate::startup_trace::mark("cli-program-loaded");
-    // Fork first: the worker starts while the config below still loads, so
-    // the load overlaps the worker's start instead of preceding it.
-    // Dropping the session ends the worker, so a failure below leaves none
-    // behind. Known change from before the eager fork: the worker (and its
-    // shell build) now starts even when the config then fails, and a
+    // Start first: the worker (or, single-process, the shell build) starts
+    // while the config below still loads, so the load overlaps the start
+    // instead of preceding it. Dropping the backend ends the worker, so a
+    // failure below leaves none behind; single-process, the command
+    // simply never runs. Known change from before the eager fork: the
+    // shell now builds even when the config then fails, and a
     // program/frame-limit failure is reported before the rest of the
     // config is checked — each single failure keeps its old exit status.
-    let mut session = Session::single_forked_early(frame_limit, program);
+    // The program is still loaded (and can still fail) before dispatch,
+    // as it was when every run needed it: the fallback needs it, and the
+    // failure keeps its status and place either way.
+    let (stdin_file, stdin_raw) = match stdin {
+        Some((file, raw)) => (Some(file), Some(raw)),
+        None => (None, None),
+    };
+    let (mut backend, stdin) = match crate::single_process::try_start(&command, args.cwd.as_deref(), stdin_file, frame_limit) {
+        crate::single_process::Start::Single(single) => (RunBackend::Single(single), None),
+        crate::single_process::Start::Worker(stdin_file) => {
+            if let Some(raw) = stdin_raw {
+                program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
+            }
+            (RunBackend::Worker(Box::new(Session::single_forked_early(frame_limit, program))), stdin_file)
+        }
+    };
     crate::startup_trace::mark("cli-session");
     let config = match load_config() {
         Ok(c) => c,
@@ -260,23 +280,22 @@ pub fn run(args: &[&str]) -> u8 {
     };
     let cap = args.cap.unwrap_or(config.output_cap);
     let files = config.output_files.clone();
-    session.set_config(config);
+    backend.set_config(config);
     crate::startup_trace::mark("cli-prepared");
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     if args.cap == Some(0) {
-        // No cap: the bytes go out unchanged as they come, still from the
-        // worker, so a command that ends its shell ends the worker, not
-        // lajush, and what it left running ends with the session.
+        // No cap: the bytes go out unchanged as they come, still
+        // contained, so what the command left running ends with the run.
         let mut out = std::io::stdout().lock();
         let mut err = std::io::stderr().lock();
         // The first write failure per stream is kept and reported at the
         // end (#21): a failed stream is not written to again, and a closed
-        // pipe stops the worker early instead of letting the command run
-        // on behind a reader that is gone.
+        // pipe stops the command early instead of letting it run on
+        // behind a reader that is gone.
         let cancel = AtomicBool::new(false);
         let mut out_error: Option<io::Error> = None;
         let mut err_error: Option<io::Error> = None;
-        let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
+        let (status, start) = backend.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
             let (w, slot): (&mut dyn Write, &mut Option<io::Error>) = match stream {
                 Stream::Stdout => (&mut out, &mut out_error),
                 Stream::Stderr => (&mut err, &mut err_error),
@@ -291,25 +310,19 @@ pub fn run(args: &[&str]) -> u8 {
             }
         });
         crate::startup_trace::mark("cli-run-raw-done");
-        // A clean call leaves nothing running, so the worker is let go
-        // instead of stopped: it exits by itself once its requests end.
-        // Anything else is stopped as before.
-        if matches!(status, Status::Done { .. }) {
-            session.release_clean();
-        } else {
-            drop(session);
-        }
         drop(stdin);
         crate::startup_trace::mark("cli-dropped");
-        let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
-        return host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code);
+        return backend.finish(&status, || {
+            let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+            host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+        });
     }
     let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
     let mut err = RawCap::new(std::io::stderr().lock(), cap, files);
-    // As on the `--cap=0` path: a closed pipe stops the worker early, and
-    // the first write failure per stream decides the status at the end.
+    // As on the `--cap=0` path: a closed pipe stops the command early,
+    // and the first write failure per stream decides the status at the end.
     let cancel = AtomicBool::new(false);
-    let (status, start) = session.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
+    let (status, start) = backend.run_raw(&command, args.cwd.as_deref(), timeout, Some(&cancel), &mut |stream, bytes| {
         match stream {
             Stream::Stdout => out.push(bytes),
             Stream::Stderr => err.push(bytes),
@@ -319,20 +332,73 @@ pub fn run(args: &[&str]) -> u8 {
         }
     });
     crate::startup_trace::mark("cli-run-raw-done");
-    // A clean call leaves nothing running, so the worker is let go
-    // instead of stopped: it exits by itself once its requests end.
-    // Anything else ends everything the command left running, as before.
-    if matches!(status, Status::Done { .. }) {
-        session.release_clean();
-    } else {
-        drop(session);
-    }
     drop(stdin);
     crate::startup_trace::mark("cli-dropped");
-    let (_out, out_error) = out.finish();
-    let (mut err, err_error) = err.finish();
-    let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
-    host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+    backend.finish(&status, || {
+        let (_out, out_error) = out.finish();
+        let (mut err, err_error) = err.finish();
+        let code = exit_status(&status, start.elapsed().as_millis(), &mut err);
+        host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
+    })
+}
+
+/// Where one `lajush run` command runs: in this process
+/// ([`crate::single_process`], the Windows default) or in a worker
+/// session. Both answer the same `run_raw` contract, so everything
+/// around them — cap, streams, statuses — is shared.
+enum RunBackend {
+    Worker(Box<Session>),
+    Single(Box<crate::single_process::SingleProcess>),
+}
+
+impl RunBackend {
+    fn set_config(&mut self, config: Config) {
+        match self {
+            Self::Worker(session) => session.set_config(config),
+            Self::Single(single) => single.set_config(config),
+        }
+    }
+
+    fn run_raw(
+        &mut self,
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Option<CallTimeout>,
+        cancel: Option<&AtomicBool>,
+        sink: &mut dyn FnMut(Stream, &[u8]),
+    ) -> (Status, Instant) {
+        match self {
+            Self::Worker(session) => session.run_raw(command, cwd, timeout, cancel, sink),
+            // The command and cwd were settled when the backend started,
+            // before the config loaded, as the worker's were.
+            Self::Single(single) => single.run_raw(timeout, cancel, sink),
+        }
+    }
+
+    /// Ends the backend after the call, around `finish_output` (the cap
+    /// finish and exit-status computation, which returns the code).
+    /// A clean worker is let go instead of stopped, before the output
+    /// finishes, as before: it exits by itself once its requests end,
+    /// and anything else ends everything the command left running.
+    /// Single-process finishes the output first, then ends its tree and
+    /// the process back to back, so a background task woken by its
+    /// descendant's death gets no window to run on.
+    fn finish(self, status: &Status, finish_output: impl FnOnce() -> u8) -> u8 {
+        match self {
+            Self::Worker(session) => {
+                if matches!(status, Status::Done { .. }) {
+                    session.release_clean();
+                } else {
+                    drop(session);
+                }
+                finish_output()
+            }
+            Self::Single(single) => {
+                let code = finish_output();
+                single.finish(code)
+            }
+        }
+    }
 }
 
 /// The exit status a failed write to this program's own standard output or

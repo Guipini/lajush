@@ -19,6 +19,8 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 /// The longest a process waiting for a tree to end waits before it looks
@@ -216,6 +218,19 @@ pub fn join_named(_name: &str) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Makes this process the leader of a session of its own, so everything
+/// it starts is in that session and can be found by
+/// [`own_job_process_ids`] even if it is reparented out of the
+/// descendant chain. False when this process already leads its process
+/// group and cannot start a session; the caller then falls back to the
+/// descendant scan. For the single-process run's containment off
+/// Windows (#26 C2), where there is no job to join: the worker gets
+/// this isolation from [`prepare`] instead.
+pub fn start_own_session() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { libc::setsid() != -1 }
 }
 
 /// Sends `signal` to process `pid`.
@@ -515,6 +530,171 @@ pub fn terminate_process(pid: u32, _exit_code: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Stops process `pid` where it stands (`SIGSTOP`), without waiting: it
+/// starts nothing more, and a shell task waiting on it does not wake.
+/// Best-effort, for the single-process run's teardown (#26 C2), where the
+/// process is about to end and only the order of deaths matters.
+pub fn stop_process(pid: u32) {
+    if let Ok(id) = i32::try_from(pid) {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(id, libc::SIGSTOP) };
+    }
+}
+
+/// Ends process `pid` (`SIGKILL`), without waiting for it to be reaped:
+/// the caller ends this process immediately after, and the descendant's
+/// death does not need this process to observe it. Best-effort, as
+/// [`stop_process`].
+pub fn kill_process(pid: u32) {
+    if let Ok(id) = i32::try_from(pid) {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(id, libc::SIGKILL) };
+    }
+}
+
+/// The write end of the pipe [`freeze_handler`] acknowledges on, by
+/// thread id, so the teardown can wait until every thread it signalled
+/// is actually parked before it kills a descendant and wakes the task
+/// waiting on it. A bare count is not enough: a signalled thread that
+/// exited without taking the signal would let the count reach the
+/// number still alive while a background thread was still unparked
+/// (the `echo late` that survived at b0c7ade).
+#[cfg(target_os = "linux")]
+static FREEZE_ACK_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// Parks the thread that receives the teardown freeze signal, for good:
+/// the caller ends the process immediately after, so the thread never
+/// resumes normal work. Only async-signal-safe operations: one atomic
+/// load, `gettid`, a four-byte `write` (atomic in a pipe), and `pause`.
+#[cfg(target_os = "linux")]
+extern "C" fn freeze_handler(_signal: i32) {
+    let fd = FREEZE_ACK_FD.load(Ordering::SeqCst);
+    if fd >= 0 {
+        // SAFETY: plain arguments; gettid cannot fail, and the write is
+        // four bytes into a pipe the teardown is draining.
+        let tid = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+        // SAFETY: as above; a full pipe only loses the acknowledgement,
+        // and the teardown's bounded wait covers that.
+        unsafe { libc::write(fd, (&raw const tid).cast(), 4) };
+    }
+    loop {
+        // SAFETY: no preconditions; pause waits for a signal, and any
+        // other signal's handler returning only re-enters the wait.
+        unsafe { libc::pause() };
+    }
+}
+
+/// Parks every other thread of this process where it stands, so no
+/// background shell task can run another command while the
+/// single-process run tears its tree down (#26 C2): killing a
+/// descendant first would wake the task waiting on it, which could then
+/// run its next command (`echo late > file` after a killed `sleep`) —
+/// in the worker that task died with the worker process.
+///
+/// This must not use `SIGSTOP`: a stop signal's default action applies
+/// to the whole thread group even when `tgkill` names one thread, so
+/// the thread doing the teardown stopped with the rest whenever the
+/// stop landed before its `_exit` — the intermittent Linux CI hang at
+/// 81202f2/b2e9fd8, where simple single-process commands (`echo out`,
+/// `exit 300`) never ended. A caught signal is delivered to the named
+/// thread alone, so `SIGUSR2` with a parking handler freezes each
+/// other thread and leaves the caller running. The handler is
+/// installed only here, at teardown, after the command's outcome is
+/// claimed: during the command the signal keeps its default action, as
+/// in the worker.
+///
+/// The wait is bounded: a thread that cannot take the signal (blocked
+/// mask, uninterruptible sleep, already exiting) must not hold the
+/// teardown, and a signalled thread that has since exited counts as
+/// parked. The caller must end the process without returning to
+/// normal work: parked threads never resume.
+#[cfg(target_os = "linux")]
+pub fn stop_other_threads(exclude: Option<i32>) {
+    // The acknowledgement pipe first, so no parked thread can write
+    // into a descriptor that is not there yet. Non-blocking and
+    // close-on-exec: the teardown polls it, and no descendant inherits
+    // it (they are stopped by now in any case).
+    let mut ack = [-1i32; 2];
+    // SAFETY: a two-element array for the pipe ends, plain flags.
+    if unsafe { libc::pipe2(ack.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0 {
+        FREEZE_ACK_FD.store(ack[1], Ordering::SeqCst);
+    }
+    // SAFETY: installing the parking handler for the teardown signal;
+    // nothing else in the process uses SIGUSR2.
+    unsafe { libc::signal(libc::SIGUSR2, freeze_handler as *const () as usize) };
+    let me = std::process::id() as i32;
+    // SAFETY: plain arguments; gettid cannot fail.
+    let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
+    let mut signalled: Vec<i32> = Vec::new();
+    let mut parked: Vec<i32> = Vec::new();
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        // Drain acknowledgements: four-byte thread ids, each written
+        // atomically by the handler that parked that thread.
+        if ack[0] >= 0 {
+            let mut buf = [0u8; 256];
+            loop {
+                // SAFETY: plain arguments on the pipe's read end.
+                let read = unsafe { libc::read(ack[0], buf.as_mut_ptr().cast(), buf.len()) };
+                if read <= 0 {
+                    break;
+                }
+                for chunk in buf[..read as usize].as_chunks::<4>().0 {
+                    parked.push(i32::from_ne_bytes(*chunk));
+                }
+            }
+        }
+        let mut fresh = false;
+        if let Ok(entries) = std::fs::read_dir("/proc/self/task") {
+            for entry in entries.flatten() {
+                let Some(tid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
+                if tid == mine || Some(tid) == exclude || signalled.contains(&tid) {
+                    continue;
+                }
+                fresh = true;
+                // SAFETY: plain arguments; tgkill names the thread
+                // within this process, so a recycled tid cannot park
+                // another process's thread.
+                if unsafe { libc::syscall(libc::SYS_tgkill, me, tid, libc::SIGUSR2) } == 0 {
+                    signalled.push(tid);
+                }
+            }
+        }
+        // Done when no new thread appeared and every signalled thread
+        // still present has acknowledged parking. One that exited
+        // before taking the signal is done either way and must not
+        // hold the wait; one still present without an acknowledgement
+        // is the background task this exists to freeze, so it holds
+        // the wait until it parks or the bound passes.
+        let waiting = signalled.iter().any(|tid| !parked.contains(tid) && std::path::Path::new(&format!("/proc/self/task/{tid}")).exists());
+        if (!fresh && !waiting) || Instant::now() >= until {
+            crate::startup_trace::mark(&format!("c2-parked-{}-of-{}", parked.len(), signalled.len()));
+            for tid in &signalled {
+                let comm = std::fs::read_to_string(format!("/proc/self/task/{tid}/comm")).unwrap_or_default();
+                let comm = comm.trim().replace(char::is_whitespace, "-");
+                crate::startup_trace::mark(&format!("c2-thread-{tid}-{comm}-parked-{}", parked.contains(tid)));
+            }
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Off Linux there is no per-thread stop to freeze a background task
+/// with; the teardown there keeps the kill-then-exit order and its
+/// small race. Single-process is a test path off Windows either way.
+#[cfg(not(target_os = "linux"))]
+pub fn stop_other_threads(_exclude: Option<i32>) {}
+
+/// Ends this process at once with `code`, running no destructors or
+/// exit handlers: the single-process teardown's last step, after the
+/// output is flushed and the other threads are stopped, where a normal
+/// exit could wait on a lock a stopped thread holds.
+pub fn exit_now(code: i32) -> ! {
+    // SAFETY: plain argument; _exit never returns.
+    unsafe { libc::_exit(code) }
+}
+
 /// Whether process `pid` still runs, as `kill(pid, 0)` asks: one this
 /// process may not signal counts as running.
 pub fn process_alive(pid: u32) -> bool {
@@ -534,6 +714,64 @@ pub fn pipe_reader_gone(fd: RawFd) -> bool {
     // SAFETY: one valid pollfd; a zero timeout does not wait.
     let ready = unsafe { libc::poll(&raw mut poll, 1, 0) };
     ready == 1 && poll.revents & libc::POLLERR != 0
+}
+
+/// Marks this process a child subreaper: orphaned descendants reparent
+/// to it instead of init, so a daemonized descendant — double-forked,
+/// own session — stays in this process's descendant scan and children
+/// files at teardown instead of leaving every scan (the `echo late`
+/// at e41d8ec: cgroup unavailable on the runner, busy tracker recorded
+/// only the one extra, it was killed and confirmed gone, and the late
+/// file was written anyway). True when the mark took.
+#[cfg(target_os = "linux")]
+pub fn set_child_subreaper() -> bool {
+    // SAFETY: plain arguments; PR_SET_CHILD_SUBREAPER takes the value
+    // in the second argument and ignores the rest.
+    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0 }
+}
+
+/// Off Linux there is no subreaper mark to take.
+#[cfg(not(target_os = "linux"))]
+pub fn set_child_subreaper() -> bool {
+    false
+}
+
+/// This thread's id, for naming the thread a freeze must spare.
+#[cfg(target_os = "linux")]
+pub fn current_tid() -> i32 {
+    // SAFETY: plain arguments; gettid cannot fail.
+    unsafe { libc::syscall(libc::SYS_gettid) as i32 }
+}
+
+/// Off Linux the process id stands in; the freeze there is a no-op.
+#[cfg(not(target_os = "linux"))]
+pub fn current_tid() -> i32 {
+    std::process::id() as i32
+}
+
+/// Process `pid`'s command line, for teardown tracing: what the
+/// single-process run is about to end, in its own words.
+pub fn process_cmdline(pid: u32) -> String {
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return String::new() };
+    String::from_utf8_lossy(&bytes).replace('\0', " ").trim().replace(char::is_whitespace, "-")
+}
+
+/// Process `pid`'s parent and session, for teardown tracing: which
+/// process the single-process run is about to end, and where it sits.
+pub fn process_parent_session(pid: u32) -> Option<(u32, i32)> {
+    proc_stat_light(pid).map(|s| (s.parent, s.session))
+}
+
+/// Process `pid`'s start time in clock ticks since boot (field 22 of
+/// `/proc/<pid>/stat`): with the pid it names one process for its whole
+/// life, so a pid recorded during a command and found again at teardown
+/// is the same process, not a later one that reused the id.
+pub fn process_start_time(pid: u32) -> Option<u64> {
+    let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = text.rsplit_once(')').map(|(_, rest)| rest)?;
+    // Fields after the name start at field 3 (state); start time is
+    // field 22, the twentieth of them.
+    rest.split_whitespace().nth(19)?.parse().ok()
 }
 
 /// The ids of the running processes in this process's own session.
