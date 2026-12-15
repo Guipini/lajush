@@ -1506,7 +1506,6 @@ mod tests {
         assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
-
     /// Finished thread handles are pruned (and joined) when a new thread is
     /// tracked, instead of the list growing for the server's life.
     #[test]
