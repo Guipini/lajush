@@ -207,7 +207,7 @@ impl ShellTaskSpawner {
                     None => Err(brush_core::ErrorKind::Interrupted.into()),
                 }
             }),
-            Err(cap) if self.stopped() => Self::stopped_handle(),
+            Err(_) if self.stopped() => Self::stopped_handle(),
             Err(cap) => Self::rejected(cap),
         }
     }
@@ -253,14 +253,15 @@ fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
         if payload.downcast_ref::<crate::psub::ExecExit>().is_some() {
             std::panic::panic_any(crate::psub::ExecExit);
         }
-        return brush_core::ErrorKind::TaskError(Box::new(Panicked(payload))).into();
+        drop(payload);
+        return brush_core::ErrorKind::TaskError(Box::new(Panicked)).into();
     }
     brush_core::ErrorKind::TaskError(Box::new(err)).into()
 }
 
 /// A shell task that panicked, for the task error its waiter gets.
 #[derive(Debug)]
-struct Panicked(Box<dyn std::any::Any + Send>);
+struct Panicked;
 
 impl std::fmt::Display for Panicked {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
