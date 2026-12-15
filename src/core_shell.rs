@@ -42,7 +42,7 @@ use crate::exec_core::{Call, Others, Prepared, Readers};
 use crate::output::Capped;
 use crate::proto::chunk_capacity;
 use crate::psub::{Containment, Launcher};
-use crate::session::{Outcome, Status, Stream};
+use crate::session::{Outcome, Status, Stream, death_status_at};
 
 /// Replies queued between an engine's readers and its session; small,
 /// so a command that writes faster than the session reads waits, as it
@@ -215,7 +215,9 @@ impl CoreSession {
                     let clean = pipes_closed && background == 0 && !engine.shared.containment.has_live();
                     break if clean { Status::Done { exit } } else { Status::Background { exit } };
                 }
-                Ok(Event::Died) | Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => break Status::WorkerDied,
+                Ok(Event::Died) | Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    break death_status_at(Instant::now(), deadline, cancel.load(Ordering::Acquire));
+                }
                 // Output of an earlier request, or a stray Ready.
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => {}
@@ -369,7 +371,9 @@ impl Engine {
                     self.ready = true;
                     return Ok(());
                 }
-                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => return Err(NotReady::Ended),
+                Ok(Event::Ended) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(if Instant::now() >= by { NotReady::TimedOut } else { NotReady::Ended });
+                }
                 Ok(_) => {}
                 Err(RecvTimeoutError::Timeout) => return Err(NotReady::TimedOut),
             }

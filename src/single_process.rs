@@ -64,7 +64,7 @@ use std::time::{Duration, Instant};
 use crate::config::{CallTimeout, Config};
 use crate::exec_core::{Call, CoreOutcome, Others, Prepared, Readers};
 use crate::proto::chunk_capacity;
-use crate::session::{Status, Stream};
+use crate::session::{Status, Stream, death_status_at};
 
 /// `LAJUSH_FORCE_WORKER=1`: run `lajush run` in a worker, even on Windows.
 pub const FORCE_WORKER_VAR: &str = "LAJUSH_FORCE_WORKER";
@@ -854,7 +854,11 @@ impl SingleProcess {
                 Ok(Event::Chunk(..)) => {}
                 Ok(Event::Ended) | Ok(Event::Died) | Ok(Event::Done(_)) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     self.claim();
-                    return (Status::Error("the worker ended while starting".into()), start);
+                    return if Instant::now() >= deadline && deadline < ready_by {
+                        (Status::Timeout, start)
+                    } else {
+                        (Status::Error("the worker ended while starting".into()), start)
+                    };
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
@@ -903,7 +907,7 @@ impl SingleProcess {
                     break if clean { Status::Done { exit: outcome.exit } } else { Status::Background { exit: outcome.exit } };
                 }
                 Ok(Event::Died) | Ok(Event::Ended) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    break Status::WorkerDied;
+                    break death_status_at(Instant::now(), deadline, cancel.is_some_and(|c| c.load(Ordering::Acquire)));
                 }
                 Ok(Event::Ready) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             }
