@@ -15,6 +15,11 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      # Bench harness tests first (cheap, no build): on Windows this
+      # exercises the real pwsh lane, incl. Select-String -NoEmphasis
+      # regression from bench run 49515896468.
+      - name: Bench harness tests
+        run: python tools/test_bench_fastsh.py
       - name: Install Rust 1.99.0 with clippy and rustfmt
         run: |
           rustup toolchain install 1.99.0 --profile minimal --component clippy --component rustfmt
@@ -101,6 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Bench harness tests
+        run: python3 tools/test_bench_fastsh.py
       - name: Install Rust 1.99.0 with clippy
         run: |
           rustup toolchain install 1.99.0 --profile minimal --component clippy
