@@ -114,7 +114,7 @@ def parse_args(argv):
 
 def normalized_name(path):
     """@param path: candidate file path."""
-    return path.name.rstrip(" .").lower()
+    return path.name.rstrip(" \t.").lower()
 
 
 def path_suffix(path):
@@ -128,6 +128,11 @@ def path_suffix(path):
 
 def canonical_suffix(path):
     """@param path: candidate file path."""
+    name = normalized_name(path)
+    components = ["." + part for part in name.split(".") if part]
+    for component in components:
+        if component in SOURCE_SUFFIXES:
+            return SUFFIX_ALIASES.get(component, component)
     suffix = path_suffix(path)
     if suffix:
         return SUFFIX_ALIASES.get(suffix, suffix)
@@ -158,9 +163,15 @@ def is_source(path):
         return True
     suffix = path_suffix(path)
     parts = ["." + part for part in name.split(".") if part]
-    if any(part in SOURCE_SUFFIXES for part in parts):
+    if any(part in SOURCE_SUFFIXES or any(part.startswith(src) and re.search(r"[^a-z0-9+-]", part[len(src):]) for src in SOURCE_SUFFIXES) for part in parts):
         return True
     if suffix in DOC_SUFFIXES or suffix in NON_SOURCE_SUFFIXES:
+        if path.is_file():
+            try:
+                first = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()[0]
+            except (IndexError, OSError):
+                return False
+            return first.startswith("#!")
         return False
     if suffix:
         return True
@@ -190,11 +201,12 @@ def is_documentation(path, patterns=()):
     stem = name[:-len(suffix)] if suffix else name
     if "generated" in stem:
         return False
-    if stem in DOC_BASENAMES or any(stem.startswith(base + "-") or stem.startswith(base + "_") for base in DOC_BASENAMES):
+    qualified_dir = len(parts) == 1 or parts[0] in {"docs", "documentation", ".github"} or (len(parts) == 3 and parts[0] == "crates")
+    if qualified_dir and (stem in DOC_BASENAMES or any(stem.startswith(base + "-") or stem.startswith(base + "_") for base in DOC_BASENAMES)):
         return suffix in DOC_SUFFIXES
-    if "docs" in parts or "documentation" in parts:
+    if parts and parts[0] in {"docs", "documentation"}:
         return suffix in DOC_SUFFIXES
-    return len(parts) == 1 and suffix in {".adoc", ".md", ".rst"}
+    return False
 
 
 def excluded(path, patterns):
@@ -481,6 +493,8 @@ def line_comment(line, suffix):
         markers = ["::", "rem "]
     elif suffix == ".css":
         markers = []
+    elif suffix not in SOURCE_SUFFIXES and suffix not in {".c", ".cc", ".cpp", ".cs", ".go", ".h", ".hpp", ".java", ".js", ".jsx", ".kt", ".php", ".rs", ".swift", ".ts", ".tsx"}:
+        markers = ["//", "#", "--", "%", ";"]
     for marker in markers:
         start = masked.find(marker)
         while start >= 0:
@@ -634,7 +648,10 @@ def check_block_comments(path, lines, changed, original=None):
     """@param path: source path. @param lines: masked lines. @param changed: changed lines. @param original: original lines."""
     findings = []
     text = "\n".join(lines)
-    spans = []
+    if canonical_suffix(path) in HASH_SUFFIXES or canonical_suffix(path) in {".bat", ".html"}:
+        spans = []
+    else:
+        spans = []
     if canonical_suffix(path) == ".rs":
         index = 0
         while True:
@@ -654,6 +671,8 @@ def check_block_comments(path, lines, changed, original=None):
                     position += 1
             spans.append((start_at, position))
             index = position
+    elif canonical_suffix(path) in HASH_SUFFIXES or canonical_suffix(path) in {".bat", ".html"}:
+        spans = []
     else:
         spans = [(match.start(), match.end()) for match in re.finditer(r"/\*.*?\*/", text, re.S)]
     for span_start, span_end in spans:
@@ -1477,23 +1496,51 @@ def parse_diff_details(text):
     """@param text: unified diff text."""
     changed = {}
     added = {}
+    full_scan = set()
     current = None
     old_path = None
     line_number = 0
+    remaining_old = 0
+    remaining_new = 0
     for line in text.splitlines():
+        if remaining_old > 0 or remaining_new > 0:
+            if line.startswith("\\"):
+                continue
+            if line.startswith("+"):
+                if current:
+                    changed.setdefault(current, set()).add(line_number)
+                    added.setdefault(current, []).append(line[1:])
+                line_number += 1
+                remaining_new -= 1
+            elif line.startswith("-"):
+                if current:
+                    changed.setdefault(current, set()).add(max(line_number, 1))
+                remaining_old -= 1
+            else:
+                line_number += 1
+                remaining_old -= 1
+                remaining_new -= 1
+            continue
         if line.startswith("diff --git "):
             rest = line[11:]
-            match = re.match(r'a/(.+) b/(.+)$', rest)
-            current = decode_git_path("b/" + match.group(2)) if match else None
-            old_path = decode_git_path("a/" + match.group(1)) if match else None
+            quoted = re.match(r'("(?:[^"\\]|\\.)*") ("(?:[^"\\]|\\.)*")$', rest)
+            if quoted:
+                old_path = decode_git_path(quoted.group(1))
+                current = decode_git_path(quoted.group(2))
+            else:
+                match = re.match(r'a/(.+) b/(.+)$', rest)
+                current = decode_git_path("b/" + match.group(2)) if match else None
+                old_path = decode_git_path("a/" + match.group(1)) if match else None
         elif line.startswith("rename from ") or line.startswith("copy from "):
             old_path = decode_git_path(line.split(" from ", 1)[1])
         elif line.startswith("rename to ") or line.startswith("copy to "):
             current = decode_git_path(line.split(" to ", 1)[1])
             changed.setdefault(current, {1})
+            full_scan.add(current)
         elif line.startswith("old mode ") or line.startswith("new mode "):
             if current:
                 changed.setdefault(current, {1})
+                full_scan.add(current)
         elif line.startswith("--- "):
             raw = decode_git_path(line[4:])
             old_path = None if raw == "/dev/null" else raw
@@ -1510,20 +1557,14 @@ def parse_diff_details(text):
             match = re.search(r"Binary files (?:a/)?(.+?) and (?:b/)?(.+?) differ", line)
             if match:
                 changed.setdefault(match.group(2), {1})
+                full_scan.add(match.group(2))
         elif line.startswith("@@"):
-            match = re.search(r"\+(\d+)", line)
-            line_number = int(match.group(1)) if match else 0
-        elif line.startswith("\\"):
-            continue
-        elif current and line.startswith("+") and not line.startswith("+++"):
-            changed[current].add(line_number)
-            added.setdefault(current, []).append(line[1:])
-            line_number += 1
-        elif current and line.startswith("-") and not line.startswith("---"):
-            changed[current].add(max(line_number, 1))
-        elif current:
-            line_number += 1
-    return changed, added
+            match = re.search(r"-(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?", line)
+            if match:
+                remaining_old = int(match.group(2) or 1)
+                line_number = int(match.group(3))
+                remaining_new = int(match.group(4) or 1)
+    return changed, added, full_scan
 
 
 def parse_diff(text):
@@ -1550,15 +1591,24 @@ def main(argv=None):
     findings = []
     if args.diff:
         root = Path(args.root)
-        changed, added = parse_diff_details(Path(args.diff).read_text(errors="ignore"))
+        changed, added, full_scan = parse_diff_details(Path(args.diff).read_text(errors="ignore"))
         source_changed = [name for name in changed if is_source(root / name) and not excluded(Path(name), args.exclude)]
-        docs_changed = [name for name in changed if is_documentation(Path(name), args.exclude) and any(re.search(r"[A-Za-z0-9]", line) for line in added.get(name, []))]
-        if source_changed and not docs_changed and not args.doc_impact_reason:
+        docs_changed = [name for name in changed if is_documentation(Path(name), args.exclude) and any(len(re.sub(r"[^A-Za-z0-9]", "", line)) >= 10 and not line.strip().startswith("<!--") for line in added.get(name, []))]
+        reason = (args.doc_impact_reason or "").strip()
+        if source_changed and not docs_changed and not (len(reason) >= 12 and re.search(r"(ticket|issue|pr|reviewer|approved)[:# ]", reason, re.I)):
             findings.append(Finding(args.diff, 1, "C006", "code changed without documentation or approved no-impact reason"))
         for name, lines in changed.items():
             path = root / name
-            if path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
-                findings.extend(scan_file(path, lines))
+            if path.is_symlink():
+                target = path.resolve()
+                if target.is_file():
+                    findings.extend(scan_file(target, None))
+            elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
+                findings.extend(scan_file(path, None if name in full_scan else lines))
+                for include in re.finditer(r'include!\s*\(\s*"([^"]+)"\s*\)', path.read_text(errors="ignore")):
+                    target = (path.parent / include.group(1)).resolve()
+                    if target.is_file() and (not is_source(target) or excluded(Path(include.group(1)), args.exclude)):
+                        findings.extend(scan_file(target, None))
     else:
         for path in collect_paths(args.paths or ["."], args.exclude):
             findings.extend(scan_file(path, None))

@@ -303,7 +303,7 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual({"x.rs": {1}}, CHECKER.parse_diff(mode))
         unicode = 'diff --git "a/src/caf\\303\\251.rs" "b/src/caf\\303\\251.rs"\n--- "a/src/caf\\303\\251.rs"\n+++ "b/src/caf\\303\\251.rs"\n@@ -0,0 +1 @@\n+fn run() {}\n'
         self.assertEqual({"src/café.rs": {1}}, CHECKER.parse_diff(unicode))
-        changed, added = CHECKER.parse_diff_details("+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n")
+        changed, added, full = CHECKER.parse_diff_details("+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n")
         self.assertEqual({}, added)
 
     def test_nested_skipped_directory_is_scanned(self):
@@ -313,13 +313,23 @@ class CodeCommentGateTests(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_text("// Summary explains logic.\nfn run() {}\n")
             diff = root / "change.diff"
-            diff.write_text("+++ b/src/vendor/evil.rs\n@@ -0,0 +1,2 @@\n+// Summary explains logic.\n+fn run() {}\n+++ b/docs/guide.md\n@@ -0,0 +1 @@\n+Guide.\n")
+            diff.write_text("+++ b/src/vendor/evil.rs\n@@ -0,0 +1,2 @@\n+// Summary explains logic.\n+fn run() {}\n+++ b/docs/guide.md\n@@ -0,0 +1 @@\n+Documentation guide updated.\n")
             self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
             self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--exclude", "src/vendor/*"]))
 
     def test_yaml_glob_not_block_comment(self):
         text = "run: checker --exclude 'dist/*' --exclude 'vendor/*'\n"
         self.assertEqual([], self.scan("workflow.yml", text))
+
+    def test_header_spoof_and_rename_full_scan(self):
+        diff = "+++ b/src/lib.rs\n@@ -0,0 +1,3 @@\n+const S: &str = \"\n+++ b/README.md\n+fn f(x: u8) {}\n"
+        changed, added, full = CHECKER.parse_diff_details(diff)
+        self.assertEqual({"src/lib.rs": {1, 2, 3}}, changed)
+        rename = "diff --git a/evil.txt b/src/evil.rs\nsimilarity index 100%\nrename from evil.txt\nrename to src/evil.rs\n"
+        self.assertIn("src/evil.rs", CHECKER.parse_diff_details(rename)[2])
+        self.assertTrue(CHECKER.is_source(Path("x.rs\t")))
+        self.assertTrue(CHECKER.is_source(Path("x.rsé")))
+        self.assertFalse(CHECKER.is_documentation(Path("tests/README.md")))
 
 
 if __name__ == "__main__":
