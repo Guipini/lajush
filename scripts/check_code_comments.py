@@ -122,7 +122,7 @@ def path_suffix(path):
     name = normalized_name(path)
     if name in SPECIAL_SOURCE_NAMES:
         return SPECIAL_SOURCE_NAMES[name]
-    match = re.search(r"(\.[a-z0-9][a-z0-9+-]*)$", name)
+    match = re.search(r"(\.[^\W\d_][\w+-]*)$", name)
     return match.group(1) if match else ""
 
 
@@ -133,6 +133,9 @@ def canonical_suffix(path):
     for component in components:
         if component in SOURCE_SUFFIXES:
             return SUFFIX_ALIASES.get(component, component)
+        for source in SOURCE_SUFFIXES:
+            if component.startswith(source) and component[len(source):] and ord(component[len(source)]) > 127:
+                return SUFFIX_ALIASES.get(source, source)
     suffix = path_suffix(path)
     if suffix:
         return SUFFIX_ALIASES.get(suffix, suffix)
@@ -163,7 +166,7 @@ def is_source(path):
         return True
     suffix = path_suffix(path)
     parts = ["." + part for part in name.split(".") if part]
-    if any(part in SOURCE_SUFFIXES or any(part.startswith(src) and re.search(r"[^a-z0-9+-]", part[len(src):]) for src in SOURCE_SUFFIXES) for part in parts):
+    if any(part in SOURCE_SUFFIXES or any(part.startswith(src) and part[len(src):] and ord(part[len(src)]) > 127 for src in SOURCE_SUFFIXES) for part in parts):
         return True
     if suffix in DOC_SUFFIXES or suffix in NON_SOURCE_SUFFIXES:
         if path.is_file():
@@ -1603,11 +1606,18 @@ def main(argv=None):
                 target = path.resolve()
                 if target.is_file():
                     findings.extend(scan_file(target, None))
+                elif target.is_dir():
+                    for child in sorted(target.rglob("*")):
+                        if child.is_file() and is_source(child):
+                            findings.extend(scan_file(child, None))
             elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
-                for include in re.finditer(r'include!\s*\(\s*"([^"]+)"\s*\)', path.read_text(errors="ignore")):
-                    target = (path.parent / include.group(1)).resolve()
-                    if target.is_file() and (not is_source(target) or excluded(Path(include.group(1)), args.exclude)):
+                text = path.read_text(errors="ignore")
+                includes = [m.group(1) for m in re.finditer(r'include!\s*\(\s*"([^"]+)"\s*\)', text)]
+                includes += [m.group(1) for m in re.finditer(r'#\[path\s*=\s*"([^"]+)"\s*\]', text)]
+                for include in includes:
+                    target = (path.parent / include).resolve()
+                    if target.is_file():
                         findings.extend(scan_file(target, None))
     else:
         for path in collect_paths(args.paths or ["."], args.exclude):

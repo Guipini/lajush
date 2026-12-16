@@ -331,6 +331,11 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertTrue(CHECKER.is_source(Path("x.rsé")))
         self.assertFalse(CHECKER.is_documentation(Path("tests/README.md")))
 
+    def test_unicode_suffix_fail_closed(self):
+        self.assertTrue(CHECKER.is_source(Path("a.é")))
+        self.assertEqual(".rs", CHECKER.canonical_suffix(Path("a.rsé")))
+        self.assertIn("C002", self.codes(self.scan("a.rsé", "// Summary explains logic.\nfn run() {}\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Parser diff stateful, imbasan penuh rename/copy/mode, suffix Unicode fail-closed, kredit dokumentasi substantif, serta sasaran include/path/symlink dalam checker komen kod.
+
 - Bypass suffix tidak dikenali, folder vendor/build/dist/target bersarang, kredit dokumentasi fixture/vendor/generated, rename/mode-only diff dan laluan Unicode berpetik dalam checker komen kod.
 
 - Raw keyword Rust, method JS bernama keyword, parameter macro $ dan parameter this TS.
