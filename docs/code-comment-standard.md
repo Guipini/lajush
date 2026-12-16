@@ -1,0 +1,83 @@
+# Code comment, `@param` and documentation standard
+
+Status: current
+Owner role: Engineering with Review
+Review date: 16 December 2026
+
+This standard applies to all new and changed code, including production
+code, tests, scripts and executable examples. A violation is a blocking
+review finding and the gate stays HOLD or NO-GO until it is fixed.
+
+## Rules
+
+1. Every comment block is at most **two physical lines**. A block is a run
+   of line comments, a block comment, a doc comment or a docstring forming
+   one documentation unit.
+2. **Summary comments with `//` are prohibited.** Function, module,
+   algorithm and logic summaries belong in project documentation, an issue,
+   an ADR or the changelog, not in a `//` comment. Explanatory logic
+   comments are likewise prohibited; code must be clear through names,
+   structure, types and tests.
+3. Every callable with named parameters must carry `@param` for **every
+   parameter**, in the same doc comment, and the whole doc comment is at
+   most two lines. Implicit receivers (`self`, `&self`, `&mut self`, `cls`,
+   `this`) need no `@param`; variadic parameters need one `@param` for the
+   whole variadic; destructured parameters need `@param` for the root name
+   when present and for each binding that forms the callable contract;
+   unused parameters still need `@param`. An `@param` naming a parameter
+   that does not exist is blocking.
+4. An independent reviewer checks this standard on every pull request, and
+   the single operations coordinator is the final gate. Green CI without
+   this review is not gate approval.
+5. Documentation is mandatory in the same change: README, reference,
+   how-to, explanation, runbook, ADR, API/CLI/MCP/configuration docs,
+   changelog or release notes, as applicable. A written no-documentation-
+   impact justification approved by the independent reviewer is the only
+   alternative, and it is never accepted for observable behaviour, API,
+   CLI, MCP, configuration, security, performance, limitation, installer,
+   update or uninstall changes. Doc comments and `@param` do not replace
+   project documentation.
+
+Example (Rust):
+
+```rust
+/// @param input — source text; @param limit — maximum results.
+/// @returns the input limited to `limit` results.
+```
+
+## Directives that are not summaries
+
+Narrow exceptions, still at most two lines, reviewed individually: SPDX and
+required licence notices; `SAFETY:` invariants at `unsafe` sites; compiler
+or linter directives such as `//go:`, `//nolint`,
+`// eslint-disable-next-line`, `// @ts-expect-error`, `# noqa` and
+`# shellcheck`; generated-file markers. Directives must not hide a summary.
+TODO or FIXME comments need an issue reference.
+
+## Enforcement
+
+The `Code comment gate` workflow runs
+[`scripts/check_code_comments.py`](../scripts/check_code_comments.py) on the
+pull-request diff against the base branch, plus its unit tests in
+[`tests/test_check_code_comments.py`](../tests/test_check_code_comments.py).
+Diff mode blocks new or touched violations without making untouched legacy
+comments fail unrelated changes; full-audit mode
+(`python3 scripts/check_code_comments.py <paths>`) measures legacy debt,
+which must be reported honestly and fixed through small separate changes.
+Generated, vendored and external-fixture files may be excluded only through
+an explicit scope list; company-written production code is never excluded.
+
+Exceptions require a recorded technical reason, risk, file or symbol scope,
+expiry date, compensating control, independent reviewer and final-gate
+approval. An exception expires on its stated date.
+
+## Reviewer checklist
+
+- No new or changed comment block exceeds two lines.
+- No summary or explanatory logic comment uses `//`.
+- Every parameter has an exact `@param`.
+- Every directive exception is genuinely required.
+- Documentation and changelog are updated, or the no-impact justification
+  is approved.
+- The automated checker passes on the exact pull-request head diff.
+- Sibling code, tests and related documentation were checked.

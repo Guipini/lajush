@@ -8,6 +8,9 @@ published version.
 
 ### Added
 
+- Code comment gate: new or changed comment blocks are limited to two lines, summary `//` comments are prohibited, every named parameter requires `@param`, and documentation is mandatory in the same change. Enforced on pull-request diffs by the `Code comment gate` workflow; see `docs/code-comment-standard.md` and `CONTRIBUTING.md`.
+
+
 - Complete documentation index covering installation, CLI, MCP,
   configuration, architecture, security, benchmark method, limitations,
   troubleshooting, release history and contribution process.
