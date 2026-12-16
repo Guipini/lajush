@@ -1,5 +1,9 @@
 # Releases and updates
 
+Status: current for v0.0.10
+Owner role: Documentation
+Review date: 16 December 2026
+
 Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
 
 A release install is versioned. The program on PATH is a launcher (`<prefix>/bin/lajush`, on Windows `lajush.exe`), and each version lives in its own directory under `<prefix>/lib/lajush/<tag>`, with a plain-text file `<prefix>/lib/lajush/current` naming the current tag and `previous` naming the one before it. The launcher reads the pointer and starts the version it names, so every new process is current; a `bash`/`sh` copy beside the launcher, and beside each versioned binary, dispatches through the pointer the same way. A single-file install moves into this layout the first time `lajush install` or `lajush update` runs from it (a `dev` build, and a program not in a `bin` directory, stay single-file).

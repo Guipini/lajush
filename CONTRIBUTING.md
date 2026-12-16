@@ -1,0 +1,30 @@
+# Contributing
+
+Status: current
+Owner role: Documentation
+Review date: 16 December 2026
+
+## Contribution process
+
+1. Open or reference an issue describing the problem, expected behaviour, platform and evidence.
+2. Keep each pull request focused on one change.
+3. Add or update tests for behaviour changes and regression tests for defects.
+4. Update user documentation, changelog and release notes in the same pull request when behaviour, configuration, limitations or installation changes.
+5. Ensure continuous integration passes on the exact pull-request head, including sibling jobs and supported operating systems.
+6. Address review findings and record unresolved limitations honestly.
+
+## Documentation standard
+
+Documentation must be professional, factual and free of personal names and casual pronouns. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
+
+## Security reports
+
+Do not publish vulnerability details in a public issue before coordinated disclosure. Follow `SECURITY.md`.
+
+## Build and test
+
+The supported toolchain is Rust 1.99.0. Build with `cargo build --release`.
+Run the test suite with `cargo test --workspace --locked` and formatting checks
+with `cargo fmt --check` before opening a pull request. Platform-specific
+behaviour must be verified in continuous integration on the supported
+operating systems; a local pass on one platform does not prove the other.

@@ -26,7 +26,7 @@ Update and uninstall are the same line with a mode: append `| sh -s -- update` (
 
 The installer downloads the newest stable release, verifies it against the release `SHA256SUMS` before installing anything (a missing or mismatching checksum aborts and leaves any existing install untouched), puts the launcher in `<prefix>/bin` (`~/.local/bin` on Linux, `%LOCALAPPDATA%\lajush\bin` on Windows) with each version under `<prefix>/lib/lajush/<tag>` plus `current`/`previous` pointers, adds `<prefix>/bin` to your PATH, and runs `lajush install` to set up agent clients. `LAJUSH_VERSION=vX.Y.Z` pins a release; `LAJUSH_NO_CLIENT_INSTALL=1` and `LAJUSH_NO_PATH=1` opt out of those steps. Restart your agent clients afterwards.
 
-Honest note: the one-liners above fetch the installer script from the mutable `dev` branch. The script verifies the downloaded program against `SHA256SUMS`, but that does not prove the script itself. To inspect first, download `install.sh`/`install.ps1`, read it, then run it. From the next release the scripts are also release assets covered by `SHA256SUMS`, and the one-liners can move to `releases/latest/download/`.
+Honest note: the one-liners above fetch the installer script from the mutable `dev` branch. The script verifies the downloaded program against `SHA256SUMS`, but that does not prove the script itself. The v0.0.10 release also publishes `install.sh` and `install.ps1` as release assets covered by `SHA256SUMS`; to inspect first, download the script for the platform, verify it, read it, then run it.
 
 The manual steps below still work as a fallback. A program kept outside a `bin` directory (such as `C:\tools\lajush`) stays single-file and does not move into the `bin`/`lib` layout. On Linux `lajush install` finds the clients' folders from `HOME` (and `XDG_CONFIG_HOME`).
 
@@ -58,6 +58,13 @@ Install lajush (https://github.com/UntaDotMy/lajush) on this Windows PC:
    C:\tools\lajush\lajush.exe install
    ```
 5. Start the clients again. In Codex, trust the lajush hook in `/hooks`.
+
+On Linux, manual installation follows the same pattern: download
+`lajush-linux-x86_64` and `SHA256SUMS` from the release, verify the binary
+with `sha256sum -c --ignore-missing SHA256SUMS` and confirm the
+`lajush-linux-x86_64: OK` line, place it in a stable directory on `PATH` as
+`lajush`, make it executable, then run `lajush install --dry-run` before
+`lajush install`.
 
 Install adds lajush as an MCP server to every agent client it finds, with a rule telling agents to use it and, where the client takes one, a hook that turns the client's own shell off, in every project. `lajush.exe uninstall` gives each file back as it was. [Agent clients](docs/clients.md) has the details, ZCode's hook switch included.
 
@@ -163,11 +170,13 @@ does not guarantee CPU availability.
 
 ## Documentation
 
-- [Agent clients](docs/clients.md): what `lajush install` changes in each client, the rules and the hooks.
-- [As `bash.exe`](docs/bash-exe.md): lajush standing in for Git Bash.
-- [Releases and updates](docs/releases.md): lanes, versions and self-update.
-- [Commands](docs/commands.md): which commands are built in, how they are checked against GNU, known gaps, and bytes that are not UTF-8.
-- [Benchmark](docs/benchmark.md): the full timing table.
+Start with the [documentation index](docs/index.md). It links the
+[command-line reference](docs/cli.md), [MCP reference](docs/mcp.md),
+[configuration](docs/configuration.md), [architecture](docs/architecture.md),
+[security model](docs/security.md), [troubleshooting](docs/troubleshooting.md),
+[agent clients](docs/clients.md), [built-in commands](docs/commands.md),
+[releases and updates](docs/releases.md), [benchmark](docs/benchmark.md) and
+[contribution process](CONTRIBUTING.md).
 
 ## License
 

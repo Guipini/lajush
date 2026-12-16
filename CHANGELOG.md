@@ -4,6 +4,14 @@ All notable changes to lajush are recorded here. Release notes in
 `release-notes/` carry the full evidence and limitations for each
 published version.
 
+## Unreleased
+
+### Added
+
+- Complete documentation index covering installation, CLI, MCP,
+  configuration, architecture, security, benchmark method, limitations,
+  troubleshooting, release history and contribution process.
+
 ## 0.0.10 — 2026-12-16
 
 ### Added
@@ -74,3 +82,84 @@ published version.
 - The single-process hard-crash divergence described above remains.
 - Full evidence, benchmark figures and limitation detail are recorded
   in `release-notes/v0.0.10.md`.
+
+## 0.0.9 — 2026-12-14
+
+### Fixed
+
+- Awk flush and finalisation errors on covered redirect paths are reported
+  instead of being silently discarded.
+
+### Known limitations
+
+- Outer-host `ENOSPC`/`EPIPE` output failures could still go unreported
+  (#21), and scheduler starvation under heavy parallel load remained open
+  (D-2).
+- Awk pipe streaming, fatal cleanup ordering, same-name file/pipe handling,
+  closed-stdout handling, multibyte paragraph-mode separators and
+  `BEGINFILE` ordering still differed from gawk in recorded edge cases.
+- Update/relay limitations in `docs/releases.md` still applied, including
+  Windows child exit codes over 255 being reported as 1.
+- Fresh-process startup was a qualified relative-gate pass; the absolute
+  5.0 ms target was not achieved and was not claimed.
+
+## 0.0.8 — 2026-12-12
+
+### Changed
+
+- Release-lane build published for Windows and Linux with checksum-covered
+  assets. Historical benchmark records in `docs/fastsh-comparison.md` were
+  measured against this version.
+
+## 0.0.1-alpha.7 — 2026-12-11
+
+### Added
+
+- MCP Streamable HTTP transport on a loopback address with bearer-token
+  authentication and session headers.
+- Relay operation by default, with movement to an updated core without a
+  client restart.
+- Claude Code shell-tool denial entries during client installation.
+
+## 0.0.1-alpha.6 — 2026-12-11
+
+### Added
+
+- `lajush usage` reporting for supported Claude Code transcript files.
+
+### Fixed
+
+- MCP tools accept and ignore `run_in_background` and `description` inputs
+  sent by clients.
+- Bundled commands end with status 141 when their output reader closes the
+  pipe, matching the recorded platform behaviour.
+
+## 0.0.1-alpha.5 — 2026-12-11
+
+### Changed
+
+- Alpha-lane build published with checksum-covered Windows and Linux assets.
+
+## 0.0.1-alpha.4 — 2026-12-11
+
+### Changed
+
+- Alpha-lane build published with checksum-covered Windows and Linux assets.
+
+## 0.0.1-alpha.3 — 2026-12-11
+
+### Changed
+
+- Alpha-lane build published with checksum-covered Windows assets.
+
+## 0.0.1-alpha.2 — 2026-12-11
+
+### Changed
+
+- Alpha-lane build published with checksum-covered Windows assets.
+
+## 0.0.1-alpha.1 — 2026-12-10
+
+### Added
+
+- First published alpha build with checksum-covered Windows assets.
