@@ -222,7 +222,7 @@ def mask_strings(line, suffix=""):
     chars = list(line)
     quote = None
     escaped = False
-    single_is_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".ts", ".tsx"}
+    single_is_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".toml", ".ts", ".tsx", ".yaml", ".yml"}
     index = 0
     while index < len(chars):
         char = chars[index]
@@ -357,7 +357,7 @@ def mask_multiline(lines, suffix):
                         chars[index:stop] = " " * (stop - index)
                         index = stop
                         continue
-            single_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".ts", ".tsx"}
+            single_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".toml", ".ts", ".tsx", ".yaml", ".yml"}
             if line[index] in {'"', "`"} or (
                 line[index] == "'" and (single_string or re.match(r"'(\\.|[^'\\])'", line[index:]))
             ):

@@ -317,6 +317,10 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
             self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--exclude", "src/vendor/*"]))
 
+    def test_yaml_glob_not_block_comment(self):
+        text = "run: checker --exclude 'dist/*' --exclude 'vendor/*'\n"
+        self.assertEqual([], self.scan("workflow.yml", text))
+
 
 if __name__ == "__main__":
     unittest.main()
