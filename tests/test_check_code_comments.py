@@ -257,6 +257,13 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C002", self.codes(self.scan("sample.js", "/** Summary explains all logic here. */\nconst x = 1;\n")))
         self.assertIn("C002", self.codes(self.scan("sample.py", "\ufeff# Summary explains logic.\ndef f():\n    pass\n")))
 
+    def test_round_seven_adversarial_cases(self):
+        self.assertIn("C002", self.codes(self.scan("sample.js", "// @returns summary explanation.\nwhile (x) {}\n")))
+        self.assertEqual([], self.scan("sample.js", "// @param x - value.\n// @returns computed value.\nconst f = (x) => x;\n"))
+        self.assertEqual([], self.scan("sample.ts", "interface I {\n// @param x - value.\n// @returns computed value.\nm(x: number): number;\n}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "# @param $1 - value.\nrun() { echo \"${1:-$2}\"; }\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.zsh", "function { echo $1; } arg\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

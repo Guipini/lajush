@@ -490,7 +490,7 @@ def check_line_comments(path, lines, changed):
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
             following = lines[probe] if probe < len(lines) else ""
-            allowed = bool(re.search(r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)\s*\{|^\s*\w+\s*\([^)]*\)\s*(?::[^;{]+)?\{", following))
+            allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(r"\b(func|def|fn|function|lambda)\b|^\s*[\w.-]+\s*\(\s*\)\s*\{|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?::[^;{]+)?(?:\{|;|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:\([^)]*\)\s*=>|\w+\s*=>|func|function|lambda|\|)|=>", following))
         if allowed and re.match(r"@(param|throws|exception)\b", content):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
@@ -503,7 +503,7 @@ def check_line_comments(path, lines, changed):
                     probe += 1
             following = lines[probe] if probe < len(lines) else ""
             allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
-                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*\w+\s*\([^)]*\)\s*(?:\{|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
+                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?::[^;{]+)?(?:\{|;|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
                 following,
             ))
         if allowed and content.startswith("spdx-license-identifier:"):
@@ -810,6 +810,8 @@ def declaration_patterns(suffix):
         ]
     if suffix in {".sh", ".ps1"}:
         return [
+            re.compile(r"(?:^\s*|[;{]\s*)(function)\s*(?:\{|\()"),
+            re.compile(r"(?:^\s*|[;{]\s*)(anonymous)\s*(?=\(\s*\)\s*(?:\{|\())"),
             re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
             re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
         ]
@@ -1014,6 +1016,10 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
         name = "$" + (match.group(1) or match.group(2))
         if name not in found:
             found.append(name)
+        for inner in re.finditer(r"\$\{?([1-9@*])", match.group(0)[2:]):
+            inner_name = "$" + inner.group(1)
+            if inner_name not in found:
+                found.append(inner_name)
     return found
 
 
