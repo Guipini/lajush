@@ -15,11 +15,17 @@ v0.0.10 release assets. The bootstrap downloads `install.sh` or
 script, compares the SHA-256 digest, and executes the script only on a
 match. A missing, duplicated or mismatching entry, a non-HTTPS download
 base, or a failed download aborts before the script runs. Install mode
-pins the program to v0.0.10 unless `LAJUSH_VERSION` is already set;
-update mode uses `lajush update` with a checksum-verified download as
-fallback, rollback uses `lajush update --rollback`, and uninstall mode
-removes the launcher, version tree, PATH entry and temporary output as
-before. Windows x64 and Linux x86_64 remain the only supported
+pins the program to v0.0.10 unless `LAJUSH_VERSION`
+is already set; update mode uses `lajush update` with a
+checksum-verified download as fallback, and
+`LAJUSH_FORCE_DOWNLOAD=1` skips that delegation and downloads the
+release directly, still checksum-verified. `LAJUSH_PREFIX` sets
+the install prefix (default `~/.local` on Linux,
+`%LOCALAPPDATA%\lajush` on Windows); the same value must be set
+for update and uninstall to address a non-default install.
+Rollback uses `lajush update --rollback`, and uninstall mode
+removes the launcher, version tree, PATH entry and temporary
+output as before. Windows x64 and Linux x86_64 remain the only supported
 platforms, and macOS refusal is preserved.
 
 The trust boundary is exact: verification proves the script matches the

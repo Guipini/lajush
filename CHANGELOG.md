@@ -20,6 +20,16 @@ published version.
   trust model and pin-bump release procedure are recorded in
   `docs/releases.md`.
 
+### Documentation
+
+- The README and `docs/releases.md` now document the installer
+  variables `LAJUSH_PREFIX` (install prefix; default `~/.local`
+  on Linux, `%LOCALAPPDATA%\lajush` on Windows) and
+  `LAJUSH_FORCE_DOWNLOAD=1` (installer update downloads the
+  release directly instead of delegating to `lajush update`).
+  `docs/configuration.md` already listed both. Documentation
+  only; no behaviour change.
+
 ### Fixed
 
 - The awk pipe-ordering tests no longer assert stdout order where a
