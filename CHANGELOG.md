@@ -22,6 +22,16 @@ published version.
 
 ### Fixed
 
+- The awk pipe-ordering tests no longer assert stdout order where a
+  buffered line is flushed before the pipe command is waited for:
+  a standard-output entry opened after the pipe, a `/dev/full`
+  finalisation flush, or an explicit `close`, which synchronises
+  the command's completion but not its emission. Those pipes write
+  to a file read after the process exits instead; cases whose
+  order finalisation guarantees are unchanged. Flush-failure
+  fatality, exit codes and messages are asserted exactly as
+  before. Test-only change, no behaviour change.
+
 - The code comment checker now fails closed on unknown, double, trailing
   and Unicode suffixes, with the trailing suffix deciding the language so a
   stem cannot spoof another language. It full-scans rename, copy and mode
