@@ -178,6 +178,10 @@ Start with the [documentation index](docs/index.md). It links the
 [releases and updates](docs/releases.md), [benchmark](docs/benchmark.md) and
 [contribution process](CONTRIBUTING.md).
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+
 ## License
 
 MIT

@@ -17,6 +17,20 @@ Review date: 16 December 2026
 
 Documentation must be professional, factual and free of personal names and casual pronouns. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
 
+## Code comments, `@param` and documentation
+
+New or changed comment blocks are at most two physical lines. Summary or
+explanatory logic comments using `//` are prohibited; summaries belong in
+the documentation. Every named parameter must have an exact `@param` in a
+doc comment of at most two lines. An independent reviewer checks compliance
+and the single operations coordinator is the final gate. Documentation and,
+where applicable, the changelog are updated in the same pull request, or a
+no-documentation-impact justification is approved by the independent
+reviewer. The full standard is
+[docs/code-comment-standard.md](docs/code-comment-standard.md), enforced on
+the pull-request diff by the `Code comment gate` workflow
+(`scripts/check_code_comments.py`).
+
 ## Security reports
 
 Do not publish vulnerability details in a public issue before coordinated disclosure. Follow `SECURITY.md`.

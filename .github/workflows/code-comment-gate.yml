@@ -1,0 +1,28 @@
+name: Code comment gate
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: code-comment-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  code-comments:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - name: Checker unit tests
+        run: python3 tests/test_check_code_comments.py
+      - name: Check code comments, @param and documentation
+        shell: bash
+        run: |
+          git diff --unified=3 "origin/${{ github.base_ref }}...HEAD" > change.diff
+          python3 scripts/check_code_comments.py --root . --diff change.diff --exclude 'dist/*' --exclude 'vendor/*' --exclude 'node_modules/*' --exclude 'target/*'

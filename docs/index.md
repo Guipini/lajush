@@ -22,4 +22,5 @@ Review date: 16 December 2026
 - Build from source: Rust 1.99.0 and `cargo build --release`, as recorded in the project README.
 - Licence: [MIT](../LICENSE).
 - Contribution process: [Contributing](../CONTRIBUTING.md).
+- Code comments, `@param` and documentation: [Code comment standard](code-comment-standard.md).
 - Vulnerability reporting: [Security policy](../SECURITY.md).
