@@ -121,6 +121,74 @@ class CodeCommentGateTests(unittest.TestCase):
         diff = "+++ b/src/lib.rs\n@@ -1,3 +1,2 @@\n-/// @param x — value.\n fn run(x: u8) {}\n\\ No newline at end of file\n+fn stop() {}\n"
         self.assertEqual({"src/lib.rs": {1, 2}}, CHECKER.parse_diff(diff))
 
+    def test_go_receiver_types_literals_and_multiple(self):
+        self.assertEqual([], self.scan("sample.go", "package p\n// @param x - value.\nfunc (s *Server) Handle(x int) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.go", "package p\nfunc (s *Server) Handle(x int) {}\n")))
+        for text in (
+            "package p\nvar h func(x int)\n",
+            "package p\nvar h map[string]func(x int)\n",
+            "package p\nvar h chan func(x int)\n",
+            "package p\nvar h []func(x int)\n",
+            "package p\ntype S struct { A, B func(x int) }\n",
+            "package p\nfunc Run() { h := func(x int) {}; _ = h }\n",
+            "package p\nfunc Run() { Register(func(x int) {}) }\n",
+            "package p\nfunc Run() { defer func(x int) {}(1) }\n",
+            "package p\nfunc F[T [3]int](x T) {}\n",
+            "package p\nfunc F[T interface{ ~[]byte }](x T) {}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("sample.go", text)), text)
+        findings = self.scan("sample.go", "package p\nfunc A(x int) {}; func B(y int) {}\n")
+        self.assertEqual(2, len([item for item in findings if item.code == "C003"]))
+        findings = self.scan("sample.go", "package p\ntype I interface { A(x int); B(y int) }\n")
+        self.assertEqual(2, len([item for item in findings if item.code == "C003"]))
+        self.assertEqual([], self.scan("sample.go", "package p\n/* @param x - value.\n*/\nfunc F(x int) {}\n"))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "package p\n/// Summary explains logic.\nfunc F() {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "package p\n/** Summary explains logic. */\nfunc F() {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "package p\n//nolint This summary explains logic.\nfunc F() {}\n")))
+
+    def test_shell_adversarial_cases(self):
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "run() ( echo \"$1\" )\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "function run() ( echo \"$1\" )\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "run() {\n  cat <<EOF\nvalue $1\nEOF\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "run() { echo \"${#1}\"; }\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.sh", "echo ok;# Summary explains logic.\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.sh", "cat <<EOF.1\nbody\nEOF.1\n# Summary explains logic.\n")))
+        shift = "run() {\n  x=$((1 << n))\n  echo \"$1\"\n}\n# Summary after shift.\nother() { echo \"$1\"; }\n"
+        self.assertEqual({"C002", "C003"}, set(self.codes(self.scan("sample.sh", shift))))
+        self.assertEqual([], self.scan("sample.sh", "run() {\n  echo 'first\n# not a comment $1\nlast'\n}\n"))
+        self.assertEqual([], self.scan("sample.sh", "# @param $1 - value.\nrun() { echo \"$10\"; }\n"))
+        self.assertEqual([], self.scan("sample.sh", "run() { echo \"\\$1\"; }\n"))
+        nested = "# @param $1 - outer.\nouter() {\n  echo \"$1\"\n  inner() { echo \"$2\"; }\n}\n"
+        findings = self.scan("sample.sh", nested)
+        self.assertEqual(["inner missing @param $2"], [item.message for item in findings])
+        findings = self.scan("sample.sh", "a() { echo \"$1\"; }; b() { echo \"$2\"; }\n")
+        self.assertEqual(2, len([item for item in findings if item.code == "C003"]))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "run() {\n  echo }\n  echo \"$1\"\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.bash", "# Summary.\nrun() { echo \"$1\"; }\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.zsh", "run() { echo \"$1\"; }\n")))
+
+    def test_python_split_lambda_and_method_scope(self):
+        split = "# @param a: one.\n# @param b: two.\ndef f(a, b, c, d):\n    \"\"\"@param c: three.\n    @param d: four.\"\"\"\n    pass\n"
+        self.assertIn("C001", self.codes(self.scan("sample.py", split)))
+        self.assertIn("C003", self.codes(self.scan("sample.py", "handler = lambda x, y: x + y\n")))
+        method = "class S:\n    if True:\n        def m(self, x):\n            \"\"\"@param x: value.\"\"\"\n            pass\n"
+        self.assertEqual([], self.scan("sample.py", method))
+        self.assertIn("C003", self.codes(self.scan("sample.py", "def f(x):\n    \"\"\"@param x\"\"\"\n    pass\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.py", "def f(x):\n    \"\"\"Example mentions @param x in passing.\"\"\"\n    pass\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.pyi", "def f(x): ...\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.mjs", "function f(x) {}\n")))
+
+    def test_license_and_directive_summary_hiding(self):
+        for text in (
+            "// Copyright 2026 This Function Parses Input\nfn run() {}\n",
+            "// SPDX-FileCopyrightText: Copyright 2026 This Function Parses Input\nfn run() {}\n",
+            "// Licensed under the parser handles retries license\nfn run() {}\n",
+            "// SAFETY: This summary explains ordinary logic.\nfn run() {}\n",
+            "// @param x - This summary explains logic.\nfn run() {}\n",
+        ):
+            self.assertTrue(self.scan("sample.rs", text), text)
+        self.assertEqual([], self.scan("sample.rs", "// Copyright 2026 Example Team\n// Licensed under the MIT license\nfn run() {}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -101,3 +101,5 @@ approval. An exception expires on its stated date.
   is approved.
 - The automated checker passes on the exact pull-request head diff.
 - Sibling code, tests and related documentation were checked.
+
+Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.

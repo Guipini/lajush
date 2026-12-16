@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Receiver, jenis fungsi, literal fungsi dan deklarasi berganda Go; subshell, shift aritmetik, heredoc tidak berpetik dan fungsi bersarang shell; lambda dan dokumentasi terpisah Python; penyembunyian summary melalui lesen/direktif; serta suffix `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` dan `.cts`.
+
 - Code comment checker false positives and bypasses for Python docstrings and string literals, licence lines hiding summaries, shell functions/heredocs/positional parameters, and Go `@param`, unnamed/grouped parameters, interface methods, function types and raw strings.
 
 ### Added
