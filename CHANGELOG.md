@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Raw keyword Rust, method JS bernama keyword, parameter macro $ dan parameter this TS.
+
 - Konteks @param di atas call, direktif Go embed/linkname/noinline, destructure rename JS, macro Rust 2.0 dan SPDX LicenseRef.
 
 - Konteks @returns arrow/lambda/interface, parameter shell dalam expansion bersarang dan fungsi anonymous zsh.

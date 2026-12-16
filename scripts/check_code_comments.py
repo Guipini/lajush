@@ -44,8 +44,7 @@ DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"(encoding|coding)[:=]\s*[\w-]+$", r"fmt:\s*(off|on|skip)$", r"pylint:\s*(disable|enable)=[a-z0-9_,-]+$",
 ))
 KEYWORDS = {
-    "async", "catch", "defer", "else", "for", "go", "if", "match", "return",
-    "switch", "while", "with",
+    "async", "catch", "defer", "else", "go", "return", "switch", "with",
 }
 TYPE_WORDS = {
     "bool", "byte", "char", "double", "float", "int", "long", "short",
@@ -694,7 +693,7 @@ def parameter_names(params, suffix):
                     names.extend(identifiers(binding.split("=", 1)[0]))
             else:
                 pattern = pattern.split(":", 1)[0]
-                found = [name for name in identifiers(pattern) if name not in {"private", "public", "protected", "readonly", "override"}]
+                found = [name for name in identifiers(pattern) if name not in {"private", "public", "protected", "readonly", "override", "this"}]
                 names.extend(found if pattern.strip()[:1] in {"{", "["} else found[:1])
         elif suffix == ".go":
             tokens = value.split()
@@ -1162,7 +1161,7 @@ def find_functions(path, lines, code_lines=None):
                 continue
             if suffix == ".rs" and re.match(r"macro(?:_rules!)?\b", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
-                params = sorted(set(re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
+                params = sorted(set("$" + name for name in re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
                 doc, doc_range = preceding_doc(lines, index, suffix)
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range))
                 continue

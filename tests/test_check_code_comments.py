@@ -271,6 +271,13 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.rs", "pub macro m($x:expr) { $x }\n")))
         self.assertEqual([], self.scan("sample.go", "// SPDX-License-Identifier: LicenseRef-Proprietary\npackage p\nfunc F() {}\n"))
 
+    def test_round_nine_adversarial_cases(self):
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "fn r#match(x: u8) {}\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param match - value.\nfn f(r#match: u8) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "class S {\n  for(x) {}\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "macro_rules! m { ($x:expr) => { $x }; }\n")))
+        self.assertEqual([], self.scan("sample.ts", "/** @param x - value. */\nfunction f(this: S, x: number) {}\n"))
+
 
 if __name__ == "__main__":
     unittest.main()
