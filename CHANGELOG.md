@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Doc terpisah oleh atribut/decorator, konteks @returns dan @param bukan fungsi, arrow/function expression JS tanpa nama, serta fungsi shell bersarang dalam if/case/operator logik.
+
 - Closure literal Rust dalam struct/tuple/array/match, jenis fn pointer, atribut doc berturutan/embedded, pengecam underscore/dollar, jenis JSDoc bersarang dan token SPDX tidak sah.
 
 - Raw identifier Rust, blok komen bersarang, closure multiline/assignment, atribut multiline, staticmethod Python, fungsi shell dalam case, nama Unicode Go, call signature TS dan arrow return JS.

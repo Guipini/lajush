@@ -443,9 +443,23 @@ def check_line_comments(path, lines, changed):
             index += 1
             continue
         end = index
-        while end + 1 < len(lines) and comment_only(end + 1):
-            end += 1
-        if end - index + 1 > 2 and intersects(index + 1, end + 1, changed):
+        comment_count = 1
+        while end + 1 < len(lines):
+            if comment_only(end + 1):
+                end += 1
+                comment_count += 1
+            elif re.match(r"\s*(#\[|@\w+)", lines[end + 1]):
+                probe = end + 1
+                while probe < len(lines) and re.match(r"\s*(#\[|@\w+|\w+\s*[,)]|\])", lines[probe]):
+                    probe += 1
+                if probe < len(lines) and comment_only(probe):
+                    end = probe
+                    comment_count += 1
+                else:
+                    break
+            else:
+                break
+        if comment_count > 2 and intersects(index + 1, end + 1, changed):
             findings.append(Finding(str(path), index + 1, "C001", "comment block exceeds two lines"))
         index = end + 1
     for number, comment in enumerate(comments, 1):
@@ -457,7 +471,15 @@ def check_line_comments(path, lines, changed):
             continue
         content = comment[3].lower().lstrip("/!# ").strip()
         allowed = allowed_directive(comment[3])
-        if allowed and re.match(r"@(param|returns?|throws|exception)\b", content):
+        if allowed and content.startswith("go:generate"):
+            allowed = bool(re.search(r"(\s-|/|\.go\b|=)", content))
+        if allowed and re.match(r"@returns?\b", content):
+            probe = number
+            while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
+                probe += 1
+            following = lines[probe] if probe < len(lines) else ""
+            allowed = bool(re.search(r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)\s*\{|^\s*\w+\s*\([^)]*\)\s*(?::[^;{]+)?\{", following))
+        if allowed and re.match(r"@(param|throws|exception)\b", content):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
@@ -469,7 +491,7 @@ def check_line_comments(path, lines, changed):
                     probe += 1
             following = lines[probe] if probe < len(lines) else ""
             allowed = bool(re.search(
-                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*\w+\s*\([^)]*\)\s*(?:\{|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=",
+                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*\w+\s*\([^)]*\)\s*(?:\{|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
                 following,
             ))
         if allowed and content.startswith("spdx-license-identifier:"):
@@ -561,8 +583,9 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".rs":
         for number, line in enumerate(original or lines, 1):
-            match = re.search(r'#\[(?:doc|cfg_attr\([^]]*doc)\s*=\s*"((?:[^"\\]|\\.)*)"', line)
-            if match and match.group(1).count("\\n") >= 2 and intersects(number, number, changed):
+            match = re.search(r'#\[(?:doc|cfg_attr\([^]]*doc)\s*=\s*(?:concat!\s*\()?"((?:[^"\\]|\\.)*)"', line)
+            embedded = line.count("\\n") + line.count("\\u{000a}") + line.count("\\u{a}")
+            if match and embedded >= 2 and intersects(number, number, changed):
                 findings.append(Finding(str(path), number, "C001", "comment block exceeds two lines"))
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
@@ -695,6 +718,8 @@ def preceding_doc(lines, start, suffix):
         if comment and not lines[index][:comment[0]].strip():
             collected.append((index + 1, lines[index]))
             index -= 1
+        elif re.match(r"#\[|@\w+", block) and collected:
+            index -= 1
         elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
             collected.append((index + 1, lines[index]))
             index -= 1
@@ -767,8 +792,8 @@ def declaration_patterns(suffix):
         ]
     if suffix in {".sh", ".ps1"}:
         return [
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+|&&\s*|\|\|\s*)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+|&&\s*|\|\|\s*)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
         ]
     return [re.compile(r"^\s*(?:[\w:<>\[\].]+\s+)+([A-Za-z_]\w*)\s*\(")]
 
@@ -833,7 +858,7 @@ def shell_body_end(code_lines, index, column=0):
         before = code_lines[index][:column].rstrip()
         if before.endswith(("{", "(")):
             opener = before[-1]
-            start_column = len(before)
+            start_column = len(before) - 1
     if opener is None:
         for probe in range(index, min(len(code_lines), index + 4)):
             match = re.search(r"(?:^|[\s;])(\{|\()(?=\s|$)", code_lines[probe][column if probe == index else 0:])
@@ -860,7 +885,7 @@ def shell_body_end(code_lines, index, column=0):
             char = line[position]
             if char == opener:
                 previous = line[:position].rstrip()
-                if opener == "(" or not previous or previous[-1] in ";&|({":
+                if opener == "(" or not previous or previous[-1] in ";&|({)" or re.search(r"\b(?:then|do|else)$", previous):
                     depth += 1
             elif char == closer:
                 previous = line[:position].rstrip()
@@ -890,7 +915,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
     text = "\n".join(original)
     code_text = "\n".join(masked)
     nested_pattern = re.compile(
-        r"(?:^\s*|[;{]\s*)(?:function\s+[A-Za-z_][\w-]*\s*(?:\(\s*\))?\s*(?:\{|\()"
+        r"(?:^\s*|[;{)]\s*|\b(?:then|do|else)\s+|&&\s*|\|\|\s*)(?:function\s+[A-Za-z_][\w-]*\s*(?:\(\s*\))?\s*(?:\{|\()"
         r"|[A-Za-z_][\w-]*\s*\(\s*\)\s*(?:\{|\())",
         re.M,
     )
@@ -911,7 +936,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
             char = code_text[position]
             if char == opener:
                 previous = code_text[:position].rstrip()
-                if opener == "(" or not previous or previous[-1] in ";&|({":
+                if opener == "(" or not previous or previous[-1] in ";&|({)" or re.search(r"\b(?:then|do|else)$", previous):
                     depth += 1
             elif char == closer:
                 previous = code_text[:position].rstrip()
@@ -1179,6 +1204,16 @@ def find_functions(path, lines, code_lines=None):
                 if names and not any(item[1] == index + 1 and item[3] == names and item[0] in {"fn", "closure"} for item in functions):
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append(("fn", index + 1, index + 1, names, doc, doc_range))
+        if suffix in {".js", ".jsx", ".ts", ".tsx"}:
+            for anonymous in re.finditer(r"(?:\bfunction\s*\*?\s*\(|\(\s*[^)]*\)\s*=>)", code):
+                open_index = code.find("(", anonymous.start())
+                end = balanced_end(code_lines, index, open_index)
+                if not end:
+                    continue
+                names = parameter_names(code[open_index + 1:end[1]], suffix)
+                if names and not any(item[1] == index + 1 and item[3] == names for item in functions):
+                    doc, doc_range = preceding_doc(lines, index, suffix)
+                    functions.append(("function", index + 1, index + 1, names, doc, doc_range))
         if suffix in {".ts", ".tsx"} and re.match(r"\s*\([^)]*\)\s*:", code):
             open_index = code.find("(")
             end = balanced_end(code_lines, index, open_index)

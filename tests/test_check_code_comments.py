@@ -240,6 +240,15 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C002", self.codes(self.scan("sample.rs", "// SPDX-License-Identifier: MIT AND Summary\nfn run() {}\n")))
         self.assertIn("C002", self.codes(self.scan("sample.rs", "// Copyright 2026 Summary Explains Logic Foundation\nfn run() {}\n")))
 
+    def test_round_five_adversarial_cases(self):
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "/// Summary one.\n#[allow(dead_code)]\n/// Summary two.\n#[allow(dead_code)]\n/// @param x - value.\npub fn f(x: i32) {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "// @returns summary explanation.\nvar x = (1)\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "const hs = [(x) => x + 1];\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "register((x) => x + 1);\n")))
+        nested = "# @param $1 - value.\nrun() {\n  if true; then inner() { echo \"$2\"; }; fi\n  echo \"$1\"\n}\n"
+        self.assertEqual(["inner missing @param $2"], [item.message for item in self.scan("sample.sh", nested)])
+        self.assertIn("C002", self.codes(self.scan("sample.js", "// @param x - summary disguised.\nconst y = 1;\n")))
+
 
 if __name__ == "__main__":
     unittest.main()
