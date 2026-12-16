@@ -1575,17 +1575,48 @@ def parse_diff(text):
     return parse_diff_details(text)[0]
 
 
-def scan_file(path, changed):
-    """@param path: source path. @param changed: changed lines or None."""
+def scan_file(path, changed, suffix_override=None):
+    """@param path: source path. @param changed: changed lines or None. @param suffix_override: forced suffix."""
     lines = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()
-    suffix = canonical_suffix(path)
+    suffix = suffix_override or canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
-    findings = check_line_comments(path, masked, changed)
-    findings.extend(check_block_comments(path, masked, changed, lines))
-    findings.extend(check_functions(path, lines, changed, code_lines))
+    probe = path.with_name(path.name + suffix_override) if suffix_override else path
+    findings = check_line_comments(probe, masked, changed)
+    findings.extend(check_block_comments(probe, masked, changed, lines))
+    findings.extend(check_functions(probe, lines, changed, code_lines))
+    if suffix_override:
+        findings = [Finding(str(path), item.line, item.code, item.message) for item in findings]
     # @param item: finding.
     return sorted(set(findings), key=lambda item: (item.path, item.line, item.code, item.message))
+
+
+def include_targets(path):
+    """@param path: source path."""
+    text = path.read_text(errors="ignore")
+    targets = [m.group(1) for m in re.finditer(r'include!\s*\(\s*r#*"([^"]+)"#*\s*\)', text)]
+    for match in re.finditer(r'include!\s*\(\s*concat!\s*\(([^)]*)\)\s*\)', text):
+        targets.append("".join(re.findall(r'"([^"]*)"', match.group(1))))
+    targets += [m.group(1) for m in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?path\s*=\s*"([^"]+)"', text)]
+    for match in re.finditer(r'^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;', text, re.M):
+        for candidate in (path.parent / (match.group(1) + ".rs"), path.parent / match.group(1) / "mod.rs"):
+            if candidate.is_file():
+                targets.append(str(candidate.relative_to(path.parent)))
+    return targets
+
+
+def scan_included(path, seen):
+    """@param path: source path. @param seen: visited real paths."""
+    findings = []
+    for include in include_targets(path):
+        target = (path.parent / include).resolve()
+        if not target.is_file() or target in seen:
+            continue
+        seen.add(target)
+        override = ".rs" if not path_suffix(target) else None
+        findings.extend(scan_file(target, None, override))
+        findings.extend(scan_included(target, seen))
+    return findings
 
 
 def main(argv=None):
@@ -1607,18 +1638,22 @@ def main(argv=None):
                 if target.is_file():
                     findings.extend(scan_file(target, None))
                 elif target.is_dir():
-                    for child in sorted(target.rglob("*")):
-                        if child.is_file() and is_source(child):
-                            findings.extend(scan_file(child, None))
+                    seen_dirs = set()
+                    stack = [target]
+                    while stack:
+                        directory = stack.pop()
+                        if directory in seen_dirs:
+                            continue
+                        seen_dirs.add(directory)
+                        for child in sorted(directory.iterdir()):
+                            resolved = child.resolve()
+                            if resolved.is_dir():
+                                stack.append(resolved)
+                            elif resolved.is_file() and is_source(resolved):
+                                findings.extend(scan_file(resolved, None))
             elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
-                text = path.read_text(errors="ignore")
-                includes = [m.group(1) for m in re.finditer(r'include!\s*\(\s*"([^"]+)"\s*\)', text)]
-                includes += [m.group(1) for m in re.finditer(r'#\[path\s*=\s*"([^"]+)"\s*\]', text)]
-                for include in includes:
-                    target = (path.parent / include).resolve()
-                    if target.is_file():
-                        findings.extend(scan_file(target, None))
+                findings.extend(scan_included(path, {path.resolve()}))
     else:
         for path in collect_paths(args.paths or ["."], args.exclude):
             findings.extend(scan_file(path, None))
