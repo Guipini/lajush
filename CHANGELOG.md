@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Closure literal Rust dalam struct/tuple/array/match, jenis fn pointer, atribut doc berturutan/embedded, pengecam underscore/dollar, jenis JSDoc bersarang dan token SPDX tidak sah.
+
 - Raw identifier Rust, blok komen bersarang, closure multiline/assignment, atribut multiline, staticmethod Python, fungsi shell dalam case, nama Unicode Go, call signature TS dan arrow return JS.
 
 - Blok doc berturutan melebihi dua baris, method/arrow/interface JS dan TS, pengecam Unicode, regex literal JS, string multiline Java/Kotlin/Swift/TOML/C#, heredoc PHP/Ruby, closure static/const Rust dan nama fungsi shell bertitik.

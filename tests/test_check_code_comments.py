@@ -229,6 +229,17 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.ts", "interface I {\n  (x: string): void;\n}\n")))
         self.assertIn("C003", self.codes(self.scan("sample.js", "function make() { return (x) => x; }\n")))
 
+    def test_round_four_adversarial_cases(self):
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "fn run() { let s = S { handler: |x| x }; }\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "struct S(fn(x: u8));\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param cb - value.\nfn f(cb: Box<dyn Fn(u8)>) {}\n"))
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "#[doc = \"Summary one.\"]\n#[doc = \"Summary two.\"]\n#[doc = \"Summary three.\"]\nfn run() {}\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param _x - value.\nfn f(_x: u8) {}\n"))
+        self.assertEqual([], self.scan("sample.js", "/** @param $x - value. */\nfunction f($x) {}\n"))
+        self.assertEqual([], self.scan("sample.js", "/** @param {{a: {b: string}}} opts - value. */\nfunction f(opts) {}\n"))
+        self.assertIn("C002", self.codes(self.scan("sample.rs", "// SPDX-License-Identifier: MIT AND Summary\nfn run() {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.rs", "// Copyright 2026 Summary Explains Logic Foundation\nfn run() {}\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

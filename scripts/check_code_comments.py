@@ -29,10 +29,10 @@ DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"spdx-license-identifier:\s*\(?[a-z0-9.+-]+(\s+(and|or|with)\s+\(?[a-z0-9.+-]+\)?)*\)?$",
     r"spdx-filecopyrighttext:\s*copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,2}\.?$",
     r"copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,2}\.?$",
-    r"copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,6}(inc|ltd|llc|foundation|team|project|contributors|gmbh|s\.a\.|b\.v\.)\.?$",
+    r"copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){0,2}(inc|ltd|llc|foundation|team|project|contributors|gmbh|s\.a\.|b\.v\.)\.?$",
     r"licensed under (the )?(mit|isc|unlicense|zlib|apache(?: license)?(?:,? version [\d.]+)?|bsd(?: [\d]-clause)?|gnu (?:lesser |affero )?general public license(?: v?[\d.]+)?|mozilla public license(?: [\d.]+)?|eclipse public license(?: [\d.]+)?|boost software license(?: [\d.]+)?)( license| licence)?\.?$",
     r"all rights reserved\.?$",
-    r"@(param|throws|exception)\s+(\{[^}]+\}\s*)?\[?\*{0,2}\$?([a-z_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
+    r"@(param|throws|exception)\s+(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}\s*)?\[?\*{0,2}\$?([a-z_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
     r"@returns?\b",
     r"safety:\s*\S", r"go:(generate|embed|linkname)\b.*$", r"go:(build|noinline|nosplit|uintptrescapes|systemstack|nowritebarrier|yeswritebarrier)\b.*$", r"export\s+\w+$", r"line\s+[\w./-]+:\d+(?::\d+)?$",
     r"nolint(?::[a-z0-9_,-]+)?(?:\s+//\s+\S.*)?$", r"eslint-(disable|enable)(?:-next-line|-line)?(?:\s+[a-z0-9@/_-]+(?:\s*,\s*[a-z0-9@/_-]+)*)?(?:\s+--\s+\S.*)?$",
@@ -438,7 +438,7 @@ def check_line_comments(path, lines, changed):
             if item and not lines[position][:item[0]].strip():
                 return True
             stripped = lines[position].strip()
-            return bool(re.fullmatch(r"/\*.*\*/", stripped) or re.match(r"(?:/\*\*|/\*!|\*(?:\s|$))", stripped))
+            return bool(re.fullmatch(r"/\*.*\*/", stripped) or re.match(r"(?:/\*\*|/\*!|\*(?:\s|$)|#\[(?:doc|cfg_attr\([^]]*doc\s*=))", stripped))
         if not comment_only(index):
             index += 1
             continue
@@ -472,6 +472,18 @@ def check_line_comments(path, lines, changed):
                 r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*\w+\s*\([^)]*\)\s*(?:\{|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=",
                 following,
             ))
+        if allowed and content.startswith("spdx-license-identifier:"):
+            tokens = re.findall(r"[A-Za-z0-9.+-]+", content.split(":", 1)[1])
+            known = {"mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "gpl-2.0", "gpl-3.0", "lgpl-2.1", "lgpl-3.0", "agpl-3.0", "mpl-2.0", "isc", "unlicense", "zlib", "epl-2.0", "eupl-1.2", "cc0-1.0", "bsl-1.0", "and", "or", "with", "classpath-exception-2.0", "llvm-exception", "openssl-exception"}
+            allowed = bool(tokens) and all(token.lower() in known or token.startswith("LicenseRef-") for token in tokens)
+        if re.match(r"@param\b", content):
+            probe = number
+            while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
+                probe += 1
+            following = "\n".join(lines[probe:probe + 6])
+            if re.search(r"\binterface\s*\{", following):
+                param = re.search(r"@param\s+(\w+)", content)
+                allowed = bool(param and re.search(r"\b" + param.group(1) + r"\b[^)]*\)", following))
         if allowed and content.startswith("go:build"):
             tags = re.findall(r"[a-z0-9_]+", content[len("go:build"):])
             known = {"linux", "windows", "darwin", "freebsd", "openbsd", "netbsd", "dragonfly", "solaris", "illumos", "aix", "android", "ios", "js", "wasip1", "plan9", "amd64", "arm64", "arm", "386", "ppc64", "ppc64le", "s390x", "mips", "mipsle", "mips64", "mips64le", "riscv64", "loong64", "wasm", "unix", "ignore", "cgo", "race", "msan", "asan"}
@@ -547,6 +559,11 @@ def check_block_comments(path, lines, changed, original=None):
             body_lines = [line for line in body_lines if line]
             if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
+    if canonical_suffix(path) == ".rs":
+        for number, line in enumerate(original or lines, 1):
+            match = re.search(r'#\[(?:doc|cfg_attr\([^]]*doc)\s*=\s*"((?:[^"\\]|\\.)*)"', line)
+            if match and match.group(1).count("\\n") >= 2 and intersects(number, number, changed):
+                findings.append(Finding(str(path), number, "C001", "comment block exceeds two lines"))
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -597,7 +614,7 @@ def split_top_level(text):
 
 def identifiers(text):
     """@param text: parameter pattern text."""
-    return re.findall(r"[^\W\d_$][\w$]*", text.replace("r#", ""))
+    return re.findall(r"[_$][\w$]*|[^\W\d_][\w$]*", text.replace("r#", ""))
 
 
 def parameter_names(params, suffix):
@@ -662,14 +679,14 @@ def preceding_doc(lines, start, suffix):
     """@param lines: source lines. @param start: declaration line. @param suffix: file suffix."""
     index = start - 1
     while index >= 0 and re.match(r"\s*(#\[|@\w+|\[)", lines[index]):
-        if lines[index].strip().startswith("#[doc"):
+        if lines[index].strip().startswith("#[doc") or "doc =" in lines[index] or "doc=" in lines[index]:
             break
         index -= 1
     if index >= 0 and lines[index].strip().endswith(")]"):
         probe = index
         while probe >= 0 and "#[" not in lines[probe]:
             probe -= 1
-        if probe >= 0:
+        if 0 <= probe < index:
             index = probe - 1
     collected = []
     while index >= 0:
@@ -678,7 +695,7 @@ def preceding_doc(lines, start, suffix):
         if comment and not lines[index][:comment[0]].strip():
             collected.append((index + 1, lines[index]))
             index -= 1
-        elif block.startswith("#[doc"):
+        elif block.startswith("#[doc") or (block.startswith("#[cfg_attr") and "doc" in block):
             collected.append((index + 1, lines[index]))
             index -= 1
         elif block.startswith(("*", "/*", "<#")) or block.endswith("*/"):
@@ -1141,6 +1158,27 @@ def find_functions(path, lines, code_lines=None):
                     doc = "\n".join(part for part in (doc, py_doc) if part)
                     doc_range = (min(doc_range[0], py_range[0]), max(doc_range[1], py_range[1])) if doc_range else py_range
             functions.append((match.group(1), index + 1, body_end, parameter_names(params_text, suffix), doc, doc_range))
+        if suffix == ".rs":
+            for closure in re.finditer(r"(?:async\s+)?(?:move\s+)?\|([^|]{1,160})\|", code):
+                params_text = closure.group(1).strip()
+                if not params_text or any(token in params_text for token in ("==", "&&", "=>", ";")):
+                    continue
+                if not re.fullmatch(r"[\w\s:,&<>()\[\]{}._#*]+", params_text):
+                    continue
+                names = parameter_names(params_text, suffix)
+                if names and not any(item[1] == index + 1 and item[3] == names for item in functions):
+                    doc, doc_range = preceding_doc(lines, index, suffix)
+                    functions.append(("closure", index + 1, index + 1, names, doc, doc_range))
+            for pointer in re.finditer(r"\b(?:fn|Fn|FnMut|FnOnce)\s*\(", code):
+                open_index = pointer.end() - 1
+                end = balanced_end(code_lines, index, open_index)
+                if not end:
+                    continue
+                named = [part for part in split_top_level(code[open_index + 1:end[1]]) if ":" in part]
+                names = parameter_names(", ".join(named), suffix) if named else []
+                if names and not any(item[1] == index + 1 and item[3] == names and item[0] in {"fn", "closure"} for item in functions):
+                    doc, doc_range = preceding_doc(lines, index, suffix)
+                    functions.append(("fn", index + 1, index + 1, names, doc, doc_range))
         if suffix in {".ts", ".tsx"} and re.match(r"\s*\([^)]*\)\s*:", code):
             open_index = code.find("(")
             end = balanced_end(code_lines, index, open_index)
@@ -1191,11 +1229,11 @@ def find_functions(path, lines, code_lines=None):
 
 def documented_params(doc):
     """@param doc: documentation comment text."""
-    name = r"\[?\*{0,2}(?:r#)?(\$?[^\W\d_]\w*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
+    name = r"\[?\*{0,2}(?:r#)?(\$?[_$]*[^\W\d_]\w*|\$?\d+|\$@|\$\*|_)(?:=[^\]\s]*)?\]?"
     found = []
     for pattern in (
-        r"@param[ \t]+(?:\{[^}]+\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",
-        r"(?:^|[;\n]|/\*\*?|\"\"\"|\'\'\')[ \t]*(?:///?|#|\*)?[ \t]*@param[ \t]+(?:\{[^}]+\}[ \t]*)?" + name + r"[ \t]+(?=\S*[^\W_])(?![@\-:\u2014])\S",
+        r"@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]*[-:\u2014][ \t]*(?=\S*[^\W_])\S",
+        r"(?:^|[;\n]|/\*\*?|\"\"\"|\'\'\')[ \t]*(?:///?|#|\*)?[ \t]*@param[ \t]+(?:\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}[ \t]*)?" + name + r"[ \t]+(?=\S*[^\W_])(?![@\-:\u2014])\S",
     ):
         for match in re.finditer(pattern, doc, re.M):
             value = match.group(1).split(".")[0]
