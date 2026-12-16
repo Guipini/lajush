@@ -688,7 +688,7 @@ def parameter_names(params, suffix):
         elif suffix in {".js", ".jsx", ".ts", ".tsx"}:
             pattern = value.rstrip("?").lstrip(".")
             if pattern.strip().startswith("{") and ":" in pattern:
-                inner = pattern.strip()[1:pattern.rfind("}")] if "}" in pattern else pattern
+                inner = pattern.strip()[1:pattern.rfind("}")] if "}" in pattern else pattern.strip().lstrip("{")
                 for entry in split_top_level(inner):
                     binding = entry.split(":", 1)[1] if ":" in entry and not entry.strip().startswith("{") else entry
                     names.extend(identifiers(binding.split("=", 1)[0]))
