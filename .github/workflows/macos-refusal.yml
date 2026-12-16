@@ -12,6 +12,7 @@ on:
   pull_request:
     paths:
       - install.sh
+      - README.md
       - e2e-sandbox/installer_test.py
       - .github/workflows/macos-refusal.yml
 
