@@ -336,6 +336,18 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual(".rs", CHECKER.canonical_suffix(Path("a.rsé")))
         self.assertIn("C002", self.codes(self.scan("a.rsé", "// Summary explains logic.\nfn run() {}\n")))
 
+    def test_include_mod_symlink_targets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "evil.rs").write_text("// Summary explains logic.\nfn f(x: u8) {}\n")
+            (root / "lib.rs").write_text('include!("evil.rs");\n')
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}))
+            (root / "lib.rs").write_text("mod evil;\n")
+            self.assertTrue(CHECKER.scan_included(root / "lib.rs", {(root / "lib.rs").resolve()}))
+            link = root / "link.rs"
+            link.symlink_to(root / "evil.rs")
+            self.assertTrue(CHECKER.scan_file(link.resolve(), None, ".rs"))
+
 
 if __name__ == "__main__":
     unittest.main()

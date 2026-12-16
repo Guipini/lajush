@@ -726,6 +726,20 @@ def check_block_comments(path, lines, changed, original=None):
                 findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
             if intersects(start, end, changed):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
+    if canonical_suffix(path) == ".rs":
+        joined = "\n".join(original or lines)
+        for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
+            if match.group(3):
+                target = (path.parent / match.group(3))
+                content = target.read_text(errors="ignore") if target.is_file() else ""
+                embedded = content.count("\n")
+            elif match.group(2) is not None:
+                embedded = match.group(2).count("\n")
+            else:
+                embedded = (match.group(1) or "").count("\\n") + (match.group(1) or "").count("\\u{a}")
+            start = joined.count("\n", 0, match.start()) + 1
+            if embedded >= 2 and intersects(start, start, changed):
+                findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -1591,17 +1605,34 @@ def scan_file(path, changed, suffix_override=None):
     return sorted(set(findings), key=lambda item: (item.path, item.line, item.code, item.message))
 
 
+def decode_rust_string(value):
+    """@param value: Rust string literal content."""
+    def decode_match(match):
+        """@param match: escape match."""
+        return chr(int(match.group(1), 16))
+    value = re.sub(r"\\u\{([0-9a-fA-F]+)\}", decode_match, value)
+    value = re.sub(r"\\x([0-9a-fA-F]{2})", decode_match, value)
+    return value.replace("\\\\", "\\")
+
+
 def include_targets(path):
     """@param path: source path."""
     text = path.read_text(errors="ignore")
-    targets = [m.group(1) for m in re.finditer(r'include!\s*\(\s*r#*"([^"]+)"#*\s*\)', text)]
-    for match in re.finditer(r'include!\s*\(\s*concat!\s*\(([^)]*)\)\s*\)', text):
-        targets.append("".join(re.findall(r'"([^"]*)"', match.group(1))))
-    targets += [m.group(1) for m in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?path\s*=\s*"([^"]+)"', text)]
-    for match in re.finditer(r'^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;', text, re.M):
-        for candidate in (path.parent / (match.group(1) + ".rs"), path.parent / match.group(1) / "mod.rs"):
+    targets = [decode_rust_string(m.group(1)) for m in re.finditer(r'include\s*!\s*[\(\{\[]\s*(?:r#*)?"([^"]+)"#*\s*[\)\}\]]', text)]
+    for match in re.finditer(r'include\s*!\s*[\(\{\[]\s*concat!\s*\((.*?)\)\s*[\)\}\]]', text, re.S):
+        if "env!" not in match.group(1):
+            targets.append("".join(decode_rust_string(part) for part in re.findall(r'(?:r#*)?"([^"]*)"#*', match.group(1))))
+    targets += [decode_rust_string(m.group(1)) for m in re.finditer(r'#\s*\[\s*(?:cfg_attr\(.*?,\s*)?path\s*=\s*(?:r#*)?"([^"]+)"', text, re.S)]
+    inline = [m.group(1) for m in re.finditer(r'\bmod\s+(?:r#)?(\w+)\s*\{', text)]
+    for match in re.finditer(r'\bmod\s+(?:r#)?(\w+)\s*;', text):
+        name = match.group(1)
+        candidates = [path.parent / (name + ".rs"), path.parent / name / "mod.rs", path.parent / path.stem / (name + ".rs"), path.parent / path.stem / name / "mod.rs"]
+        candidates += [path.parent / outer / (name + ".rs") for outer in inline]
+        candidates += [path.parent / outer / name / "mod.rs" for outer in inline]
+        for candidate in candidates:
             if candidate.is_file():
                 targets.append(str(candidate.relative_to(path.parent)))
+                break
     return targets
 
 
@@ -1613,8 +1644,7 @@ def scan_included(path, seen):
         if not target.is_file() or target in seen:
             continue
         seen.add(target)
-        override = ".rs" if not path_suffix(target) else None
-        findings.extend(scan_file(target, None, override))
+        findings.extend(scan_file(target, None, ".rs"))
         findings.extend(scan_included(target, seen))
     return findings
 
@@ -1636,7 +1666,8 @@ def main(argv=None):
             if path.is_symlink():
                 target = path.resolve()
                 if target.is_file():
-                    findings.extend(scan_file(target, None))
+                    findings.extend(scan_file(target, None, ".rs"))
+                    findings.extend(scan_included(target, {target}))
                 elif target.is_dir():
                     seen_dirs = set()
                     stack = [target]
@@ -1650,7 +1681,8 @@ def main(argv=None):
                             if resolved.is_dir():
                                 stack.append(resolved)
                             elif resolved.is_file() and is_source(resolved):
-                                findings.extend(scan_file(resolved, None))
+                                findings.extend(scan_file(resolved, None, ".rs" if child.is_symlink() else None))
+                                findings.extend(scan_included(resolved, {resolved}))
             elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
                 findings.extend(scan_included(path, {path.resolve()}))
