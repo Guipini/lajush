@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Bypass suffix tidak dikenali, folder vendor/build/dist/target bersarang, kredit dokumentasi fixture/vendor/generated, rename/mode-only diff dan laluan Unicode berpetik dalam checker komen kod.
+
 - Raw keyword Rust, method JS bernama keyword, parameter macro $ dan parameter this TS.
 
 - Konteks @param di atas call, direktif Go embed/linkname/noinline, destructure rename JS, macro Rust 2.0 dan SPDX LicenseRef.

@@ -1,0 +1,6 @@
+/.github/workflows/code-comment-gate.yml @UntaDotMy
+/.github/CODEOWNERS @UntaDotMy
+/.gitattributes @UntaDotMy
+/scripts/check_code_comments.py @UntaDotMy
+/tests/test_check_code_comments.py @UntaDotMy
+/docs/code-comment-standard.md @UntaDotMy

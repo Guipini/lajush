@@ -103,3 +103,22 @@ approval. An exception expires on its stated date.
 - Sibling code, tests and related documentation were checked.
 
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
+
+## Repository enforcement settings
+
+The workflow alone is advisory until a repository ruleset protects `dev`.
+Required settings: active ruleset for exactly `refs/heads/dev`, empty
+bypass list, block deletions and force pushes, require a pull request, and
+require the `code-comments` status check from GitHub Actions with branches
+up to date before merging. Gate-policy paths are listed in
+`.github/CODEOWNERS`; requiring code-owner approval also requires a second
+reviewer identity, because a pull-request author cannot approve the same pull
+request. Until the ruleset readback proves those settings, the gate must not
+be described as server-side enforced.
+
+Unknown text suffixes fail closed as source. Only explicit fixture,
+generated, vendored and build-output roots in the workflow are excluded;
+nested directories named `vendor`, `build`, `dist` or `target` are scanned.
+Documentation credit requires an added line in a qualified README, changelog,
+contributing, security, support or `docs/` document; fixture, vendor,
+generated and source-like double-suffix files do not qualify.

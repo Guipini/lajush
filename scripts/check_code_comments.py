@@ -14,17 +14,56 @@ from pathlib import Path
 
 
 SOURCE_SUFFIXES = {
-    ".bash", ".c", ".cc", ".cjs", ".cpp", ".cs", ".cts", ".go", ".h", ".hpp",
-    ".java", ".js", ".jsx", ".ksh", ".kt", ".mjs", ".mts", ".php", ".ps1",
-    ".py", ".pyi", ".rb", ".rs", ".sh", ".swift", ".toml", ".ts", ".tsx",
-    ".yaml", ".yml", ".zsh",
+    ".astro", ".awk", ".bash", ".bat", ".bzl", ".c", ".cbl", ".cc", ".cfc",
+    ".cfm", ".cjs", ".clj", ".cljs", ".cljc", ".cmd", ".cpp", ".cr", ".cs",
+    ".css", ".cts", ".cu", ".cuh", ".d", ".dart", ".elm", ".erl", ".ets",
+    ".ex", ".exs", ".fish", ".fs", ".fsi", ".fsx", ".go", ".gradle",
+    ".groovy", ".h", ".hbs", ".hpp", ".hs", ".htm", ".html", ".inc", ".ini",
+    ".java", ".jl", ".js", ".json5", ".jsonc", ".jsx", ".ksh", ".kt", ".kts",
+    ".less", ".lhs", ".lua", ".luau", ".m", ".mjs", ".mm", ".mod", ".mts",
+    ".nim", ".nix", ".pas", ".php", ".pl", ".pm", ".pp", ".properties",
+    ".ps1", ".psd1", ".psm1", ".py", ".pyi", ".pyx", ".pxd", ".r", ".rb",
+    ".res", ".resi", ".rpy", ".rs", ".sass", ".scala", ".sc", ".scss",
+    ".sed", ".sh", ".sol", ".sql", ".svelte", ".swift", ".tf", ".tfvars",
+    ".toml", ".ts", ".tsx", ".vb", ".vbs", ".vue", ".xml", ".yaml", ".yml",
+    ".zig", ".zsh", ".cfg", ".cmake", ".conf", ".env", ".hcl", ".mk",
 }
 SUFFIX_ALIASES = {
-    ".bash": ".sh", ".cjs": ".js", ".cts": ".ts", ".ksh": ".sh",
-    ".mjs": ".js", ".mts": ".ts", ".pyi": ".py", ".zsh": ".sh",
+    ".astro": ".js", ".awk": ".sh", ".bash": ".sh", ".bzl": ".sh",
+    ".cfg": ".sh", ".cjs": ".js", ".cmake": ".sh", ".cmd": ".bat",
+    ".conf": ".sh", ".cts": ".ts", ".elm": ".sql", ".env": ".sh",
+    ".ets": ".ts", ".fish": ".sh", ".gradle": ".java", ".groovy": ".java",
+    ".hcl": ".sh", ".hs": ".sql", ".ini": ".sh", ".jl": ".sh",
+    ".json5": ".js", ".jsonc": ".js", ".ksh": ".sh", ".kts": ".java",
+    ".lhs": ".sql", ".lua": ".sql", ".luau": ".sql", ".mk": ".sh",
+    ".mjs": ".js", ".mts": ".ts", ".nix": ".sh", ".pl": ".sh", ".pm": ".sh",
+    ".properties": ".sh", ".psd1": ".ps1", ".psm1": ".ps1", ".pxd": ".py",
+    ".pyi": ".py", ".pyx": ".py", ".r": ".sh", ".rpy": ".py",
+    ".scala": ".java", ".sc": ".java", ".sed": ".sh", ".sql": ".sql",
+    ".svelte": ".js", ".tf": ".sh", ".tfvars": ".sh", ".vue": ".js",
+    ".zsh": ".sh",
 }
-DOC_SUFFIXES = {".adoc", ".md", ".rst", ".txt"}
-SKIP_DIRS = {".git", "build", "dist", "node_modules", "target", "vendor"}
+SPECIAL_SOURCE_NAMES = {
+    ".dockerignore": ".sh", ".editorconfig": ".sh", ".envrc": ".sh",
+    ".gitattributes": ".sh", ".gitignore": ".sh", "brewfile": ".rb",
+    "build": ".sh", "build.bazel": ".sh", "cmakelists.txt": ".sh",
+    "containerfile": ".sh", "dockerfile": ".sh", "gemfile": ".rb",
+    "gnumakefile": ".sh", "jenkinsfile": ".java", "justfile": ".sh",
+    "makefile": ".sh", "podfile": ".rb", "rakefile": ".rb",
+    "vagrantfile": ".rb", "workspace": ".sh", "workspace.bazel": ".sh",
+}
+NON_SOURCE_SUFFIXES = {
+    ".7z", ".a", ".bin", ".bz2", ".class", ".csv", ".dat", ".diff", ".dll",
+    ".dylib", ".err", ".example", ".expected", ".gif", ".golden", ".gz",
+    ".ico", ".jar", ".jpeg", ".jpg", ".json", ".jsonl", ".lock", ".log",
+    ".map", ".o", ".obj", ".out", ".patch", ".pdf", ".png", ".probes",
+    ".pyc", ".pyo", ".sample", ".snap", ".snapshot", ".so", ".svg", ".tar",
+    ".tsv", ".wasm", ".webp", ".xz", ".zip",
+}
+DOC_SUFFIXES = {".adoc", ".md", ".mdc", ".rst", ".txt"}
+DOC_BASENAMES = ("readme", "changelog", "contributing", "security", "support")
+UNQUALIFIED_DOC_DIRS = {"build", "dist", "fixtures", "generated", "node_modules", "target", "vendor"}
+HASH_SUFFIXES = {".ex", ".exs", ".ps1", ".py", ".rb", ".sh", ".toml", ".yaml", ".yml"}
 DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"spdx-license-identifier:\s*\(?[a-z0-9.+-]+(\s+(and|or|with)\s+\(?[a-z0-9.+-]+\)?)*\)?$",
     r"spdx-filecopyrighttext:\s*copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,2}\.?$",
@@ -73,9 +112,23 @@ def parse_args(argv):
     return parser.parse_args(argv)
 
 
+def normalized_name(path):
+    """@param path: candidate file path."""
+    return path.name.rstrip(" .").lower()
+
+
+def path_suffix(path):
+    """@param path: candidate file path."""
+    name = normalized_name(path)
+    if name in SPECIAL_SOURCE_NAMES:
+        return SPECIAL_SOURCE_NAMES[name]
+    match = re.search(r"(\.[a-z0-9][a-z0-9+-]*)$", name)
+    return match.group(1) if match else ""
+
+
 def canonical_suffix(path):
     """@param path: candidate file path."""
-    suffix = path.suffix.lower()
+    suffix = path_suffix(path)
     if suffix:
         return SUFFIX_ALIASES.get(suffix, suffix)
     if path.is_file():
@@ -93,14 +146,27 @@ def canonical_suffix(path):
             return ".rb"
         if re.search(r"\bphp\b", first):
             return ".php"
+        if re.search(r"\bperl\b", first):
+            return ".sh"
     return ".sh"
 
 
 def is_source(path):
     """@param path: candidate file path."""
-    if path.suffix.lower() in SOURCE_SUFFIXES:
+    name = normalized_name(path)
+    if name in SPECIAL_SOURCE_NAMES:
         return True
-    if path.suffix or not path.is_file():
+    suffix = path_suffix(path)
+    parts = ["." + part for part in name.split(".") if part]
+    if any(part in SOURCE_SUFFIXES for part in parts):
+        return True
+    if suffix in DOC_SUFFIXES or suffix in NON_SOURCE_SUFFIXES:
+        return False
+    if suffix:
+        return True
+    if name.startswith(".") and len(name) > 1 and name != ".ds_store":
+        return True
+    if not path.is_file():
         return False
     try:
         first = path.read_text(errors="ignore").splitlines()[0]
@@ -109,16 +175,32 @@ def is_source(path):
     return bool(re.match(r"#!.*\b(?:ba|z|k)?sh\b|#!.*\bpython[\d.]*\b|#!.*\b(?:node|deno|bun|pwsh|powershell)\b|#!.*\bruby\b|#!.*\bperl\b|#!.*\bphp\b", first))
 
 
-def is_documentation(path):
-    """@param path: changed file path."""
-    name = path.name.lower()
-    return path.suffix.lower() in DOC_SUFFIXES or name.startswith("changelog")
+def is_documentation(path, patterns=()):
+    """@param path: changed file path. @param patterns: exclusion globs."""
+    if excluded(path, patterns):
+        return False
+    parts = [part.lower() for part in path.parts]
+    if UNQUALIFIED_DOC_DIRS.intersection(parts):
+        return False
+    name = normalized_name(path)
+    components = ["." + part for part in name.split(".") if part]
+    if any(part in SOURCE_SUFFIXES for part in components[:-1]):
+        return False
+    suffix = path_suffix(path)
+    stem = name[:-len(suffix)] if suffix else name
+    if "generated" in stem:
+        return False
+    if stem in DOC_BASENAMES or any(stem.startswith(base + "-") or stem.startswith(base + "_") for base in DOC_BASENAMES):
+        return suffix in DOC_SUFFIXES
+    if "docs" in parts or "documentation" in parts:
+        return suffix in DOC_SUFFIXES
+    return len(parts) == 1 and suffix in {".adoc", ".md", ".rst"}
 
 
 def excluded(path, patterns):
     """@param path: candidate path. @param patterns: exclusion globs."""
     text = path.as_posix()
-    return any(fnmatch.fnmatch(text, pattern) for pattern in patterns)
+    return any(fnmatch.fnmatch(text, pattern) or fnmatch.fnmatch(text, pattern.rstrip("/") + "/*") for pattern in patterns)
 
 
 def collect_paths(paths, patterns):
@@ -128,10 +210,8 @@ def collect_paths(paths, patterns):
         path = Path(raw)
         if path.is_dir():
             for child in sorted(path.rglob("*")):
-                if child.is_file() and is_source(child):
-                    if not SKIP_DIRS.intersection(child.parts):
-                        if not excluded(child, patterns):
-                            found.append(child)
+                if child.is_file() and ".git" not in child.parts and is_source(child) and not excluded(child, patterns):
+                    found.append(child)
         elif path.is_file() and is_source(path) and not excluded(path, patterns):
             found.append(path)
     return found
@@ -232,9 +312,9 @@ def mask_multiline(lines, suffix):
                 index = end + 2
                 in_block = False
                 continue
-            if suffix not in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"} and line.startswith("//", index):
+            if suffix not in HASH_SUFFIXES and line.startswith("//", index):
                 break
-            if suffix in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"} and line[index] == "#":
+            if suffix in HASH_SUFFIXES and line[index] == "#":
                 break
             if line.startswith("/*", index) and suffix not in {".py", ".sh"}:
                 in_block = True
@@ -338,7 +418,7 @@ def mask_python_strings(lines):
 
 def mask_block_comments(lines, suffix):
     """@param lines: string-masked lines. @param suffix: lowercase file suffix."""
-    if suffix in {".py", ".rb", ".sh", ".toml", ".yaml", ".yml"}:
+    if suffix in HASH_SUFFIXES or suffix in {".bat", ".html", ".sql"}:
         return list(lines)
     masked = []
     depth = 0
@@ -382,11 +462,25 @@ def mask_line_comments(lines, suffix):
 def line_comment(line, suffix):
     """@param line: source line. @param suffix: lowercase file suffix."""
     masked = mask_strings(line, suffix)
+    if suffix == ".bat":
+        masked = masked.lower()
     markers = ["//"]
-    if suffix in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"}:
+    if suffix in HASH_SUFFIXES:
         markers = ["#"]
-    elif suffix in {".php"}:
+    elif suffix == ".php":
         markers = ["//", "#"]
+    elif suffix == ".sql":
+        markers = ["--"]
+    elif suffix == ".erl":
+        markers = ["%"]
+    elif suffix in {".clj", ".cljs", ".cljc"}:
+        markers = [";"]
+    elif suffix == ".html":
+        markers = ["<!--"]
+    elif suffix == ".bat":
+        markers = ["::", "rem "]
+    elif suffix == ".css":
+        markers = []
     for marker in markers:
         start = masked.find(marker)
         while start >= 0:
@@ -602,6 +696,14 @@ def check_block_comments(path, lines, changed, original=None):
             embedded = line.count("\\n") + line.count("\\u{000a}") + line.count("\\u{a}")
             if match and embedded >= 2 and intersects(number, number, changed):
                 findings.append(Finding(str(path), number, "C001", "comment block exceeds two lines"))
+    for pattern in (r"<!--.*?-->", r"--\[\[.*?\]\]"):
+        for match in re.finditer(pattern, text, re.S):
+            start = text.count("\n", 0, match.start()) + 1
+            end = text.count("\n", 0, match.end()) + 1
+            if end - start + 1 > 2 and intersects(start, end, changed):
+                findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
+            if intersects(start, end, changed):
+                findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".ps1":
         for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
@@ -1345,19 +1447,69 @@ def check_functions(path, lines, changed, code_lines=None):
     return findings
 
 
-def parse_diff(text):
+def decode_git_path(raw):
+    """@param raw: raw diff path."""
+    raw = raw.strip().split("\t")[0]
+    if raw.startswith('"') and raw.endswith('"'):
+        body = raw[1:-1]
+        data = bytearray()
+        index = 0
+        while index < len(body):
+            char = body[index]
+            if char == "\\" and index + 1 < len(body):
+                nxt = body[index + 1]
+                if nxt in "01234567":
+                    digits = body[index + 1:index + 4]
+                    digits = re.match(r"[0-7]{1,3}", digits).group(0)
+                    data.append(int(digits, 8))
+                    index += 1 + len(digits)
+                    continue
+                data.extend({"n": b"\n", "t": b"\t", "r": b"\r"}.get(nxt, nxt.encode()))
+                index += 2
+            else:
+                data.extend(char.encode())
+                index += 1
+        raw = data.decode(errors="ignore")
+    return raw[2:] if raw.startswith(("a/", "b/")) else raw
+
+
+def parse_diff_details(text):
     """@param text: unified diff text."""
     changed = {}
+    added = {}
     current = None
+    old_path = None
     line_number = 0
     for line in text.splitlines():
-        if line.startswith("+++ "):
-            raw = line[4:].strip().strip('"')
+        if line.startswith("diff --git "):
+            rest = line[11:]
+            match = re.match(r'a/(.+) b/(.+)$', rest)
+            current = decode_git_path("b/" + match.group(2)) if match else None
+            old_path = decode_git_path("a/" + match.group(1)) if match else None
+        elif line.startswith("rename from ") or line.startswith("copy from "):
+            old_path = decode_git_path(line.split(" from ", 1)[1])
+        elif line.startswith("rename to ") or line.startswith("copy to "):
+            current = decode_git_path(line.split(" to ", 1)[1])
+            changed.setdefault(current, {1})
+        elif line.startswith("old mode ") or line.startswith("new mode "):
+            if current:
+                changed.setdefault(current, {1})
+        elif line.startswith("--- "):
+            raw = decode_git_path(line[4:])
+            old_path = None if raw == "/dev/null" else raw
+        elif line.startswith("+++ "):
+            raw = decode_git_path(line[4:])
             if raw == "/dev/null":
+                if old_path:
+                    changed.setdefault(old_path, {1})
                 current = None
             else:
-                current = raw[2:] if raw.startswith("b/") else raw
+                current = raw
                 changed.setdefault(current, set())
+        elif line.startswith("Binary files ") and " differ" in line:
+            match = re.search(r"Binary files (?:a/)?(.+?) and (?:b/)?(.+?) differ", line)
+            if match:
+                changed.setdefault(match.group(2), {1})
         elif line.startswith("@@"):
             match = re.search(r"\+(\d+)", line)
             line_number = int(match.group(1)) if match else 0
@@ -1365,12 +1517,18 @@ def parse_diff(text):
             continue
         elif current and line.startswith("+") and not line.startswith("+++"):
             changed[current].add(line_number)
+            added.setdefault(current, []).append(line[1:])
             line_number += 1
         elif current and line.startswith("-") and not line.startswith("---"):
             changed[current].add(max(line_number, 1))
         elif current:
             line_number += 1
-    return changed
+    return changed, added
+
+
+def parse_diff(text):
+    """@param text: unified diff text."""
+    return parse_diff_details(text)[0]
 
 
 def scan_file(path, changed):
@@ -1392,14 +1550,14 @@ def main(argv=None):
     findings = []
     if args.diff:
         root = Path(args.root)
-        changed = parse_diff(Path(args.diff).read_text(errors="ignore"))
-        source_changed = [name for name in changed if is_source(root / name)]
-        docs_changed = [name for name in changed if is_documentation(Path(name))]
+        changed, added = parse_diff_details(Path(args.diff).read_text(errors="ignore"))
+        source_changed = [name for name in changed if is_source(root / name) and not excluded(Path(name), args.exclude)]
+        docs_changed = [name for name in changed if is_documentation(Path(name), args.exclude) and any(re.search(r"[A-Za-z0-9]", line) for line in added.get(name, []))]
         if source_changed and not docs_changed and not args.doc_impact_reason:
             findings.append(Finding(args.diff, 1, "C006", "code changed without documentation or approved no-impact reason"))
         for name, lines in changed.items():
             path = root / name
-            if path.is_file() and is_source(path) and not SKIP_DIRS.intersection(Path(name).parts) and not excluded(path, args.exclude):
+            if path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
                 findings.extend(scan_file(path, lines))
     else:
         for path in collect_paths(args.paths or ["."], args.exclude):

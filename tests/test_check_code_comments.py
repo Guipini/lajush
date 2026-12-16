@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 
-MODULE_PATH = Path(__file__).parents[1] / "scripts" / "check_code_comments.py"
+MODULE_PATH = Path(__file__).parents[1] / "check_code_comments.py"
 SPEC = importlib.util.spec_from_file_location("check_code_comments", MODULE_PATH)
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
@@ -277,6 +277,43 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.js", "class S {\n  for(x) {}\n}\n")))
         self.assertIn("C003", self.codes(self.scan("sample.rs", "macro_rules! m { ($x:expr) => { $x }; }\n")))
         self.assertEqual([], self.scan("sample.ts", "/** @param x - value. */\nfunction f(this: S, x: number) {}\n"))
+
+    def test_suffix_and_special_name_coverage(self):
+        for name in ("x.inc", "x.vue", "x.zig", "x.psm1", "x.bat", "x.svelte", "x.astro", "x.sql", "x.css", "x.html", "x.jsonc", "x.dart", "x.scala", "x.lua", "x.foobar", "Makefile", "Dockerfile", ".rs", "x.rs.md", "x.rs "):
+            self.assertTrue(CHECKER.is_source(Path(name)), name)
+        for name in ("x.json", "x.csv", "x.lock", "x.probes", "LICENSE"):
+            self.assertFalse(CHECKER.is_source(Path(name)), name)
+        self.assertIn("C002", self.codes(self.scan("x.sql", "-- Summary explains logic.\nselect 1;\n")))
+        self.assertIn("C002", self.codes(self.scan("x.bat", "REM Summary explains logic.\necho ok\n")))
+        self.assertIn("C002", self.codes(self.scan("x.html", "<!-- Summary explains logic. -->\n<p>x</p>\n")))
+        self.assertIn("C002", self.codes(self.scan("x.css", "/* Summary explains logic. */\na { color: red; }\n")))
+
+    def test_documentation_qualification(self):
+        for name in ("tests/fixtures/note.md", "vendor/note.md", "src/notes.txt", "CHANGELOG-foo", "src/evil.rs.md", "docs/generated.md", "LICENSE.txt", "src/guide.md"):
+            self.assertFalse(CHECKER.is_documentation(Path(name)), name)
+        for name in ("README.md", "CHANGELOG.md", "docs/guide.md", "crates/x/README.md", "CONTRIBUTING.md"):
+            self.assertTrue(CHECKER.is_documentation(Path(name)), name)
+
+    def test_diff_rename_mode_unicode_and_doc_credit(self):
+        rename = "diff --git a/old.rs b/new.rs\nsimilarity index 100%\nrename from old.rs\nrename to new.rs\n"
+        self.assertEqual({"new.rs": {1}}, CHECKER.parse_diff(rename))
+        mode = "diff --git a/x.rs b/x.rs\nold mode 100644\nnew mode 100755\n"
+        self.assertEqual({"x.rs": {1}}, CHECKER.parse_diff(mode))
+        unicode = 'diff --git "a/src/caf\\303\\251.rs" "b/src/caf\\303\\251.rs"\n--- "a/src/caf\\303\\251.rs"\n+++ "b/src/caf\\303\\251.rs"\n@@ -0,0 +1 @@\n+fn run() {}\n'
+        self.assertEqual({"src/café.rs": {1}}, CHECKER.parse_diff(unicode))
+        changed, added = CHECKER.parse_diff_details("+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n")
+        self.assertEqual({}, added)
+
+    def test_nested_skipped_directory_is_scanned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "src" / "vendor" / "evil.rs"
+            path.parent.mkdir(parents=True)
+            path.write_text("// Summary explains logic.\nfn run() {}\n")
+            diff = root / "change.diff"
+            diff.write_text("+++ b/src/vendor/evil.rs\n@@ -0,0 +1,2 @@\n+// Summary explains logic.\n+fn run() {}\n+++ b/docs/guide.md\n@@ -0,0 +1 @@\n+Guide.\n")
+            self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
+            self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--exclude", "src/vendor/*"]))
 
 
 if __name__ == "__main__":
