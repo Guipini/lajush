@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 
 
-MODULE_PATH = Path(__file__).parents[1] / "check_code_comments.py"
+MODULE_PATH = Path(__file__).parents[1] / "scripts" / "check_code_comments.py"
+if not MODULE_PATH.exists():
+    MODULE_PATH = Path(__file__).parents[1] / "check_code_comments.py"
 SPEC = importlib.util.spec_from_file_location("check_code_comments", MODULE_PATH)
 CHECKER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CHECKER)
