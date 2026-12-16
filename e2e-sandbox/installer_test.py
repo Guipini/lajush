@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Published tag pinned by the one-liners; update only in the pin-bump
+# change that re-pins them, never derive it from the package version.
+PINNED_RELEASE = "v0.0.10"
 FAILURES = []
 
 
@@ -81,8 +85,15 @@ def check_pinned_route():
     for name, text in texts.items():
         check(f"no mutable dev installer in {name}",
               "lajush/dev/install" not in text)
-    check("README pins a published release download",
-          "releases/download/v" in texts["README.md"])
+    exact = f"releases/download/{PINNED_RELEASE}"
+    check("README one-liners pin the exact published release",
+          texts["README.md"].count(exact) >= 2)
+    check("release docs pin the exact published release",
+          exact in texts["docs/releases.md"])
+    for name, text in texts.items():
+        tags = re.findall(r"releases/download/(v\d+\.\d+\.\d+)", text)
+        check(f"no other release tag pinned in {name}",
+              all(tag == PINNED_RELEASE for tag in tags), str(tags))
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
