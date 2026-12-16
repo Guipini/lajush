@@ -729,14 +729,15 @@ def check_block_comments(path, lines, changed, original=None):
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
         for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
-            if match.group(3):
-                target = (path.parent / match.group(3))
+            if match.group(3) or match.group(4):
+                name = match.group(3) or "".join(re.findall(r'"([^"]*)"', match.group(4)))
+                target = (path.parent / name)
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")
             elif match.group(2) is not None:
                 embedded = match.group(2).count("\n")
             else:
-                embedded = (match.group(1) or "").count("\\n") + (match.group(1) or "").count("\\u{a}")
+                embedded = (match.group(1) or "").count("\\n") + (match.group(1) or "").count("\\u{a}") + (match.group(1) or "").count("\\x0a") + (match.group(1) or "").lower().count("\\u{000a}")
             start = joined.count("\n", 0, match.start()) + 1
             if embedded >= 2 and intersects(start, start, changed):
                 findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
@@ -1546,6 +1547,14 @@ def parse_diff_details(text):
                 current = decode_git_path(quoted.group(2))
             else:
                 match = re.match(r'a/(.+) b/(.+)$', rest)
+                if match and match.group(1) != match.group(2):
+                    parts = rest.split(" b/")
+                    for index in range(1, len(parts)):
+                        left = " b/".join(parts[:index])[2:]
+                        right = " b/".join(parts[index:])
+                        if left == right:
+                            match = re.match(r'a/(.+) b/(.+)$', "a/" + left + " b/" + right)
+                            break
                 current = decode_git_path("b/" + match.group(2)) if match else None
                 old_path = decode_git_path("a/" + match.group(1)) if match else None
         elif line.startswith("rename from ") or line.startswith("copy from "):
@@ -1612,12 +1621,13 @@ def decode_rust_string(value):
         return chr(int(match.group(1), 16))
     value = re.sub(r"\\u\{([0-9a-fA-F]+)\}", decode_match, value)
     value = re.sub(r"\\x([0-9a-fA-F]{2})", decode_match, value)
+    value = value.replace("\\\n", "").replace("\\t", "\t").replace('\\"', '"')
     return value.replace("\\\\", "\\")
 
 
 def include_targets(path):
     """@param path: source path."""
-    text = path.read_text(errors="ignore")
+    text = re.sub(r"/\*.*?\*/", " ", path.read_text(errors="ignore"), flags=re.S)
     targets = [decode_rust_string(m.group(1)) for m in re.finditer(r'include\s*!\s*[\(\{\[]\s*(?:r#*)?"([^"]+)"#*\s*[\)\}\]]', text)]
     for match in re.finditer(r'include\s*!\s*[\(\{\[]\s*concat!\s*\((.*?)\)\s*[\)\}\]]', text, re.S):
         if "env!" not in match.group(1):
@@ -1627,8 +1637,9 @@ def include_targets(path):
     for match in re.finditer(r'\bmod\s+(?:r#)?(\w+)\s*;', text):
         name = match.group(1)
         candidates = [path.parent / (name + ".rs"), path.parent / name / "mod.rs", path.parent / path.stem / (name + ".rs"), path.parent / path.stem / name / "mod.rs"]
-        candidates += [path.parent / outer / (name + ".rs") for outer in inline]
-        candidates += [path.parent / outer / name / "mod.rs" for outer in inline]
+        for depth in range(1, len(inline) + 1):
+            prefix = Path(*inline[:depth])
+            candidates += [path.parent / prefix / (name + ".rs"), path.parent / prefix / name / "mod.rs"]
         for candidate in candidates:
             if candidate.is_file():
                 targets.append(str(candidate.relative_to(path.parent)))
@@ -1686,6 +1697,14 @@ def main(argv=None):
             elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
                 findings.extend(scan_included(path, {path.resolve()}))
+                if re.search(r'include\s*!\s*[\(\{\[]\s*(?:concat!\s*\([^)]*env!|[A-Za-z_]\w*\s*[\)\}\]])', path.read_text(errors="ignore")):
+                    findings.append(Finding(str(path), 1, "C005", "unresolved include target requires reviewer classification"))
+        changed_targets = {(root / name).resolve() for name in changed if (root / name).is_file()}
+        for candidate in collect_paths([str(root)], args.exclude):
+            for include in include_targets(candidate):
+                target = (candidate.parent / include).resolve()
+                if target in changed_targets and not is_source(target):
+                    findings.extend(scan_file(target, None, ".rs"))
     else:
         for path in collect_paths(args.paths or ["."], args.exclude):
             findings.extend(scan_file(path, None))
