@@ -45,14 +45,34 @@ Example (Rust):
 /// @returns the input limited to `limit` results.
 ```
 
+Go and shell use their own comment markers:
+
+```go
+// @param input - source text. @param limit - maximum results.
+```
+
+```sh
+# @param $1 - source text. @param $@ - all values.
+```
+
+Python module, class and callable docstrings have the same two-line limit.
+Non-docstring string literals, shell heredoc content and raw-string content
+are not comments and are not assessed as comments or callables. Unnamed Go
+parameters need no `@param`; grouped parameters such as `a, b int` need
+`@param` for both `a` and `b`. Interface methods, function types and stored
+function literals are callables under this standard.
+
 ## Directives that are not summaries
 
 Narrow exceptions, still at most two lines, reviewed individually: SPDX and
 required licence notices; `SAFETY:` invariants at `unsafe` sites; compiler
 or linter directives such as `//go:`, `//nolint`,
 `// eslint-disable-next-line`, `// @ts-expect-error`, `# noqa` and
-`# shellcheck`; generated-file markers. Directives must not hide a summary.
-TODO or FIXME comments need an issue reference.
+`# shellcheck`; generated-file markers. Directives must not hide a summary. Every licence
+line is assessed on its own: a valid SPDX or copyright line does not excuse
+a following summary line in the same line-comment or block-comment unit.
+A shebang is not a comment block. TODO or FIXME comments need an issue
+reference.
 
 ## Enforcement
 

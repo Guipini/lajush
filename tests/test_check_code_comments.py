@@ -88,6 +88,35 @@ class CodeCommentGateTests(unittest.TestCase):
         diff = "+++ /dev/null\n@@ -1,2 +0,0 @@\n-fn old() {}\n-fn older() {}\n+++ b/src/lib.rs\n@@ -1,0 +2,1 @@\n+fn run() {}\n"
         self.assertEqual({"src/lib.rs": {2}}, CHECKER.parse_diff(diff))
 
+    def test_go_param_unnamed_grouped_and_interface(self):
+        self.assertEqual([], self.scan("sample.go", "// @param x - value.\nfunc Take(x int) {}\n"))
+        self.assertEqual([], self.scan("sample.go", "func Take(Config, pkg.Config, *Other) {}\n"))
+        self.assertEqual([], self.scan("sample.go", "// @param a - first. @param b - second.\nfunc Take(a, b int) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.go", "type R interface { Read(p []byte) (n int, err error) }\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.go", "type S[T any] interface {\n Read(p []byte) (n int, err error)\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.go", "type Handler func(x int)\n")))
+        self.assertEqual([], self.scan("sample.go", "var text = `\n// not a comment\nfunc Fake(x int) {}\n`\nfunc Run() {}\n"))
+
+    def test_shell_param_function_heredoc_and_body_scope(self):
+        self.assertEqual([], self.scan("sample.sh", "#!/bin/sh\n# @param $1 - value.\nrun() { echo \"$1\"; }\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "function run {\n echo \"$1\"\n}\n")))
+        self.assertEqual([], self.scan("sample.sh", "echo 'hello # not comment'\ncat <<'EOF'\n# not comment $1\nEOF\nrun() { echo ok; }\n"))
+        self.assertEqual(["C003"], self.codes(self.scan("sample.sh", "run() { echo ok; }\nother() { echo \"$1\"; }\n")))
+        self.assertEqual([], self.scan("sample.sh", "# @param $2 - second. @param $@ - values.\nrun() { echo \"${2} $@\"; }\n"))
+
+    def test_python_docstring_and_string_literal(self):
+        long_doc = 'def take(x):\n    """Summary.\n\n    @param x: value.\n    """\n    return x\n'
+        self.assertIn("C001", self.codes(self.scan("sample.py", long_doc)))
+        self.assertIn("C001", self.codes(self.scan("sample.py", '"""One.\nTwo.\nThree.\n"""\ndef run():\n    pass\n')))
+        self.assertEqual([], self.scan("sample.py", 'text = """\n# not comment\ndef fake(x): pass\n"""\ndef run():\n    pass\n'))
+        self.assertEqual([], self.scan("sample.py", 'def take(*args, **kwargs):\n    """@param *args: values. @param **kwargs: options."""\n    return args\n'))
+
+    def test_license_does_not_hide_summary(self):
+        self.assertEqual([], self.scan("sample.sh", "#!/bin/sh\n# SPDX-License-Identifier: MIT\n# Copyright 2026 Example Team\nrun() { echo ok; }\n"))
+        self.assertIn("C002", self.codes(self.scan("sample.rs", "// SPDX-License-Identifier: MIT\n// Summary hidden.\nfn run() {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.rs", "// Copyright handling is explained here.\nfn run() {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.rs", "/* SPDX-License-Identifier: MIT\n * Summary hidden.\n */\nfn run() {}\n")))
+
     def test_parse_diff_deletion_only_and_no_newline(self):
         diff = "+++ b/src/lib.rs\n@@ -1,3 +1,2 @@\n-/// @param x — value.\n fn run(x: u8) {}\n\\ No newline at end of file\n+fn stop() {}\n"
         self.assertEqual({"src/lib.rs": {1, 2}}, CHECKER.parse_diff(diff))

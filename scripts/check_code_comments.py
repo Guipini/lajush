@@ -2,10 +2,13 @@
 """@param argv: optional command-line arguments."""
 
 import argparse
+import ast
 import fnmatch
+import io
 import json
 import re
 import sys
+import tokenize
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -18,7 +21,13 @@ SOURCE_SUFFIXES = {
 DOC_SUFFIXES = {".adoc", ".md", ".rst", ".txt"}
 SKIP_DIRS = {".git", "build", "dist", "node_modules", "target", "vendor"}
 DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
-    r"spdx-license-identifier:\s*\S+", r"copyright(\s|\(c\))",
+    r"spdx-license-identifier:\s*[a-z0-9.+-]+(\s+(and|or|with)\s+[a-z0-9.+-]+)*$",
+    r"spdx-filecopyrighttext:\s*copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,7}\.?$",
+    r"copyright\s+(\(c\)\s*)?\d{4}([-\u2013,]\s*\d{4})?\s+(?:[\w&'()-]+[ ]?){1,7}\.?$",
+    r"licensed under (the )?[a-z0-9 .+-]+(license|licence)\.?$",
+    r"all rights reserved\.?$",
+    r"@(param|throws|exception)\s+(\{[^}]+\}\s*)?\[?\*{0,2}\$?([a-z_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
+    r"@returns?\b",
     r"safety:\s*\S", r"go:(generate|build|embed|linkname)\b",
     r"nolint(:|\s|$)", r"eslint-(disable|enable)(-|\s|$)",
     r"@ts-(expect-error|ignore|nocheck)\b", r"ruff:\s*noqa\b",
@@ -29,8 +38,8 @@ DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"(encoding|coding)[:=]\s*[\w-]+",
 ))
 KEYWORDS = {
-    "async", "catch", "else", "for", "if", "match", "return", "switch",
-    "while", "with",
+    "async", "catch", "defer", "else", "for", "go", "if", "match", "return",
+    "switch", "while", "with",
 }
 TYPE_WORDS = {
     "bool", "byte", "char", "double", "float", "int", "long", "short",
@@ -92,31 +101,170 @@ def collect_paths(paths, patterns):
     return found
 
 
-def mask_strings(line):
-    """@param line: source line whose quoted text must not look like comments."""
+def mask_strings(line, suffix=""):
+    """@param line: source line. @param suffix: lowercase file suffix."""
     chars = list(line)
     quote = None
     escaped = False
+    single_is_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".ts", ".tsx"}
     for index, char in enumerate(chars):
         if quote:
             if escaped:
                 escaped = False
-            elif char == "\\":
+            elif char == "\\" and not (quote == "'" and suffix in {".ps1", ".sh"}):
                 escaped = True
             elif char == quote:
-                quote = None
+                if quote == "'" and suffix == ".ps1" and line[index + 1:index + 2] == "'":
+                    escaped = True
+                else:
+                    quote = None
             chars[index] = " "
         elif char in {'"', "`"} or (
-            char == "'" and re.match(r"'(\\.|[^'\\])'", line[index:])
+            char == "'" and (single_is_string or re.match(r"'(\\.|[^'\\])'", line[index:]))
         ):
             quote = char
             chars[index] = " "
     return "".join(chars)
 
 
+def mask_multiline(lines, suffix):
+    """@param lines: source lines. @param suffix: lowercase file suffix."""
+    masked = []
+    heredocs = []
+    terminator = None
+    in_block = False
+    for line in lines:
+        if heredocs:
+            masked.append(" " * len(line))
+            if line.strip().lstrip("-").strip() == heredocs[0]:
+                heredocs.pop(0)
+            continue
+        chars = list(line)
+        index = 0
+        while index < len(line):
+            if terminator:
+                end = line.find(terminator, index)
+                stop = len(line) if end < 0 else end + len(terminator)
+                chars[index:stop] = " " * (stop - index)
+                index = stop
+                if end >= 0:
+                    terminator = None
+                continue
+            if in_block:
+                end = line.find("*/", index)
+                if end < 0:
+                    break
+                index = end + 2
+                in_block = False
+                continue
+            if suffix not in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"} and line.startswith("//", index):
+                break
+            if suffix in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"} and line[index] == "#":
+                break
+            if line.startswith("/*", index) and suffix not in {".py", ".sh"}:
+                in_block = True
+                index += 2
+                continue
+            raw = re.match(r'(?:br|r)(#+)"', line[index:]) if suffix == ".rs" else None
+            triple = line[index:index + 3] if suffix == ".py" and line[index:index + 3] in {'"""', "'''"} else None
+            if raw or triple or (line[index] == "`" and suffix in {".go", ".js", ".jsx", ".ts", ".tsx"}):
+                token = raw.group(0) if raw else triple or "`"
+                terminator = '"' + raw.group(1) if raw else triple or "`"
+                end = line.find(terminator, index + len(token))
+                stop = len(line) if end < 0 else end + len(terminator)
+                chars[index:stop] = " " * (stop - index)
+                index = stop
+                if end >= 0:
+                    terminator = None
+                continue
+            single_string = suffix in {".js", ".jsx", ".php", ".ps1", ".py", ".rb", ".sh", ".ts", ".tsx"}
+            if line[index] in {'"', "`"} or (
+                line[index] == "'" and (single_string or re.match(r"'(\\.|[^'\\])'", line[index:]))
+            ):
+                quote = line[index]
+                stop = index + 1
+                while stop < len(line):
+                    if line[stop] == "\\" and not (quote == "'" and suffix in {".ps1", ".sh"}):
+                        stop += 2
+                    elif line[stop] == quote:
+                        stop += 1
+                        break
+                    else:
+                        stop += 1
+                chars[index:stop] = " " * (stop - index)
+                index = stop
+                continue
+            index += 1
+        result = "".join(chars)
+        if suffix == ".sh":
+            comment = line_comment(line, suffix)
+            code = line[:comment[0]] if comment else line
+            for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w-]*)\2", code):
+                if code[match.start():match.start() + 3] != "<<<" and result[match.start():match.start() + 2] == "<<":
+                    heredocs.append(match.group(3))
+        masked.append(result)
+    return masked
+
+
+def mask_python_strings(lines):
+    """@param lines: Python source lines."""
+    text = "\n".join(lines) + "\n"
+    chars = list(text)
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line) + 1)
+    try:
+        tokens = tokenize.generate_tokens(io.StringIO(text).readline)
+        for token in tokens:
+            if token.type == tokenize.STRING or token.type == getattr(tokenize, "FSTRING_MIDDLE", -1):
+                start = offsets[token.start[0] - 1] + token.start[1]
+                end = offsets[token.end[0] - 1] + token.end[1]
+                for index in range(start, min(end, len(chars))):
+                    if chars[index] != "\n":
+                        chars[index] = " "
+    except (IndentationError, SyntaxError, tokenize.TokenError):
+        return mask_multiline(lines, ".py")
+    return "".join(chars).splitlines()
+
+
+def mask_block_comments(lines, suffix):
+    """@param lines: string-masked lines. @param suffix: lowercase file suffix."""
+    if suffix in {".py", ".rb", ".sh", ".toml", ".yaml", ".yml"}:
+        return list(lines)
+    masked = []
+    in_block = False
+    for line in lines:
+        chars = list(line)
+        index = 0
+        while index < len(line):
+            if in_block:
+                end = line.find("*/", index)
+                stop = len(line) if end < 0 else end + 2
+                chars[index:stop] = " " * (stop - index)
+                index = stop
+                in_block = end < 0
+            elif line.startswith("/*", index):
+                in_block = True
+            elif line.startswith("//", index):
+                break
+            else:
+                index += 1
+        masked.append("".join(chars))
+    return masked
+
+
+def mask_line_comments(lines, suffix):
+    """@param lines: code lines. @param suffix: lowercase file suffix."""
+    masked = []
+    for line in lines:
+        comment = line_comment(line, suffix)
+        masked.append(line[:comment[0]] + " " * (len(line) - comment[0]) if comment else line)
+    return masked
+
+
 def line_comment(line, suffix):
     """@param line: source line. @param suffix: lowercase file suffix."""
-    masked = mask_strings(line)
+    masked = mask_strings(line, suffix)
     markers = ["//"]
     if suffix in {".py", ".rb", ".sh", ".ps1", ".toml", ".yaml", ".yml"}:
         markers = ["#"]
@@ -161,6 +309,9 @@ def check_line_comments(path, lines, changed):
     index = 0
     while index < len(lines):
         comment = comments[index]
+        if index == 0 and lines[0].startswith("#!"):
+            index += 1
+            continue
         if not comment or lines[index][:comment[0]].strip():
             index += 1
             continue
@@ -173,40 +324,54 @@ def check_line_comments(path, lines, changed):
         if end - index + 1 > 2 and intersects(index + 1, end + 1, changed):
             findings.append(Finding(str(path), index + 1, "C001", "comment block exceeds two lines"))
         index = end + 1
-    licence_block = False
     for number, comment in enumerate(comments, 1):
-        if not comment or lines[number - 1][:comment[0]].strip():
-            licence_block = False
         if not comment or not intersects(number, number, changed):
             continue
         if number == 1 and lines[0].startswith("#!"):
             continue
-        if re.match(r"(spdx-license-identifier|copyright)", comment[3].lower().lstrip("/!# ")):
-            licence_block = True
-        if comment[2] == "plain" and not licence_block and not allowed_directive(comment[3]):
+        if comment[2] == "plain" and not allowed_directive(comment[3]):
             findings.append(Finding(str(path), number, "C002", "summary or explanatory plain comment is prohibited"))
     return findings
 
 
-def check_block_comments(path, lines, changed):
-    """@param path: source path. @param lines: source lines. @param changed: changed lines."""
+def check_block_comments(path, lines, changed, original=None):
+    """@param path: source path. @param lines: masked lines. @param changed: changed lines. @param original: original lines."""
     findings = []
-    text = "\n".join(mask_strings(line) for line in lines)
+    text = "\n".join(lines)
     for match in re.finditer(r"/\*.*?\*/", text, re.S):
         start = text.count("\n", 0, match.start()) + 1
         end = text.count("\n", 0, match.end()) + 1
         if end - start + 1 > 2 and intersects(start, end, changed):
             findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
-        body = match.group(0)[2:-2].strip()
         if not match.group(0).startswith(("/**", "/*!")) and intersects(start, end, changed):
-            if not allowed_directive(body.lstrip("* ")):
+            body_lines = [line.strip().lstrip("*").strip() for line in match.group(0)[2:-2].splitlines()]
+            body_lines = [line for line in body_lines if line]
+            if not body_lines or not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
-    if path.suffix.lower() == ".py":
-        for match in re.finditer(r'^\s*(?:"""|\'\'\').*?(?:"""|\'\'\')', text, re.S | re.M):
+    if path.suffix.lower() == ".ps1":
+        for match in re.finditer(r"<#.*?#>", text, re.S):
             start = text.count("\n", 0, match.start()) + 1
             end = text.count("\n", 0, match.end()) + 1
             if end - start + 1 > 2 and intersects(start, end, changed):
-                findings.append(Finding(str(path), start, "C001", "docstring exceeds two lines"))
+                findings.append(Finding(str(path), start, "C001", "comment block exceeds two lines"))
+            body_lines = [line.strip() for line in match.group(0)[2:-2].splitlines() if line.strip()]
+            if intersects(start, end, changed) and not all(allowed_directive(line) for line in body_lines):
+                findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
+    if path.suffix.lower() == ".py":
+        try:
+            tree = ast.parse("\n".join(original or lines))
+        except SyntaxError:
+            tree = None
+        if tree:
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if node.body and isinstance(node.body[0], ast.Expr):
+                    value = node.body[0].value
+                    if isinstance(value, ast.Constant) and isinstance(value.value, str):
+                        start, end = value.lineno, value.end_lineno or value.lineno
+                        if end - start + 1 > 2 and intersects(start, end, changed):
+                            findings.append(Finding(str(path), start, "C001", "docstring exceeds two lines"))
     return findings
 
 
@@ -239,7 +404,8 @@ def identifiers(text):
 def parameter_names(params, suffix):
     """@param params: raw parameter list. @param suffix: lowercase file suffix."""
     names = []
-    for part in split_top_level(params):
+    parts = split_top_level(params)
+    for position, part in enumerate(parts):
         value = re.sub(r"#\[[^\]]+\]", "", part).strip()
         value = re.split(r"\s=\s|=(?![=>])", value, maxsplit=1)[0].strip()
         if not value or re.fullmatch(r"(&('[A-Za-z_]\w*\s+)?(mut\s+)?)?(mut\s+)?self|cls|this", value):
@@ -261,9 +427,14 @@ def parameter_names(params, suffix):
             found = identifiers(pattern)
             names.extend(found if pattern.strip()[:1] in {"{", "["} else found[:1])
         elif suffix == ".go":
-            found = identifiers(value)
-            if found and found[0] not in TYPE_WORDS and not value.startswith(("*", "[", "map", "chan", "func", "interface")):
-                names.append(found[0])
+            tokens = value.split()
+            if len(tokens) >= 2 and re.fullmatch(r"[A-Za-z_]\w*", tokens[0]):
+                names.append(tokens[0])
+            elif re.fullmatch(r"[A-Za-z_]\w*", value) and any(
+                len(part.split()) >= 2 and re.fullmatch(r"[A-Za-z_]\w*", part.split()[0])
+                for part in parts[position + 1:]
+            ):
+                names.append(value)
         else:
             pattern = value.split(":", 1)[0]
             found = [name for name in identifiers(pattern) if name not in TYPE_WORDS]
@@ -295,11 +466,6 @@ def preceding_doc(lines, start, suffix):
         index -= 1
     collected = []
     while index >= 0:
-        if collected and not lines[index].strip() and index > 0:
-            above = line_comment(lines[index - 1], suffix)
-            if above and not lines[index - 1][:above[0]].strip():
-                index -= 1
-                continue
         comment = line_comment(lines[index], suffix)
         block = lines[index].strip()
         if comment and not lines[index][:comment[0]].strip():
@@ -348,7 +514,13 @@ def declaration_patterns(suffix):
     if suffix == ".py":
         return [re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(")]
     if suffix == ".go":
-        return [re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(")]
+        return [
+            re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\("),
+            re.compile(r"^\s*type\s+([A-Za-z_]\w*)\s+(?:\[[^\]]*\]\s*)?func\s*\("),
+            re.compile(r"^\s*(?:var|const)\s+([A-Za-z_]\w*)\s*(?::=|=)\s*func\s*\("),
+            re.compile(r"^\s*([A-Za-z_]\w*)\s*:=\s*func\s*\("),
+            re.compile(r"^\s*([A-Za-z_]\w*)\s+func\s*\("),
+        ]
     if suffix in {".js", ".jsx", ".ts", ".tsx"}:
         return [
             re.compile(r"\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)\s*(?:<[^>{}]*>)?\s*\("),
@@ -358,44 +530,145 @@ def declaration_patterns(suffix):
             re.compile(r"(?:^|[{;]\s*)(?:async\s+)?(constructor|[A-Za-z_$][\w$]*)\s*\("),
         ]
     if suffix in {".sh", ".ps1"}:
-        return [re.compile(r"^\s*(?:function\s+)?([A-Za-z_][\w-]*)\s*\(\s*\)\s*\{")]
+        return [
+            re.compile(r"^\s*function\s+([A-Za-z_][\w-]*)\s*(?:\(\s*\))?\s*(?:\{|$)"),
+            re.compile(r"^\s*([A-Za-z_][\w-]*)\s*\(\s*\)\s*(?:\{|$)"),
+        ]
     return [re.compile(r"^\s*(?:[\w:<>\[\].]+\s+)+([A-Za-z_]\w*)\s*\(")]
 
 
-def find_functions(path, lines):
-    """@param path: source path. @param lines: source lines."""
+def python_functions(lines):
+    """@param lines: Python source lines."""
+    try:
+        tree = ast.parse("\n".join(lines))
+    except SyntaxError:
+        return None
+    functions = []
+
+    def visit(node, in_class):
+        """@param node: AST node. @param in_class: whether node is a class body."""
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                args = list(child.args.posonlyargs) + list(child.args.args)
+                if in_class and args and args[0].arg in {"self", "cls"}:
+                    args = args[1:]
+                params = [arg.arg for arg in args]
+                if child.args.vararg:
+                    params.append(child.args.vararg.arg)
+                params.extend(arg.arg for arg in child.args.kwonlyargs)
+                if child.args.kwarg:
+                    params.append(child.args.kwarg.arg)
+                start = min([child.lineno] + [item.lineno for item in child.decorator_list]) - 1
+                doc, doc_range = preceding_doc(lines, start, ".py")
+                docstring = ast.get_docstring(child, clean=False) or ""
+                if docstring:
+                    expr = child.body[0]
+                    py_range = (expr.lineno, expr.end_lineno or expr.lineno)
+                    doc = "\n".join(part for part in (doc, docstring) if part)
+                    doc_range = (min(doc_range[0], py_range[0]), max(doc_range[1], py_range[1])) if doc_range else py_range
+                functions.append((child.name, child.lineno, child.end_lineno or child.lineno, params, doc, doc_range))
+                visit(child, False)
+            else:
+                visit(child, isinstance(child, ast.ClassDef))
+
+    visit(tree, False)
+    return functions
+
+
+def shell_body_end(code_lines, index):
+    """@param code_lines: masked code lines. @param index: declaration line."""
+    depth = 0
+    started = False
+    for probe in range(index, min(len(code_lines), index + 400)):
+        depth += code_lines[probe].count("{") - code_lines[probe].count("}")
+        started = started or "{" in code_lines[probe]
+        if started and depth <= 0:
+            return probe
+        if not started and probe > index + 3:
+            break
+    return index
+
+
+def shell_params(lines, start, end, suffix):
+    """@param lines: source lines. @param start: first body line. @param end: last body line. @param suffix: file suffix."""
+    body = "\n".join(lines[start:end + 1])
+    if suffix == ".ps1":
+        match = re.search(r"param\s*\((.*?)\)", body, re.S | re.I)
+        return re.findall(r"\$([A-Za-z_]\w*)", match.group(1)) if match else []
+    kept = []
+    heredocs = []
+    for line in lines[start:end + 1]:
+        if heredocs:
+            if line.strip().lstrip("-").strip() == heredocs[0]:
+                heredocs.pop(0)
+            continue
+        comment = line_comment(line, suffix)
+        code = line[:comment[0]] if comment else line
+        masked = mask_strings(code, suffix)
+        for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w-]*)\2", code):
+            if code[match.start():match.start() + 3] != "<<<" and masked[match.start():match.start() + 2] == "<<":
+                heredocs.append(match.group(3))
+        kept.append(re.sub(r"'[^']*'", "", code))
+    found = []
+    for match in re.finditer(r"\$(?:\{([1-9]\d*|@|\*)(?:[^}]*)\}|([1-9]\d*|@|\*))", "\n".join(kept)):
+        name = "$" + (match.group(1) or match.group(2))
+        if name not in found:
+            found.append(name)
+    return found
+
+
+def go_interface_lines(code_lines):
+    """@param code_lines: masked Go lines."""
+    inside = set()
+    depth = 0
+    for index, line in enumerate(code_lines):
+        if depth:
+            inside.add(index)
+            depth += line.count("{") - line.count("}")
+            continue
+        match = re.search(r"\binterface\s*\{", line)
+        if match:
+            depth = line[match.start():].count("{") - line[match.start():].count("}")
+            inside.add(index)
+    return inside
+
+
+def find_functions(path, lines, code_lines=None):
+    """@param path: source path. @param lines: source lines. @param code_lines: masked code lines."""
     suffix = path.suffix.lower()
+    if suffix == ".py":
+        parsed = python_functions(lines)
+        if parsed is not None:
+            return parsed
+    code_lines = code_lines or lines
     functions = []
     patterns = declaration_patterns(suffix)
+    interface_lines = go_interface_lines(code_lines) if suffix == ".go" else set()
     for index, line in enumerate(lines):
-        own_comment = line_comment(line, suffix)
-        if own_comment and not line[:own_comment[0]].strip():
+        code = code_lines[index]
+        if not code.strip():
             continue
-        if line.lstrip().startswith(("*", "/*")):
-            continue
-        for pattern in patterns:
-            match = pattern.search(mask_strings(line))
+        active_patterns = patterns
+        if index in interface_lines:
+            active_patterns = patterns + [re.compile(r"(?:^\s*|[{;]\s*)([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*\(")]
+        for pattern in active_patterns:
+            match = pattern.search(code)
             if not match or match.group(1) in KEYWORDS:
                 continue
             if suffix in {".sh", ".ps1"}:
-                body = "\n".join(lines[index:index + 200])
-                positions = sorted({int(value) for value in re.findall(r"\$([1-9]\d*)", body)})
-                params = [f"${value}" for value in positions]
-                if suffix == ".ps1":
-                    param_match = re.search(r"param\s*\((.*?)\)", body, re.S | re.I)
-                    if param_match:
-                        params = re.findall(r"\$([A-Za-z_]\w*)", param_match.group(1))
+                end = shell_body_end(code_lines, index)
+                params = shell_params(lines, index, end, suffix)
                 doc, doc_range = preceding_doc(lines, index, suffix)
-                functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range))
+                functions.append((match.group(1), index + 1, end + 1, params, doc, doc_range))
                 break
-            if suffix == ".rs" and "|" in line[match.start():] and "fn" not in line[:match.end()]:
-                closure = re.search(r"\|([^|]*)\|", line[match.start():])
+            if suffix == ".rs" and "|" in code[match.start():] and "fn" not in code[:match.end()]:
+                closure = re.search(r"\|([^|]*)\|", code[match.start():])
                 if closure:
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append((match.group(1), index + 1, index + 1, parameter_names(closure.group(1), suffix), doc, doc_range))
                     break
-            if suffix == ".rs" and "macro_rules!" in line:
-                body = "\n".join(lines[index:index + 40])
+            if suffix == ".rs" and "macro_rules!" in code:
+                body = "\n".join(code_lines[index:index + 40])
                 params = sorted(set(re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
                 doc, doc_range = preceding_doc(lines, index, suffix)
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range))
@@ -404,16 +677,16 @@ def find_functions(path, lines):
                 doc, doc_range = preceding_doc(lines, index, suffix)
                 functions.append((match.group(1), index + 1, index + 1, [match.group(2)], doc, doc_range))
                 break
-            open_index = line.find("(", match.start())
-            end = balanced_end(lines, index, open_index)
+            open_index = code.find("(", match.start())
+            end = balanced_end(code_lines, index, open_index)
             if not end:
                 continue
             end_line, end_col = end
-            signature = "\n".join(lines[index:end_line + 1])
+            signature = "\n".join(code_lines[index:end_line + 1])
             params_text = signature[signature.find("(", match.start()) + 1:]
             params_text = params_text[:params_text.rfind(")")] if ")" in params_text else params_text
             if suffix in {".js", ".jsx", ".ts", ".tsx"} and pattern is patterns[-1]:
-                rest = "\n".join(lines[end_line:end_line + 3])[end_col:]
+                rest = "\n".join(code_lines[end_line:end_line + 3])[end_col:]
                 if "{" not in rest.split(";", 1)[0]:
                     continue
             body_end = end_line + 1
@@ -427,7 +700,7 @@ def find_functions(path, lines):
                 depth = 0
                 started = False
                 for probe in range(end_line, min(len(lines), end_line + 400)):
-                    masked = mask_strings(lines[probe])
+                    masked = code_lines[probe]
                     depth += masked.count("{") - masked.count("}")
                     started = started or "{" in masked
                     body_end = probe + 1
@@ -439,7 +712,8 @@ def find_functions(path, lines):
             if suffix == ".py":
                 py_doc, py_range = python_doc(lines, end_line)
                 if py_doc:
-                    doc, doc_range = py_doc, py_range
+                    doc = "\n".join(part for part in (doc, py_doc) if part)
+                    doc_range = (min(doc_range[0], py_range[0]), max(doc_range[1], py_range[1])) if doc_range else py_range
             functions.append((match.group(1), index + 1, body_end, parameter_names(params_text, suffix), doc, doc_range))
             break
     return functions
@@ -447,14 +721,14 @@ def find_functions(path, lines):
 
 def documented_params(doc):
     """@param doc: documentation comment text."""
-    found = re.findall(r"@param\s+(?:\{[^}]+\}\s*)?\[?(\$?[A-Za-z_]\w*|\$?\d+|_)", doc)
+    found = re.findall(r"@param\s+(?:\{[^}]+\}\s*)?\[?\*{0,2}(\$?[A-Za-z_]\w*|\$?\d+|\$@|\$\*|_)", doc)
     return [name.split(".")[0] for name in found]
 
 
-def check_functions(path, lines, changed):
-    """@param path: source path. @param lines: source lines. @param changed: changed lines."""
+def check_functions(path, lines, changed, code_lines=None):
+    """@param path: source path. @param lines: source lines. @param changed: changed lines. @param code_lines: masked code lines."""
     findings = []
-    for name, start, end, params, doc, doc_range in find_functions(path, lines):
+    for name, start, end, params, doc, doc_range in find_functions(path, lines, code_lines):
         doc_start, doc_end = doc_range or (start, end)
         if not intersects(min(start, doc_start), max(end, doc_end), changed):
             continue
@@ -499,9 +773,12 @@ def parse_diff(text):
 def scan_file(path, changed):
     """@param path: source path. @param changed: changed lines or None."""
     lines = path.read_text(errors="ignore").splitlines()
-    findings = check_line_comments(path, lines, changed)
-    findings.extend(check_block_comments(path, lines, changed))
-    findings.extend(check_functions(path, lines, changed))
+    suffix = path.suffix.lower()
+    masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
+    code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
+    findings = check_line_comments(path, masked, changed)
+    findings.extend(check_block_comments(path, masked, changed, lines))
+    findings.extend(check_functions(path, lines, changed, code_lines))
     return sorted(set(findings), key=lambda item: (item.path, item.line, item.code, item.message))
 
 
