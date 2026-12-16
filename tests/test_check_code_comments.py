@@ -213,6 +213,22 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.rs", "static F: fn(u8) -> u8 = |x| x;\n")))
         self.assertIn("C003", self.codes(self.scan("sample.sh", "foo.bar() { echo \"$1\"; }\n")))
 
+    def test_round_three_adversarial_cases(self):
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "fn r#type(x: u8) {}\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param r#type - value.\nfn f(r#type: u8) {}\n"))
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "/** /* */\nSummary one.\nSummary two.\nSummary three. */\nfn run() {}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "let f = |x: u8,\n         y: u8| x + y;\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "fn run() { handler = |x| x; }\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "type H = fn(x: u8);\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param x - value.\n#[cfg_attr(\n    feature = \"x\",\n    inline\n)]\nfn f(x: u8) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.py", "class S:\n    @staticmethod\n    def m(self, x):\n        \"\"\"@param x: value.\"\"\"\n        pass\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.py", "x = 1  # noqa: summary explains logic\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "case $x in\n  a) run() { echo \"$1\"; } ;;\nesac\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.go", "package p\nfunc \u00c9lan(x int) {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "package p\n// @param x - Summary explains logic.\nvar y int\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.ts", "interface I {\n  (x: string): void;\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "function make() { return (x) => x; }\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

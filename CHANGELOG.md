@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Raw identifier Rust, blok komen bersarang, closure multiline/assignment, atribut multiline, staticmethod Python, fungsi shell dalam case, nama Unicode Go, call signature TS dan arrow return JS.
+
 - Blok doc berturutan melebihi dua baris, method/arrow/interface JS dan TS, pengecam Unicode, regex literal JS, string multiline Java/Kotlin/Swift/TOML/C#, heredoc PHP/Ruby, closure static/const Rust dan nama fungsi shell bertitik.
 
 - Receiver, jenis fungsi, literal fungsi dan deklarasi berganda Go; subshell, shift aritmetik, heredoc tidak berpetik dan fungsi bersarang shell; lambda dan dokumentasi terpisah Python; penyembunyian summary melalui lesen/direktif; serta suffix `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` dan `.cts`.
