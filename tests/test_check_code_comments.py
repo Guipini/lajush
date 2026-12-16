@@ -189,6 +189,30 @@ class CodeCommentGateTests(unittest.TestCase):
             self.assertTrue(self.scan("sample.rs", text), text)
         self.assertEqual([], self.scan("sample.rs", "// Copyright 2026 Example Team\n// Licensed under the MIT license\nfn run() {}\n"))
 
+    def test_round_two_adversarial_cases(self):
+        self.assertIn("C001", self.codes(self.scan("sample.js", "/** @param a - one. */\n/** @param b - two. */\n/** @param c - three. */\nfunction f(a, b, c) {}\n")))
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "/// Summary one.\n/** Summary two. */\n/// Summary three.\nfn run() {}\n")))
+        for text in (
+            "class S {\n  m(x) {}\n}\n",
+            "const o = {\n  m: (x) => x\n};\n",
+            "const f = function(x) {};\n",
+            "export default (x) => x;\n",
+            "class S {\n  #m(x) {}\n}\n",
+        ):
+            self.assertIn("C003", self.codes(self.scan("sample.js", text)), text)
+        self.assertIn("C003", self.codes(self.scan("sample.ts", "interface I {\n  m(x: string): void;\n}\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.ts", "type H = (x: string) => void;\n")))
+        findings = self.scan("sample.js", "const a = (x) => x, b = (y) => y;\n")
+        self.assertEqual(2, len([item for item in findings if item.code == "C003"]))
+        self.assertEqual([], self.scan("sample.rs", "/// @param \u00e9lan - value.\nfn f(\u00e9lan: u8) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "/// @param x - .\nfn f(x: u8) {}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.go", "package p\n//go:build linux Summary explains logic.\nfunc F() {}\n")))
+        self.assertEqual([], self.scan("sample.js", "const re = /\\/\\//;\n"))
+        self.assertEqual([], self.scan("sample.java", "class S { String s = \"\"\"\n// not comment\n\"\"\"; }\n"))
+        self.assertEqual([], self.scan("sample.php", "<?php\n$s = <<<EOF\n// not comment\nEOF;\nfunction run() {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.rs", "static F: fn(u8) -> u8 = |x| x;\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.sh", "foo.bar() { echo \"$1\"; }\n")))
+
 
 if __name__ == "__main__":
     unittest.main()
