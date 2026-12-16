@@ -249,6 +249,14 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual(["inner missing @param $2"], [item.message for item in self.scan("sample.sh", nested)])
         self.assertIn("C002", self.codes(self.scan("sample.js", "// @param x - summary disguised.\nconst y = 1;\n")))
 
+    def test_round_six_adversarial_cases(self):
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "/// Summary one.\n/// Summary two.\n\n/// @param x - value.\n/// @returns value.\npub fn f(x: i32) -> i32 { x }\n")))
+        self.assertEqual([], self.scan("sample.rs", "/// @param x - value. @param y - inner.\npub fn f(x @ Some(y): Option<i32>) {}\n"))
+        self.assertIn("C003", self.codes(self.scan("sample.js", "register(x => x + 1);\n")))
+        self.assertIn("C003", self.codes(self.scan("sample.ts", "abstract class S {\n  abstract m(x: string): void;\n}\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.js", "/** Summary explains all logic here. */\nconst x = 1;\n")))
+        self.assertIn("C002", self.codes(self.scan("sample.py", "\ufeff# Summary explains logic.\ndef f():\n    pass\n")))
+
 
 if __name__ == "__main__":
     unittest.main()

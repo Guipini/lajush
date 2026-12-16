@@ -8,6 +8,8 @@ published version.
 
 ### Fixed
 
+- Doc terpisah oleh baris kosong/atribut multiline, pola @ Rust, arrow satu parameter JS, method abstract/computed TS/JS, docblock terapung dan BOM.
+
 - Doc terpisah oleh atribut/decorator, konteks @returns dan @param bukan fungsi, arrow/function expression JS tanpa nama, serta fungsi shell bersarang dalam if/case/operator logik.
 
 - Closure literal Rust dalam struct/tuple/array/match, jenis fn pointer, atribut doc berturutan/embedded, pengecam underscore/dollar, jenis JSDoc bersarang dan token SPDX tidak sah.

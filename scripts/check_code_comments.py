@@ -448,9 +448,21 @@ def check_line_comments(path, lines, changed):
             if comment_only(end + 1):
                 end += 1
                 comment_count += 1
+            elif not lines[end + 1].strip():
+                probe = end + 1
+                while probe < len(lines) and not lines[probe].strip():
+                    probe += 1
+                if probe < len(lines) and comment_only(probe):
+                    end = probe
+                    comment_count += 1
+                else:
+                    break
             elif re.match(r"\s*(#\[|@\w+)", lines[end + 1]):
                 probe = end + 1
-                while probe < len(lines) and re.match(r"\s*(#\[|@\w+|\w+\s*[,)]|\])", lines[probe]):
+                while probe < len(lines) and (re.match(r"\s*(#\[|@\w+|\w+\s*[,)]|\])", lines[probe]) or (probe > end + 1 and not comment_only(probe))):
+                    if lines[probe].strip().endswith(")]"):
+                        probe += 1
+                        break
                     probe += 1
                 if probe < len(lines) and comment_only(probe):
                     end = probe
@@ -490,7 +502,7 @@ def check_line_comments(path, lines, changed):
                     depth += lines[probe].count("(") - lines[probe].count(")")
                     probe += 1
             following = lines[probe] if probe < len(lines) else ""
-            allowed = bool(re.search(
+            allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
                 r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*\w+\s*\([^)]*\)\s*(?:\{|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
                 following,
             ))
@@ -576,6 +588,10 @@ def check_block_comments(path, lines, changed, original=None):
             ".c", ".cc", ".cpp", ".cs", ".h", ".hpp", ".java", ".js", ".jsx",
             ".kt", ".php", ".rs", ".swift", ".ts", ".tsx",
         }
+        if doc_block and "@param" not in match.group(0):
+            following = "\n".join((original or lines)[end:end + 3])
+            if not re.search(r"\b(function|class|interface|type|const|let|var|export|fn|func|def)\b|^\s*\w+\s*\([^)]*\)\s*(?::[^;{]+)?\{", following, re.M) or re.search(r"\b(?:const|let|var)\s+\w+\s*=\s*\d", following):
+                doc_block = False
         if not doc_block and intersects(start, end, changed):
             body_lines = [line.strip().lstrip("*").strip() for line in match.group(0)[2:-2].splitlines()]
             body_lines = [line for line in body_lines if line]
@@ -652,7 +668,9 @@ def parameter_names(params, suffix):
         if suffix == ".rs":
             pattern = value.rsplit(":", 1)[0] if "{" in value.split(":", 1)[0] else value.split(":", 1)[0]
             found = [name for name in identifiers(pattern) if name not in {"mut", "ref", "self"}]
-            if ("{" in pattern or "(" in pattern) and found and not pattern.strip().startswith(("{", "(")):
+            if "@" in pattern:
+                found = [name for name in found if not name[:1].isupper()]
+            if ("{" in pattern or "(" in pattern) and "@" not in pattern and found and not pattern.strip().startswith(("{", "(")):
                 found = found[1:]
             names.extend(found if "{" in pattern or "(" in pattern or pattern.strip()[:1] in "{(" else found[-1:])
             if pattern.strip() == "_":
@@ -685,7 +703,7 @@ def parameter_names(params, suffix):
 def balanced_end(lines, start, open_index):
     """@param lines: source lines. @param start: zero-based start. @param open_index: parenthesis index."""
     depth = 0
-    for index in range(start, min(len(lines), start + 80)):
+    for index in range(start, min(len(lines), start + 1000)):
         segment = lines[index][open_index:] if index == start else lines[index]
         masked = mask_strings(segment)
         for offset, char in enumerate(masked):
@@ -788,12 +806,12 @@ def declaration_patterns(suffix):
             re.compile(r"(?:^\s*|[{,]\s*)([^\W\d_][\w$]*)\s*:\s*(?:async\s*)?\("),
             re.compile(r"^\s*(?:public|private|protected|static|readonly|override|async|get|set)\s+(?:async\s+)?#?([^\W\d_][\w$]*)\s*(?:<[^>{}]*>)?\s*\("),
             re.compile(r"^\s*(?:public|private|protected|static|readonly|override)*\s*#?([^\W\d_][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\("),
-            re.compile(r"(?:^\s*|[{;},]\s*)(?:async\s+|static\s+|get\s+|set\s+)?\*?\s*#?(constructor|[^\W\d_][\w$]*)\s*(?:<[^>{}]*>)?\s*\("),
+            re.compile(r"(?:^\s*|[{;},]\s*)(?:(?:public|private|protected|static|abstract|async|get|set|override|readonly)\s+)*\*?\s*#?(constructor|[^\W\d_][\w$]*|\[[^\]]+\]|\"[^\"]+\"|\'[^\']+\'|\d+)\s*(?:<[^>{}]*>)?\s*\("),
         ]
     if suffix in {".sh", ".ps1"}:
         return [
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+|&&\s*|\|\|\s*)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then)\s+|&&\s*|\|\|\s*)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
         ]
     return [re.compile(r"^\s*(?:[\w:<>\[\].]+\s+)+([A-Za-z_]\w*)\s*\(")]
 
@@ -822,6 +840,8 @@ def python_functions(lines):
                     params.append(child.args.kwarg.arg)
                 start = min([child.lineno] + [item.lineno for item in child.decorator_list]) - 1
                 doc, doc_range = preceding_doc(lines, start, ".py")
+                if not doc and child.decorator_list:
+                    doc, doc_range = preceding_doc(lines, child.lineno - 1, ".py")
                 docstring = ast.get_docstring(child, clean=False) or ""
                 if docstring:
                     expr = child.body[0]
@@ -915,7 +935,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
     text = "\n".join(original)
     code_text = "\n".join(masked)
     nested_pattern = re.compile(
-        r"(?:^\s*|[;{)]\s*|\b(?:then|do|else)\s+|&&\s*|\|\|\s*)(?:function\s+[A-Za-z_][\w-]*\s*(?:\(\s*\))?\s*(?:\{|\()"
+        r"(?:^\s*|[;{)|!]\s*|\b(?:then|do|else|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\$\(\s*|<\s*\(\s*|>\s*\(\s*)(?:function\s+[A-Za-z_][\w-]*\s*(?:\(\s*\))?\s*(?:\{|\()"
         r"|[A-Za-z_][\w-]*\s*\(\s*\)\s*(?:\{|\())",
         re.M,
     )
@@ -1122,7 +1142,7 @@ def find_functions(path, lines, code_lines=None):
                     functions.append((match.group(1), index + 1, index + 1, parameter_names(closure.group(1), suffix), doc, doc_range))
                 continue
             if suffix == ".rs" and "macro_rules!" in code[match.start():match.start() + 13]:
-                body = "\n".join(code_lines[index:index + 400])
+                body = "\n".join(code_lines[index:index + 10000])
                 params = sorted(set(re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
                 doc, doc_range = preceding_doc(lines, index, suffix)
                 functions.append((match.group(1), index + 1, index + 1, params, doc, doc_range))
@@ -1205,6 +1225,10 @@ def find_functions(path, lines, code_lines=None):
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append(("fn", index + 1, index + 1, names, doc, doc_range))
         if suffix in {".js", ".jsx", ".ts", ".tsx"}:
+            for single in re.finditer(r"(?:^|[=(:,\[!&|?{};]\s*|\breturn\s+|\bexport\s+default\s+|\$\{\s*|\byield\s+)(?:async\s+)?([A-Za-z_$][\w$]*)\s*=>", code):
+                if single.group(1) not in KEYWORDS and not any(item[1] == index + 1 and item[3] == [single.group(1)] for item in functions):
+                    doc, doc_range = preceding_doc(lines, index, suffix)
+                    functions.append(("function", index + 1, index + 1, [single.group(1)], doc, doc_range))
             for anonymous in re.finditer(r"(?:\bfunction\s*\*?\s*\(|\(\s*[^)]*\)\s*=>)", code):
                 open_index = code.find("(", anonymous.start())
                 end = balanced_end(code_lines, index, open_index)
@@ -1295,7 +1319,7 @@ def check_functions(path, lines, changed, code_lines=None):
             if param in params:
                 continue
             nested = any(
-                other_start == start and param in other_params
+                (other_start == start or start <= other_start <= end) and param in other_params
                 for _, other_start, _, other_params, _, _ in functions
             )
             if not nested and param not in {"self", "cls", "this"}:
@@ -1333,7 +1357,7 @@ def parse_diff(text):
 
 def scan_file(path, changed):
     """@param path: source path. @param changed: changed lines or None."""
-    lines = path.read_text(errors="ignore").splitlines()
+    lines = path.read_text(errors="ignore").lstrip("\ufeff").splitlines()
     suffix = canonical_suffix(path)
     masked = mask_python_strings(lines) if suffix == ".py" else mask_multiline(lines, suffix)
     code_lines = mask_line_comments(mask_block_comments(masked, suffix), suffix)
