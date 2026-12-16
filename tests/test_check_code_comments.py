@@ -303,7 +303,7 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual({"x.rs": {1}}, CHECKER.parse_diff(mode))
         unicode = 'diff --git "a/src/caf\\303\\251.rs" "b/src/caf\\303\\251.rs"\n--- "a/src/caf\\303\\251.rs"\n+++ "b/src/caf\\303\\251.rs"\n@@ -0,0 +1 @@\n+fn run() {}\n'
         self.assertEqual({"src/café.rs": {1}}, CHECKER.parse_diff(unicode))
-        changed, added, full = CHECKER.parse_diff_details("+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n")
+        changed, added, full, renamed = CHECKER.parse_diff_details("+++ b/docs/guide.md\n@@ -1 +1 @@\n-old\n")
         self.assertEqual({}, added)
 
     def test_nested_skipped_directory_is_scanned(self):
@@ -323,7 +323,7 @@ class CodeCommentGateTests(unittest.TestCase):
 
     def test_header_spoof_and_rename_full_scan(self):
         diff = "+++ b/src/lib.rs\n@@ -0,0 +1,3 @@\n+const S: &str = \"\n+++ b/README.md\n+fn f(x: u8) {}\n"
-        changed, added, full = CHECKER.parse_diff_details(diff)
+        changed, added, full, renamed = CHECKER.parse_diff_details(diff)
         self.assertEqual({"src/lib.rs": {1, 2, 3}}, changed)
         rename = "diff --git a/evil.txt b/src/evil.rs\nsimilarity index 100%\nrename from evil.txt\nrename to src/evil.rs\n"
         self.assertIn("src/evil.rs", CHECKER.parse_diff_details(rename)[2])
@@ -335,6 +335,36 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertTrue(CHECKER.is_source(Path("a.é")))
         self.assertEqual(".rs", CHECKER.canonical_suffix(Path("a.rsé")))
         self.assertIn("C002", self.codes(self.scan("a.rsé", "// Summary explains logic.\nfn run() {}\n")))
+
+    def test_stem_spoof_uses_trailing_suffix(self):
+        cases = {"go.rs": (".rs", "fn run(x: u8) {}\n"), "rs.go": (".go", "package p\nfunc Run(x int) {}\n"), "js.py": (".py", "def run(x):\n    pass\n"), "py.js": (".js", "function run(x) {}\n"), "c.go": (".go", "package p\nfunc Run(x int) {}\n"), "x.rs.md": (".rs", "fn run(x: u8) {}\n"), "a.rsé": (".rs", "fn run(x: u8) {}\n")}
+        for name, (suffix, text) in cases.items():
+            self.assertEqual(suffix, CHECKER.canonical_suffix(Path(name)), name)
+            self.assertIn("C003", self.codes(self.scan(name, text)), name)
+
+    def test_rename_source_to_excluded_root_full_scan(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "dist" / "evil.rs"
+            target.parent.mkdir(parents=True)
+            target.write_text("// Summary explains logic.\nfn run(x: u8) {}\n")
+            diff = root / "change.diff"
+            diff.write_text("diff --git a/src/evil.rs b/dist/evil.rs\nsimilarity index 100%\nrename from src/evil.rs\nrename to dist/evil.rs\n")
+            self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff), "--exclude", "dist/*"]))
+            diff.write_text("diff --git a/dist/old.rs b/dist/evil.rs\nsimilarity index 100%\nrename from dist/old.rs\nrename to dist/evil.rs\n")
+            self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--exclude", "dist/*", "--doc-impact-reason", "reviewer approved: fixture move only"]))
+
+    def test_doc_rename_gives_no_credit_and_reason_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "docs").mkdir()
+            (root / "src" / "lib.rs").write_text("fn run() {}\n")
+            (root / "docs" / "guide.md").write_text("Guide.\n")
+            diff = root / "change.diff"
+            diff.write_text("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn run() {}\ndiff --git a/old.md b/docs/guide.md\nsimilarity index 100%\nrename from old.md\nrename to docs/guide.md\n")
+            self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
+            self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--doc-impact-reason", "reviewer approved: rename only, no behaviour change"]))
 
     def test_include_mod_symlink_targets(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -97,8 +97,10 @@ approval. An exception expires on its stated date.
 - No summary or explanatory logic comment uses `//`.
 - Every parameter has an exact `@param`.
 - Every directive exception is genuinely required.
-- Documentation and changelog are updated, or the no-impact justification
-  is approved.
+- Documentation and changelog are updated, or the pull-request body carries
+  a `Doc-Impact-Approved: <reason>` line and an independent reviewer has
+  recorded an approved review; the workflow passes that justification to the
+  checker only when both are present.
 - The automated checker passes on the exact pull-request head diff.
 - Sibling code, tests and related documentation were checked.
 
@@ -116,7 +118,12 @@ reviewer identity, because a pull-request author cannot approve the same pull
 request. Until the ruleset readback proves those settings, the gate must not
 be described as server-side enforced.
 
-Unknown text suffixes fail closed as source. Only explicit fixture,
+Unknown text suffixes fail closed as source, and the trailing suffix decides
+the language, so a stem such as `go.rs` or `rs.go` cannot spoof another
+language; an earlier source component still fails closed for double suffixes
+such as `x.rs.md`. Renaming or copying a source file from a non-excluded path
+into an excluded root is full-scanned, so an excluded destination cannot hide
+company-written code. Only explicit fixture,
 generated, vendored and build-output roots in the workflow are excluded;
 nested directories named `vendor`, `build`, `dist` or `target` are scanned.
 Documentation credit requires an added line in a qualified README, changelog,

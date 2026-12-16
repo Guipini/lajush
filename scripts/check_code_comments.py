@@ -129,8 +129,11 @@ def path_suffix(path):
 def canonical_suffix(path):
     """@param path: candidate file path."""
     name = normalized_name(path)
+    if name in SPECIAL_SOURCE_NAMES:
+        return SPECIAL_SOURCE_NAMES[name]
     components = ["." + part for part in name.split(".") if part]
-    for component in components:
+    ordered = components[-1:] + components[:-1] if len(components) > 1 else components
+    for component in ordered:
         if component in SOURCE_SUFFIXES:
             return SUFFIX_ALIASES.get(component, component)
         for source in SOURCE_SUFFIXES:
@@ -1515,6 +1518,7 @@ def parse_diff_details(text):
     changed = {}
     added = {}
     full_scan = set()
+    renamed_from = {}
     current = None
     old_path = None
     line_number = 0
@@ -1563,6 +1567,8 @@ def parse_diff_details(text):
             current = decode_git_path(line.split(" to ", 1)[1])
             changed.setdefault(current, {1})
             full_scan.add(current)
+            if old_path:
+                renamed_from[current] = old_path
         elif line.startswith("old mode ") or line.startswith("new mode "):
             if current:
                 changed.setdefault(current, {1})
@@ -1590,7 +1596,7 @@ def parse_diff_details(text):
                 remaining_old = int(match.group(2) or 1)
                 line_number = int(match.group(3))
                 remaining_new = int(match.group(4) or 1)
-    return changed, added, full_scan
+    return changed, added, full_scan, renamed_from
 
 
 def parse_diff(text):
@@ -1666,8 +1672,9 @@ def main(argv=None):
     findings = []
     if args.diff:
         root = Path(args.root)
-        changed, added, full_scan = parse_diff_details(Path(args.diff).read_text(errors="ignore"))
-        source_changed = [name for name in changed if is_source(root / name) and not excluded(Path(name), args.exclude)]
+        changed, added, full_scan, renamed_from = parse_diff_details(Path(args.diff).read_text(errors="ignore"))
+        moved_source = {name for name, old in renamed_from.items() if is_source(root / old) and not excluded(Path(old), args.exclude)}
+        source_changed = [name for name in changed if is_source(root / name) and (not excluded(Path(name), args.exclude) or name in moved_source)]
         docs_changed = [name for name in changed if is_documentation(Path(name), args.exclude) and any(len(re.sub(r"[^A-Za-z0-9]", "", line)) >= 10 and not line.strip().startswith("<!--") for line in added.get(name, []))]
         reason = (args.doc_impact_reason or "").strip()
         if source_changed and not docs_changed and not (len(reason) >= 12 and re.search(r"(ticket|issue|pr|reviewer|approved)[:# ]", reason, re.I)):
@@ -1694,7 +1701,7 @@ def main(argv=None):
                             elif resolved.is_file() and is_source(resolved):
                                 findings.extend(scan_file(resolved, None, ".rs" if child.is_symlink() else None))
                                 findings.extend(scan_included(resolved, {resolved}))
-            elif path.is_file() and is_source(path) and not excluded(Path(name), args.exclude):
+            elif path.is_file() and is_source(path) and (not excluded(Path(name), args.exclude) or name in moved_source):
                 findings.extend(scan_file(path, None if name in full_scan else lines))
                 findings.extend(scan_included(path, {path.resolve()}))
                 if re.search(r'include\s*!\s*[\(\{\[]\s*(?:concat!\s*\([^)]*env!|[A-Za-z_]\w*\s*[\)\}\]])', path.read_text(errors="ignore")):

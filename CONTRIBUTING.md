@@ -25,10 +25,13 @@ the documentation. Every named parameter must have an exact `@param` in a
 doc comment of at most two lines. An independent reviewer checks compliance
 and the single operations coordinator is the final gate. Documentation and,
 where applicable, the changelog are updated in the same pull request, or a
-no-documentation-impact justification is approved by the independent
-reviewer. The full standard is
-[docs/code-comment-standard.md](docs/code-comment-standard.md), enforced on
-the pull-request diff by the `Code comment gate` workflow
+no-documentation-impact justification is recorded as a
+`Doc-Impact-Approved: <reason>` line in the pull-request body and approved
+by an independent reviewer; the workflow honours it only with that approved
+review. The full standard is
+[docs/code-comment-standard.md](docs/code-comment-standard.md), checked on
+the pull-request diff by the `Code comment gate` workflow, which is
+advisory at server level until a repository ruleset requires it
 (`scripts/check_code_comments.py`).
 
 ## Security reports

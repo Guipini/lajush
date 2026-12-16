@@ -4,3 +4,4 @@
 /scripts/check_code_comments.py @UntaDotMy
 /tests/test_check_code_comments.py @UntaDotMy
 /docs/code-comment-standard.md @UntaDotMy
+/CONTRIBUTING.md @UntaDotMy

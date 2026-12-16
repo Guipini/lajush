@@ -8,34 +8,23 @@ published version.
 
 ### Fixed
 
-- Parser diff stateful, imbasan penuh rename/copy/mode, suffix Unicode fail-closed, kredit dokumentasi substantif, serta sasaran include/path/symlink dalam checker komen kod.
-
-- Bypass suffix tidak dikenali, folder vendor/build/dist/target bersarang, kredit dokumentasi fixture/vendor/generated, rename/mode-only diff dan laluan Unicode berpetik dalam checker komen kod.
-
-- Raw keyword Rust, method JS bernama keyword, parameter macro $ dan parameter this TS.
-
-- Konteks @param di atas call, direktif Go embed/linkname/noinline, destructure rename JS, macro Rust 2.0 dan SPDX LicenseRef.
-
-- Konteks @returns arrow/lambda/interface, parameter shell dalam expansion bersarang dan fungsi anonymous zsh.
-
-- Doc terpisah oleh baris kosong/atribut multiline, pola @ Rust, arrow satu parameter JS, method abstract/computed TS/JS, docblock terapung dan BOM.
-
-- Doc terpisah oleh atribut/decorator, konteks @returns dan @param bukan fungsi, arrow/function expression JS tanpa nama, serta fungsi shell bersarang dalam if/case/operator logik.
-
-- Closure literal Rust dalam struct/tuple/array/match, jenis fn pointer, atribut doc berturutan/embedded, pengecam underscore/dollar, jenis JSDoc bersarang dan token SPDX tidak sah.
-
-- Raw identifier Rust, blok komen bersarang, closure multiline/assignment, atribut multiline, staticmethod Python, fungsi shell dalam case, nama Unicode Go, call signature TS dan arrow return JS.
-
-- Blok doc berturutan melebihi dua baris, method/arrow/interface JS dan TS, pengecam Unicode, regex literal JS, string multiline Java/Kotlin/Swift/TOML/C#, heredoc PHP/Ruby, closure static/const Rust dan nama fungsi shell bertitik.
-
-- Receiver, jenis fungsi, literal fungsi dan deklarasi berganda Go; subshell, shift aritmetik, heredoc tidak berpetik dan fungsi bersarang shell; lambda dan dokumentasi terpisah Python; penyembunyian summary melalui lesen/direktif; serta suffix `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` dan `.cts`.
-
-- Code comment checker false positives and bypasses for Python docstrings and string literals, licence lines hiding summaries, shell functions/heredocs/positional parameters, and Go `@param`, unnamed/grouped parameters, interface methods, function types and raw strings.
+- The code comment checker now fails closed on unknown, double, trailing
+  and Unicode suffixes, with the trailing suffix deciding the language so a
+  stem cannot spoof another language. It full-scans rename, copy and mode
+  changes, including a source file renamed into an excluded root, parses
+  diffs statefully so embedded headers cannot spoof files or documentation
+  credit, requires substantive qualified documentation, and recursively
+  scans include, path, module and symlink targets.
 
 ### Added
 
-- Code comment gate: new or changed comment blocks are limited to two lines, summary `//` comments are prohibited, every named parameter requires `@param`, and documentation is mandatory in the same change. Enforced on pull-request diffs by the `Code comment gate` workflow; see `docs/code-comment-standard.md` and `CONTRIBUTING.md`.
-
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
 
 - Complete documentation index covering installation, CLI, MCP,
   configuration, architecture, security, benchmark method, limitations,
