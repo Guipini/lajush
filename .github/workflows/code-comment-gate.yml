@@ -3,26 +3,46 @@ name: Code comment gate
 on:
   pull_request:
     branches: [dev]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  pull_request_review:
+    types: [submitted]
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
-  group: code-comment-gate-${{ github.ref }}
+  group: code-comment-gate-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   code-comments:
+    if: github.event.pull_request.base.ref == 'dev'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - name: Checker unit tests
         run: python3 tests/test_check_code_comments.py
       - name: Check code comments, @param and documentation
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          git diff --unified=3 "origin/${{ github.base_ref }}...HEAD" > change.diff
-          python3 scripts/check_code_comments.py --root . --diff change.diff --exclude 'dist/*' --exclude 'vendor/*' --exclude 'node_modules/*' --exclude 'target/*'
+          git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+          git diff --unified=3 --text --no-ext-diff --no-textconv "${{ github.event.pull_request.base.sha }}...HEAD" > change.diff
+          args=()
+          reason="$(printf '%s' "$PR_BODY" | sed -n 's/^Doc-Impact-Approved:[[:space:]]*//p' | head -n 1)"
+          if [ -n "$reason" ]; then
+            approved="$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews" --jq '[.[] | select(.state == "APPROVED" and .commit_id == "${{ github.event.pull_request.head.sha }}" and .user.login != "${{ github.event.pull_request.user.login }}")] | length' || echo 0)"
+            if [ "$approved" -gt 0 ]; then
+              args+=(--doc-impact-reason "reviewer approved: $reason")
+            else
+              echo "::warning::Doc-Impact-Approved ignored: no independent approved review"
+            fi
+          fi
+          python3 scripts/check_code_comments.py --root . --diff change.diff --exclude 'dist/*' --exclude 'vendor/*' --exclude 'node_modules/*' --exclude 'target/*' --exclude 'tests/oracle/fixtures/*' "${args[@]}"

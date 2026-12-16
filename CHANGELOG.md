@@ -6,10 +6,25 @@ published version.
 
 ## Unreleased
 
+### Fixed
+
+- The code comment checker now fails closed on unknown, double, trailing
+  and Unicode suffixes, with the trailing suffix deciding the language so a
+  stem cannot spoof another language. It full-scans rename, copy and mode
+  changes, including a source file renamed into an excluded root, parses
+  diffs statefully so embedded headers cannot spoof files or documentation
+  credit, requires substantive qualified documentation, and recursively
+  scans include, path, module and symlink targets.
+
 ### Added
 
-- Code comment gate: new or changed comment blocks are limited to two lines, summary `//` comments are prohibited, every named parameter requires `@param`, and documentation is mandatory in the same change. Enforced on pull-request diffs by the `Code comment gate` workflow; see `docs/code-comment-standard.md` and `CONTRIBUTING.md`.
-
+- Code comment gate: new or changed comment blocks are limited to two
+  lines, summary `//` comments are prohibited, every named parameter
+  requires `@param`, and documentation is mandatory in the same change.
+  Checked on pull-request diffs by the `Code comment gate` workflow, which
+  is advisory at server level until a repository ruleset requires the
+  `code-comments` check; see `docs/code-comment-standard.md` and
+  `CONTRIBUTING.md`.
 
 - Complete documentation index covering installation, CLI, MCP,
   configuration, architecture, security, benchmark method, limitations,
