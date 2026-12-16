@@ -1,27 +1,5 @@
 #!/bin/sh
-# lajush one-line installer for Linux (x86_64).
-#
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.sh | sh -s -- update
-#   curl -fsSL https://raw.githubusercontent.com/UntaDotMy/lajush/dev/install.sh | sh -s -- uninstall
-#
-# The downloaded program is verified against the release's SHA256SUMS before
-# anything is installed; a missing or mismatching checksum aborts the install
-# and leaves any existing install untouched (fail-closed).
-#
-# Environment:
-#   LAJUSH_PREFIX               install prefix (default: ~/.local)
-#   LAJUSH_VERSION              release tag to install, e.g. v0.0.10
-#                               (default: the latest stable release)
-#   LAJUSH_NO_CLIENT_INSTALL=1  install the program only; do not run
-#                               `lajush install` (agent-client setup)
-#   LAJUSH_NO_PATH=1            do not add <prefix>/bin to shell startup files
-#   LAJUSH_FORCE_DOWNLOAD=1     update by downloading, not via `lajush update`
-#   LAJUSH_RELEASE_BASE_URL     download base URL override (mirror/testing);
-#                               must be https:// or file://
-#
-# macOS is not supported: there is no macOS release asset. This script
-# refuses to install on macOS instead of guessing.
+
 set -eu
 
 MODE="${1:-${LAJUSH_MODE:-install}}"

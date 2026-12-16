@@ -6,6 +6,20 @@ published version.
 
 ## Unreleased
 
+### Security
+
+- The documented one-line installers are pinned to the published
+  v0.0.10 release assets instead of the mutable `dev` branch. The
+  bootstrap downloads the installer script and `SHA256SUMS`, verifies
+  the script checksum before execution, and fails closed on a missing,
+  duplicated or mismatching entry. Install mode pins the program to
+  v0.0.10 unless `LAJUSH_VERSION` is set; update, rollback and
+  uninstall behaviour is preserved, and macOS refusal is unchanged.
+  `SHA256SUMS` remains unsigned and same-origin, so verification proves
+  script-to-sums consistency, not the release itself; the residual
+  trust model and pin-bump release procedure are recorded in
+  `docs/releases.md`.
+
 ### Fixed
 
 - The code comment checker now fails closed on unknown, double, trailing

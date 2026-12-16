@@ -262,7 +262,7 @@ jobs:
             ${{ runner.os }}-rust-1.99.0-
       - name: Build release binary
         run: cargo build --release --locked
-      - name: Installer end to end (install, refusal, update, uninstall, reinstall)
+      - name: Installer end to end (pinned bootstrap, tamper refusal, install, update, uninstall, reinstall)
         shell: bash
         run: |
           bin=target/release/lajush

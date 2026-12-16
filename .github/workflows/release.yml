@@ -142,6 +142,7 @@ jobs:
         run: |
           cp ../install.sh ../install.ps1 .
           sha256sum lajush.exe lajush-linux-x86_64 install.sh install.ps1 > SHA256SUMS
+          sha256sum -c SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         run: |

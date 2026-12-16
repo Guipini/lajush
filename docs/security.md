@@ -11,6 +11,7 @@ lajush executes shell commands requested by a local user or agent client. It is 
 ## Controls
 
 - Release downloads are verified against `SHA256SUMS` before installation or update activation.
+- The documented installer one-liners are pinned to a published release and verify the installer script against that release's `SHA256SUMS` before execution, failing closed on a missing, duplicated or mismatching entry. `SHA256SUMS` is unsigned and same-origin, so this does not prove the release itself; see `docs/releases.md`.
 - MCP HTTP binds only to loopback, refuses non-loopback origins and requires a bearer token.
 - Shared-core pipes are restricted to the local user context.
 - Output limits reduce context exposure but do not redact secrets printed by commands.

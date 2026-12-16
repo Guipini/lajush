@@ -43,14 +43,49 @@ def user_path_segments(env):
     return [seg for seg in out.stdout.strip().split(";") if seg]
 
 
-def make_release(directory, binary, asset, corrupt=False):
+def make_release(directory, binary, asset, corrupt=False,
+                 corrupt_script=False, omit_script=False):
+    """@param directory - fixture dir; @param binary - program; @param asset - asset name; @param corrupt - bad program digest; @param corrupt_script - bad script digest; @param omit_script - drop script entry."""
     directory.mkdir(parents=True, exist_ok=True)
     shutil.copy(binary, directory / asset)
     digest = hashlib.sha256((directory / asset).read_bytes()).hexdigest()
     if corrupt:
         digest = "0" * 64
-    (directory / "SHA256SUMS").write_text(f"{digest}  {asset}\n")
+    lines = [f"{digest}  {asset}"]
+    for script in ("install.sh", "install.ps1"):
+        shutil.copy(ROOT / script, directory / script)
+        if omit_script:
+            continue
+        script_digest = hashlib.sha256(
+            (directory / script).read_bytes()).hexdigest()
+        if corrupt_script:
+            script_digest = "0" * 64
+        lines.append(f"{script_digest}  {script}")
+    (directory / "SHA256SUMS").write_text("\n".join(lines) + "\n")
     return directory.as_uri()
+
+
+def bootstrap_line(windows):
+    """@param windows - select the PowerShell one-liner when true."""
+    script = "install.ps1" if windows else "install.sh"
+    for line in (ROOT / "README.md").read_text().splitlines():
+        if "LAJUSH_BOOTSTRAP_BASE_URL" in line and script in line:
+            return line.strip()
+    raise AssertionError(f"no pinned bootstrap one-liner for {script} in README")
+
+
+def check_pinned_route():
+    """No parameters; assert no mutable-branch installer route remains."""
+    texts = {name: (ROOT / name).read_text() for name in
+             ("README.md", "install.sh", "install.ps1", "docs/releases.md")}
+    for name, text in texts.items():
+        check(f"no mutable dev installer in {name}",
+              "lajush/dev/install" not in text)
+    check("README pins a published release download",
+          "releases/download/v" in texts["README.md"])
+    check("installers resolve a release download base",
+          "releases/download/" in texts["install.sh"]
+          and "releases/download/" in texts["install.ps1"])
 
 
 def main():
@@ -75,7 +110,8 @@ def main():
         env = dict(os.environ)
         for leaked in ("CODEX_HOME", "GROK_HOME", "XDG_CONFIG_HOME",
                        "LAJUSH_VERSION", "LAJUSH_MODE", "LAJUSH_NO_PATH",
-                       "LAJUSH_NO_CLIENT_INSTALL", "LAJUSH_FORCE_DOWNLOAD"):
+                       "LAJUSH_NO_CLIENT_INSTALL", "LAJUSH_FORCE_DOWNLOAD",
+                       "LAJUSH_BOOTSTRAP_BASE_URL", "LAJUSH_RELEASE_BASE_URL"):
             env.pop(leaked, None)
         env.update(
             HOME=str(home),
@@ -105,6 +141,24 @@ def main():
                 cmd = ["sh", str(ROOT / "install.sh"), mode]
             return subprocess.run(cmd, env=run_env, capture_output=True, text=True)
 
+        def run_bootstrap(mode, base_url, extra_env=None):
+            """@param mode - installer mode; @param base_url - fixture base; @param extra_env - env overrides."""
+            run_env = dict(env)
+            run_env["LAJUSH_BOOTSTRAP_BASE_URL"] = base_url
+            run_env["LAJUSH_MODE"] = mode
+            if extra_env:
+                run_env.update(extra_env)
+            line = bootstrap_line(windows)
+            if windows:
+                cmd = ["powershell", "-NoProfile", "-ExecutionPolicy",
+                       "Bypass", "-Command", line]
+            else:
+                cmd = ["sh", "-c", line]
+            return subprocess.run(cmd, env=run_env, capture_output=True,
+                                  text=True)
+
+        check_pinned_route()
+
         if args.expect_refusal or args.expect_refusal_stubbed:
             extra = None
             if args.expect_refusal_stubbed:
@@ -124,6 +178,20 @@ def main():
                 result.stdout + result.stderr,
             )
             check("macOS installs nothing", not (prefix / "bin").exists())
+            fixture = td / "bootstrap-fixture"
+            fixture.mkdir()
+            shutil.copy(ROOT / "install.sh", fixture / "install.sh")
+            digest = hashlib.sha256(
+                (fixture / "install.sh").read_bytes()).hexdigest()
+            (fixture / "SHA256SUMS").write_text(f"{digest}  install.sh\n")
+            result = run_bootstrap("install", fixture.as_uri(), extra)
+            check("macOS bootstrap refusal exit", result.returncode != 0,
+                  result.stdout + result.stderr)
+            check("macOS bootstrap refusal message",
+                  "macOS is not supported" in (result.stdout + result.stderr),
+                  result.stdout + result.stderr)
+            check("macOS bootstrap installs nothing",
+                  not (prefix / "bin").exists())
             print("FAILURES", FAILURES)
             return 1 if FAILURES else 0
 
@@ -152,9 +220,36 @@ def main():
               result.stdout + result.stderr)
         check("existing install untouched", program.read_bytes() == before)
 
+        script_name = "install.ps1" if windows else "install.sh"
+        tampered = make_release(td / "release-tampered-script", binary,
+                                asset, corrupt_script=True)
+        result = run_bootstrap("install", tampered)
+        check("tampered installer script refused", result.returncode != 0
+              and f"SHA-256 mismatch for {script_name}"
+              in (result.stdout + result.stderr),
+              result.stdout + result.stderr)
+        check("tampered script leaves install untouched",
+              program.read_bytes() == before)
+
+        missing = make_release(td / "release-missing-script", binary,
+                               asset, omit_script=True)
+        result = run_bootstrap("install", missing)
+        check("missing script checksum entry refused",
+              result.returncode != 0
+              and "does not list" in (result.stdout + result.stderr),
+              result.stdout + result.stderr)
+        check("missing entry leaves install untouched",
+              program.read_bytes() == before)
+
         result = run_installer("update", {
             "LAJUSH_RELEASE_BASE_URL": good, "LAJUSH_FORCE_DOWNLOAD": "1"})
         check("update by verified download",
+              result.returncode == 0 and program.exists(),
+              result.stdout + result.stderr)
+
+        result = run_bootstrap("update", good,
+                               {"LAJUSH_FORCE_DOWNLOAD": "1"})
+        check("bootstrap update by verified download",
               result.returncode == 0 and program.exists(),
               result.stdout + result.stderr)
 
@@ -184,6 +279,16 @@ def main():
               result.stdout + result.stderr)
         result = run_installer("uninstall")
         check("uninstall after reinstall clean",
+              result.returncode == 0 and not program.exists()
+              and not (prefix / "lib" / "lajush").exists(),
+              result.stdout + result.stderr)
+
+        result = run_bootstrap("install", good)
+        check("bootstrap fresh install",
+              result.returncode == 0 and program.exists(),
+              result.stdout + result.stderr)
+        result = run_bootstrap("uninstall", good)
+        check("bootstrap uninstall clean",
               result.returncode == 0 and not program.exists()
               and not (prefix / "lib" / "lajush").exists(),
               result.stdout + result.stderr)

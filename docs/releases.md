@@ -6,6 +6,40 @@ Review date: 16 December 2026
 
 Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
 
+## Pinned installer bootstrap
+
+The documented one-liners in the README are pinned to the published
+v0.0.10 release assets. The bootstrap downloads `install.sh` or
+`install.ps1` together with `SHA256SUMS` from
+`releases/download/v0.0.10`, requires exactly one checksum entry for the
+script, compares the SHA-256 digest, and executes the script only on a
+match. A missing, duplicated or mismatching entry, a non-HTTPS download
+base, or a failed download aborts before the script runs. Install mode
+pins the program to v0.0.10 unless `LAJUSH_VERSION` is already set;
+update mode uses `lajush update` with a checksum-verified download as
+fallback, rollback uses `lajush update --rollback`, and uninstall mode
+removes the launcher, version tree, PATH entry and temporary output as
+before. Windows x64 and Linux x86_64 remain the only supported
+platforms, and macOS refusal is preserved.
+
+The trust boundary is exact: verification proves the script matches the
+`SHA256SUMS` published in the same pinned release. `SHA256SUMS` is
+unsigned and same-origin, so a release compromised consistently across
+script and sums would still verify; residual trust rests on the copied
+bootstrap text, TLS, the hosting service and the release publisher. The
+installer script does not claim to verify itself after execution has
+started. `LAJUSH_BOOTSTRAP_BASE_URL` is a trusted-mirror and testing
+override (`https://` or `file://` only); when set without
+`LAJUSH_RELEASE_BASE_URL`, the same base is used for the program
+download so a mirror stays self-consistent.
+
+Release procedure for the pin: publish the new release first, then bump
+the pinned tag in the README one-liners and this section in a follow-up
+change, and verify the new one-liners against the
+published assets. Until that bump lands, the pin keeps installing the
+previous published release, which is the intended fail-safe state. The
+pin must never point at an unpublished tag or a mutable branch.
+
 A release install is versioned. The program on PATH is a launcher (`<prefix>/bin/lajush`, on Windows `lajush.exe`), and each version lives in its own directory under `<prefix>/lib/lajush/<tag>`, with a plain-text file `<prefix>/lib/lajush/current` naming the current tag and `previous` naming the one before it. The launcher reads the pointer and starts the version it names, so every new process is current; a `bash`/`sh` copy beside the launcher, and beside each versioned binary, dispatches through the pointer the same way. A single-file install moves into this layout the first time `lajush install` or `lajush update` runs from it (a `dev` build, and a program not in a `bin` directory, stay single-file).
 
 The MCP server looks for a later release of its own lane at most once an hour (and again each hour it keeps running; `LAJUSH_UPDATE_CHECK_SECS` sets the interval in seconds), checks the download against `SHA256SUMS`, stages it into its version directory, and swaps the pointer to it at once: the swap is atomic, running processes keep their old version, and every new process is the new one. A running relay server picks the new version up at its next request, including after a rollback to a version it served before; `lajush update` does that at once. `lajush update --rollback` puts the previous version back with the same swap (a second rollback goes forward again). A version whose binary does not answer `--version` is never swapped to (it is probed once per apply), and a swap to the version already current returns without taking the swap lock. A swap-lock holder that is dead, a zombie included, loses the lock at once; a live holder is never displaced. Stale pointer temporary files (`current.tmp-<pid>-<n>`, `previous.tmp-<pid>-<n>`) from a crashed write are swept once their writer is dead. On Windows a child exit code is reported whole, over 255 included. Two processes staging the same release do not both download it: a stage lock is held across the download and the second finds the version staged. A download is bounded overall (30 minutes and 20 attempts for the program, 60 seconds for the release list and sums). With no pointer file, a staged version is picked by the running version's lane and floor, never across lanes. A relay also picks up bytes changed under an unchanged tag, and `lajush mcp --http` runs the same server-start update step as `lajush mcp`, re-executing on the same address when a staged update applies. `LAJUSH_UPDATE=off` turns updates off. A `dev` build (one not made by `release.yml`) never updates, and `lajush update` says so.
