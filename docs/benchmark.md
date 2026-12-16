@@ -1,5 +1,9 @@
 # Benchmark
 
+Status: historical measurement record for v0.0.1
+Owner role: Documentation
+Review date: 16 December 2026
+
 [Run 48611577046](https://github.com/UntaDotMy/lajush/actions/runs/48611577046) of [`bench.yml`](../.github/workflows/bench.yml) on 2026-12-10.
 - **Machine:** GitHub-hosted `windows-latest` runner (image windows-2025-vs2026 20261207.335.1), commit 4ac3b86.
 - **Contenders:**

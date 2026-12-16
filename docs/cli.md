@@ -1,0 +1,46 @@
+# Command-line reference
+
+Status: current for v0.0.10
+Owner role: Documentation
+Review date: 16 December 2026
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `lajush --version` | Print version, release lane and build identifier. |
+| `lajush run [option]... <command>` | Run one bash command line and exit with the command status. |
+| `lajush run_batch [option]... <command>...` | Run independent command lines concurrently and report each result in input order. |
+| `lajush mcp` | Serve MCP over standard input and output. |
+| `lajush mcp --http 127.0.0.1:<port>` | Serve MCP Streamable HTTP on a loopback address. |
+| `lajush install [--dry-run] [client...]` | Configure supported agent clients. |
+| `lajush uninstall [--dry-run] [client...]` | Remove agent-client configuration. |
+| `lajush update [--rollback]` | Apply a newer release in the current lane or return to the previous version. |
+| `lajush usage <transcript.jsonl>...` | Report token and tool-call usage from supported transcript files. |
+| `lajush hook <client>` | Answer a supported client shell-tool hook. |
+
+## `run`
+
+Options: `--cwd <dir>`, `--cap <bytes>`, `--timeout-ms <ms>` and `--file <path>`. Use `--` before a command that begins with an option-like word. `--file -` reads the command line from standard input. The default timeout is one day. A cap of `0` disables output cutting; otherwise the first and last parts of each stream remain and a named file holds the complete stream. Without `--file -`, the command receives standard input. Exit status is the command status, `124` for timeout, `125` when the command cannot run, `137` when the shell is killed, `141` for a closed output pipe and `2` for another output-write failure.
+
+## `run_batch`
+
+Options: `--cwd <dir>`, `--cap <bytes>`, `--timeout-ms <ms>`, `--file <path>`, `--fail-fast` and repeatable `--after <list>`. With `--file`, commands are read one per line and blank lines are skipped. `--after` lists earlier command numbers for each command in turn; a command waiting on a non-zero result is not run. The `--cap` value is shared as twice that many bytes across the batch, with each command keeping at least 2048 bytes. At most `LAJUSH_MAX_CALLS` commands run at once. Commands receive no standard input. Exit status is `0` only when every command exits `0`; otherwise `1`, except usage or output-write failure (`2`) and closed output pipe (`141`).
+
+## Client configuration
+
+Supported client identifiers in v0.0.10 are `claude-code`, `claude-desktop`, `cursor`, `devin`, `antigravity`, `zcode`, `omp`, `pi`, `codex`, `grok` and `opencode`. A dry run reports planned changes before configuration is modified.
+
+## `usage`
+
+`lajush usage <transcript.jsonl>...` reports prompts, model calls, token use,
+tool-call counts, result bytes and repeated calls from supported Claude Code
+transcript files. Exit status is `0` when the report is printed, `1` when a
+transcript cannot be read and `2` for a usage error.
+
+## Update and hooks
+
+`lajush update` applies a newer release from the current lane.
+`lajush update --rollback` returns to the previous version; running rollback
+again moves forward. `lajush hook <client>` is an integration entry point for
+supported client shell-tool hooks, not an interactive command.

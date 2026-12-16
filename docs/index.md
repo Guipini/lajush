@@ -1,0 +1,25 @@
+# Documentation
+
+Status: current for v0.0.10
+Owner role: Documentation
+Review date: 16 December 2026
+
+## Start here
+
+- Installation, update and uninstall: see the project README and [Releases and updates](releases.md).
+- Command-line reference: [CLI](cli.md).
+- Model Context Protocol reference: [MCP](mcp.md).
+- Agent client setup: [Agent clients](clients.md).
+- Built-in commands and compatibility gaps: [Commands](commands.md).
+- Standing in for Git Bash: [As `bash.exe`](bash-exe.md).
+- Configuration: [Configuration](configuration.md).
+- Architecture: [Architecture](architecture.md).
+- Security model: [Security](security.md).
+- Benchmark method and results: current v0.0.10 figures are in the project README and release notes; [Benchmark](benchmark.md) is the historical v0.0.1 record and [fastsh comparison](fastsh-comparison.md) is the historical v0.0.8 record.
+- Known limitations: project README, [Releases and updates](releases.md) and release notes.
+- Troubleshooting: [Troubleshooting](troubleshooting.md).
+- Release history: [Changelog](../CHANGELOG.md), [v0.0.10 release notes](../release-notes/v0.0.10.md) and [v0.0.9 release notes](../release-notes/v0.0.9.md).
+- Build from source: Rust 1.99.0 and `cargo build --release`, as recorded in the project README.
+- Licence: [MIT](../LICENSE).
+- Contribution process: [Contributing](../CONTRIBUTING.md).
+- Vulnerability reporting: [Security policy](../SECURITY.md).

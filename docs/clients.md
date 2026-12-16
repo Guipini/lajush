@@ -1,5 +1,9 @@
 # In agent clients
 
+Status: current for v0.0.10
+Owner role: Documentation
+Review date: 16 December 2026
+
 `lajush install` adds `lajush` as an MCP server (this program's path, with `mcp`) to the user settings of each agent client installed on this computer, or of the clients named (`~` is `%USERPROFILE%`; on Linux `~` is `HOME` and `%APPDATA%` is `XDG_CONFIG_HOME`, else `~/.config`, with `/` for `\`):
 
 | Client | File |

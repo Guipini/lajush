@@ -1,5 +1,9 @@
 # lajush vs fastsh — head-to-head comparison
 
+Status: historical measurement record for v0.0.8
+Owner role: Documentation
+Review date: 16 December 2026
+
 > **Scope of these numbers:** measured with lajush v0.0.8 on 12 Dec 2026
 > (Linux VM, heavily loaded) against the fastsh version named below.
 > RSS and token figures are that measurement's, not current-version
@@ -12,7 +16,7 @@ not the v0.0.10 results. The verified pinned fastsh v1.5.0 benchmark
 release notes; do not read the historical tables below as that run.
 
 
-Comparison Lead: Imran. Date: 12 December 2026. lajush v0.0.8
+Measurement date: 12 December 2026. lajush v0.0.8
 (release, 69256f4). fastsh v1.4.3 (latest stable, 10 December 2026).
 The quoted Windows run below is the older lajush 0.0.1 vs fastsh v1.4.2
 pair, not this pair.
