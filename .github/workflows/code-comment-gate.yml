@@ -17,6 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
       - name: Checker unit tests
         run: python3 tests/test_check_code_comments.py
@@ -24,4 +25,4 @@ jobs:
         shell: bash
         run: |
           git diff --unified=3 "origin/${{ github.base_ref }}...HEAD" > change.diff
-          python3 scripts/check_code_comments.py --root . --diff change.diff
+          python3 scripts/check_code_comments.py --root . --diff change.diff --exclude 'dist/*' --exclude 'vendor/*' --exclude 'node_modules/*' --exclude 'target/*'

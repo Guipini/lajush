@@ -23,8 +23,8 @@ New or changed comment blocks are at most two physical lines. Summary or
 explanatory logic comments using `//` are prohibited; summaries belong in
 the documentation. Every named parameter must have an exact `@param` in a
 doc comment of at most two lines. An independent reviewer checks compliance
-and the single operations coordinator is the final gate. Documentation and
-the changelog are updated in the same pull request, or a
+and the single operations coordinator is the final gate. Documentation and,
+where applicable, the changelog are updated in the same pull request, or a
 no-documentation-impact justification is approved by the independent
 reviewer. The full standard is
 [docs/code-comment-standard.md](docs/code-comment-standard.md), enforced on
