@@ -34,7 +34,7 @@ DIRECTIVE_PATTERNS = tuple(re.compile(pattern) for pattern in (
     r"all rights reserved\.?$",
     r"@(param|throws|exception)\s+(\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}\s*)?\[?\*{0,2}\$?([a-z_]\w*|\d+|@|\*)(=[^\]]*)?\]?(?=[\s\-:=]|$)",
     r"@returns?\b",
-    r"safety:\s*\S", r"go:(generate|embed|linkname)\b.*$", r"go:(build|noinline|nosplit|uintptrescapes|systemstack|nowritebarrier|yeswritebarrier)\b.*$", r"export\s+\w+$", r"line\s+[\w./-]+:\d+(?::\d+)?$",
+    r"safety:\s*\S", r"go:generate\b.*$", r"go:embed\s+[\w./*?-]*[./*][\w./*?-]*(?:\s+[\w./*?-]*[./*][\w./*?-]*)*$", r"go:linkname\s+\w+(?:\s+[\w./]+)?$", r"go:(build|noinline|nosplit|uintptrescapes|systemstack|nowritebarrier|yeswritebarrier)$", r"go:build\b.*$", r"export\s+\w+$", r"line\s+[\w./-]+:\d+(?::\d+)?$",
     r"nolint(?::[a-z0-9_,-]+)?(?:\s+//\s+\S.*)?$", r"eslint-(disable|enable)(?:-next-line|-line)?(?:\s+[a-z0-9@/_-]+(?:\s*,\s*[a-z0-9@/_-]+)*)?(?:\s+--\s+\S.*)?$",
     r"@ts-(expect-error|ignore|nocheck)(?:\s+--\s+\S.*)?$", r"ruff:\s*noqa(?:\s*:\s*[a-z]+\d+(?:\s*,\s*[a-z]+\d+)*)?$",
     r"type:\s*ignore(?:\[[a-z0-9, -]+\])?$", r"noqa(?::\s*[a-z]+\d+(?:\s*,\s*[a-z]+\d+)*)?$",
@@ -307,7 +307,7 @@ def mask_multiline(lines, suffix):
             comment = line_comment(line, suffix)
             code = line[:comment[0]] if comment else line
             arithmetic = [span.span() for span in re.finditer(r"\$\(\(.*?\)\)|\(\(.*?\)\)", result)]
-            for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2", code):
+            for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w.+-]*)\2", code):
                 if any(start <= match.start() < end for start, end in arithmetic):
                     continue
                 if code[match.start():match.start() + 3] != "<<<" and result[match.start():match.start() + 2] == "<<":
@@ -490,7 +490,7 @@ def check_line_comments(path, lines, changed):
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
                 probe += 1
             following = lines[probe] if probe < len(lines) else ""
-            allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(r"\b(func|def|fn|function|lambda)\b|^\s*[\w.-]+\s*\(\s*\)\s*\{|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?::[^;{]+)?(?:\{|;|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:\([^)]*\)\s*=>|\w+\s*=>|func|function|lambda|\|)|=>", following))
+            allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(r"\b(func|def|fn|function|lambda)\b|^\s*[\w.-]+\s*\(\s*\)\s*\{|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:\([^)]*\)\s*=>|\w+\s*=>|func|function|lambda|\|)|=>", following))
         if allowed and re.match(r"@(param|throws|exception)\b", content):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
@@ -503,13 +503,13 @@ def check_line_comments(path, lines, changed):
                     probe += 1
             following = lines[probe] if probe < len(lines) else ""
             allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
-                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?::[^;{]+)?(?:\{|;|$|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
+                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
                 following,
             ))
         if allowed and content.startswith("spdx-license-identifier:"):
             tokens = re.findall(r"[A-Za-z0-9.+-]+", content.split(":", 1)[1])
-            known = {"mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "gpl-2.0", "gpl-3.0", "lgpl-2.1", "lgpl-3.0", "agpl-3.0", "mpl-2.0", "isc", "unlicense", "zlib", "epl-2.0", "eupl-1.2", "cc0-1.0", "bsl-1.0", "and", "or", "with", "classpath-exception-2.0", "llvm-exception", "openssl-exception"}
-            allowed = bool(tokens) and all(token.lower() in known or token.startswith("LicenseRef-") for token in tokens)
+            known = {"mit", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "gpl-2.0", "gpl-3.0", "lgpl-2.1", "lgpl-3.0", "agpl-3.0", "mpl-2.0", "isc", "unlicense", "zlib", "epl-2.0", "eupl-1.2", "cc0-1.0", "bsl-1.0", "and", "or", "with", "classpath-exception-2.0", "llvm-exception", "openssl-exception", "gpl-2.0-only", "gpl-3.0-only", "gpl-2.0-or-later", "gpl-3.0-or-later", "lgpl-2.1-only", "lgpl-3.0-only", "agpl-3.0-only", "bsd-3-clause-clear", "apache-1.1", "artistic-2.0", "python-2.0", "psf-2.0"}
+            allowed = bool(tokens) and all(token.lower() in known or token.lower().startswith("licenseref-") for token in tokens)
         if re.match(r"@param\b", content):
             probe = number
             while probe < len(lines) and comments[probe] and not lines[probe][:comments[probe][0]].strip():
@@ -613,6 +613,12 @@ def check_block_comments(path, lines, changed, original=None):
             if intersects(start, end, changed) and not all(allowed_directive(line) for line in body_lines):
                 findings.append(Finding(str(path), start, "C002", "summary or explanatory block comment is prohibited"))
     if canonical_suffix(path) == ".py":
+        for number, line in enumerate(original or lines, 1):
+            if re.match(r"\s*__doc__\s*=", line):
+                joined = "\n".join((original or lines)[number - 1:number + 10])
+                match = re.search(r'\"\"\"(.*?)\"\"\"|\'\'\'(.*?)\'\'\'', joined, re.S)
+                if match and (match.group(1) or match.group(2) or "").count("\n") >= 2 and intersects(number, number, changed):
+                    findings.append(Finding(str(path), number, "C001", "docstring exceeds two lines"))
         try:
             tree = ast.parse("\n".join(original or lines))
         except SyntaxError:
@@ -680,9 +686,16 @@ def parameter_names(params, suffix):
             found = identifiers(pattern)
             names.extend(found[:1])
         elif suffix in {".js", ".jsx", ".ts", ".tsx"}:
-            pattern = value.split(":", 1)[0].rstrip("?").lstrip(".")
-            found = [name for name in identifiers(pattern) if name not in {"private", "public", "protected", "readonly", "override"}]
-            names.extend(found if pattern.strip()[:1] in {"{", "["} else found[:1])
+            pattern = value.rstrip("?").lstrip(".")
+            if pattern.strip().startswith("{") and ":" in pattern:
+                inner = pattern.strip()[1:pattern.rfind("}")] if "}" in pattern else pattern
+                for entry in split_top_level(inner):
+                    binding = entry.split(":", 1)[1] if ":" in entry and not entry.strip().startswith("{") else entry
+                    names.extend(identifiers(binding.split("=", 1)[0]))
+            else:
+                pattern = pattern.split(":", 1)[0]
+                found = [name for name in identifiers(pattern) if name not in {"private", "public", "protected", "readonly", "override"}]
+                names.extend(found if pattern.strip()[:1] in {"{", "["} else found[:1])
         elif suffix == ".go":
             tokens = value.split()
             if len(tokens) >= 2 and re.fullmatch(r"[A-Za-z_]\w*", tokens[0]):
@@ -781,7 +794,7 @@ def declaration_patterns(suffix):
             re.compile(r"\btype\s+([A-Za-z_]\w*)\s*=\s*(?:unsafe\s+)?(?:extern\s+\S+\s+)?fn\s*\("),
             re.compile(r"(?:\b(?:let|static|const)\s+(?:mut\s+)?|\b)([A-Za-z_]\w*)\s*(?::[^=;]+)?=\s*(?:Box::new\s*\(\s*)?(?:move\s*)?(?:\||$)"),
             re.compile(r"\blet\s+\([^)]*\)\s*=\s*\(?(closure)(?=\|)"),
-            re.compile(r"\bmacro_rules!\s*([A-Za-z_]\w*)"),
+            re.compile(r"\bmacro(?:_rules!)?\s+([A-Za-z_]\w*)"),
         ]
     if suffix == ".py":
         return [re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(")]
@@ -812,8 +825,8 @@ def declaration_patterns(suffix):
         return [
             re.compile(r"(?:^\s*|[;{]\s*)(function)\s*(?:\{|\()"),
             re.compile(r"(?:^\s*|[;{]\s*)(anonymous)\s*(?=\(\s*\)\s*(?:\{|\())"),
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)function\s+([A-Za-z_][\w.-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
-            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)([A-Za-z_][\w.-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)function\s+([A-Za-z_][\w.+-]*)\s*(?:\(\s*\))?\s*(?:\{|\(|$)"),
+            re.compile(r"(?:^\s*|[;{)]\s*|\b(?:else|do|then|while|until|elif|time|coproc|select|for)\b[^;{]*?|&&\s*|\|\|\s*|\|\s*|!\s*|\(\s*)([A-Za-z_][\w.+-]*)\s*\(\s*\)\s*(?:\{|\(|$)"),
         ]
     return [re.compile(r"^\s*(?:[\w:<>\[\].]+\s+)+([A-Za-z_]\w*)\s*\(")]
 
@@ -986,7 +999,7 @@ def shell_params(lines, start, end, suffix, column=0, end_column=None, code_line
         comment = line_comment(line, suffix)
         code = line[:comment[0]] if comment else line
         arithmetic = [span.span() for span in re.finditer(r"\$\(\(.*?\)\)|\(\(.*?\)\)", code_line)]
-        for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2", code):
+        for match in re.finditer(r"(?<!<)<<(-?)\s*(['\"]?)([A-Za-z_][\w.+-]*)\2", code):
             if any(span_start <= match.start() < span_end for span_start, span_end in arithmetic):
                 continue
             if code[match.start():match.start() + 3] != "<<<" and code_line[match.start():match.start() + 2] == "<<":
@@ -1147,7 +1160,7 @@ def find_functions(path, lines, code_lines=None):
                     doc, doc_range = preceding_doc(lines, index, suffix)
                     functions.append((match.group(1), index + 1, index + 1, parameter_names(closure.group(1), suffix), doc, doc_range))
                 continue
-            if suffix == ".rs" and "macro_rules!" in code[match.start():match.start() + 13]:
+            if suffix == ".rs" and re.match(r"macro(?:_rules!)?\b", code[match.start():]):
                 body = "\n".join(code_lines[index:index + 10000])
                 params = sorted(set(re.findall(r"\$([A-Za-z_]\w*)\s*:", body)))
                 doc, doc_range = preceding_doc(lines, index, suffix)
