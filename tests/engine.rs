@@ -1002,7 +1002,12 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
     // A pipe's status is its command's, explicit or implicit.
     awk_case(&d, r#"awk 'BEGIN{print "y" | "exit 3"; print close("exit 3")}'"#, "3\n", &[]);
     awk_case(&d, r#"awk 'BEGIN{print "y" | "exit 3"}'; echo rc=$?"#, "rc=0\n", &[]);
-    awk_case(&d, r#"awk 'BEGIN{print "y" | "cat > pipe-fflush-close.txt"; print fflush("cat > pipe-fflush-close.txt"); print close("cat > pipe-fflush-close.txt")}'; cat pipe-fflush-close.txt"#, "0\n0\ny\n", &[]);
+    awk_case(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-fflush-close.txt"; print fflush("cat > pipe-fflush-close.txt"); print close("cat > pipe-fflush-close.txt")}'; cat pipe-fflush-close.txt"#,
+        "0\n0\ny\n",
+        &[],
+    );
     // `ERRNO` stands through successful prints, flushes and a
     // successful file or input `close`.
     awk_case(
@@ -1650,11 +1655,31 @@ fn awk_dev_full_flush_failures_are_fatal() {
     );
     awk_case_exact(&d, r#"awk 'BEGIN{print "a"; print "y" | "cat"; print "b"}'"#, "a\ny\nb\n", "");
     awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat"; print "b"}'"#, "y\nb\n", "");
-    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat > pipe-close-b.txt"; print "b"; print close("cat > pipe-close-b.txt"); print "c"}'; cat pipe-close-b.txt"#, "b\n0\nc\ny\n", "");
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-close-b.txt"; print "b"; print close("cat > pipe-close-b.txt"); print "c"}'; cat pipe-close-b.txt"#,
+        "b\n0\nc\ny\n",
+        "",
+    );
     awk_case_exact(&d, r#"awk 'BEGIN{print "a" | "cat"; print "b" | "sed s/b/B/"}'"#, "a\nB\n", "");
-    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat > pipe-stdout-x.txt"; print "x" > "/dev/stdout"}'; cat pipe-stdout-x.txt"#, "x\ny\n", "");
-    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat > pipe-stdout-z.txt"; printf "" > "/dev/stdout"; print "z"}'; cat pipe-stdout-z.txt"#, "z\ny\n", "");
-    awk_case_exact(&d, r#"awk 'BEGIN{print "x" > "-"; print "y" | "cat > pipe-dash-z.txt"; printf "" > "/dev/stdout"; print "z"}'; cat pipe-dash-z.txt"#, "x\nz\ny\n", "");
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-stdout-x.txt"; print "x" > "/dev/stdout"}'; cat pipe-stdout-x.txt"#,
+        "x\ny\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-stdout-z.txt"; printf "" > "/dev/stdout"; print "z"}'; cat pipe-stdout-z.txt"#,
+        "z\ny\n",
+        "",
+    );
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "x" > "-"; print "y" | "cat > pipe-dash-z.txt"; printf "" > "/dev/stdout"; print "z"}'; cat pipe-dash-z.txt"#,
+        "x\nz\ny\n",
+        "",
+    );
     awk_case_exact(&d, r#"awk 'BEGIN{printf "" > "/dev/stdout"; print "y" | "cat"; print "z"}'"#, "y\nz\n", "");
     // The pipe-open flush words plain output and a standard-output
     // entry as standard output, not as a file flush, and the pipe
@@ -1694,7 +1719,12 @@ fn awk_dev_full_flush_failures_are_fatal() {
         "after\nrc=2\ny\n",
         flush,
     );
-    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "cat > pipe-late.txt"; print "after"; print "x" > "/dev/full"}'; echo rc=$?; cat pipe-late.txt"#, "after\nrc=2\ny\n", flush);
+    awk_case_exact(
+        &d,
+        r#"awk 'BEGIN{print "y" | "cat > pipe-late.txt"; print "after"; print "x" > "/dev/full"}'; echo rc=$?; cat pipe-late.txt"#,
+        "after\nrc=2\ny\n",
+        flush,
+    );
     // The pipe writes to a file here, not standard output: a
     // `cat` to the same stdout races the buffered `after` line
     // (CI at 42545d4 got "y\nafter\nrc=2\n"), while the fatal
