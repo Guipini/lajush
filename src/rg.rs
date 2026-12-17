@@ -99,10 +99,15 @@ struct Options {
     hidden: bool,
     no_ignore: bool,
     text: bool,
-    version: bool,
-    help: bool,
+    action: Option<Action>,
     max_depth: Option<usize>,
     paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Version,
+    Help,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -134,8 +139,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         hidden: false,
         no_ignore: false,
         text: false,
-        version: false,
-        help: false,
+        action: None,
         max_depth: None,
         paths: Vec::new(),
     };
@@ -168,7 +172,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             while k < chars.len() {
                 let c = chars[k];
                 k += 1;
-                if "eftTgmABCj".contains(c) {
+                if "eftTgmABCjd".contains(c) {
                     let rest: String = chars[k..].iter().collect();
                     last = Some((format!("-{c}"), (!rest.is_empty()).then_some(rest)));
                     break;
@@ -236,14 +240,23 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.text = false;
             }
             "--no-ignore" => o.no_ignore = true,
-            "--version" => o.version = true,
-            "--help" => o.help = true,
-            "--max-depth" => o.max_depth = Some(number(&name, &value()?)? as usize),
+            "--version" | "--help" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '{name}': \"{v}\""));
+                }
+                o.action = Some(if name == "--version" { Action::Version } else { Action::Help });
+            }
+            "-d" | "--max-depth" => {
+                let v = value()?;
+                o.max_depth = Some(v.parse::<usize>().map_err(|_| {
+                    format!("error parsing flag {name}: value is not a valid number: invalid digit found in string")
+                })?);
+            }
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
             _ => return Err(format!("unrecognized flag {name}")),
         }
     }
-    let searching = !matches!(o.mode, Mode::ListFiles) && !o.version && !o.help;
+    let searching = !matches!(o.mode, Mode::ListFiles) && o.action.is_none();
     if searching && o.patterns.is_empty() && o.pattern_files.is_empty() {
         if positional.is_empty() {
             return Err("ripgrep requires at least one pattern to execute a search".to_owned());
@@ -281,8 +294,8 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         }
         'L' | 'p' => {}
         'a' => o.text = true,
-        'V' => o.version = true,
-        'h' => o.help = true,
+        'V' => o.action = Some(Action::Version),
+        'h' => o.action = Some(Action::Help),
         _ => return Err(format!("unrecognized flag -{c}")),
     }
     Ok(())
@@ -415,7 +428,7 @@ pub(crate) fn in_git_tree(dir: &Path) -> bool {
 
 /// @param o: options. @param dir: folder. @param shown: shown name. @param rel: relative path.
 /// @param stack: ignore rules. @param git: in git tree. @param out: files found.
-fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String)>) {
+fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String, bool)>) {
     let depth = if rel.is_empty() { 0 } else { rel.matches('/').count() + 1 };
     let pushed = if o.no_ignore {
         false
@@ -449,8 +462,8 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
             if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
                 walk(o, &path, &child_shown, &child_rel, stack, git, out);
             }
-        } else if selected(o, &child_rel, &name) {
-            out.push((path, child_shown));
+        } else if selected(o, &child_rel, &name) && o.max_depth.is_none_or(|max| depth + 1 <= max) {
+            out.push((path, child_shown, false));
         }
     }
     if pushed {
@@ -483,7 +496,8 @@ impl<W: Write> Printer<'_, W> {
         Ok(())
     }
 
-    fn search(&mut self, name: &str, data: &[u8]) -> io::Result<bool> {
+    /// @param name: shown name. @param data: input bytes. @param explicit: named on the command line or stdin.
+    fn search(&mut self, name: &str, data: &[u8], explicit: bool) -> io::Result<bool> {
         let o = self.o;
         let mut lines: Vec<(usize, usize)> = Vec::new();
         let mut start = 0;
@@ -510,6 +524,17 @@ impl<W: Write> Printer<'_, W> {
             found
         };
         let matched = !selected.is_empty();
+        // An explicit binary input reports the match instead of lines,
+        // as ripgrep does; counts and file lists still follow the mode.
+        if explicit && !o.text && matched && matches!(o.mode, Mode::Lines | Mode::Quiet) {
+            if let Some(at) = data.iter().position(|&b| b == 0) {
+                if self.with_filename {
+                    write!(self.out, "{name}: ")?;
+                }
+                writeln!(self.out, "binary file matches (found \"\\0\" byte around offset {at})")?;
+                return Ok(matched);
+            }
+        }
         match o.mode {
             Mode::Quiet | Mode::ListFiles => {}
             Mode::FilesWith => {
@@ -628,7 +653,7 @@ Options:\n\
       --hidden              search hidden files and directories\n\
       --no-ignore           do not respect ignore files\n\
   -a, --text                search binary files as text\n\
-      --max-depth NUM       descend at most NUM levels\n\
+  -d, --max-depth NUM       descend at most NUM levels\n\
       --files               list files that would be searched\n\
       --type-list           list file types\n\
   -V, --version             display version information and exit\n\
@@ -653,13 +678,16 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
             return 2;
         }
     };
-    if o.version {
-        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
-        return 0;
-    }
-    if o.help {
-        let _ = write!(context.stdout(), "{HELP}");
-        return 0;
+    match o.action {
+        Some(Action::Version) => {
+            let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Some(Action::Help) => {
+            let _ = write!(context.stdout(), "{HELP}");
+            return 0;
+        }
+        None => {}
     }
     for (t, _) in &o.types {
         if !TYPES.iter().any(|(n, _)| n == t) {
@@ -693,7 +721,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         || matches!(context.try_fd(OpenFiles::STDIN_FD), Some(OpenFile::File(f)) if f.metadata().is_ok_and(|m| m.is_file()));
     let use_stdin = o.paths.is_empty() && stdin_readable && o.mode != Mode::ListFiles;
     let mut errored = false;
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
+    let mut files: Vec<(PathBuf, String, bool)> = Vec::new();
     let mut walked = false;
     if !use_stdin {
         let roots: Vec<String> = if o.paths.is_empty() { vec![String::new()] } else { o.paths.clone() };
@@ -706,7 +734,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                     let mut stack = Vec::new();
                     walk(&o, &path, root, "", &mut stack, git, &mut files);
                 }
-                Ok(_) => files.push((path, root.clone())),
+                Ok(_) => files.push((path, root.clone(), true)),
                 Err(e) => {
                     complain(&format!("{root}: {}", error_text(&e)));
                     errored = true;
@@ -716,7 +744,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     }
     let mut out = BufWriter::with_capacity(64 * 1024, context.stdout());
     if o.mode == Mode::ListFiles {
-        for (_, shown) in &files {
+        for (_, shown, _) in &files {
             if let Err(e) = writeln!(out, "{shown}") {
                 return failed(&e);
             }
@@ -730,19 +758,22 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     let Some(re) = re else { return 2 };
     let with_filename = o.with_filename.unwrap_or(walked || files.len() > 1);
     let mut printer = Printer { o: &o, re: &re, out, with_filename, line_number: o.line_number.unwrap_or(false), printed_group: false };
-    let mut matched = false;
+    let (mut matched, mut succeeded) = (false, false);
     if use_stdin {
         let mut data = Vec::new();
         if let Err(e) = context.stdin().read_to_end(&mut data) {
             complain(&format!("<stdin>: {}", error_text(&e)));
             return 2;
         }
-        match printer.search("<stdin>", &data) {
-            Ok(m) => matched |= m,
+        match printer.search("<stdin>", &data, true) {
+            Ok(m) => {
+                matched |= m;
+                succeeded |= if o.mode == Mode::FilesWithout { !m } else { m };
+            }
             Err(e) => return failed(&e),
         }
     }
-    for (path, shown) in &files {
+    for (path, shown, explicit) in &files {
         let data = match std::fs::read(path) {
             Ok(d) => d,
             Err(e) => {
@@ -751,11 +782,14 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                 continue;
             }
         };
-        if !o.text && data.contains(&0) {
+        if !explicit && !o.text && data.contains(&0) {
             continue;
         }
-        match printer.search(shown, &data) {
-            Ok(m) => matched |= m,
+        match printer.search(shown, &data, *explicit) {
+            Ok(m) => {
+                matched |= m;
+                succeeded |= if o.mode == Mode::FilesWithout { !m } else { m };
+            }
             Err(e) => return failed(&e),
         }
         if matched && o.mode == Mode::Quiet {
@@ -770,7 +804,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     }
     if errored {
         2
-    } else if matched {
+    } else if succeeded {
         0
     } else {
         1
@@ -795,12 +829,17 @@ mod tests {
         let o = parse(&args(&["-e", "a", "-e", "b", "-g", "*.txt"])).unwrap();
         assert_eq!((o.patterns.len(), o.globs.len(), o.paths.len()), (2, 1, 0));
         assert!(parse(&args(&[])).is_err());
-        assert!(parse(&args(&["--version"])).unwrap().version);
-        assert!(parse(&args(&["-V"])).unwrap().version);
-        assert!(parse(&args(&["--help"])).unwrap().help);
-        assert!(parse(&args(&["-h"])).unwrap().help);
+        assert_eq!(parse(&args(&["--version"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-hV"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-Vh"])).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&args(&["--help", "--version"])).unwrap().action, Some(super::Action::Version));
+        assert!(parse(&args(&["--version=x"])).is_err());
+        assert!(parse(&args(&["--version", "--bogus"])).is_err());
         assert_eq!(parse(&args(&["--max-depth", "2", "x"])).unwrap().max_depth, Some(2));
         assert_eq!(parse(&args(&["--max-depth=1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["-d", "1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["-d0", "x"])).unwrap().max_depth, Some(0));
+        assert!(parse(&args(&["--max-depth", "abc", "x"])).is_err());
         assert!(parse(&args(&["-a", "x"])).unwrap().text);
         assert!(parse(&args(&["--text", "x"])).unwrap().text);
         assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);

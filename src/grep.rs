@@ -214,6 +214,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
     let (mut quiet, mut count) = (false, false);
     let (mut before, mut after, mut context) = (None, None, None);
     let mut separator = Some("--".to_string());
+    let (mut help, mut version, mut unsupported) = (false, false, None);
     // GNU's get_nondigit_option joins digits in a row within one argument
     // (`-12` is 12); a new argument or another option starts afresh (`-1 -2`
     // and `-1n2` are 2). The run holds the argument it came from.
@@ -258,7 +259,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 // Output is never coloured: `auto` colours only a terminal.
                 None | Some("never" | "no" | "none" | "auto" | "tty" | "if-tty") => {}
                 Some("always" | "yes" | "force") => {
-                    return Err(ParseError::Plain("--color=always is not supported".into()));
+                    unsupported = Some(ParseError::Plain("--color=always is not supported".into()));
                 }
                 Some(_) => return Err(ParseError::Usage(String::new())),
             },
@@ -266,7 +267,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             Item::Short('F', _) | Item::Long("fixed-strings", _) => o.kind = Kind::Fixed,
             Item::Short('G', _) | Item::Long("basic-regexp", _) => o.kind = Kind::Basic,
             Item::Short('P', _) | Item::Long("perl-regexp", _) => {
-                return Err(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));
+                unsupported = Some(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));
             }
             Item::Short('e', Some(p)) | Item::Long("regexp", Some(p)) => o.patterns.push(PatternSource::Text(p)),
             Item::Short('f', Some(f)) | Item::Long("file", Some(f)) => o.patterns.push(PatternSource::File(f)),
@@ -318,10 +319,19 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 }
             }
             Item::Long("label", Some(name)) => o.label = Some(name),
-            Item::Long("help", _) => return Ok(Parsed::Help),
-            Item::Short('V', _) | Item::Long("version", _) => return Ok(Parsed::Version),
+            Item::Long("help", _) => help = true,
+            Item::Short('V', _) | Item::Long("version", _) => version = true,
             other => unreachable!("{other:?} is in SPEC but not handled"),
         }
+    }
+    if version {
+        return Ok(Parsed::Version);
+    }
+    if help {
+        return Ok(Parsed::Help);
+    }
+    if let Some(error) = unsupported {
+        return Err(error);
     }
     // As in GNU grep: quiet wins over the other output modes, and -l or -L
     // (the last given) over -c, whatever the order.
@@ -1385,6 +1395,11 @@ mod tests {
         assert_eq!(options(&["-I", "x"]).binary, BinaryFiles::WithoutMatch);
         assert_eq!(parse(&["--binary-files=zzz", "x"]), Err(ParseError::Plain("unknown binary-files type".into())));
         assert_eq!(parse(&["-V"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["--help", "--version"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["--version", "--help"]), Ok(Parsed::Version));
+        assert!(parse(&["-V", "--bogus"]).is_err());
+        assert!(matches!(parse(&["-V", "-d", "foo", "x"]), Err(ParseError::Usage1(_))));
+        assert_eq!(parse(&["-V", "-P", "x"]), Ok(Parsed::Version));
         assert_eq!(options(&["--label=LBL", "x"]).label.as_deref(), Some("LBL"));
         let text = b"bye\nhello x\nhello y\n";
         assert_eq!(grep(&["-b", "hello"], text), "4:hello x\n12:hello y\n");

@@ -12,9 +12,10 @@ published version.
   built-ins instead of failing with a usage error: `grep -I`, `-a`,
   `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
   `-U`/`--binary`, `-d`/`--directories=read|recurse|skip`, `-V`,
-  `--line-buffered` and `--label`; `jq --version`/`-V`,
+  `--line-buffered` and `--label`; `jq`/`yq --version`/`-V`,
   `--help`/`-h` and `-f`/`--from-file`; `rg --version`/`-V`,
-  `--help`/`-h`, `-a`/`--text` and `--max-depth`. Binary handling
+  `--help`/`-h`, `-a`/`--text`, `--no-text` and
+  `-d`/`--max-depth`. Binary handling
   in `grep` follows GNU: a matching binary input reports `binary
   file matches` on standard error instead of printing lines, `-I`
   treats it as no match, and `-a` searches it as text. A

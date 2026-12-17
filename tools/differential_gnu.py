@@ -41,19 +41,37 @@ GREP_CASES = [
     ["grep", "--directories=skip", "hello", "tree", "txt.txt"],
     ["grep", "-d", "foo", "hello", "txt.txt"],
     ["grep", "-d", "r", "hello", "tree"],
+    ["grep", "--line-buffered", "hello", "txt.txt"],
+    ["grep", "-V", "--bogus"],
+    ["grep", "-V", "-d", "foo", "x", "txt.txt"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
     ["jq", "-f", "f.jq", "in.json"],
     ["jq", "--from-file", "f.jq", "in.json"],
+    ["jq", "-f", "missing.jq", "in.json"],
+    ["jq", ".", "-f", "f.jq", "in.json"],
+    ["jq", "-f", "f.jq", "-f", "in.json", "in.json"],
+    ["jq", "--bogus", "--version"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
     ["rg", "--max-depth=2", "hello", "tree"],
+    ["rg", "--max-depth", "0", "hello", "tree"],
+    ["rg", "--files", "--max-depth", "0", "tree"],
+    ["rg", "-d", "1", "hello", "tree"],
+    ["rg", "-d0", "hello", "tree"],
     ["rg", "-n", "hello", "tree"],
     ["rg", "-a", "hello", "bin.dat"],
     ["rg", "--text", "hello", "bin.dat"],
     ["rg", "--text=false", "hello", "bin.dat"],
+    ["rg", "--no-text", "hello", "bin.dat"],
+    ["rg", "hello", "bin.dat"],
+    ["rg", "-c", "hello", "bin.dat"],
+    ["rg", "-l", "hello", "bin.dat"],
+    ["rg", "--files-without-match", "hello", "bin.dat"],
+    ["rg", "--version=x"],
+    ["rg", "--max-depth", "abc", "hello", "tree"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
@@ -62,6 +80,13 @@ VERSION_CASES = [
     ["jq", "-V"],
     ["rg", "--version"],
     ["rg", "-V"],
+]
+ORDER_CASES = [
+    (["grep", "--help", "--version"], "grep (lajush)"),
+    (["jq", "--version", "--bogus"], "jq (lajush)"),
+    (["jq", "-hV"], "Usage"),
+    (["rg", "-hV"], "rg (lajush)"),
+    (["rg", "-Vh"], "Usage"),
 ]
 HELP_CASES = [
     ["grep", "--help"],
@@ -91,8 +116,8 @@ def run(argv, cwd, stdin=b""):
 
 
 def normalised(data):
-    """@param data: output bytes. @returns bytes with NUL shown as newline."""
-    return data.replace(b"\x00", b"\n")
+    """@param data: output bytes. @returns bytes with locale quotes folded."""
+    return data.replace("‘".encode(), b"'").replace("’".encode(), b"'")
 
 
 def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
@@ -146,6 +171,10 @@ def main(argv=None):
                 failures.append(failure)
         for case in HELP_CASES:
             failure = check_shape(lajush, case, cwd, "Usage")
+            if failure:
+                failures.append(failure)
+        for case, needle in ORDER_CASES:
+            failure = check_shape(lajush, case, cwd, needle)
             if failure:
                 failures.append(failure)
     for tool in skipped:
