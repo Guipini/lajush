@@ -118,20 +118,32 @@ def workflow_permissions(text):
     """@param text - workflow YAML text."""
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        match = re.match(r"permissions:(?:\s+(\S+))?$", line)
+        match = re.match(
+            r"""["']?permissions["']?\s*:(?:\s+(\S+))?$""", line)
         if not match:
             continue
         if match.group(1):
             return {"*": match.group(1)}
         permissions = {}
         for entry in lines[index + 1:]:
-            if entry and not entry.startswith(" "):
+            if not entry.strip() or entry.lstrip().startswith("#"):
+                continue
+            if not entry.startswith(" "):
                 break
-            item = re.match(r"  ([A-Za-z-]+): ([a-z]+)$", entry)
-            if item:
-                permissions[item.group(1)] = item.group(2)
+            item = re.match(
+                r"""  (["']?)([A-Za-z-]+)\1:\s*(["']?)([a-z]+)\3"""
+                r"""(?:\s+#.*)?$""", entry)
+            if not item:
+                return {"*": "unparsed"}
+            permissions[item.group(2)] = item.group(4)
         return permissions
     return None
+
+
+def job_permissions_override(text):
+    """@param text - workflow YAML text."""
+    return bool(re.search(r"""^[ ]+["']?permissions["']?\s*:""",
+                          text, re.M))
 
 
 def checkout_persist_disabled(text):
@@ -139,18 +151,36 @@ def checkout_persist_disabled(text):
     lines = text.splitlines()
     disabled = []
     for index, line in enumerate(lines):
-        match = re.match(r"(\s*)(-\s+)?uses:\s*actions/checkout@", line)
-        if not match:
+        if not re.search(
+                r"""uses["']?\s*:\s*["']?actions/checkout@""", line):
             continue
-        dash = len(match.group(1)) if match.group(2) \
-            else len(match.group(1)) - 2
-        found = False
+        indent = len(line) - len(line.lstrip())
+        dash = indent if line.lstrip().startswith("- ") else indent - 2
+        values = []
+        if "{" in line:
+            values += re.findall(
+                r"persist-credentials:\s*(false|true)\b", line)
+        in_with = False
         for entry in lines[index + 1:]:
-            if entry.strip() and len(entry) - len(entry.lstrip()) <= dash:
+            if not entry.strip():
+                continue
+            entry_indent = len(entry) - len(entry.lstrip())
+            if entry_indent <= dash:
                 break
-            if re.match(r"\s+persist-credentials: false$", entry):
-                found = True
-        disabled.append(found)
+            if entry_indent == dash + 2:
+                in_with = bool(re.match(
+                    r"""["']?with["']?\s*:""", entry.strip()))
+                if in_with and "{" in entry:
+                    values += re.findall(
+                        r"persist-credentials:\s*(false|true)\b", entry)
+                continue
+            if in_with and entry_indent == dash + 4:
+                item = re.match(
+                    r"""["']?persist-credentials["']?\s*:\s*"""
+                    r"""(false|true)\b""", entry.strip())
+                if item:
+                    values.append(item.group(1))
+        disabled.append(values == ["false"])
     return disabled
 
 
@@ -227,8 +257,7 @@ def check_pinned_route():
         text = (ROOT / ".github" / "workflows" / name).read_text()
         got = workflow_permissions(text)
         check(f"{name} token permissions are least-privilege",
-              got == want
-              and not re.search(r"^[ ]+permissions:", text, re.M),
+              got == want and not job_permissions_override(text),
               str(got))
         disabled = checkout_persist_disabled(text)
         check(f"{name} checkouts do not persist credentials",
@@ -237,6 +266,25 @@ def check_pinned_route():
           workflow_permissions("jobs:\n") is None
           and workflow_permissions("permissions: write-all\n")
           == {"*": "write-all"})
+    check("workflow permission assertion reads quoted entries",
+          workflow_permissions(
+              "permissions:\n  contents: read\n"
+              "  actions: write # needed\n")
+          == {"contents": "read", "actions": "write"}
+          and workflow_permissions(
+              "permissions:\n  contents: read\n# note\n"
+              '  "actions": "write"\n')
+          == {"contents": "read", "actions": "write"}
+          and workflow_permissions(
+              "permissions:\n  contents: read\n"
+              "  actions: [write]\n") == {"*": "unparsed"})
+    check("job permission override assertion catches quoted keys",
+          job_permissions_override(
+              "jobs:\n  a:\n    permissions : write-all\n")
+          and job_permissions_override(
+              'jobs:\n  a:\n    "permissions": write-all\n')
+          and not job_permissions_override(
+              "permissions:\n  contents: read\n"))
     two_checkouts = ("steps:\n"
                      "      - uses: actions/checkout@v7\n"
                      "        with:\n"
@@ -252,6 +300,27 @@ def check_pinned_route():
               "        with:\n"
               "          persist-credentials: true\n") == [False],
           str(checkout_persist_disabled(two_checkouts)))
+    check("checkout credential assertion catches quoted uses",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: false\n"
+              '      - uses: "actions/checkout@v7"\n') == [True, False]
+          and checkout_persist_disabled(
+              "      - uses : actions/checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7}\n") == [False])
+    check("checkout credential assertion requires the with block",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        env:\n"
+              "          X: |\n"
+              "            persist-credentials: false\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: false\n"
+              "          persist-credentials: false\n") == [False])
     with tempfile.TemporaryDirectory() as fixture:
         fixture = Path(fixture)
         (fixture / "pinned.yml").write_text(
