@@ -108,6 +108,12 @@ published version.
 
 ### Fixed
 
+- The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
+  and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
+  the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and
+  time formatting call sites use the renamed jiff 1.x API; no
+  program behaviour change is intended.
+
 - The `f20-2` workflow now publishes its summary from a dedicated
   always-run PowerShell step when `f20-2-summary.md` exists, instead
   of appending it from the benchmark process, so the summary still

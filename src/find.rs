@@ -669,8 +669,8 @@ impl Host {
         self.base.join(&*rawbytes::lossy(name))
     }
 
-    fn zoned(&self, t: i128) -> Option<jiff::Zoned> {
-        Some(jiff::Timestamp::from_nanosecond(t).ok()?.to_zoned(self.tz.clone()))
+    fn zoned(&self, t: i128) -> Option<jiff::ZonedDateTime> {
+        Some(jiff::Timestamp::from_nanosecond(t).ok()?.to_zoned_datetime(self.tz.clone()))
     }
 }
 
@@ -2430,7 +2430,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         }
     }
 
-    fn zoned(&self, t: i128) -> Option<jiff::Zoned> {
+    fn zoned(&self, t: i128) -> Option<jiff::ZonedDateTime> {
         self.host.zoned(t)
     }
 

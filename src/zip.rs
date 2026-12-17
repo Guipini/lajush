@@ -20,7 +20,7 @@ tool!(Zip, "zip", "package files in a zip archive", run);
 /// MS-DOS date and time of `moment`, in local time.
 fn dos_stamp(moment: std::time::SystemTime) -> (u16, u16) {
     let Ok(ts) = jiff::Timestamp::try_from(moment) else { return (0x21, 0) };
-    let z = ts.to_zoned(jiff::tz::TimeZone::system());
+    let z = ts.to_zoned_datetime(jiff::tz::TimeZone::system());
     let year = u16::try_from(z.year() - 1980).unwrap_or(0).min(127);
     let part = |v: i8| u16::try_from(v).unwrap_or(0);
     ((year << 9) | (part(z.month()) << 5) | part(z.day()), (part(z.hour()) << 11) | (part(z.minute()) << 5) | (part(z.second()) / 2))
