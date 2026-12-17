@@ -137,10 +137,12 @@ def check_pinned_route():
               str(workflow_curl_lines(fixture)))
     check("installer downloads bound connection and stall time",
           "--tlsv1.2 --connect-timeout 30 --speed-limit 102400 "
-          "--speed-time 10 --continue-at -" in texts["install.sh"]
+          "--speed-time 10 --max-time \"$download_remaining\" "
+          "--continue-at -" in texts["install.sh"]
           and texts["README.md"].count(
               "--connect-timeout 30 --speed-limit 102400 "
-              "--speed-time 10 --continue-at -") == 1
+              "--speed-time 10 --max-time \"$dl_r\" "
+              "--continue-at -") == 1
           and "-UseBasicParsing -TimeoutSec 600" in texts["install.ps1"]
           and "-UseBasicParsing -TimeoutSec 600" in texts["README.md"])
     check("installer slow-link retry and resume counts are exact",
@@ -149,8 +151,10 @@ def check_pinned_route():
           and texts["README.md"].count('dl "$b/') == 2
           and "download_stagnant\" -ge 6" in texts["install.sh"]
           and '"$dl_s" -ge 6' in texts["README.md"]
-          and "-ge 1800" in texts["install.sh"]
-          and "-ge 1800" in texts["README.md"]
+          and "1800 - ($(date +%s) - download_started)" in texts["install.sh"]
+          and "1800-($(date +%s)-dl_t)" in texts["README.md"]
+          and '"$download_attempt" -lt 100' in texts["install.sh"]
+          and '"$dl_n" -lt 100' in texts["README.md"]
           and "--proto '=file' --proto-redir '=file' -o" in texts["install.sh"])
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
