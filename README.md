@@ -114,7 +114,7 @@ lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement
 
 Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
-What it costs you: each call gets a fresh shell, so `cd` and variables do not carry to the next call (pass `cwd`); permission rules written for the client's own shell tool do not apply to lajush's `run`; it is an alpha, first made for Windows; and some coreutils (`cp`, `mkdir`, …) still start a bundled process of about 10 ms.
+What it costs you: each call gets a fresh shell, so `cd` and variables do not carry to the next call (pass `cwd`); permission rules written for the client's own shell tool do not apply to lajush's `run`; it is a 0.0.x release, first made for Windows; and some coreutils (`cp`, `mkdir`, …) still start a bundled process of about 10 ms.
 
 ## Known limitations
 
@@ -153,20 +153,17 @@ nested commands and pipeline stages also consume capacity, so lowering
 the limit may make complex commands fail under concurrency. The limit
 does not guarantee CPU availability.
 
-- MCP shell containment: the MCP shell runs in the core process, with
-  no worker process. A hard crash, abort or self-kill in a command
+- MCP shell containment detail: a command that ends the core
   (`kill -9 $$`, `taskkill /F /PID $$`, another program ending the
-  core) ends the whole MCP session and every call running beside it,
-  where a worker's death was one call's outcome. A busy-loop shell
-  task that never yields cannot be stopped in-process: its call still
-  times out or cancels and the next call runs in a fresh engine, but
-  the abandoned thread keeps a processor at lowered priority until
-  the core ends, and repeated busy-loop timeouts leave one such
-  thread each. Programs a command starts are contained per engine
-  (a Windows job, recorded pids on Unix); one that starts another in
-  the moment before it is contained, or daemonizes out of the parent
-  chain on Unix, can escape that containment. The HTTP server's shell
-  version is the server's until it is restarted after an update.
+  core) ends every call running beside it, where a worker's death
+  was one call's outcome. A busy-loop shell task that never yields
+  still times out or cancels and the next call runs in a fresh
+  engine, but the abandoned thread keeps a processor at lowered
+  priority until the core ends, and repeated busy-loop timeouts
+  leave one such thread each. Programs a command starts are
+  contained per engine (a Windows job, recorded pids on Unix). The
+  HTTP server's shell version is the server's until it is restarted
+  after an update.
 
 ## Documentation
 

@@ -1,8 +1,8 @@
-# Status
+# Built-in commands
 
 Status: current for v0.0.10
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 18 December 2026
 
 | Commands | How they run today |
 |---|---|
