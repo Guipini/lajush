@@ -17,8 +17,8 @@ published version.
   receive their token explicitly. The installer end-to-end test now
   asserts the exact top-level token permissions of every workflow
   (read-only, except the code-comment gate's pull-request read and
-  the release workflow's contents write), rejects job-level
-  permission overrides, and asserts that each checkout step
+  the release workflow's contents write and actions read), rejects
+  job-level permission overrides, and asserts that each checkout step
   disables credential persistence, with fixtures proving a missing
   permissions block, a `write-all` block and an unguarded second
   checkout are caught. Workflow and test change only; no program

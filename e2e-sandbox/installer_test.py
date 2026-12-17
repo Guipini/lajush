@@ -119,7 +119,8 @@ def workflow_permissions(text):
     lines = text.splitlines()
     for index, line in enumerate(lines):
         match = re.match(
-            r"""["']?permissions["']?\s*:(?:\s+(\S+))?$""", line)
+            r"""["']?permissions["']?\s*:(?:\s+(\S+))?$""",
+            line, re.I)
         if not match:
             continue
         if match.group(1):
@@ -132,18 +133,20 @@ def workflow_permissions(text):
                 break
             item = re.match(
                 r"""  (["']?)([A-Za-z-]+)\1:\s*(["']?)([a-z]+)\3"""
-                r"""(?:\s+#.*)?$""", entry)
+                r"""(?:\s+#.*)?$""", entry, re.I)
             if not item:
                 return {"*": "unparsed"}
-            permissions[item.group(2)] = item.group(4)
+            permissions[item.group(2).lower()] = item.group(4).lower()
         return permissions
     return None
 
 
 def job_permissions_override(text):
     """@param text - workflow YAML text."""
-    return bool(re.search(r"""^[ ]+["']?permissions["']?\s*:""",
-                          text, re.M))
+    return bool(re.search(
+        r"""(?:^[ ]+|[{,]\s*)["']?permissions["']?\s*:"""
+        r"""|^[ ]+\?\s*["']?permissions["']?\s*$""",
+        text, re.M | re.I))
 
 
 def checkout_persist_disabled(text):
@@ -151,15 +154,20 @@ def checkout_persist_disabled(text):
     lines = text.splitlines()
     disabled = []
     for index, line in enumerate(lines):
+        if re.search(r"""uses["']?\s*:\s*\*\S+""", line, re.I):
+            disabled.append(False)
+            continue
         if not re.search(
-                r"""uses["']?\s*:\s*["']?actions/checkout@""", line):
+                r"""uses["']?\s*:\s*(?:&\S+\s+)?["']?"""
+                r"""actions/checkout@""", line, re.I):
             continue
         indent = len(line) - len(line.lstrip())
         dash = indent if line.lstrip().startswith("- ") else indent - 2
         values = []
         if "{" in line:
             values += re.findall(
-                r"persist-credentials:\s*(false|true)\b", line)
+                r"persist-credentials:\s*(false|true)\b",
+                line, re.I)
         in_with = False
         for entry in lines[index + 1:]:
             if not entry.strip():
@@ -169,18 +177,20 @@ def checkout_persist_disabled(text):
                 break
             if entry_indent == dash + 2:
                 in_with = bool(re.match(
-                    r"""["']?with["']?\s*:""", entry.strip()))
+                    r"""["']?with["']?\s*:""", entry.strip(), re.I))
                 if in_with and "{" in entry:
                     values += re.findall(
-                        r"persist-credentials:\s*(false|true)\b", entry)
+                        r"persist-credentials:\s*(false|true)\b",
+                        entry, re.I)
                 continue
             if in_with and entry_indent == dash + 4:
                 item = re.match(
                     r"""["']?persist-credentials["']?\s*:\s*"""
-                    r"""(false|true)\b""", entry.strip())
+                    r"""(false|true)\b""", entry.strip(), re.I)
                 if item:
-                    values.append(item.group(1))
-        disabled.append(values == ["false"])
+                    values.append(item.group(1).lower())
+        disabled.append([value.lower() for value in values]
+                        == ["false"])
     return disabled
 
 
@@ -285,6 +295,13 @@ def check_pinned_route():
               'jobs:\n  a:\n    "permissions": write-all\n')
           and not job_permissions_override(
               "permissions:\n  contents: read\n"))
+    check("job permission override assertion catches flow position",
+          job_permissions_override(
+              "jobs: {a: {runs-on: x, permissions: write-all}}\n")
+          and job_permissions_override(
+              "jobs:\n  a:\n    Permissions: write-all\n")
+          and job_permissions_override(
+              "jobs:\n  a:\n    ? permissions\n    : write-all\n"))
     two_checkouts = ("steps:\n"
                      "      - uses: actions/checkout@v7\n"
                      "        with:\n"
@@ -310,6 +327,13 @@ def check_pinned_route():
               "      - uses : actions/checkout@v7\n") == [False]
           and checkout_persist_disabled(
               "      - {uses: actions/checkout@v7}\n") == [False])
+    check("checkout credential assertion catches anchors and case",
+          checkout_persist_disabled(
+              "      - uses: &co actions/checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - Uses: Actions/Checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: *co\n") == [False])
     check("checkout credential assertion requires the with block",
           checkout_persist_disabled(
               "      - uses: actions/checkout@v7\n"
