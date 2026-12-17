@@ -670,8 +670,7 @@ jobs:
           print(summary)
           step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if step_summary:
-              # @param step_summary - path. @param encoding - encoding.
-              with open(step_summary, "a", encoding="utf-8") as f:
+              with Path(step_summary).open("a", encoding="utf-8") as f:
                   f.write(summary)
           sys.exit(exit_code)
           PYEOF
