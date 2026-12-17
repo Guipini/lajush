@@ -432,8 +432,6 @@ def check_pinned_route():
         "release.yml": {"contents": "read", "actions": "read"},
         "repeat.yml": read_only,
         "seamless-repeat.yml": read_only}
-    # Only the release publish job may override: it alone writes contents
-    # and attests build provenance. Every other job inherits read-only.
     expected_job_permissions = {name: {} for name in expected_permissions}
     expected_job_permissions["release.yml"] = {"publish": {
         "contents": "write", "id-token": "write",

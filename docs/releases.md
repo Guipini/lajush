@@ -12,8 +12,8 @@ Releases published after this change are attested before they are
 published: the `publish` job of `release.yml` — the only job holding
 `contents: write`, `id-token: write` and `attestations: write`; the
 workflow's other jobs are read-only — creates a GitHub artifact
-attestation (SLSA build provenance, via the SHA-pinned
-`actions/attest-build-provenance`) for `lajush.exe`,
+attestation (SLSA build provenance, via
+`actions/attest-build-provenance` v4.2.2, SHA-pinned) for `lajush.exe`,
 `lajush-linux-x86_64`, `install.sh`, `install.ps1` and `SHA256SUMS`.
 Attestation is retried three times with pauses, because Sigstore's
 transparency log can fail an upload transiently; if the last try

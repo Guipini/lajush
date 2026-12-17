@@ -4,8 +4,6 @@
 # and SHA256SUMS for all four files. alpha and beta releases
 # are prereleases. Installed builds update only to later releases of their own
 # lane (src/update.rs). Only a commit that passed the ci workflow is released.
-# The publish job also attests SLSA build provenance for every asset, so a
-# download can be verified against this workflow (docs/releases.md).
 name: release
 
 on:
@@ -133,9 +131,7 @@ jobs:
   publish:
     needs: [check, build]
     runs-on: ubuntu-latest
-    # The attestation retries below can wait seven minutes in total.
     timeout-minutes: 30
-    # Only this job may write contents or attest; check and build stay read-only.
     permissions:
       contents: write
       id-token: write
@@ -161,18 +157,10 @@ jobs:
           sha256sum lajush.exe lajush-linux-x86_64 install.sh install.ps1 > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
-      # SHA256SUMS proves integrity only; the attestation proves the assets were
-      # built by this workflow from this repository. Verify with:
-      #   gh attestation verify <file> -R UntaDotMy/lajush \
-      #     --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml
-      # Sigstore's transparency log can fail an upload with a 500 for a while
-      # (seen on the sibling project's releases, 2026-12-11; its status page
-      # advises retrying). Three tries with a pause; the last one fails the
-      # job, so a release never ships without its attestation.
       - name: Attest build provenance for release assets
         id: attest1
         continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
             dist/lajush.exe
@@ -187,7 +175,7 @@ jobs:
         id: attest2
         if: steps.attest1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
             dist/lajush.exe
@@ -200,7 +188,7 @@ jobs:
         run: sleep 300
       - name: Attest build provenance (last try)
         if: steps.attest2.outcome == 'failure'
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
         with:
           subject-path: |
             dist/lajush.exe
