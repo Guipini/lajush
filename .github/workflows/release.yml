@@ -22,6 +22,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     outputs:
@@ -59,6 +60,7 @@ jobs:
             built: lajush
             asset: lajush-linux-x86_64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     env:
       LANE: ${{ inputs.lane }}
     steps:
@@ -125,6 +127,7 @@ jobs:
   publish:
     needs: [check, build]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       LANE: ${{ inputs.lane }}
       TAG: ${{ needs.check.outputs.tag }}
