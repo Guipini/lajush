@@ -10,14 +10,8 @@
 //! queue-cap refusal counts as answered, and must be rare), the server's
 //! RSS after warm-up grows by less than 5 MiB per 10k operations and less
 //! than 32 MiB in all, its thread count stays within 4 of the warm-up
-//! plateau count, and it holds no zombie child at the end (Unix). Warm-up
-//! runs echo batches until the thread count plateaus (six samples 1k
-//! operations apart spanning at most one thread, capped at 30k warm-up
-//! operations), because the pools reach their plateau at different
-//! operation counts under load; a fixed-count warm-up sample can sit
-//! below the plateau and fail the +4 bound on pool growth alone. A
-//! 24-hour soak is a separate, longer run of the same shape; this test
-//! does not claim it.
+//! count, and it holds no zombie child at the end (Unix). A 24-hour soak
+//! is a separate, longer run of the same shape; this test does not claim it.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -217,7 +211,10 @@ fn mixed_operations_do_not_leak() {
     let mut warm_counts: Vec<usize> = Vec::new();
     let mut warmed = 0usize;
     let (warm_rss, warm_threads) = loop {
-        let commands: Vec<(String, Option<u64>)> = (0..batch_size).map(|i| (format!("echo warm-{warmed}-{i}"), None)).collect();
+        let mut commands: Vec<(String, Option<u64>)> = Vec::new();
+        for i in 0..batch_size {
+            commands.push((format!("echo warm-{warmed}-{i}"), None));
+        }
         let _ = server.batch(&commands);
         warmed += batch_size;
         if warmed % 1_000 == 0 {
@@ -290,8 +287,12 @@ fn mixed_operations_do_not_leak() {
             end_samples.push(sample(pid));
             std::thread::sleep(Duration::from_millis(250));
         }
-        let mut end_rss_values: Vec<u64> = end_samples.iter().map(|s| s.0).collect();
-        let mut end_thread_values: Vec<usize> = end_samples.iter().map(|s| s.1).collect();
+        let mut end_rss_values: Vec<u64> = Vec::new();
+        let mut end_thread_values: Vec<usize> = Vec::new();
+        for (rss, threads) in &end_samples {
+            end_rss_values.push(*rss);
+            end_thread_values.push(*threads);
+        }
         end_rss_values.sort_unstable();
         end_thread_values.sort_unstable();
         let (end_rss, end_threads) = (end_rss_values[1], end_thread_values[1]);
