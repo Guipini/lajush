@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>lajush — native command runner for AI agents</title>
+<meta name="description" content="lajush runs bash command lines for AI agents on Windows and Linux, served over MCP as run and run_batch.">
+<style>
+:root{--bg:#0b1020;--panel:#131a30;--line:#263157;--text:#eef2ff;--muted:#aab6d8;--accent:#7ee0a3;--accent2:#8ab8ff}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif;background:radial-gradient(900px 500px at 80% -10%,#1d2b5c,transparent),var(--bg);color:var(--text);line-height:1.55}
+a{color:var(--accent2)}main{max-width:1080px;margin:0 auto;padding:28px 20px 56px}
+nav{display:flex;justify-content:space-between;align-items:center;gap:16px}
+.logo{font-size:28px;font-weight:800;letter-spacing:-.5px}.logo span{color:var(--accent)}
+.links{display:flex;gap:18px;flex-wrap:wrap}.links a{text-decoration:none;color:var(--muted);font-weight:600}
+.hero{padding:64px 0 36px;max-width:820px}
+.badge{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:4px 12px;color:var(--muted);font-size:14px}
+h1{font-size:clamp(38px,6vw,64px);line-height:1.05;letter-spacing:-1.5px;margin:18px 0}
+h1 em{color:var(--accent);font-style:normal}
+.lead{font-size:20px;color:var(--muted);max-width:700px}
+.cta{display:flex;gap:12px;flex-wrap:wrap;margin-top:28px}
+.btn{display:inline-block;padding:12px 20px;border-radius:12px;text-decoration:none;font-weight:700}
+.primary{background:var(--accent);color:#07130c}.ghost{border:1px solid var(--line);color:var(--text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:28px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:20px}
+.card h2{font-size:19px;margin:0 0 8px}.card p{color:var(--muted);margin:0}
+code{font-family:ui-monospace,Consolas,monospace;color:var(--accent)}
+.term{background:#070b16;border:1px solid var(--line);border-radius:16px;padding:20px;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;font-size:15px}
+.term .p{color:var(--accent)}.term .o{color:var(--muted)}
+section{margin-top:44px}section>h2{font-size:28px;letter-spacing:-.5px}
+.limit{border-left:3px solid #e0b47e;background:var(--panel);border-radius:0 16px 16px 0;padding:18px 22px}
+.limit li{color:var(--muted);margin:8px 0}
+footer{margin-top:56px;padding-top:20px;border-top:1px solid var(--line);color:var(--muted);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
+@media(max-width:640px){.hero{padding:40px 0 24px}.lead{font-size:18px}nav{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<main>
+<nav>
+  <div class="logo">laju<span>sh</span></div>
+  <div class="links">
+    <a href="https://github.com/UntaDotMy/lajush#install">Install</a>
+    <a href="https://github.com/UntaDotMy/lajush/releases">Releases</a>
+    <a href="https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md">Docs</a>
+    <a href="https://github.com/UntaDotMy/lajush">GitHub</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <span class="badge">Work in progress · v0.0.10</span>
+  <h1>One executable.<br><em>Warm shell for agents.</em></h1>
+  <p class="lead">lajush is a native Rust command runner for AI agents on Windows and Linux. It runs bash command lines in a bash-compatible shell kept warm in the MCP core process, with built-ins that start no new process per command.</p>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/UntaDotMy/lajush#install">Install lajush</a>
+    <a class="btn ghost" href="https://github.com/UntaDotMy/lajush/releases">Download v0.0.10</a>
+  </div>
+</header>
+
+<div class="term" aria-label="Terminal example">
+  <div><span class="p">$</span> lajush run "git status --short"</div>
+  <div><span class="p">$</span> lajush run_batch "cargo test" "git diff --stat"</div>
+  <div class="o">Two MCP tools: run · run_batch</div>
+</div>
+
+<div class="grid">
+  <article class="card"><h2><code>run</code></h2><p>Run one bash command line and exit with its status. Output past the cap keeps the first and last parts, with a file holding all of it.</p></article>
+  <article class="card"><h2><code>run_batch</code></h2><p>Run several commands side by side and report each result.</p></article>
+  <article class="card"><h2>Windows + Linux</h2><p>Windows x64 and Linux x86_64. The installer verifies downloads against the release SHA256SUMS before installing.</p></article>
+  <article class="card"><h2>Agent clients</h2><p><code>lajush install --dry-run</code> shows what would change before lajush is added as an MCP server to the agent clients it finds.</p></article>
+</div>
+
+<section>
+  <h2>Known limitations</h2>
+  <div class="limit">
+    <ul>
+      <li>The absolute ≤5.0 ms fresh-process startup target was not met and is not claimed.</li>
+      <li>Single-process crash behaviour: a hard crash or self-kill can end the parent or MCP session and concurrent calls; final output may be lost.</li>
+      <li>The 24-hour soak is recorded WAIVED/INCOMPLETE, not PASS.</li>
+      <li>macOS is not supported: there is no macOS asset and the installer refuses there.</li>
+      <li>SHA256SUMS is unsigned and comes from the same origin as the release.</li>
+    </ul>
+    <p><a href="https://github.com/UntaDotMy/lajush#known-limitations">Full limitations in the README</a></p>
+  </div>
+</section>
+
+<footer>
+  <span>lajush · MIT licence</span>
+  <span><a href="https://github.com/UntaDotMy/lajush/blob/dev/CHANGELOG.md">Changelog</a> · <a href="https://github.com/UntaDotMy/lajush/blob/dev/SECURITY.md">Security</a></span>
+</footer>
+</main>
+</body>
+</html>
