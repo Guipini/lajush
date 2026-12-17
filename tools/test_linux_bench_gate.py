@@ -71,5 +71,30 @@ class ThresholdTest(unittest.TestCase):
         self.assertTrue(any("failed samples" in f for f in failures))
 
 
+class FailClosedTest(unittest.TestCase):
+    """Broken output and unreadable RSS must fail, never pass."""
+
+    def test_mcp_error_reply_fails(self):
+        """A JSON-RPC error reply is a failed sample."""
+        server = gate.Mcp.__new__(gate.Mcp)
+        server.request = lambda method, params: {
+            "error": {"code": -1, "message": "boom"}}
+        ms, size, text, error = server.call("true")
+        self.assertIsNone(ms)
+        self.assertIn("MCP error reply", error)
+
+    def test_sleep_failure_rss_fails(self):
+        """A sleep command that errors reports an RSS failure."""
+        peak, error = gate.cold_tree_rss_kb(["false"], ".")
+        self.assertIsNotNone(error)
+
+    def test_warm_tightened_threshold_fails(self):
+        """Warm p50 beyond the tightened ceiling fails."""
+        failures = []
+        gate.check_cell("warm-mcp", "true", cell(1.9, 3.0),
+                        cell(6.0), failures)
+        self.assertTrue(failures)
+
+
 if __name__ == "__main__":
     unittest.main()
