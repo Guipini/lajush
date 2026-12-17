@@ -100,7 +100,8 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             "--tab" => o.indent = Some("\t".to_owned()),
             "--color-output" | "--monochrome-output" | "--ascii-output" | "--seq" | "--stream-errors" => {}
             "--indent" => {
-                let n: usize = args.get(i).and_then(|v| v.parse().ok()).ok_or("--indent takes one parameter")?;
+                let text = args.get(i).ok_or("--indent takes one parameter")?;
+                let n: usize = text.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
                 i += 1;
                 o.indent = Some(" ".repeat(n.min(7)));
             }
@@ -130,6 +131,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                     return Ok(o);
                 }
                 let chars: Vec<char> = a[1..].chars().collect();
+                let mut seen_f = false;
                 let mut k = 0;
                 while k < chars.len() {
                     let c = chars[k];
@@ -145,7 +147,11 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
-                        'f' => o.from_file = true,
+                        'f' if seen_f => return Err(format!("Unknown option {a}")),
+                        'f' => {
+                            seen_f = true;
+                            o.from_file = true;
+                        }
                         _ => return Err(format!("Unknown option {a}")),
                     }
                 }
@@ -159,7 +165,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
 fn usage(io: &mut Io, message: &str) -> u8 {
     let _ = writeln!(io.err, "jq: {message}");
     let _ = writeln!(io.err, "Use jq --help for help with command-line options,");
-    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.org");
+    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.github.io/jq");
     2
 }
 
@@ -172,7 +178,7 @@ fn inputs(io: &mut Io, o: &Options) -> Result<Vec<Val>, (String, u8)> {
         }
     } else {
         for name in &o.files {
-            let data = io.read_all(name).map_err(|e| (format!("Could not open {name}: {}", os_error_text(&e)), 2))?;
+            let data = io.read_all(name).map_err(|e| (format!("Could not open file {name}: {}", os_error_text(&e)), 2))?;
             texts.push((name.clone(), data));
         }
     }
@@ -252,10 +258,15 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     }
     let code = if o.from_file {
         let file = o.filter.as_deref().unwrap_or(".");
+        if file == "-" {
+            let _ = writeln!(io.err, "{name}: Could not open -: No such file or directory");
+            return 2;
+        }
         match io.read_all(file) {
             Ok(data) => String::from_utf8_lossy(&data).into_owned(),
             Err(e) => {
-                let _ = writeln!(io.err, "{name}: Could not open {file}: {}", os_error_text(&e));
+                let why = if e.raw_os_error() == Some(21) { "It's a directory".to_owned() } else { os_error_text(&e) };
+                let _ = writeln!(io.err, "{name}: Could not open {file}: {why}");
                 return 2;
             }
         }
@@ -397,6 +408,8 @@ mod tests {
         let o = super::parse(&["-rf", "f.jq", "in.json"], false).unwrap();
         assert!(o.raw_output && o.from_file && o.filter.as_deref() == Some("f.jq"));
         assert!(super::parse(&["-fa.jq", "in.json"], false).is_err());
+        assert!(super::parse(&["-ff", "f.jq", "in.json"], false).is_err());
+        assert!(super::parse(&["-f", "-f", "f.jq", "in.json"], false).unwrap().from_file);
     }
 
     #[test]

@@ -108,6 +108,7 @@ struct Options {
 enum Action {
     Version,
     Help,
+    TypeList,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -174,6 +175,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 k += 1;
                 if "eftTgmABCjd".contains(c) {
                     let rest: String = chars[k..].iter().collect();
+                    let rest = rest.strip_prefix('=').map_or(rest.clone(), str::to_owned);
                     last = Some((format!("-{c}"), (!rest.is_empty()).then_some(rest)));
                     break;
                 }
@@ -184,11 +186,27 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 None => continue,
             }
         };
+        if name.starts_with("--") && inline.is_some() && !matches!(
+            name.as_str(),
+            "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
+                | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
+        ) {
+            return Err(format!(
+                "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
+                inline.as_deref().unwrap_or_default()
+            ));
+        }
         let mut value = || -> Result<String, String> {
             if let Some(v) = inline.clone() {
                 return Ok(v);
             }
-            let v = args.get(i).cloned().ok_or_else(|| format!("flag '{name}' requires a value"))?;
+            let v = args.get(i).cloned().ok_or_else(|| {
+                if matches!(name.as_str(), "-d" | "--max-depth") {
+                    format!("missing value for flag {name}: missing argument for option '{name}'")
+                } else {
+                    format!("flag '{name}' requires a value")
+                }
+            })?;
             i += 1;
             Ok(v)
         };
@@ -240,21 +258,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.text = false;
             }
             "--no-ignore" => o.no_ignore = true,
-            "--version" | "--help" => {
-                if let Some(v) = inline {
-                    return Err(format!("invalid CLI arguments: unexpected argument for option '{name}': \"{v}\""));
-                }
-                o.action = Some(if name == "--version" { Action::Version } else { Action::Help });
-            }
+            "--version" => o.action = Some(Action::Version),
+            "--help" => o.action = Some(Action::Help),
+            "--type-list" => o.action = Some(Action::TypeList),
             "-d" | "--max-depth" => {
                 let v = value()?;
                 o.max_depth = Some(match v.parse::<usize>() {
                     Ok(depth) => depth,
-                    Err(_) => {
-                        return Err(format!(
-                            "error parsing flag {name}: value is not a valid number: invalid digit found in string"
-                        ));
-                    }
+                    Err(e) => return Err(format!("error parsing flag {name}: value is not a valid number: {e}")),
                 });
             }
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
@@ -516,7 +527,9 @@ impl<W: Write> Printer<'_, W> {
             lines.push((start, data.len()));
         }
         let hit = |&(s, e): &(usize, usize)| self.re.is_match(Input::new(&data[s..e])) != o.invert;
-        let selected: Vec<usize> = {
+        let selected: Vec<usize> = if o.max_count == Some(0) {
+            Vec::new()
+        } else {
             let mut found = Vec::new();
             for (i, l) in lines.iter().enumerate() {
                 if hit(l) {
@@ -529,7 +542,7 @@ impl<W: Write> Printer<'_, W> {
             found
         };
         let matched = !selected.is_empty();
-        if explicit && !o.text && matched && matches!(o.mode, Mode::Lines | Mode::Quiet) {
+        if explicit && !o.text && matched && o.mode == Mode::Lines {
             let mut nul = None;
             for (index, byte) in data.iter().enumerate() {
                 if *byte == 0 {
@@ -674,13 +687,6 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
     };
-    if args.iter().any(|a| a == "--type-list") {
-        let mut out = context.stdout();
-        for (name, globs) in TYPES {
-            let _ = writeln!(out, "{name}: {}", globs.join(", "));
-        }
-        return 0;
-    }
     let o = match parse(args) {
         Ok(o) => o,
         Err(message) => {
@@ -695,6 +701,13 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         }
         Some(Action::Help) => {
             let _ = write!(context.stdout(), "{HELP}");
+            return 0;
+        }
+        Some(Action::TypeList) => {
+            let mut out = context.stdout();
+            for (name, globs) in TYPES {
+                let _ = writeln!(out, "{name}: {}", globs.join(", "));
+            }
             return 0;
         }
         None => {}
@@ -737,6 +750,10 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         let roots: Vec<String> = if o.paths.is_empty() { vec![String::new()] } else { o.paths.clone() };
         for root in &roots {
             let path = context.shell.absolute_path(if root.is_empty() { "." } else { root });
+            if root == "-" {
+                files.push((PathBuf::from("-"), "<stdin>".to_owned(), true));
+                continue;
+            }
             match std::fs::metadata(&path) {
                 Ok(m) if m.is_dir() => {
                     walked = true;
@@ -784,12 +801,24 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         }
     }
     for (path, shown, explicit) in &files {
-        let data = match std::fs::read(path) {
-            Ok(d) => d,
-            Err(e) => {
-                complain(&format!("{shown}: {}", error_text(&e)));
-                errored = true;
-                continue;
+        let data = if shown == "<stdin>" && path.as_os_str() == "-" {
+            let mut data = Vec::new();
+            match context.stdin().read_to_end(&mut data) {
+                Ok(_) => data,
+                Err(e) => {
+                    complain(&format!("<stdin>: {}", error_text(&e)));
+                    errored = true;
+                    continue;
+                }
+            }
+        } else {
+            match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    complain(&format!("{shown}: {}", error_text(&e)));
+                    errored = true;
+                    continue;
+                }
             }
         };
         if !explicit && !o.text && data.contains(&0) {
@@ -850,6 +879,10 @@ mod tests {
         assert_eq!(parse(&args(&["-d", "1", "x"])).unwrap().max_depth, Some(1));
         assert_eq!(parse(&args(&["-d0", "x"])).unwrap().max_depth, Some(0));
         assert!(parse(&args(&["--max-depth", "abc", "x"])).is_err());
+        assert_eq!(parse(&args(&["-d=1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["--type-list", "--version"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-e", "--type-list", "f"])).unwrap().patterns, vec!["--type-list".to_owned()]);
+        assert!(parse(&args(&["--hidden=x", "-V"])).is_err());
         assert!(parse(&args(&["-a", "x"])).unwrap().text);
         assert!(parse(&args(&["--text", "x"])).unwrap().text);
         assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);

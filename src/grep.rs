@@ -44,7 +44,6 @@ const SPEC: Spec = Spec {
         ("before-context", true),
         ("context", true),
         ("recursive", false),
-        ("dereference-recursive", false),
         ("include", true),
         ("exclude", true),
         ("exclude-dir", true),
@@ -62,14 +61,16 @@ const SPEC: Spec = Spec {
         ("no-ignore-case", false),
         ("invert-match", false),
         ("word-regexp", false),
-        ("line-regexp", false),
         ("count", false),
         ("files-with-matches", false),
         ("files-without-match", false),
         ("quiet", false),
         ("silent", false),
         ("no-messages", false),
+        ("label", true),
+        ("line-buffered", false),
         ("line-number", false),
+        ("line-regexp", false),
         ("no-filename", false),
         ("with-filename", false),
         ("only-matching", false),
@@ -78,9 +79,9 @@ const SPEC: Spec = Spec {
         ("text", false),
         ("byte-offset", false),
         ("binary", false),
+        ("devices", true),
         ("directories", true),
-        ("line-buffered", false),
-        ("label", true),
+        ("dereference-recursive", false),
         ("help", false),
         ("version", false),
     ],
@@ -214,7 +215,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
     let (mut quiet, mut count) = (false, false);
     let (mut before, mut after, mut context) = (None, None, None);
     let mut separator = Some("--".to_string());
-    let (mut help, mut version, mut unsupported) = (false, false, None);
+    let (mut help, mut version, mut unsupported, mut color_help) = (false, false, None, false);
     // GNU's get_nondigit_option joins digits in a row within one argument
     // (`-12` is 12); a new argument or another option starts afresh (`-1 -2`
     // and `-1n2` are 2). The run holds the argument it came from.
@@ -261,7 +262,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 Some("always" | "yes" | "force") => {
                     unsupported = Some(ParseError::Plain("--color=always is not supported".into()));
                 }
-                Some(_) => return Err(ParseError::Usage(String::new())),
+                Some(_) => color_help = true,
             },
             Item::Short('E', _) | Item::Long("extended-regexp", _) => o.kind = Kind::Extended,
             Item::Short('F', _) | Item::Long("fixed-strings", _) => o.kind = Kind::Fixed,
@@ -319,6 +320,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 }
             }
             Item::Long("label", Some(name)) => o.label = Some(name),
+            Item::Long("devices", Some(method)) => match method.as_str() {
+                "read" | "skip" => {}
+                _ => return Err(ParseError::Plain("unknown devices method".into())),
+            },
             Item::Long("help", _) => help = true,
             Item::Short('V', _) | Item::Long("version", _) => version = true,
             other => unreachable!("{other:?} is in SPEC but not handled"),
@@ -327,7 +332,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
     if version {
         return Ok(Parsed::Version);
     }
-    if help {
+    if help || color_help {
         return Ok(Parsed::Help);
     }
     if let Some(error) = unsupported {
@@ -1263,7 +1268,9 @@ mod tests {
         assert_eq!(parse(&["-C", "-1", "p"]), bad("-1"));
         assert_eq!(parse(&["--before-context=2x", "p"]), bad("2x"));
         assert_eq!(parse(&["-B", "", "p"]), bad(""));
-        assert_eq!(parse(&["--color=sometimes", "p"]), Err(ParseError::Usage(String::new())));
+        assert_eq!(parse(&["--color=sometimes", "p"]), Ok(Parsed::Help));
+        assert_eq!(parse(&["-V", "--color=zzz"]), Ok(Parsed::Version));
+        assert!(parse(&["--color=zzz", "--bogus"]).is_err());
         assert!(matches!(parse(&["--color=always", "p"]), Err(ParseError::Plain(m)) if m.contains("always")));
     }
 

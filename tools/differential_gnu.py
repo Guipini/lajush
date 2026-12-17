@@ -53,6 +53,8 @@ JQ_CASES = [
     ["jq", ".", "-f", "f.jq", "in.json"],
     ["jq", "-f", "f.jq", "-f", "in.json", "in.json"],
     ["jq", "--bogus", "--version"],
+    ["jq", "-ff", "f.jq", "in.json"],
+    ["jq", "-f", "-", "in.json"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -72,6 +74,9 @@ RG_CASES = [
     ["rg", "--files-without-match", "hello", "bin.dat"],
     ["rg", "--version=x"],
     ["rg", "--max-depth", "abc", "hello", "tree"],
+    ["rg", "-q", "hello", "bin.dat"],
+    ["rg", "-d=1", "hello", "tree"],
+    ["rg", "hello", "-"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
@@ -87,6 +92,8 @@ ORDER_CASES = [
     (["jq", "-hV"], "Usage"),
     (["rg", "-hV"], "rg (lajush)"),
     (["rg", "-Vh"], "Usage"),
+    (["grep", "--color=zzz", "hello", "txt.txt"], "Usage"),
+    (["rg", "--type-list", "--version"], "rg (lajush)"),
 ]
 HELP_CASES = [
     ["grep", "--help"],
