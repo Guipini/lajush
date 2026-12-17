@@ -4,6 +4,7 @@ Usage: installer_test.py --binary <path> | --expect-refusal | --expect-refusal-s
 
 import argparse
 import hashlib
+import json
 import os
 import platform
 import re
@@ -209,24 +210,70 @@ def action_refs_pinned(text, pinned):
     """@param text - workflow YAML text.
     @param pinned - exact action reference to commit mapping."""
     refs = []
+    key_pattern = re.compile(
+        r"""(?:^|[{,]\s*|-\s+)(?:\?\s*)?"""
+        r"""(?:(?:!(?:<[^>]+>|[^\s{},\]]+)|&[^\s{},\]]+)\s+)?"""
+        r"""(?P<key>"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|uses|<<)"""
+        r"""\s*(?P<colon>:)?(?=[\s{},\]"'A-Za-z0-9_./@*!&>-]|$)""")
     for line in text.splitlines():
         stripped = line.strip()
         if stripped.startswith("#"):
             continue
-        match = re.search(
-            r"""(?:^|[{,]\s*)(?:-\s*)?["']?uses["']?\s*:\s*"""
-            r"""(?:&\S+\s+)?["']?([A-Za-z0-9_.-]+/"""
-            r"""[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?@[^\s"',}\]]+)""",
-            stripped, re.I)
-        if match:
-            refs.append(match.group(1))
-        elif re.search(r"""(?:^|[{,]\s*)(?:-\s*)?["']?uses["']?\s*:""",
-                       stripped, re.I):
+        if re.search(r"(?:^|[{,]\s*|-\s+)(?:\?\s*)?\*[^\s:]+\s*:",
+                     stripped):
             return False
+        for match in key_pattern.finditer(stripped):
+            raw_key = match.group("key")
+            if raw_key.startswith('"'):
+                try:
+                    key = json.loads(
+                        re.sub(r"\\x([0-9a-fA-F]{2})", r"\\u00\1",
+                               raw_key))
+                except ValueError:
+                    return False
+            elif raw_key.startswith("'"):
+                key = raw_key[1:-1].replace("''", "'")
+            else:
+                key = raw_key
+            if key == "<<":
+                return False
+            if key != "uses":
+                continue
+            if not match.group("colon"):
+                return False
+            tail = stripped[match.end():].lstrip()
+            while True:
+                prefix = re.match(
+                    r"(?:!(?:<[^>]+>|[^\s{},\]]+)|&[^\s{},\]]+)\s+",
+                    tail)
+                if not prefix:
+                    break
+                tail = tail[prefix.end():]
+            if tail.startswith('"'):
+                value_match = re.match(r'"(?:\\.|[^"\\])*"', tail)
+                if not value_match:
+                    return False
+                try:
+                    value = json.loads(value_match.group(0))
+                except ValueError:
+                    return False
+            elif tail.startswith("'"):
+                value_match = re.match(r"'(?:''|[^'])*'", tail)
+                if not value_match:
+                    return False
+                value = value_match.group(0)[1:-1].replace("''", "'")
+            else:
+                value_match = re.match(r"[^\s,}\]#]+", tail)
+                if not value_match:
+                    return False
+                value = value_match.group(0)
+            refs.append(value)
     return bool(refs) and all(
-        ref.rsplit("@", 1)[0].lower() in pinned
-        and ref.rsplit("@", 1)[1].lower()
-        == pinned[ref.rsplit("@", 1)[0].lower()]
+        (parsed := re.fullmatch(
+            r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)@([0-9a-fA-F]{40})",
+            ref)) is not None
+        and parsed.group(1).lower() in pinned
+        and parsed.group(2).lower() == pinned[parsed.group(1).lower()]
         for ref in refs)
 
 
@@ -335,6 +382,26 @@ def check_pinned_route():
               "      - uses: *checkout\n", pinned_actions)
           and action_refs_pinned(
               f'      - {{uses: "actions/checkout@{checkout_pin}"}}\n',
+              pinned_actions)
+          and not action_refs_pinned(
+              f"      - {{uses: actions/checkout@{checkout_pin}, "
+              "uses: actions/checkout@v7}\n", pinned_actions)
+          and not action_refs_pinned(
+              "      - ? uses: actions/checkout@v7\n", pinned_actions)
+          and not action_refs_pinned(
+              "      - !!str uses: actions/checkout@v7\n",
+              pinned_actions)
+          and not action_refs_pinned(
+              '      - "us\\u0065s": actions/checkout@v7\n',
+              pinned_actions)
+          and not action_refs_pinned(
+              "      - ? uses\n        : actions/checkout@v7\n",
+              pinned_actions)
+          and not action_refs_pinned(
+              f"      - {{uses: actions/checkout@{checkout_pin}, "
+              "<<: *step}\n", pinned_actions)
+          and action_refs_pinned(
+              f"      - uses: !!str actions/checkout@{checkout_pin}\n",
               pinned_actions))
     check("workflow permission assertion catches a missing block",
           workflow_permissions("jobs:\n") is None
