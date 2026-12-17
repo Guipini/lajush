@@ -608,13 +608,12 @@ struct State {
     gone: bool,
 }
 
-/// What a message asks for.
-// Whether this thread already sent the current call's reply, so a panic
-// after sending is not answered a second time.
+// Whether this thread has begun sending the current reply: set before the write, so a panic inside `send` is not answered again over a possibly partial line.
 thread_local! {
     static REPLIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// What a message asks for.
 enum Message {
     /// `tools/call`, with its id and params.
     Call(Value, Value),
@@ -673,7 +672,7 @@ impl Server {
     }
 
     /// Starts another thread that waits for the reader's turn; a failed
-    /// spawn is logged and uncounted, never a panic under the state lock. @param state: the locked server state the new thread is counted in
+    /// spawn is logged and uncounted, never a panic under the state lock. @param state: the locked server state the new thread is counted in.
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
@@ -825,8 +824,9 @@ impl Server {
                 }
                 Message::Request(id, method, params) => {
                     drop(state);
+                    REPLIED.set(false);
                     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.answer(id.clone(), &method, &params)));
-                    if caught.is_err() {
+                    if caught.is_err() && !REPLIED.get() {
                         self.send(&error(&id, SERVER_ERROR, "internal error: answering the request panicked"));
                     }
                 }
@@ -1640,6 +1640,7 @@ mod tests {
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
+    /// Idle sessions are capped: extras are shut down instead of pooled, so the pool cannot grow to peak concurrency and stay there for the process's life.
     #[test]
     fn the_idle_session_pool_is_capped_at_four() {
         let core = Core::cold(Config::default());
@@ -1650,6 +1651,7 @@ mod tests {
         assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
+    /// Finished thread handles are pruned (and joined) when a new thread is tracked, instead of the list growing for the server's life.
     #[test]
     fn finished_thread_handles_are_pruned() {
         let core = Arc::new(Core::cold(Config::default()));
