@@ -6,6 +6,18 @@ published version.
 
 ## Unreleased
 
+### Added
+
+- A Linux benchmark regression gate now runs in CI when code, the gate
+  harness or its workflow changes. It measures cold CLI and warm MCP
+  against native bash (p50/p95, output bytes as a token-cost proxy,
+  RSS) and fails only on material regression against thresholds with
+  generous headroom over the 18 Dec 2026 baseline, where cold
+  `lajush run true` measured about twice native bash and warm MCP
+  measured far below it. Passing is a regression gate, not a claim
+  that cold CLI beats native on Linux. Workflow, harness and test
+  change only; no program behaviour change.
+
 ### Security
 
 - Dependabot now proposes weekly updates, capped at three open pull
