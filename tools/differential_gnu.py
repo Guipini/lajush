@@ -44,6 +44,10 @@ GREP_CASES = [
     ["grep", "--line-buffered", "hello", "txt.txt"],
     ["grep", "-V", "--bogus"],
     ["grep", "-V", "-d", "foo", "x", "txt.txt"],
+    ["grep", "hello", "big.dat"],
+    ["grep", "-I", "hello", "big.dat"],
+    ["grep", "-c", "--devices=skip", "hello", "/dev/null"],
+    ["grep", "--devices=skip", "hello", "txt.txt"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
@@ -55,6 +59,12 @@ JQ_CASES = [
     ["jq", "--bogus", "--version"],
     ["jq", "-ff", "f.jq", "in.json"],
     ["jq", "-f", "-", "in.json"],
+    ["jq", "--indent", "-1", ".", "in.json"],
+    ["jq", "--indent", "8", ".", "in.json"],
+    ["jq", "--indent", " 3", ".", "in.json"],
+    ["jq", ".", "missing"],
+    ["jq", ".", "tree"],
+    ["jq", ".", "in.json", "missing"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -77,6 +87,13 @@ RG_CASES = [
     ["rg", "-q", "hello", "bin.dat"],
     ["rg", "-d=1", "hello", "tree"],
     ["rg", "hello", "-"],
+    ["rg", "hello", "big.dat"],
+    ["rg", "hello", "treebin"],
+    ["rg", "-e=", "txt.txt"],
+    ["rg", "-d=", "hello", "tree"],
+    ["rg", "-m0", "--files-without-match", "hello", "txt.txt"],
+    ["rg", "--bogus=x", "hello"],
+    ["rg", "-t", "bogus", "hello", "txt.txt"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
@@ -94,6 +111,8 @@ ORDER_CASES = [
     (["rg", "-Vh"], "Usage"),
     (["grep", "--color=zzz", "hello", "txt.txt"], "Usage"),
     (["rg", "--type-list", "--version"], "rg (lajush)"),
+    (["rg", "--help", "--type-list"], "Usage"),
+    (["rg", "--version", "--type-list"], "rg (lajush)"),
 ]
 HELP_CASES = [
     ["grep", "--help"],
@@ -114,6 +133,10 @@ def fixtures(folder):
     Path(folder, "tree", "top.txt").write_text("hello top\n")
     Path(folder, "tree", "sub").mkdir()
     Path(folder, "tree", "sub", "deep.txt").write_text("hello deep\n")
+    big = b"hello first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n"
+    Path(folder, "big.dat").write_bytes(big)
+    Path(folder, "treebin").mkdir()
+    Path(folder, "treebin", "big.dat").write_bytes(big)
 
 
 def run(argv, cwd, stdin=b""):

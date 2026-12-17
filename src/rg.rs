@@ -175,8 +175,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 k += 1;
                 if "eftTgmABCjd".contains(c) {
                     let rest: String = chars[k..].iter().collect();
-                    let rest = rest.strip_prefix('=').map_or(rest.clone(), str::to_owned);
-                    last = Some((format!("-{c}"), (!rest.is_empty()).then_some(rest)));
+                    let value = match rest.strip_prefix('=') {
+                        Some(v) => Some(v.to_owned()),
+                        None => (!rest.is_empty()).then_some(rest),
+                    };
+                    last = Some((format!("-{c}"), value));
                     break;
                 }
                 flag(&mut o, c)?;
@@ -186,6 +189,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 None => continue,
             }
         };
+        if name.starts_with("--")
+            && inline.is_some()
+            && !matches!(
+                name.as_str(),
+                "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
+                    | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
+                    | "--ignore-case" | "--case-sensitive" | "--smart-case" | "--fixed-strings" | "--word-regexp" | "--line-regexp"
+                    | "--invert-match" | "--count" | "--files-with-matches" | "--files-without-match" | "--quiet" | "--files"
+                    | "--only-matching" | "--line-number" | "--no-line-number" | "--with-filename" | "--no-filename" | "--hidden"
+                    | "--text" | "--no-text" | "--no-ignore" | "--version" | "--help" | "--type-list" | "--follow" | "--heading"
+                    | "--no-heading" | "--no-messages" | "--no-config" | "--trim"
+            )
+        {
+            return Err(format!("unrecognized flag {name}"));
+        }
         if name.starts_with("--") && inline.is_some() && !matches!(
             name.as_str(),
             "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
@@ -238,7 +256,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--files-with-matches" => o.mode = Mode::FilesWith,
             "--files-without-match" => o.mode = Mode::FilesWithout,
             "--quiet" => o.mode = Mode::Quiet,
-            "--files" => o.mode = Mode::ListFiles,
+            "--files" => {
+                o.mode = Mode::ListFiles;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
             "--only-matching" => o.only_matching = true,
             "--line-number" => o.line_number = Some(true),
             "--no-line-number" => o.line_number = Some(false),
@@ -260,7 +283,11 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--no-ignore" => o.no_ignore = true,
             "--version" => o.action = Some(Action::Version),
             "--help" => o.action = Some(Action::Help),
-            "--type-list" => o.action = Some(Action::TypeList),
+            "--type-list" => {
+                if !matches!(o.action, Some(Action::Version | Action::Help)) {
+                    o.action = Some(Action::TypeList);
+                }
+            }
             "-d" | "--max-depth" => {
                 let v = value()?;
                 o.max_depth = Some(match v.parse::<usize>() {
@@ -541,21 +568,34 @@ impl<W: Write> Printer<'_, W> {
             }
             found
         };
-        let matched = !selected.is_empty();
-        if explicit && !o.text && matched && o.mode == Mode::Lines {
-            let mut nul = None;
-            for (index, byte) in data.iter().enumerate() {
-                if *byte == 0 {
-                    nul = Some(index);
-                    break;
+        let mut selected = selected;
+        let matched = !selected.is_empty() || (o.max_count == Some(0) && o.mode == Mode::FilesWithout);
+        let nul = if o.text { None } else { data.iter().position(|b| *b == 0) };
+        let mut binary_note: Option<String> = None;
+        if let Some(at) = nul {
+            let cutoff = lines.iter().position(|&(_, e)| at <= e).unwrap_or(lines.len());
+            if !explicit {
+                match o.mode {
+                    Mode::FilesWithout | Mode::Count => return Ok(false),
+                    Mode::FilesWith | Mode::Quiet if at < 65536 => return Ok(false),
+                    Mode::Lines if at < 65536 => return Ok(false),
+                    Mode::Lines => {
+                        selected.retain(|&i| i < cutoff);
+                        if matched {
+                            binary_note = Some(format!(
+                                "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
-            }
-            if let Some(at) = nul {
-                if self.with_filename {
-                    write!(self.out, "{name}: ")?;
+            } else if o.mode == Mode::Lines && matched && (at < 65536 || selected.contains(&cutoff)) {
+                if at < 65536 {
+                    selected.clear();
+                } else {
+                    selected.retain(|&i| i < cutoff);
                 }
-                writeln!(self.out, "binary file matches (found \"\\0\" byte around offset {at})")?;
-                return Ok(matched);
+                binary_note = Some(format!("binary file matches (found \"\\0\" byte around offset {at})"));
             }
         }
         match o.mode {
@@ -617,6 +657,12 @@ impl<W: Write> Printer<'_, W> {
                     if context {
                         self.printed_group = true;
                     }
+                }
+                if let Some(note) = binary_note {
+                    if self.with_filename {
+                        write!(self.out, "{name}: ")?;
+                    }
+                    writeln!(self.out, "{note}")?;
                 }
             }
         }
@@ -703,20 +749,20 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
             let _ = write!(context.stdout(), "{HELP}");
             return 0;
         }
-        Some(Action::TypeList) => {
-            let mut out = context.stdout();
-            for (name, globs) in TYPES {
-                let _ = writeln!(out, "{name}: {}", globs.join(", "));
-            }
-            return 0;
-        }
-        None => {}
+        Some(Action::TypeList) | None => {}
     }
     for (t, _) in &o.types {
         if !TYPES.iter().any(|(n, _)| n == t) {
-            complain(&format!("error parsing flag -t: unrecognized file type: {t}"));
+            complain(&format!("unrecognized file type: {t}"));
             return 2;
         }
+    }
+    if o.action == Some(Action::TypeList) {
+        let mut out = context.stdout();
+        for (name, globs) in TYPES {
+            let _ = writeln!(out, "{name}: {}", globs.join(", "));
+        }
+        return 0;
     }
     let mut patterns = o.patterns.clone();
     for file in &o.pattern_files {
@@ -821,9 +867,6 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                 }
             }
         };
-        if !explicit && !o.text && data.contains(&0) {
-            continue;
-        }
         match printer.search(shown, &data, *explicit) {
             Ok(m) => {
                 matched |= m;
@@ -886,6 +929,11 @@ mod tests {
         assert!(parse(&args(&["-a", "x"])).unwrap().text);
         assert!(parse(&args(&["--text", "x"])).unwrap().text);
         assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);
+        assert_eq!(parse(&args(&["-e=", "f"])).unwrap().patterns, vec![String::new()]);
+        assert!(parse(&args(&["-d=", "hello", "tree"])).is_err());
+        assert_eq!(parse(&args(&["--help", "--type-list"])).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&args(&["--type-list", "--files"])).unwrap().action, None);
+        assert!(parse(&args(&["--bogus=x", "hello"])).is_err());
         assert!(parse(&args(&["--text=false", "x"])).is_err());
     }
 

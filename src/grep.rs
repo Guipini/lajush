@@ -41,6 +41,7 @@ const SPEC: Spec = Spec {
     optional: &["color", "colour"],
     long: &[
         ("after-context", true),
+        ("basic-regexp", false),
         ("before-context", true),
         ("context", true),
         ("recursive", false),
@@ -53,7 +54,6 @@ const SPEC: Spec = Spec {
         ("no-group-separator", false),
         ("extended-regexp", false),
         ("fixed-strings", false),
-        ("basic-regexp", false),
         ("perl-regexp", false),
         ("regexp", true),
         ("file", true),
@@ -160,6 +160,8 @@ pub(crate) struct Options {
     pub byte_offset: bool,
     /// `-d skip`: directory operands are passed over silently.
     pub dir_skip: bool,
+    /// `--devices=skip`: device operands are passed over silently.
+    pub devices_skip: bool,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -208,6 +210,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         binary: BinaryFiles::Binary,
         byte_offset: false,
         dir_skip: false,
+        devices_skip: false,
         label: None,
         files: Vec::new(),
     };
@@ -321,7 +324,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             }
             Item::Long("label", Some(name)) => o.label = Some(name),
             Item::Long("devices", Some(method)) => match method.as_str() {
-                "read" | "skip" => {}
+                "read" => o.devices_skip = false,
+                "skip" => o.devices_skip = true,
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
             },
             Item::Long("help", _) => help = true,
@@ -515,14 +519,14 @@ struct Search<'a, W: Write> {
 struct InputResult {
     selected: u64,
     binary: bool,
-    printed: bool,
+    binary_selected: bool,
 }
 
 /// Where the search of one input stands, in its current buffer.
 struct InputState {
     selected: u64,
     binary: bool,
-    printed: bool,
+    binary_selected: bool,
     /// Bytes of this input before the current buffer, for `-b`.
     base: u64,
     /// Just past the last line printed; `None` when that is not in the
@@ -697,6 +701,9 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// Searches the file at `path`, shown as `name`.
     fn file(&mut self, path: &Path, name: &str) -> io::Result<()> {
+        if self.o.devices_skip && std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
+            return Ok(());
+        }
         match File::open(path) {
             Ok(mut f) => self.whole_input(&mut f, name),
             Err(e) => {
@@ -731,9 +738,9 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param input: bytes to search. @param name: name shown in output.
     fn input(&mut self, input: &mut impl Read, name: &str) -> Result<InputResult, Failure> {
-        let mut st = InputState { selected: 0, binary: false, printed: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
+        let mut st = InputState { selected: 0, binary: false, binary_selected: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
         if self.o.max_count == Some(0) {
-            return Ok(InputResult { selected: 0, binary: false, printed: false });
+            return Ok(InputResult { selected: 0, binary: false, binary_selected: false });
         }
         let lines_out = self.o.mode == Mode::Lines;
         let mut buf = vec![0u8; CHUNK];
@@ -764,8 +771,8 @@ impl<'a, W: Write> Search<'a, W> {
             }
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
-                let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && self.o.mode == Mode::Count;
-                return Ok(InputResult { selected: if zeroed { 0 } else { st.selected }, binary: st.binary, printed: st.printed });
+                let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
+                return Ok(InputResult { selected: if zeroed { 0 } else { st.selected }, binary: st.binary, binary_selected: st.binary_selected });
             }
             // Pass on what this block found before waiting for more input.
             self.out.flush().map_err(Failure::Write)?;
@@ -833,6 +840,9 @@ impl<'a, W: Write> Search<'a, W> {
             return Ok(false);
         }
         st.selected += 1;
+        if st.binary {
+            st.binary_selected = true;
+        }
         if st.binary && self.o.mode == Mode::Lines {
             return Ok(false);
         }
@@ -914,7 +924,6 @@ impl<'a, W: Write> Search<'a, W> {
             self.prefix(name, line_no, offset, if selected { b':' } else { b'-' })?;
             self.out.write_all(&block[start..end]).map_err(Failure::Write)?;
             self.out.write_all(b"\n").map_err(Failure::Write)?;
-            st.printed = true;
         }
         st.lastout = Some((end + 1).min(block.len()));
         Ok(())
@@ -946,7 +955,6 @@ impl<'a, W: Write> Search<'a, W> {
             self.prefix(name, line_no, offset, sep)?;
             self.out.write_all(&block[s..e]).map_err(Failure::Write)?;
             self.out.write_all(b"\n").map_err(Failure::Write)?;
-            st.printed = true;
             at = e;
         }
         Ok(())
@@ -973,7 +981,7 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param name: shown name. @param result: what the input gave.
     fn finish_input(&mut self, name: &str, result: &InputResult) -> Result<(), Failure> {
-        if self.o.mode == Mode::Lines && self.o.binary == BinaryFiles::Binary && result.binary && result.selected > 0 && !result.printed {
+        if self.o.mode == Mode::Lines && self.o.binary == BinaryFiles::Binary && result.binary_selected {
             (self.complain)(name, "binary file matches");
         }
         match self.o.mode {
