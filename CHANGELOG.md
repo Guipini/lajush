@@ -11,7 +11,10 @@ published version.
 - Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
   and app icon in light, dark and mono variants), wired into the
   landing page header and favicon links and shown at the top of the
-  README with a light/dark variant. Asset and documentation change
+  README with a light/dark variant; the dark lockup used there and in
+  the page header is transparent, so it sits on the reader's own
+  background instead of a plate, and a 180x180 PNG apple-touch icon
+  is linked from the landing page. Asset and documentation change
   only; no program behaviour change.
 
 ### Security

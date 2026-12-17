@@ -6,9 +6,9 @@
 <title>lajush — a warm bash shell for agents</title>
 <link rel="icon" href="assets/logo/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/logo/favicon-16.svg" type="image/svg+xml" sizes="16x16">
-<link rel="apple-touch-icon" href="assets/logo/app-icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="assets/logo/apple-touch-icon.png">
 <meta name="theme-color" content="#191713">
-<meta name="description" content="lajush runs bash command lines for AI agents on Windows and Linux, served over MCP as run and run_batch. Work in progress, v0.0.10.">
+<meta name="description" content="lajush runs bash command lines for AI agents on Windows and Linux, served over MCP as run and run_batch. The shell stays warm in-process, so built-ins start no new process per command.">
 <style>
 /* lajush as its own man page: ink terminal first, paper ledger after.
    Three colours — ink, paper, ember. Radius 0. No capsules, no glow. */
@@ -67,7 +67,7 @@ h1 .warm{color:var(--term-ember)}
 .dl{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--term-ink);
   font-family:var(--mono);font-size:.9375rem;font-weight:700}
 .dl:hover{color:var(--term-ember)}
-.ledger{display:grid;grid-template-columns:1.2fr .8fr 1.6fr .6fr;margin:2.5rem 0 0;
+.ledger{display:grid;grid-template-columns:1.5fr .7fr 1.5fr .55fr;margin:2.5rem 0 0;
   border-top:2px solid var(--term-ink);font-family:var(--mono)}
 .ledger div{padding:.75rem 1rem .25rem 0}
 .ledger dt{font-size:.75rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--term-muted)}
@@ -168,7 +168,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
 <header class="term">
   <div class="wrap">
     <div class="manhead">
-      <a class="brand" href="./" aria-label="lajush home"><img src="assets/logo/lockup-dark.svg" alt="lajush" width="215" height="64"></a>
+      <a class="brand" href="./" aria-label="lajush home"><img src="assets/logo/lockup-dark-transparent.svg" alt="" width="215" height="64"></a>
       <nav aria-label="Primary">
         <a href="#tools">Tools</a>
         <a href="#measured">Measured</a>
@@ -192,7 +192,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
         <a class="dl" href="https://github.com/UntaDotMy/lajush/releases">Download v0.0.10 ↓</a>
       </div>
       <dl class="ledger">
-        <div><dt>Status</dt><dd>Work in progress</dd></div>
+        <div><dt>Warm shell</dt><dd>Built-ins spawn no process</dd></div>
         <div><dt>Version</dt><dd>v0.0.10</dd></div>
         <div><dt>Platforms</dt><dd>Windows x64 · Linux x86_64</dd></div>
         <div><dt>Licence</dt><dd>MIT</dd></div>
