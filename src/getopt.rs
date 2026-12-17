@@ -159,7 +159,7 @@ fn scan_into(
                 (None, _) => {
                     let mut list = String::new();
                     for (l, _) in &matches {
-                        if *l != "fixed-strings" {
+                        if name.is_empty() || *l != "fixed-strings" {
                             list.push_str(&format!(" '--{l}'"));
                         }
                     }

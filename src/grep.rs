@@ -176,6 +176,8 @@ pub(crate) struct Options {
     pub null_sep: bool,
     /// `-T`: tab after prefixes.
     pub initial_tab: bool,
+    /// Which stdin reader comes first: pattern file (true) or exclude-from.
+    pub stdin_first: Option<bool>,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -247,6 +249,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         null_data: false,
         null_sep: false,
         initial_tab: false,
+        stdin_first: None,
         label: None,
         files: Vec::new(),
     };
@@ -311,7 +314,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 unsupported = Some(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));
             }
             Item::Short('e', Some(p)) | Item::Long("regexp", Some(p)) => o.patterns.push(PatternSource::Text(p)),
-            Item::Short('f', Some(f)) | Item::Long("file", Some(f)) => o.patterns.push(PatternSource::File(f)),
+            Item::Short('f', Some(f)) | Item::Long("file", Some(f)) => {
+                if f == "-" && o.stdin_first.is_none() {
+                    o.stdin_first = Some(true);
+                }
+                o.patterns.push(PatternSource::File(f));
+            }
             Item::Short('i' | 'y', _) | Item::Long("ignore-case", _) => o.ignore_case = true,
             Item::Long("no-ignore-case", _) => o.ignore_case = false,
             Item::Short('v', _) | Item::Long("invert-match", _) => o.invert = true,
@@ -366,7 +374,12 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 "skip" => o.devices_skip = true,
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
             },
-            Item::Long("exclude-from", Some(file)) => o.exclude_from.push((o.selections.len(), file)),
+            Item::Long("exclude-from", Some(file)) => {
+                if file == "-" && o.stdin_first.is_none() {
+                    o.stdin_first = Some(false);
+                }
+                o.exclude_from.push((o.selections.len(), file));
+            }
             Item::Short('T', _) | Item::Long("initial-tab", _) => o.initial_tab = true,
             Item::Short('Z', _) | Item::Long("null", _) => o.null_sep = true,
             Item::Short('z', _) | Item::Long("null-data", _) => o.null_data = true,
@@ -574,6 +587,7 @@ struct InputResult {
 
 /// Where the search of one input stands, in its current buffer.
 struct InputState {
+    delim: u8,
     selected: u64,
     binary: bool,
     binary_selected: bool,
@@ -594,7 +608,7 @@ impl InputState {
     /// The number of the line starting at `pos` (no earlier than the last
     /// one asked for).
     fn line_no(&mut self, block: &[u8], pos: usize) -> u64 {
-        self.lines += memchr::memchr_iter(b'\n', &block[self.counted..pos]).count() as u64;
+        self.lines += memchr::memchr_iter(self.delim, &block[self.counted..pos]).count() as u64;
         self.counted = pos;
         self.lines + 1
     }
@@ -647,7 +661,7 @@ impl<'a, W: Write> Search<'a, W> {
             file_globs: o.selections.iter().map(|(include, g)| glob(*include, g)).collect(),
             dir_globs: o.exclude_dirs.iter().map(|g| glob(false, g)).collect(),
             quit: false,
-            line_width: 20,
+            line_width: 19,
             used: false,
             error: false,
             success: false,
@@ -804,7 +818,7 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param input: bytes to search. @param name: name shown in output.
     fn input(&mut self, input: &mut impl Read, name: &str) -> Result<InputResult, Failure> {
-        let mut st = InputState { selected: 0, binary: false, binary_selected: false, matched_any: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
+        let mut st = InputState { delim: self.delim(), selected: 0, binary: false, binary_selected: false, matched_any: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
         if self.o.max_count == Some(0) {
             return Ok(InputResult { selected: 0, binary: false, binary_selected: false });
         }
@@ -1070,7 +1084,11 @@ impl<'a, W: Write> Search<'a, W> {
             }
         }
         if let Some(offset) = offset {
-            write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
+            if self.o.initial_tab {
+                write!(self.out, "{offset:>width$}{sep}", width = self.line_width).map_err(Failure::Write)?;
+            } else {
+                write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
+            }
         }
         if self.o.initial_tab {
             if self.with_filename || self.o.line_number {
@@ -1278,9 +1296,42 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
             }
             continue;
         }
-        if matches!(arg, "-e" | "-f" | "--regexp" | "--file") {
+        if matches!(arg, "-f" | "--file") {
+            if let Some(file) = args.get(i)
+                && *file != "-"
+                && std::fs::read_to_string(context.shell.absolute_path(file)).is_err()
+            {
+                break;
+            }
             i += 1;
             continue;
+        }
+        if matches!(arg, "-e" | "--regexp") {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 1 {
+            let mut bad = false;
+            for c in arg[1..].chars() {
+                if !SPEC.flags.contains(c) && !SPEC.valued.contains(c) && !c.is_ascii_digit() {
+                    bad = true;
+                }
+            }
+            if bad {
+                break;
+            }
+            if arg.contains('m') {
+                let at = arg.find('m').unwrap_or(0);
+                let value = if at + 1 < arg.len() { Some(&arg[at + 1..]) } else { args.get(i).copied() };
+                if value.is_some_and(|v| parse_max_count(v).is_err()) {
+                    break;
+                }
+            }
+        }
+        if let Some(kind) = arg.strip_prefix("--binary-files=") {
+            if !matches!(kind, "binary" | "text" | "without-match") {
+                break;
+            }
         }
         if arg.starts_with("--") {
             let wanted = arg[2..].split('=').next().unwrap_or("");
@@ -1324,9 +1375,15 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "grep: {message}");
     };
+    let mut pattern_stdin = String::new();
+    if o.stdin_first == Some(true) {
+        let _ = context.stdin().read_to_string(&mut pattern_stdin);
+    }
     let mut exclude_texts: Vec<(usize, String)> = Vec::new();
     for (at, file) in &o.exclude_from {
-        let read = if file == "-" {
+        let read = if file == "-" && o.stdin_first == Some(true) {
+            Ok(String::new())
+        } else if file == "-" {
             let mut text = String::new();
             match context.stdin().read_to_string(&mut text) {
                 Ok(_) => Ok(text),
@@ -1349,7 +1406,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
         match source {
             PatternSource::Text(text) => patterns.extend(text.split('\n').map(String::from)),
             PatternSource::File(name) => {
-                let read = if name == "-" {
+                let read = if name == "-" && o.stdin_first == Some(true) {
+                    Ok(std::mem::take(&mut pattern_stdin))
+                } else if name == "-" {
                     let mut text = String::new();
                     context.stdin().read_to_string(&mut text).map(|_| text)
                 } else if let Some(mut file) = device(context, name) {

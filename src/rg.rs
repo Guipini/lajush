@@ -394,11 +394,15 @@ fn parse(args: &[String]) -> Result<Options, String> {
         {
             return Err(format!("unrecognized flag {name}"));
         }
-        if name.starts_with("--") && inline.is_some() && !matches!(
-            name.as_str(),
-            "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
-                | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
-        ) {
+        if name.starts_with("--")
+            && inline.is_some()
+            && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
+            && !matches!(
+                name.as_str(),
+                "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
+                    | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
+            )
+        {
             return Err(format!(
                 "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
                 inline.as_deref().unwrap_or_default()
@@ -478,16 +482,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
                         None => false,
                     }
                 }
-                let valid = parts.len() == 3
-                    && matches!(parts[0], "path" | "line" | "column" | "match")
-                    && match parts[1] {
-                        "fg" | "bg" => colour(parts[2]),
-                        "style" => matches!(
-                            parts[2],
-                            "bold" | "nobold" | "dimmed" | "nodimmed" | "italic" | "noitalic" | "underline" | "nounderline"
-                        ),
-                        _ => false,
-                    };
+                let rgb = |v: &str| {
+                    let mut n = 0;
+                    for part in v.split(',') {
+                        n += 1;
+                        if !(part.parse::<u8>().is_ok()
+                            || part.strip_prefix("0x").is_some_and(|h| u8::from_str_radix(h, 16).is_ok()))
+                        {
+                            return false;
+                        }
+                    }
+                    n == 3
+                };
+                let valid = (parts.len() == 2 && parts[1] == "none" || parts.len() == 3)
+                    && matches!(parts[0].to_ascii_lowercase().as_str(), "path" | "line" | "column" | "match")
+                    && (parts.len() == 2
+                        || match parts[1] {
+                            "fg" | "bg" => colour(parts[2]) || rgb(parts[2]),
+                            "style" => matches!(parts[2], "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"),
+                            _ => false,
+                        });
                 if !valid {
                     return Err(format!(
                         "error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."
@@ -549,6 +563,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 });
             }
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
+            _ if name.len() == 2 && name.starts_with('-') => flag(&mut o, name.chars().nth(1).unwrap_or(' '))?,
             _ => return Err(format!("unrecognized flag {name}")),
         }
     }
@@ -1179,7 +1194,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         return failed(&e);
     }
     if o.quiet && o.mode != Mode::ListFiles {
-        return if errored { 2 } else if matched { 0 } else { 1 };
+        return if matched { 0 } else if errored { 2 } else { 1 };
     }
     if errored {
         2
