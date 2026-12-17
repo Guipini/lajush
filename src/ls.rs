@@ -1886,6 +1886,7 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
         line
     }
 
+    /// @param t: instant to format.
     fn format_time(&self, t: SystemTime) -> Option<String> {
         let ts = jiff::Timestamp::try_from(t).ok()?;
         let zoned = ts.to_zoned_datetime(self.tz.clone());
@@ -1908,6 +1909,8 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
 
 /// `nstrftime` for one time: jiff's `strftime`, with `%N` (nanoseconds)
 /// filled in first.
+/// @param zoned: zoned date and time.
+/// @param format: strftime format.
 pub(crate) fn strftime(zoned: &jiff::ZonedDateTime, format: &str) -> Option<String> {
     let mut spec = String::with_capacity(format.len() + 8);
     let mut chars = format.chars();

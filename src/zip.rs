@@ -18,6 +18,7 @@ use crate::tool::{Io, tool};
 tool!(Zip, "zip", "package files in a zip archive", run);
 
 /// MS-DOS date and time of `moment`, in local time.
+/// @param moment: instant to convert.
 fn dos_stamp(moment: std::time::SystemTime) -> (u16, u16) {
     let Ok(ts) = jiff::Timestamp::try_from(moment) else { return (0x21, 0) };
     let z = ts.to_zoned_datetime(jiff::tz::TimeZone::system());

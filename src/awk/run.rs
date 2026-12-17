@@ -3796,6 +3796,8 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// @param b: built-in function.
+    /// @param args: argument expressions.
     fn builtin(&mut self, b: Builtin, args: &[Expr]) -> R<Value> {
         let num = |x: f64| Ok(Value::Num(x));
         match b {
@@ -4205,6 +4207,8 @@ fn now_secs() -> i64 {
 }
 
 /// gawk's `mktime("YYYY MM DD HH MM SS [DST]")`, out-of-range parts carried.
+/// @param spec: date and time fields.
+/// @param tz: time zone.
 fn mktime(spec: &str, tz: jiff::tz::TimeZone) -> Option<i64> {
     let parts: Vec<i64> = spec.split_whitespace().map(|p| p.parse::<i64>().ok()).collect::<Option<Vec<_>>>()?;
     if parts.len() < 6 {
