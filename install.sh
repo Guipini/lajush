@@ -109,8 +109,8 @@ uninstall() {
 download() {
     # download <url> <destination>
     case "$1" in
-        https://*) curl -fsSL --proto '=https' --tlsv1.2 -o "$2" "$1" ;;
-        file://*)  curl -fsSL -o "$2" "$1" ;;
+        https://*) curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1" ;;
+        file://*)  curl -fsSL --proto '=file' --proto-redir '=file' -o "$2" "$1" ;;
         *) die "refusing non-HTTPS download URL: $1" ;;
     esac
 }

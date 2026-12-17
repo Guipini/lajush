@@ -8,6 +8,11 @@ published version.
 
 ### Security
 
+- The Linux installer bootstrap and `install.sh` downloads now pin
+  curl redirect protocols (`--proto-redir`) to the same protocols as
+  the initial request, so an HTTPS download cannot be redirected to
+  a weaker protocol. The installer end-to-end test asserts both pins.
+
 - The documented one-line installers are pinned to the published
   v0.0.10 release assets instead of the mutable `dev` branch. The
   bootstrap downloads the installer script and `SHA256SUMS`, verifies
