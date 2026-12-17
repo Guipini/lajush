@@ -114,6 +114,46 @@ def job_timeouts(text):
     return timeouts
 
 
+def workflow_permissions(text):
+    """@param text - workflow YAML text."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(r"permissions:(?:\s+(\S+))?$", line)
+        if not match:
+            continue
+        if match.group(1):
+            return {"*": match.group(1)}
+        permissions = {}
+        for entry in lines[index + 1:]:
+            if entry and not entry.startswith(" "):
+                break
+            item = re.match(r"  ([A-Za-z-]+): ([a-z]+)$", entry)
+            if item:
+                permissions[item.group(1)] = item.group(2)
+        return permissions
+    return None
+
+
+def checkout_persist_disabled(text):
+    """@param text - workflow YAML text."""
+    lines = text.splitlines()
+    disabled = []
+    for index, line in enumerate(lines):
+        match = re.match(r"(\s*)(-\s+)?uses:\s*actions/checkout@", line)
+        if not match:
+            continue
+        dash = len(match.group(1)) if match.group(2) \
+            else len(match.group(1)) - 2
+        found = False
+        for entry in lines[index + 1:]:
+            if entry.strip() and len(entry) - len(entry.lstrip()) <= dash:
+                break
+            if re.match(r"\s+persist-credentials: false$", entry):
+                found = True
+        disabled.append(found)
+    return disabled
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -167,6 +207,51 @@ def check_pinned_route():
           job_timeouts(swapped) == {"first": 30, "second": 45}
           and job_timeouts(swapped) != {"first": 45, "second": 30},
           str(job_timeouts(swapped)))
+    read_only = {"contents": "read"}
+    expected_permissions = {
+        "bench.yml": read_only,
+        "ci.yml": read_only,
+        "code-comment-gate.yml": {"contents": "read",
+                                  "pull-requests": "read"},
+        "f20-2.yml": read_only,
+        "format.yml": read_only,
+        "macos-refusal.yml": read_only,
+        "oracle.yml": read_only,
+        "profile.yml": read_only,
+        "release.yml": {"contents": "write", "actions": "read"},
+        "repeat.yml": read_only,
+        "seamless-repeat.yml": read_only}
+    check("every workflow declares its token permissions",
+          found == set(expected_permissions), str(sorted(found)))
+    for name, want in expected_permissions.items():
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        got = workflow_permissions(text)
+        check(f"{name} token permissions are least-privilege",
+              got == want
+              and not re.search(r"^[ ]+permissions:", text, re.M),
+              str(got))
+        disabled = checkout_persist_disabled(text)
+        check(f"{name} checkouts do not persist credentials",
+              bool(disabled) and all(disabled), str(disabled))
+    check("workflow permission assertion catches a missing block",
+          workflow_permissions("jobs:\n") is None
+          and workflow_permissions("permissions: write-all\n")
+          == {"*": "write-all"})
+    two_checkouts = ("steps:\n"
+                     "      - uses: actions/checkout@v7\n"
+                     "        with:\n"
+                     "          persist-credentials: false\n"
+                     "      - name: Base\n"
+                     "        uses: actions/checkout@v7\n"
+                     "        with:\n"
+                     "          path: base-src\n")
+    check("checkout credential assertion binds to each step",
+          checkout_persist_disabled(two_checkouts) == [True, False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: true\n") == [False],
+          str(checkout_persist_disabled(two_checkouts)))
     with tempfile.TemporaryDirectory() as fixture:
         fixture = Path(fixture)
         (fixture / "pinned.yml").write_text(

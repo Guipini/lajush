@@ -8,6 +8,22 @@ published version.
 
 ### Security
 
+- Every workflow checkout now sets `persist-credentials: false`, so
+  the workflow token is not left in the local git configuration for
+  later steps. Previously only the code-comment gate disabled it;
+  the other sixteen checkout steps persisted the token, including
+  in the release workflow, whose token can write repository
+  contents. No workflow pushes with git, and the `gh` calls already
+  receive their token explicitly. The installer end-to-end test now
+  asserts the exact top-level token permissions of every workflow
+  (read-only, except the code-comment gate's pull-request read and
+  the release workflow's contents write), rejects job-level
+  permission overrides, and asserts that each checkout step
+  disables credential persistence, with fixtures proving a missing
+  permissions block, a `write-all` block and an unguarded second
+  checkout are caught. Workflow and test change only; no program
+  behaviour change.
+
 - Both installers now anchor `LAJUSH_VERSION` to the full release-tag
   grammar (`vX.Y.Z`, `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`) and refuse
   any other value before downloading. Previously a value such as

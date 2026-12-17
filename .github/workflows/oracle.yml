@@ -40,6 +40,8 @@ jobs:
       GNU_GREP_SHA256: JkmyfA6Q5jLq3NdXvgbG6aT0jZQd5R58D4P/dkCKB7k=
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Download and check the GNU tarballs
         run: |
           set -euo pipefail

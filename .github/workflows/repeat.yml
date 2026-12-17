@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust 1.99.0
         run: |
           rustup toolchain install 1.99.0 --profile minimal
