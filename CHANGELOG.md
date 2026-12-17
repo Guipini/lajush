@@ -79,9 +79,18 @@ published version.
   a minute and the slowest of the last five format runs took 5.5
   minutes. The installer end-to-end
   test asserts the exact bounds. Workflow and test change only;
-  no program behaviour change. The release workflow remains
-  unbounded and is a separate slice, because its publish steps
-  need their own bound decision.
+  no program behaviour change.
+
+- The `release` workflow jobs now carry `timeout-minutes` bounds
+  (`check` 10, `build` 30 and `publish` 15 minutes) instead of
+  GitHub's six-hour default, so a hung release check, build or
+  publish step fails in bounded time. Each bound is more than
+  three times that job's slowest time in the last three successful
+  release runs. The installer end-to-end test now asserts the
+  job-to-timeout mapping for the `ci`, `Code comment gate`,
+  `format` and `release` workflows, so swapping two jobs' bounds
+  is caught. Workflow and test change only; no program behaviour
+  change.
 
 - Installer downloads now bound connection and stall time instead of
   hanging indefinitely on a stalled connection. The Linux installer
