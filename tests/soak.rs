@@ -10,8 +10,14 @@
 //! queue-cap refusal counts as answered, and must be rare), the server's
 //! RSS after warm-up grows by less than 5 MiB per 10k operations and less
 //! than 32 MiB in all, its thread count stays within 4 of the warm-up
-//! count, and it holds no zombie child at the end (Unix). A 24-hour soak
-//! is a separate, longer run of the same shape; this test does not claim it.
+//! plateau count, and it holds no zombie child at the end (Unix). Warm-up
+//! runs echo batches until the thread count plateaus (six samples 1k
+//! operations apart spanning at most one thread, capped at 30k warm-up
+//! operations), because the pools reach their plateau at different
+//! operation counts under load; a fixed-count warm-up sample can sit
+//! below the plateau and fail the +4 bound on pool growth alone. A
+//! 24-hour soak is a separate, longer run of the same shape; this test
+//! does not claim it.
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -208,6 +214,24 @@ fn mixed_operations_do_not_leak() {
     // One batch fits the places plus the wait queue (4 + 4x4), so a refusal
     // means the queue cap itself misbehaved, not that the soak overfilled it.
     let batch_size = 20;
+    let mut warm_counts: Vec<usize> = Vec::new();
+    let mut warmed = 0usize;
+    let (warm_rss, warm_threads) = loop {
+        let commands: Vec<(String, Option<u64>)> = (0..batch_size).map(|i| (format!("echo warm-{warmed}-{i}"), None)).collect();
+        let _ = server.batch(&commands);
+        warmed += batch_size;
+        if warmed % 1_000 == 0 {
+            let (rss, threads) = sample(pid);
+            warm_counts.push(threads);
+            println!("soak warm-up: {warmed} ops, {threads} threads{}", thread_names(pid));
+            let window = &warm_counts[warm_counts.len().saturating_sub(6)..];
+            if window.len() == 6 && window.iter().max().unwrap() - window.iter().min().unwrap() <= 1 {
+                break (rss, threads);
+            }
+            assert!(warmed < 30_000, "threads never plateaued in warm-up: {warm_counts:?}");
+        }
+    };
+    samples.push((0, warm_rss, warm_threads));
     let mut done = 0usize;
     while done < ops {
         let mut commands = Vec::new();
@@ -259,10 +283,19 @@ fn mixed_operations_do_not_leak() {
     }
     assert!(refused * 100 < ops, "too many queue refusals: {refused}/{ops}");
     assert!(zombie_list.is_empty(), "zombie children of the server: {zombie_list:?}");
-    if samples.len() >= 3 {
-        // Warm-up is the second sample; slope from there to the end.
-        let (warm_at, warm_rss, warm_threads) = samples[1];
-        let (end_at, end_rss, end_threads) = *samples.last().unwrap();
+    if samples.len() >= 2 {
+        let (warm_at, warm_rss, warm_threads) = samples[0];
+        let mut end_samples: Vec<(u64, usize)> = Vec::new();
+        for _ in 0..3 {
+            end_samples.push(sample(pid));
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let mut end_rss_values: Vec<u64> = end_samples.iter().map(|s| s.0).collect();
+        let mut end_thread_values: Vec<usize> = end_samples.iter().map(|s| s.1).collect();
+        end_rss_values.sort_unstable();
+        end_thread_values.sort_unstable();
+        let (end_rss, end_threads) = (end_rss_values[1], end_thread_values[1]);
+        let end_at = ops;
         let growth = end_rss.saturating_sub(warm_rss);
         let per_10k = growth.saturating_mul(10_000) / (end_at - warm_at).max(1) as u64;
         println!(
