@@ -271,13 +271,7 @@ fn run_batch_background_work_ends_with_the_batch() {
     let out = lajush()
         .env("LAJUSH_MAX_CALLS", "1")
         .env("LAJUSH_DRAIN_MS", "50")
-        .args([
-            "run_batch",
-            "--cwd",
-            dir.to_str().unwrap(),
-            "(sleep 0.5; echo late > late.txt) & echo started",
-            "sleep 1.2; cat late.txt",
-        ])
+        .args(["run_batch", "--cwd", dir.to_str().unwrap(), "(sleep 0.5; echo late > late.txt) & echo started", "sleep 1.2; cat late.txt"])
         .output()
         .expect("run lajush");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
