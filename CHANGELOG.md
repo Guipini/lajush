@@ -133,6 +133,15 @@ published version.
   trigger is caught. Workflow and test change only; no program
   behaviour change.
 
+- The worker heartbeat test no longer reports a slow runner as a
+  dead worker. Its five-second total budget expired under load
+  beside the busy-loop jobs and the timeout was reported as
+  "worker ended"; the budget is now fifteen seconds, a timeout and
+  a disconnect are reported distinctly with the tick count, and
+  the one-second worst-gap assertion between ticks is unchanged
+  (admission latency beside busy jobs stays covered by the
+  candidate case). Test change only; no program behaviour change.
+
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
 

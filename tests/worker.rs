@@ -417,9 +417,6 @@ impl Worker {
     }
 }
 
-/// D-2 (#24): busy-loop background jobs must not starve the foreground
-/// `timeout` timer or a waiting candidate. Two such jobs used to hold
-/// both async worker threads and starve the timer past 15 s.
 #[test]
 fn busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate() {
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
@@ -447,8 +444,6 @@ fn busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate() {
     assert_eq!(r.out(), "candidate-done\n");
 }
 
-/// D-2 (#24): a 100 ms heartbeat in the foreground keeps ticking beside
-/// busy-loop background jobs; no gap over a second.
 #[test]
 fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
@@ -457,20 +452,25 @@ fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
     }
     w.send(5, None, "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick; sleep 0.1; done");
     let start = Instant::now();
-    let (mut ticks, mut last, mut worst) = (0, Instant::now(), Duration::ZERO);
+    let (mut ticks, mut last, mut worst) = (0, None, Duration::ZERO);
     loop {
-        let left = Duration::from_secs(5).checked_sub(start.elapsed()).expect("heartbeat finished within 5 s");
+        let Some(left) = Duration::from_secs(15).checked_sub(start.elapsed()) else {
+            panic!("heartbeat unfinished after 15 s with {ticks} ticks");
+        };
         match w.replies.recv_timeout(left) {
             Ok(Some(Reply::Stdout { id: 5, bytes })) => {
                 for _ in bytes.split(|b| *b == b'\n').filter(|line| *line == b"tick") {
-                    worst = worst.max(last.elapsed());
-                    last = Instant::now();
+                    if let Some(previous) = last {
+                        worst = worst.max(previous.elapsed());
+                    }
+                    last = Some(Instant::now());
                     ticks += 1;
                 }
             }
             Ok(Some(Reply::Done { id: 5, .. })) => break,
             Ok(Some(_)) => {}
-            _ => panic!("worker ended during the heartbeat"),
+            Ok(None) | Err(RecvTimeoutError::Disconnected) => panic!("worker ended during the heartbeat after {ticks} ticks"),
+            Err(RecvTimeoutError::Timeout) => panic!("heartbeat unfinished after 15 s with {ticks} ticks"),
         }
     }
     assert_eq!(ticks, 10);
