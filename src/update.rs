@@ -140,9 +140,11 @@ fn curl() -> PathBuf {
     if system.is_file() { system.to_path_buf() } else { PathBuf::from("curl") }
 }
 
-/// curl's arguments for fetching `url`, into `to` if given.
+/// @param url HTTPS address to fetch.
+/// @param to destination file, if any.
 fn curl_args(url: &str, to: Option<&Path>) -> Vec<std::ffi::OsString> {
-    let flags = ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--connect-timeout", "30"];
+    let flags =
+        ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30"];
     let mut args: Vec<std::ffi::OsString> = flags.iter().map(Into::into).collect();
     // A connection that crawls is dropped after 10 s below 100 KB/s, and a
     // new one takes over; `fetch` bounds the whole download overall.
@@ -1000,20 +1002,32 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// A connection to GitHub's download host can crawl at 23 KB/s while a
-    /// new one runs at 2.3 MB/s: a download that slows below 100 KB/s for
-    /// 10 s is dropped and taken up again where it stopped, over a new
-    /// connection; the overall bound is `fetch`'s, not curl's.
     #[test]
     fn a_stalled_download_starts_again_where_it_stopped() {
         let args = curl_args("https://example.invalid/x", Some(Path::new("x.part")));
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        let pairs = [("--speed-limit", "102400"), ("--speed-time", "10"), ("--retry", "5"), ("--continue-at", "-")];
+        let pairs = [
+            ("--proto", "=https"),
+            ("--proto-redir", "=https"),
+            ("--speed-limit", "102400"),
+            ("--speed-time", "10"),
+            ("--retry", "5"),
+            ("--continue-at", "-"),
+        ];
         for (flag, value) in pairs {
             let at = args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
             assert_eq!(args.get(at + 1).map(String::as_str), Some(value), "{args:?}");
         }
         assert!(!args.iter().any(|a| a == "--max-time"), "{args:?}");
+        let mut body: Vec<String> = Vec::new();
+        for arg in curl_args("https://example.invalid/x", None) {
+            body.push(arg.to_string_lossy().into_owned());
+        }
+        let mut pinned = false;
+        for at in 0..body.len().saturating_sub(1) {
+            pinned |= body[at] == "--proto-redir" && body[at + 1] == "=https";
+        }
+        assert!(pinned, "{body:?}");
     }
 
     fn tag(t: &str) -> Release {

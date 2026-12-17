@@ -8,6 +8,15 @@ published version.
 
 ### Security
 
+- The built-in updater now pins curl redirect protocols to HTTPS
+  (`--proto-redir "=https"`) alongside the existing initial-request
+  pin, so a release, checksum or release-list download cannot be
+  redirected from HTTPS to `file://` or another weaker protocol.
+  This closes the remaining download route after the installer and
+  oracle workflow pins. `SHA256SUMS` remains unsigned and
+  same-origin, so verification still proves consistency with the
+  sums, not the release itself.
+
 - The manually dispatched oracle workflow now pins its GNU tarball
   downloads to HTTPS for both the initial request and redirects
   (`--proto "=https" --proto-redir "=https"`), matching the installer
