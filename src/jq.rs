@@ -72,8 +72,14 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         }
         match a {
             "--" => options_end = true,
-            "--version" => o.version = true,
-            "--help" => o.help = true,
+            "--version" => {
+                o.version = true;
+                return Ok(o);
+            }
+            "--help" => {
+                o.help = true;
+                return Ok(o);
+            }
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
@@ -104,6 +110,12 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             }
             _ if a.starts_with("--") => return Err(format!("Unknown arguments: {a}")),
             _ => {
+                // jq: `h` anywhere in a cluster means help, even with
+                // unknown letters; `V` ends the parse where it stands.
+                if a[1..].contains('h') {
+                    o.help = true;
+                    return Ok(o);
+                }
                 for c in a[1..].chars() {
                     match c {
                         'n' => o.null_input = true,
@@ -116,8 +128,10 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
-                        'V' => o.version = true,
-                        'h' => o.help = true,
+                        'V' => {
+                            o.version = true;
+                            return Ok(o);
+                        }
                         _ => return Err(format!("Unknown arguments: {a}")),
                     }
                 }
@@ -347,6 +361,14 @@ mod tests {
         assert!(super::parse(&["--help"], false).unwrap().help);
         assert!(super::parse(&["-h"], true).unwrap().help);
         assert!(super::parse(&["--version=1"], false).is_err());
+        let o = super::parse(&["--version", "--help"], false).unwrap();
+        assert!((o.version, o.help) == (true, false));
+        let o = super::parse(&["--help", "--version"], false).unwrap();
+        assert!((o.version, o.help) == (false, true));
+        assert!(super::parse(&["-Vh"], false).unwrap().help);
+        assert!(super::parse(&["-Vx"], false).unwrap().version);
+        assert!(super::parse(&["-xV"], false).is_err());
+        assert!(super::parse(&["--version", "--nonsense"], false).unwrap().version);
     }
 
     #[test]

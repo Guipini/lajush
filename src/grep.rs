@@ -14,9 +14,8 @@
 //! `--include`, `--exclude` and `--exclude-dir` decide as gnulib's
 //! `exclude` does.
 //!
-//! A NUL byte makes an input binary: its lines are not shown and a
-//! message says it matches, unless `-a` treats it as text or `-I`
-//! passes over it as if nothing matched (`--binary-files`).
+//! A NUL byte makes an input binary: lines hidden, a message shown,
+//! unless `-a` treats it as text or `-I` passes over it.
 //!
 //! Options not handled yet (`-P`, `--color=always`, and any option not in
 //! [`SPEC`]) are errors naming them, before anything is read.
@@ -35,7 +34,7 @@ use std::path::{Path, PathBuf};
 use crate::backtrack::Backtrack;
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, os_error_text, read_some};
 use crate::fnmatch::fnmatch;
-use crate::getopt::{Item, Spec, scan_with_origins};
+use crate::getopt::{Item, Spec, argmatch, scan_with_origins};
 use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
@@ -182,6 +181,8 @@ pub(crate) enum ParseError {
     Usage(String),
     /// Reported alone.
     Plain(String),
+    /// Like `Usage`, but the status is 1, as GNU's argmatch errors.
+    Usage1(String),
 }
 
 /// Reads `grep`'s arguments.
@@ -289,18 +290,23 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             Item::Short('b', _) | Item::Long("byte-offset", _) => o.byte_offset = true,
             // `-U` only stops CR stripping on Windows; nothing to do here.
             Item::Short('U', _) | Item::Long("binary", _) => {}
-            Item::Short('d', Some(action)) | Item::Long("directories", Some(action)) => match action.as_str() {
-                "read" => o.dir_skip = false,
-                "skip" => {
-                    o.dir_skip = true;
-                    o.recursive = None;
+            Item::Short('d', Some(action)) | Item::Long("directories", Some(action)) => {
+                let table = [("read", 0), ("recurse", 1), ("skip", 2)];
+                match argmatch("--directories", &action, &table).map_err(ParseError::Usage1)? {
+                    0 => {
+                        o.dir_skip = false;
+                        o.recursive = None;
+                    }
+                    2 => {
+                        o.dir_skip = true;
+                        o.recursive = None;
+                    }
+                    _ => {
+                        o.dir_skip = false;
+                        o.recursive = Some(o.recursive.unwrap_or(false));
+                    }
                 }
-                "recurse" => {
-                    o.dir_skip = false;
-                    o.recursive = Some(o.recursive.unwrap_or(false));
-                }
-                _ => return Err(ParseError::Usage(format!("invalid argument '{action}' for '--directories'"))),
-            },
+            }
             Item::Long("binary-files", Some(kind)) => {
                 o.binary = match kind.as_str() {
                     "binary" => BinaryFiles::Binary,
@@ -824,7 +830,7 @@ impl<'a, W: Write> Search<'a, W> {
             }
             Mode::FilesWithout => return Ok(true),
             Mode::Count => {}
-            Mode::Lines if st.binary && !self.o.byte_offset => {}
+            Mode::Lines if st.binary => self.used = true,
             Mode::Lines => {
                 // GNU grep's prtext: the trailing context still owed, the
                 // leading context, a separator when the group does not
@@ -1060,6 +1066,12 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
             Err(ParseError::Plain(message)) => {
                 let _ = writeln!(context.stderr(), "grep: {message}");
                 2
+            }
+            Err(ParseError::Usage1(message)) => {
+                let mut err = context.stderr();
+                let _ = writeln!(err, "grep: {message}");
+                let _ = writeln!(err, "{USAGE_LINE}\nTry 'grep --help' for more information.");
+                1
             }
         };
         Ok(ExecutionResult::new(status))
@@ -1334,12 +1346,17 @@ mod tests {
         assert_eq!(grep(&["-I", "-L", "hello"], bin), "-\n");
         // Text inputs are untouched by -I.
         assert_eq!(grep(&["-I", "hello"], b"hello\n"), "hello\n");
-        assert_eq!(grep(&["-b", "hello"], bin), "0:hello\n10:hello\n");
-        assert_eq!(grep(&["-nb", "hello"], bin), "1:0:hello\n3:10:hello\n");
-        assert_eq!(grep(&["-ob", "hello"], bin), "0:hello\n10:hello\n");
+        assert_eq!(grep(&["-b", "hello"], bin), "");
+        assert_eq!(grep(&["-a", "-b", "hello"], bin), "0:hello\n10:hello\n");
+        assert_eq!(grep(&["-a", "-nb", "hello"], bin), "1:0:hello\n3:10:hello\n");
+        assert_eq!(grep(&["-a", "-ob", "hello"], bin), "0:hello\n10:hello\n");
         assert_eq!(options(&["-d", "skip", "x"]).dir_skip, true);
         assert_eq!(options(&["-d", "recurse", "x"]).recursive, Some(false));
-        assert!(parse(&["-d", "foo", "x"]).is_err());
+        assert!(matches!(parse(&["-d", "foo", "x"]), Err(ParseError::Usage1(_))));
+        assert!(matches!(parse(&["-d", "r", "x"]), Err(ParseError::Usage1(_))));
+        assert_eq!(options(&["-d", "s", "x"]).dir_skip, true);
+        assert_eq!(options(&["-r", "-d", "read", "x"]).recursive, None);
+        assert_eq!(options(&["-d", "recurse", "-d", "read", "x"]).recursive, None);
     }
 
     /// Lines longer than a read, and line numbers across reads.

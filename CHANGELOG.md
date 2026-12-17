@@ -115,7 +115,7 @@ published version.
   `binary file matches` message is reported, `-a` shows it as text
   and `-I` passes over it as if nothing matched. `grep` also
   handles `-b`/`--byte-offset`, `-U`/`--binary` and
-  `-d`/`--directories=read|recurse|skip`. `jq` and `rg` now answer
+  `-d`/`--directories=read|recurse|skip`. `jq`/`yq` and `rg` now answer
   `--version`/`-V` and `--help`/`-h`, and `rg -a`/`--text` searches
   binary files as text.
 

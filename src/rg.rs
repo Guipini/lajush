@@ -100,6 +100,8 @@ struct Options {
     hidden: bool,
     no_ignore: bool,
     text: bool,
+    version: bool,
+    help: bool,
     paths: Vec<String>,
 }
 
@@ -131,6 +133,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
         hidden: false,
         no_ignore: false,
         text: false,
+        version: false,
+        help: false,
         paths: Vec::new(),
     };
     let mut positional = Vec::new();
@@ -217,13 +221,31 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--with-filename" => o.with_filename = Some(true),
             "--no-filename" => o.with_filename = Some(false),
             "--hidden" => o.hidden = true,
-            "--text" => o.text = true,
+            "--text" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--text': \"{v}\""));
+                }
+                o.text = true;
+            }
+            "--no-text" => o.text = false,
+            "--version" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--version': \"{v}\""));
+                }
+                o.version = true;
+            }
+            "--help" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--help': \"{v}\""));
+                }
+                o.help = true;
+            }
             "--no-ignore" => o.no_ignore = true,
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
             _ => return Err(format!("unrecognized flag {name}")),
         }
     }
-    let searching = !matches!(o.mode, Mode::ListFiles);
+    let searching = !matches!(o.mode, Mode::ListFiles) && !o.version && !o.help;
     if searching && o.patterns.is_empty() && o.pattern_files.is_empty() {
         if positional.is_empty() {
             return Err("ripgrep requires at least one pattern to execute a search".to_owned());
@@ -260,6 +282,8 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
             o.no_ignore = true;
         }
         'a' => o.text = true,
+        'V' => o.version = true,
+        'h' => o.help = true,
         'L' | 'p' => {}
         _ => return Err(format!("unrecognized flag -{c}")),
     }
@@ -618,14 +642,6 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
     };
-    if args.iter().any(|a| a == "--version" || a == "-V") {
-        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
-        return 0;
-    }
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        let _ = write!(context.stdout(), "{HELP}");
-        return 0;
-    }
     if args.iter().any(|a| a == "--type-list") {
         let mut out = context.stdout();
         for (name, globs) in TYPES {
@@ -640,6 +656,14 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
             return 2;
         }
     };
+    if o.help {
+        let _ = write!(context.stdout(), "{HELP}");
+        return 0;
+    }
+    if o.version {
+        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
     for (t, _) in &o.types {
         if !TYPES.iter().any(|(n, _)| n == t) {
             complain(&format!("error parsing flag -t: unrecognized file type: {t}"));
@@ -776,6 +800,17 @@ mod tests {
         let o = parse(&args(&["-e", "a", "-e", "b", "-g", "*.txt"])).unwrap();
         assert_eq!((o.patterns.len(), o.globs.len(), o.paths.len()), (2, 1, 0));
         assert!(parse(&args(&[])).is_err());
+        assert!(parse(&args(&["--version"])).unwrap().version);
+        assert!(parse(&args(&["-nV"])).unwrap().version);
+        assert!(parse(&args(&["-nh"])).unwrap().help);
+        let o = parse(&args(&["--", "-V"])).unwrap();
+        assert_eq!((o.version, o.patterns), (false, vec!["-V".to_owned()]));
+        let o = parse(&args(&["-e", "-V"])).unwrap();
+        assert_eq!((o.version, o.patterns), (false, vec!["-V".to_owned()]));
+        assert!(parse(&args(&["--version", "--nonsense"])).is_err());
+        assert!(parse(&args(&["-a", "x"])).unwrap().text);
+        assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);
+        assert!(parse(&args(&["--text=false", "x"])).is_err());
     }
 
     #[test]
