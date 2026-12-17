@@ -314,3 +314,46 @@ fn mixed_operations_do_not_leak() {
     drop(server.stdin);
     let _ = server.child.wait();
 }
+
+/// Prints cold worker, cold single-process and warm MCP startup timing.
+#[test]
+#[ignore = "startup timing: run with --ignored --nocapture"]
+fn startup_timing() {
+    let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+    let cold = |force_single: bool| {
+        let mut command = Command::new(&program);
+        command.args(["run", "true"]).stdout(Stdio::null()).stderr(Stdio::null());
+        if force_single {
+            command.env("LAJUSH_FORCE_SINGLE_PROCESS", "1");
+        } else {
+            command.env("LAJUSH_FORCE_WORKER", "1");
+        }
+        let start = Instant::now();
+        let status = command.status().unwrap();
+        assert!(status.success(), "cold startup run failed: {status}");
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    for (label, force_single, samples) in [("cold-worker", false, 100), ("cold-single", true, 30)] {
+        for _ in 0..5 {
+            cold(force_single);
+        }
+        let mut times: Vec<f64> = (0..samples).map(|_| cold(force_single)).collect();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "startup {label}: n={samples} p50={:.3}ms p95={:.3}ms min={:.3}ms",
+            times[samples / 2],
+            times[(samples * 95).div_ceil(100) - 1],
+            times[0]
+        );
+    }
+    let mut server = Server::start();
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let start = Instant::now();
+        let reply = server.request("tools/call", json!({"name": "run", "arguments": {"command": "true"}}));
+        assert!(reply.get("error").is_none(), "warm MCP run failed: {reply}");
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("startup warm-mcp: n=200 p50={:.3}ms p95={:.3}ms min={:.3}ms", times[100], times[189], times[0]);
+}
