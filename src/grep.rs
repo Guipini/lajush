@@ -270,7 +270,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 Some(_) => color_help = true,
             },
             Item::Short('E', _) | Item::Long("extended-regexp", _) => o.kind = Kind::Extended,
-            Item::Short('F', _) | Item::Long("fixed-strings" | "fixed-regexp", _) => o.kind = Kind::Fixed,
+            Item::Short('F', _) | Item::Long("fixed-strings", _) => o.kind = Kind::Fixed,
+            Item::Long("fixed-regexp", _) => o.kind = Kind::Fixed,
             Item::Short('G', _) | Item::Long("basic-regexp", _) => o.kind = Kind::Basic,
             Item::Short('P', _) | Item::Long("perl-regexp", _) => {
                 unsupported = Some(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));

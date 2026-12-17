@@ -147,9 +147,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut positional = Vec::new();
     let mut i = 0;
     let mut options_end = false;
-    let number = |flag: &str, v: &str| {
-        v.parse::<u64>().map_err(|e| format!("error parsing flag {flag}: value is not a valid number: {e}"))
-    };
+    /// @param flag: flag name. @param v: value text.
+    fn number(flag: &str, v: &str) -> Result<u64, String> {
+        match v.parse::<u64>() {
+            Ok(parsed) => Ok(parsed),
+            Err(e) => Err(format!("error parsing flag {flag}: value is not a valid number: {e}")),
+        }
+    }
     while i < args.len() {
         let a = args[i].as_str();
         i += 1;

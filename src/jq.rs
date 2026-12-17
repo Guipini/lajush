@@ -252,7 +252,13 @@ fn finish_inputs(
     if let Some(failure) = last {
         failures.push(failure);
     }
-    if values.is_empty() && !o.slurp && failures.iter().all(|(m, _)| m == "error: Is a directory") {
+    let mut all_directory = true;
+    for (message, _) in &failures {
+        if message != "error: Is a directory" {
+            all_directory = false;
+        }
+    }
+    if values.is_empty() && !o.slurp && all_directory {
         for (message, _) in &mut failures {
             message.clear();
         }

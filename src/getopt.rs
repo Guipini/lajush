@@ -92,9 +92,8 @@ pub(crate) fn argmatch<T: Copy + PartialEq>(option: &str, value: &str, table: &[
     Err(format!("{problem} argument '{value}' for '{option}'\nValid arguments are:{valid}"))
 }
 
-/// Scans into `items`, and into `origins` the index of the argument each
-/// item starts in; returns the index of the first operand when `stop`
-/// (ending the scan there), else `args.len()`.
+/// @param args: arguments. @param spec: option spec. @param items: scanned items.
+/// @param origins: argument index per item. @param end: options end. @param stop: stop at operand.
 fn scan_into(
     args: &[&str],
     spec: &Spec,
