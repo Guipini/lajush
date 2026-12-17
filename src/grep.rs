@@ -887,7 +887,7 @@ impl<'a, W: Write> Search<'a, W> {
             // with -v are the context lines.
             if selected != self.o.invert {
                 let sep = if self.o.invert { b'-' } else { b':' };
-                self.print_matches(block, start, end, line_no, st.base, name, sep)?;
+                self.print_matches(block, (start, end), line_no, st.base, name, sep)?;
             }
         } else {
             self.prefix(name, line_no, st.base + start as u64, if selected { b':' } else { b'-' })?;
@@ -899,7 +899,8 @@ impl<'a, W: Write> Search<'a, W> {
     }
 
     /// `-o`: each non-empty match on the line, longest first-starting.
-    fn print_matches(&mut self, block: &[u8], start: usize, end: usize, line_no: u64, base: u64, name: &str, sep: u8) -> Result<(), Failure> {
+    fn print_matches(&mut self, block: &[u8], span: (usize, usize), line_no: u64, base: u64, name: &str, sep: u8) -> Result<(), Failure> {
+        let (start, end) = span;
         let mut at = start;
         while at <= end {
             let Some((s, e)) = self.m.find(block, at, end) else { break };
@@ -1350,11 +1351,11 @@ mod tests {
         assert_eq!(grep(&["-a", "-b", "hello"], bin), "0:hello\n10:hello\n");
         assert_eq!(grep(&["-a", "-nb", "hello"], bin), "1:0:hello\n3:10:hello\n");
         assert_eq!(grep(&["-a", "-ob", "hello"], bin), "0:hello\n10:hello\n");
-        assert_eq!(options(&["-d", "skip", "x"]).dir_skip, true);
+        assert!(options(&["-d", "skip", "x"]).dir_skip);
         assert_eq!(options(&["-d", "recurse", "x"]).recursive, Some(false));
         assert!(matches!(parse(&["-d", "foo", "x"]), Err(ParseError::Usage1(_))));
         assert!(matches!(parse(&["-d", "r", "x"]), Err(ParseError::Usage1(_))));
-        assert_eq!(options(&["-d", "s", "x"]).dir_skip, true);
+        assert!(options(&["-d", "s", "x"]).dir_skip);
         assert_eq!(options(&["-r", "-d", "read", "x"]).recursive, None);
         assert_eq!(options(&["-d", "recurse", "-d", "read", "x"]).recursive, None);
     }
