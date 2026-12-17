@@ -8,6 +8,17 @@ published version.
 
 ### Security
 
+- Every GitHub Actions step now pins its action to a full commit
+  SHA instead of a mutable major-version tag (`actions/checkout`,
+  `actions/cache`, `actions/upload-artifact` and
+  `actions/download-artifact`; the code-comment gate checkout was
+  already pinned). The installer end-to-end test asserts that every
+  workflow action reference is one of the exact pinned commits, with
+  fixtures proving a mutable tag, an unknown commit, an alias, a
+  duplicate flow-mapping key, and explicit, tagged or escaped
+  `uses` keys are rejected. Workflow and test change only; no
+  program behaviour change.
+
 - Every workflow checkout now sets `persist-credentials: false`, so
   the workflow token is not left in the local git configuration for
   later steps. Previously only the code-comment gate disabled it;
@@ -85,6 +96,15 @@ published version.
   only; no behaviour change.
 
 ### Fixed
+
+- The `f20-2` workflow now publishes its summary from a dedicated
+  always-run PowerShell step when `f20-2-summary.md` exists, instead
+  of appending it from the benchmark process, so the summary still
+  reaches the job summary when the benchmark step exits non-zero.
+  The step writes UTF-8 with an explicit 32767-character width, so
+  long summary table lines are not wrapped or truncated by the
+  PowerShell host width. Workflow change only; no program behaviour
+  change.
 
 - The installer end-to-end test now asserts the job-to-timeout
   mapping for every workflow file, not only `ci`, `Code comment
