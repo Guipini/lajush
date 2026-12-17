@@ -98,6 +98,7 @@ struct Options {
     types: Vec<(String, bool)>,
     hidden: bool,
     no_ignore: bool,
+    text: bool,
     version: bool,
     help: bool,
     max_depth: Option<usize>,
@@ -132,6 +133,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         types: Vec::new(),
         hidden: false,
         no_ignore: false,
+        text: false,
         version: false,
         help: false,
         max_depth: None,
@@ -221,6 +223,18 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--with-filename" => o.with_filename = Some(true),
             "--no-filename" => o.with_filename = Some(false),
             "--hidden" => o.hidden = true,
+            "--text" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--text': \"{v}\""));
+                }
+                o.text = true;
+            }
+            "--no-text" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--no-text': \"{v}\""));
+                }
+                o.text = false;
+            }
             "--no-ignore" => o.no_ignore = true,
             "--version" => o.version = true,
             "--help" => o.help = true,
@@ -266,6 +280,7 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
             o.no_ignore = true;
         }
         'L' | 'p' => {}
+        'a' => o.text = true,
         'V' => o.version = true,
         'h' => o.help = true,
         _ => return Err(format!("unrecognized flag -{c}")),
@@ -612,6 +627,7 @@ Options:\n\
   -t, --type TYPE           only search files of TYPE\n\
       --hidden              search hidden files and directories\n\
       --no-ignore           do not respect ignore files\n\
+  -a, --text                search binary files as text\n\
       --max-depth NUM       descend at most NUM levels\n\
       --files               list files that would be searched\n\
       --type-list           list file types\n\
@@ -735,8 +751,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                 continue;
             }
         };
-        // ripgrep stops at a NUL byte: binary files are not searched.
-        if data.contains(&0) {
+        if !o.text && data.contains(&0) {
             continue;
         }
         match printer.search(shown, &data) {
@@ -786,6 +801,10 @@ mod tests {
         assert!(parse(&args(&["-h"])).unwrap().help);
         assert_eq!(parse(&args(&["--max-depth", "2", "x"])).unwrap().max_depth, Some(2));
         assert_eq!(parse(&args(&["--max-depth=1", "x"])).unwrap().max_depth, Some(1));
+        assert!(parse(&args(&["-a", "x"])).unwrap().text);
+        assert!(parse(&args(&["--text", "x"])).unwrap().text);
+        assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);
+        assert!(parse(&args(&["--text=false", "x"])).is_err());
     }
 
     #[test]
