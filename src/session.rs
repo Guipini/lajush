@@ -175,26 +175,12 @@ impl Session {
         Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false, config_attached: true }
     }
 
-    /// A session for one call: its worker starts with the call. Dropping
-    /// the session alone neither stops nor waits for the worker — the
-    /// caller must stop and wait first (see [`Session::shutdown`]),
-    /// unless it exits at once and releases a clean worker instead (see
-    /// [`Session::release_clean`]).
+    /// @param config: session settings. @param program: worker program; caller stops and waits first.
     pub fn single(config: Config, program: WorkerProgram) -> Self {
         Self { spare: false, ..Self::cold(config, program) }
     }
 
-    /// A session for one call whose worker starts by forking this process
-    /// instead of executing it again — and starts at once, in the
-    /// constructor, before the output locks are taken ([`Session::single`]
-    /// waits for the call). Forking under those locks would hand the
-    /// child mutexes locked by this process; the child could still use
-    /// them (they are reentrant and the owner is this thread), but the
-    /// boundary is fragile, so the fork happens before any lock is held.
-    /// The caller must be single-threaded — the CLI's one-shot run is;
-    /// `run_batch` (scoped threads) and the MCP server are not, and
-    /// execute their workers. A worker that does not start here is started
-    /// again with the call, as [`Session::cold`] does.
+    /// @param config: session settings. @param program: worker program, forked at once before output locks; caller must be single-threaded.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, true);
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: true }

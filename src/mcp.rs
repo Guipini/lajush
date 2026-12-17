@@ -933,6 +933,7 @@ impl Server {
         if name == "run" { self.run(id, arguments, flag) } else { self.batch(id, arguments, flag) }
     }
 
+    /// @param id: request id. @param arguments: tool arguments. @param flag: cancellation flag.
     fn run(&self, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut run = match RunArgs::parse(arguments) {
             Ok(run) => run,
@@ -1388,11 +1389,8 @@ pub(crate) fn next_slot(slots: &Mutex<Vec<Slot>>, changed: &Condvar, batch: &Bat
     }
 }
 
-/// The text a batch returns, and whether it is a tool error: each command's
-/// part in the order given (each already cut to its share of twice the cap,
-/// at least [`MIN_BATCH_SHARE`]), then a summary carrying the batch elapsed
-/// time; a part's exit status omits its own. It is an error when no command
-/// exited 0.
+/// @param commands: batch commands. @param outcomes: per-command outcomes. @param slots: per-command slots.
+/// @param notes: per-command notes. @param ms: batch elapsed milliseconds.
 pub(crate) fn render_batch(
     commands: &[String],
     outcomes: &[Option<Outcome>],

@@ -207,7 +207,6 @@ fn run_cap_zero_survives_its_shell_and_leaves_nothing_running() {
     }
 }
 
-/// A command line longer than one argument may be is read from a file.
 #[test]
 fn run_reads_a_long_command_from_a_file() {
     let dir = std::env::temp_dir().join(format!("lajush_cli_file_{}", std::process::id()));
@@ -236,8 +235,6 @@ fn run_batch_runs_its_commands_and_reports_each() {
     assert!(text(&help.stdout).contains("run_batch"));
 }
 
-/// One place reuses its worker across the batch, but each command still
-/// gets a fresh shell: an exported variable does not carry over.
 #[test]
 fn run_batch_reuses_a_worker_but_not_its_shell() {
     let out = lajush()
@@ -251,8 +248,6 @@ fn run_batch_reuses_a_worker_but_not_its_shell() {
     assert!(said.contains("unset\n[exit 0]\n[batch: 2 commands, 2 exited 0"), "{said}");
 }
 
-/// In one place, a command that ends its shell and one that times out
-/// each end only their worker: the next command still runs.
 #[test]
 fn run_batch_recovers_in_one_place_after_death_and_timeout() {
     let out = lajush()
@@ -268,8 +263,6 @@ fn run_batch_recovers_in_one_place_after_death_and_timeout() {
     assert!(said.contains("[batch: 3 commands, 1 exited 0"), "{said}");
 }
 
-/// Work a batch command leaves in the background runs until the batch
-/// ends, so a later command in the same place can see its file.
 #[test]
 fn run_batch_background_work_ends_with_the_batch() {
     let dir = std::env::temp_dir().join(format!("lajush_cli_batch_bg_{}", std::process::id()));
@@ -278,7 +271,13 @@ fn run_batch_background_work_ends_with_the_batch() {
     let out = lajush()
         .env("LAJUSH_MAX_CALLS", "1")
         .env("LAJUSH_DRAIN_MS", "50")
-        .args(["run_batch", "--cwd", dir.to_str().unwrap(), "(sleep 0.5; echo late > late.txt) & echo started", "sleep 1.2; cat late.txt"])
+        .args([
+            "run_batch",
+            "--cwd",
+            dir.to_str().unwrap(),
+            "(sleep 0.5; echo late > late.txt) & echo started",
+            "sleep 1.2; cat late.txt",
+        ])
         .output()
         .expect("run lajush");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));

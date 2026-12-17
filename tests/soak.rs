@@ -30,7 +30,10 @@ impl Server {
     fn start() -> Self {
         // `LAJUSH_SOAK_BIN` runs the soak against a downloaded CI artifact
         // instead of the binary cargo built for this test.
-        let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+        let program = match std::env::var("LAJUSH_SOAK_BIN") {
+            Ok(program) => program,
+            Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+        };
         let mut child = Command::new(program)
             .arg("mcp")
             .env("LAJUSH_RELAY", "off")
@@ -320,7 +323,10 @@ fn mixed_operations_do_not_leak() {
 #[ignore = "timing: run with --ignored --nocapture"]
 #[test]
 fn run_batch_twenty_small_commands_timing() {
-    let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+    let program = match std::env::var("LAJUSH_SOAK_BIN") {
+        Ok(program) => program,
+        Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+    };
     let mut samples = Vec::new();
     let mut bytes = 0;
     for round in 0..33 {
@@ -342,11 +348,10 @@ fn run_batch_twenty_small_commands_timing() {
         }
     }
     samples.sort_unstable();
-    let at = |percent: usize| samples[(percent * samples.len()).div_ceil(100) - 1];
     println!(
         "run_batch timing: 20 echo, max_calls 4, n={}, p50 {:.2} ms, p95 {:.2} ms, bytes {bytes}",
         samples.len(),
-        at(50).as_secs_f64() * 1000.0,
-        at(95).as_secs_f64() * 1000.0
+        samples[(50 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0,
+        samples[(95 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0
     );
 }

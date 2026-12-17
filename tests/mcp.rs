@@ -702,8 +702,6 @@ fn a_cancelled_batch_stops_every_command() {
     assert!(!dir.join("late_a").exists() && !dir.join("late_b").exists(), "a cancelled batch command went on running");
 }
 
-/// Claude Code loads both tools up front instead of behind its tool search,
-/// so an agent can call them without a search step first.
 #[test]
 fn tools_ask_claude_code_to_load_them_up_front() {
     let mut c = Client::start();
@@ -713,10 +711,6 @@ fn tools_ask_claude_code_to_load_them_up_front() {
     }
 }
 
-/// Replies leave out terminal decoration: colour and other escape
-/// sequences, and on each line all before its last carriage return (what a
-/// progress display overwrites). A line's own `\r\n` stays, and so does
-/// stderr's text. `od -c` shows the raw bytes.
 #[test]
 fn replies_leave_out_terminal_decoration() {
     let mut c = Client::start();
