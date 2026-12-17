@@ -87,7 +87,7 @@ function Invoke-Uninstall {
 
 function Get-Download($Url, $Destination) {
     if ($Url -like "https://*") {
-        Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
+        Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -TimeoutSec 600
     } elseif ($Url -like "file://*") {
         $source = ([Uri]$Url).LocalPath
         Copy-Item -LiteralPath $source -Destination $Destination -Force
