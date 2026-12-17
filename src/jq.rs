@@ -1,7 +1,7 @@
 //! `jq`: filters JSON as jq does, with the jaq crates (jq's language, its
 //! standard library, JSON in and out). Options: `-n`, `-s`, `-r`, `-j`,
 //! `-c`, `-S`, `-e`, `--tab`, `--indent N`, `--arg NAME VALUE`, `--argjson
-//! NAME JSON`, `--raw-input`/`-R`. A filter's `halt` ends this command, not
+//! NAME JSON`, `--raw-input`/`-R`, `--version`/`-V`, `--help`/`-h`. A filter's `halt` ends this command, not
 //! lajush. Exit status: 0; 1 with `-e` when the last output was `false` or
 //! `null`; 2 bad input or file; 3 bad program; 5 a run-time error.
 
@@ -36,6 +36,8 @@ struct Options {
     vars: Vec<(String, Val)>,
     filter: Option<String>,
     files: Vec<String>,
+    version: bool,
+    help: bool,
 }
 
 /// Formats jq 1.7 has and jaq does not: `@csv` and `@tsv`, as jq makes them.
@@ -70,6 +72,8 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         }
         match a {
             "--" => options_end = true,
+            "--version" => o.version = true,
+            "--help" => o.help = true,
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
@@ -112,6 +116,8 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
+                        'V' => o.version = true,
+                        'h' => o.help = true,
                         _ => return Err(format!("Unknown arguments: {a}")),
                     }
                 }
@@ -120,6 +126,29 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     }
     Ok(o)
 }
+
+const JQ_HELP: &str = "Usage:\tjq [OPTIONS] FILTER [FILES...]
+Options:
+  -n, --null-input        use null as the single input value
+  -R, --raw-input         read each line as a string
+  -s, --slurp             read all inputs into an array
+  -c, --compact-output    compact instead of pretty-printed output
+  -r, --raw-output        output strings without quotes
+  -j, --join-output       like -r, without a newline after each output
+  -S, --sort-keys         sort object keys
+  -e, --exit-status       set the exit status from the last output
+      --tab               use tabs for indentation
+      --indent N          use N spaces for indentation
+      --arg NAME VALUE    set $NAME to the string VALUE
+      --argjson NAME JSON set $NAME to the JSON value
+  -V, --version           display version information and exit
+  -h, --help              display this help text and exit\n";
+
+const YQ_HELP: &str = "Usage:\tyq [OPTIONS] FILTER [FILES...]
+Filter YAML with jq's language. Options are jq's, plus:
+  -y, --yaml-output       output YAML instead of JSON
+  -V, --version           display version information and exit
+  -h, --help              display this help text and exit\n";
 
 fn usage(io: &mut Io, message: &str) -> u8 {
     let _ = writeln!(io.err, "jq: error: {message}");
@@ -184,6 +213,15 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         Ok(o) => o,
         Err(message) => return usage(io, &message),
     };
+    if o.version {
+        let name = if yaml { "yq" } else { "jq" };
+        let _ = writeln!(io.out, "{name} (lajush) {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if o.help {
+        let _ = write!(io.out, "{}", if yaml { YQ_HELP } else { JQ_HELP });
+        return 0;
+    }
     let Some(code) = o.filter.clone() else {
         let _ = writeln!(io.err, "Usage:\tjq [OPTIONS] FILTER [FILES...]");
         return 2;
@@ -301,6 +339,16 @@ fn shown(rest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_and_help_parse() {
+        assert!(super::parse(&["--version"], false).unwrap().version);
+        assert!(super::parse(&["-V"], false).unwrap().version);
+        assert!(super::parse(&["-nV"], false).unwrap().version);
+        assert!(super::parse(&["--help"], false).unwrap().help);
+        assert!(super::parse(&["-h"], true).unwrap().help);
+        assert!(super::parse(&["--version=1"], false).is_err());
+    }
+
     #[test]
     fn own_formats_parse() {
         let defs = jaq_core::load::parse(super::OWN_DEFS, |p| p.defs()).expect("OWN_DEFS parse");

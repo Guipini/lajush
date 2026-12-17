@@ -8,8 +8,9 @@
 //! Options: `-e`, `-f`, `-i`, `-s`, `-S`, `-F`, `-w`, `-x`, `-v`, `-c`, `-l`,
 //! `--files-without-match`, `-o`, `-n`, `-N`, `-H`, `-I`, `-q`, `-m N`,
 //! `-A`/`-B`/`-C N`, `-g GLOB`, `--iglob`, `-t TYPE`, `-T TYPE`, `--hidden`,
-//! `--no-ignore`, `-u`, `-L`, `--files`, `--type-list`; `-j`, `--color`,
-//! `--heading`, `--no-heading` and `--sort` are accepted and change nothing.
+//! `--no-ignore`, `-u`, `-L`, `-a`, `--files`, `--type-list`, `--version`/`-V`,
+//! `--help`/`-h`; `-j`, `--color`, `--heading`, `--no-heading` and
+//! `--sort` are accepted and change nothing.
 
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -98,6 +99,7 @@ struct Options {
     types: Vec<(String, bool)>,
     hidden: bool,
     no_ignore: bool,
+    text: bool,
     paths: Vec<String>,
 }
 
@@ -128,6 +130,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         types: Vec::new(),
         hidden: false,
         no_ignore: false,
+        text: false,
         paths: Vec::new(),
     };
     let mut positional = Vec::new();
@@ -214,6 +217,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--with-filename" => o.with_filename = Some(true),
             "--no-filename" => o.with_filename = Some(false),
             "--hidden" => o.hidden = true,
+            "--text" => o.text = true,
             "--no-ignore" => o.no_ignore = true,
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
             _ => return Err(format!("unrecognized flag {name}")),
@@ -255,6 +259,7 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
             }
             o.no_ignore = true;
         }
+        'a' => o.text = true,
         'L' | 'p' => {}
         _ => return Err(format!("unrecognized flag -{c}")),
     }
@@ -568,10 +573,59 @@ impl<SE: ShellExtensions> Builtin<SE> for Rg {
     }
 }
 
+const HELP: &str = "Usage: rg [OPTIONS] PATTERN [PATH...]
+Search files for PATTERN, as ripgrep does: recursive by default,
+ignore files and hidden files honoured, binary files skipped.
+
+Options:
+  -e, --regexp=PATTERN    search for PATTERN
+  -f, --file=FILE         search for patterns from FILE
+  -i, --ignore-case       search case-insensitively
+  -s, --case-sensitive    search case-sensitively
+  -S, --smart-case        insensitive unless PATTERN has uppercase
+  -F, --fixed-strings     PATTERN is a literal string
+  -w, --word-regexp       match only whole words
+  -x, --line-regexp       match only whole lines
+  -v, --invert-match      select non-matching lines
+  -c, --count             print only a count of matching lines
+  -l, --files-with-matches    print only names of matching files
+      --files-without-match   print only names of non-matching files
+  -o, --only-matching     show only the matching parts of lines
+  -n, --line-number       show line numbers
+  -N, --no-line-number    hide line numbers
+  -H, --with-filename     show file names
+  -I, --no-filename       hide file names
+  -q, --quiet             suppress normal output
+  -m, --max-count=NUM     stop after NUM matching lines per file
+  -A, --after-context=NUM   show NUM lines after each match
+  -B, --before-context=NUM  show NUM lines before each match
+  -C, --context=NUM         show NUM lines around each match
+  -g, --glob=GLOB         search only files matching GLOB
+      --iglob=GLOB        like --glob, case-insensitively
+  -t, --type=TYPE         search only files of TYPE
+  -T, --type-not=TYPE     skip files of TYPE
+      --hidden            search hidden files and folders
+      --no-ignore         do not honour ignore files
+  -u                      reduce ignoring (repeatable)
+  -L, --follow            follow symbolic links
+  -a, --text              search binary files as text
+      --files             print the files that would be searched
+      --type-list         list the file types for -t/-T
+  -V, --version           display version information and exit
+  -h, --help              display this help text and exit\n";
+
 fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String]) -> u8 {
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
     };
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        let _ = write!(context.stdout(), "{HELP}");
+        return 0;
+    }
     if args.iter().any(|a| a == "--type-list") {
         let mut out = context.stdout();
         for (name, globs) in TYPES {
@@ -676,8 +730,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                 continue;
             }
         };
-        // ripgrep stops at a NUL byte: binary files are not searched.
-        if data.contains(&0) {
+        // ripgrep stops at a NUL byte: binary files are not searched,
+        // unless `-a` asks for them as text.
+        if !o.text && data.contains(&0) {
             continue;
         }
         match printer.search(shown, &data) {

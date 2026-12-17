@@ -108,6 +108,17 @@ published version.
 
 ### Fixed
 
+- Common GNU-style flags agents write are no longer rejected.
+  `grep` now handles `-I`, `-a`/`--text` and
+  `--binary-files=binary|text|without-match` with GNU semantics: a
+  NUL byte makes an input binary, its lines are not shown and a
+  `binary file matches` message is reported, `-a` shows it as text
+  and `-I` passes over it as if nothing matched. `grep` also
+  handles `-b`/`--byte-offset`, `-U`/`--binary` and
+  `-d`/`--directories=read|recurse|skip`. `jq` and `rg` now answer
+  `--version`/`-V` and `--help`/`-h`, and `rg -a`/`--text` searches
+  binary files as text.
+
 - The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
   and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
   the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and
