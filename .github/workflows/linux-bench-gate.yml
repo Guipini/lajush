@@ -1,0 +1,82 @@
+# Linux benchmark regression gate: cold CLI and warm MCP against native
+# bash on a GitHub Linux runner. Thresholds keep generous headroom over
+# the 18 Dec 2026 baseline recorded in tools/linux_bench_gate.py and
+# fail only on material regression; passing is not a claim that cold
+# CLI beats native. Runs when code, the gate itself or workflows
+# change, and by hand for a fresh measurement.
+name: linux-bench-gate
+
+on:
+  push:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/linux_bench_gate.py"
+      - "tools/test_linux_bench_gate.py"
+      - ".github/workflows/linux-bench-gate.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "tools/linux_bench_gate.py"
+      - "tools/test_linux_bench_gate.py"
+      - ".github/workflows/linux-bench-gate.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-bench-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Record environment
+        run: |
+          {
+            echo "lajush source SHA: $GITHUB_SHA"
+            echo "runner: $RUNNER_OS $RUNNER_ARCH, image $ImageOS $ImageVersion"
+            uname -a
+            bash --version | head -1
+            python3 --version
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate harness tests
+        run: python3 tools/test_linux_bench_gate.py
+      - name: Install Rust 1.99.0
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal
+          rustup default 1.99.0
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rust-1.99.0-
+      - name: Build lajush release from this commit
+        run: cargo build --release --locked
+      - name: Linux benchmark gate
+        run: |
+          set +e
+          python3 tools/linux_bench_gate.py \
+            --lajush target/release/lajush --n 50 \
+            --out linux-bench-out
+          code=$?
+          cat linux-bench-out/linux-bench.md >> "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-bench-gate
+          path: linux-bench-out/
+          if-no-files-found: error
