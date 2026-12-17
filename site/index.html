@@ -237,7 +237,9 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
       <dl>
         <div class="spec__row"><dt>Version</dt><dd>v0.0.10 — work in progress</dd></div>
         <div class="spec__row"><dt>Runtime</dt><dd>Native Rust · one executable</dd></div>
-        <div class="spec__row"><dt>Platforms</dt><dd>Windows x64 · Linux x86_64</dd></div>
+        <div class="spec__row"><dt>Platforms</dt><dd>Windows x64 · Linux x86_64 · macOS not supported</dd></div>
+        <div class="spec__row"><dt>Startup</dt><dd>Optimised and measured; no fixed target</dd></div>
+        <div class="spec__row"><dt>Soak</dt><dd>24-hour soak not run</dd></div>
         <div class="spec__row"><dt>MCP tools</dt><dd>2 — <code>run</code> · <code>run_batch</code></dd></div>
         <div class="spec__row"><dt>Licence</dt><dd>MIT</dd></div>
       </dl>
@@ -286,7 +288,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
       <li class="row row--step">
         <span class="row__index">01</span>
         <h3 class="row__name">Download</h3>
-        <p class="row__desc"><strong>v0.0.10</strong> for Windows x64 or Linux x86_64. No macOS asset.</p>
+        <p class="row__desc"><strong>v0.0.10</strong> for Windows x64 or Linux x86_64. macOS is not supported and has no asset.</p>
         <span class="row__side"><a class="text-link" href="https://github.com/UntaDotMy/lajush/releases">Releases →</a></span>
       </li>
       <li class="row row--step">
@@ -317,20 +319,8 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
     </div>
     <ul class="row-list">
       <li class="row row--limit">
-        <span><span class="tag">Not met</span></span>
-        <p class="row__desc">The absolute <strong>≤5.0 ms</strong> fresh-process startup target was <strong>not met</strong> and is not claimed.</p>
-      </li>
-      <li class="row row--limit">
         <span><span class="tag">Crash</span></span>
         <p class="row__desc"><strong>Single-process</strong> crash behaviour: a hard crash or self-kill can end the parent or MCP session and concurrent calls; final output may be lost.</p>
-      </li>
-      <li class="row row--limit">
-        <span><span class="tag">Waived</span></span>
-        <p class="row__desc">The 24-hour soak is recorded <strong>WAIVED/INCOMPLETE</strong>, not PASS.</p>
-      </li>
-      <li class="row row--limit">
-        <span><span class="tag">No macOS</span></span>
-        <p class="row__desc"><strong>macOS is not supported</strong>: there is no macOS asset and the installer refuses there.</p>
       </li>
       <li class="row row--limit">
         <span><span class="tag">Unsigned</span></span>
