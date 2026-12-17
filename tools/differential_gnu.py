@@ -61,6 +61,9 @@ GREP_CASES = [
     ["grep", "-Z", "-l", "hello", "txt.txt"],
     ["grep", "-m0", "-c", "hello", "txt.txt"],
     ["grep", "-v", "hello", "bin.dat"],
+    ["grep", "-T", "-H", "hello", "txt.txt"],
+    ["grep", "-v", "-c", "hello", "bin.dat"],
+    ["grep", "--exclude-f=missing", "--help"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
@@ -142,6 +145,8 @@ RG_CASES = [
     ["rg", "-q", "--files", "tree"],
     ["rg", "-l", "hello", "treebin"],
     ["rg", "-m1", "hello", "treebin"],
+    ["rg", "-c", "-q", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:boguscolor", "hello", "txt.txt"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],

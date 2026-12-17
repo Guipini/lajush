@@ -36,59 +36,60 @@ use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
-    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbUTZ",
+    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbUTZz",
     valued: "efmABCdD",
     optional: &["color", "colour"],
     long: &[
-        ("after-context", true),
         ("basic-regexp", false),
-        ("before-context", true),
-        ("context", true),
-        ("recursive", false),
-        ("include", true),
         ("extended-regexp", false),
-        ("exclude", true),
-        ("exclude-from", true),
-        ("exclude-dir", true),
-        ("color", false),
-        ("colour", false),
-        ("count", false),
-        ("group-separator", true),
-        ("no-ignore-case", false),
-        ("no-filename", false),
-        ("no-group-separator", false),
         ("fixed-regexp", false),
         ("fixed-strings", false),
         ("perl-regexp", false),
-        ("regexp", true),
+        ("after-context", true),
+        ("before-context", true),
+        ("binary-files", true),
+        ("byte-offset", false),
+        ("context", true),
+        ("color", false),
+        ("colour", false),
+        ("count", false),
+        ("devices", true),
+        ("directories", true),
+        ("exclude", true),
+        ("exclude-from", true),
+        ("exclude-dir", true),
         ("file", true),
-        ("ignore-case", false),
-        ("initial-tab", false),
-        ("invert-match", false),
-        ("with-filename", false),
-        ("word-regexp", false),
         ("files-with-matches", false),
         ("files-without-match", false),
-        ("quiet", false),
-        ("silent", false),
-        ("no-messages", false),
-        ("null", false),
-        ("null-data", false),
+        ("group-separator", true),
+        ("help", false),
+        ("include", true),
+        ("ignore-case", false),
+        ("no-ignore-case", false),
+        ("initial-tab", false),
         ("label", true),
         ("line-buffered", false),
         ("line-number", false),
         ("line-regexp", false),
-        ("only-matching", false),
         ("max-count", true),
-        ("binary-files", true),
-        ("text", false),
-        ("byte-offset", false),
-        ("binary", false),
-        ("devices", true),
-        ("directories", true),
+        ("no-filename", false),
+        ("no-group-separator", false),
+        ("no-messages", false),
+        ("null", false),
+        ("null-data", false),
+        ("only-matching", false),
+        ("quiet", false),
+        ("recursive", false),
         ("dereference-recursive", false),
-        ("help", false),
+        ("regexp", true),
+        ("invert-match", false),
+        ("silent", false),
+        ("text", false),
+        ("binary", false),
+        ("unix-byte-offsets", false),
         ("version", false),
+        ("with-filename", false),
+        ("word-regexp", false),
     ],
 };
 
@@ -173,6 +174,8 @@ pub(crate) struct Options {
     pub null_data: bool,
     /// `--null`/`-Z`: NUL after file names.
     pub null_sep: bool,
+    /// `-T`: tab after prefixes.
+    pub initial_tab: bool,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -182,8 +185,8 @@ pub(crate) struct Options {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Parsed {
     Run(Options),
-    Help,
-    Version,
+    Help(Vec<String>),
+    Version(Vec<String>),
 }
 
 /// A command line `grep` cannot run.
@@ -243,6 +246,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         exclude_from: Vec::new(),
         null_data: false,
         null_sep: false,
+        initial_tab: false,
         label: None,
         files: Vec::new(),
     };
@@ -335,7 +339,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                     _ => return Err(ParseError::Plain("unknown binary-files type".into())),
                 };
             }
-            Item::Short('b', _) | Item::Long("byte-offset", _) => o.byte_offset = true,
+            Item::Short('b', _) | Item::Long("byte-offset" | "unix-byte-offsets", _) => o.byte_offset = true,
             Item::Short('U', _) | Item::Long("binary", _) => {}
             Item::Long("line-buffered", _) => {}
             Item::Short('d', Some(action)) | Item::Long("directories", Some(action)) => {
@@ -362,7 +366,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
             },
             Item::Long("exclude-from", Some(file)) => o.exclude_from.push((o.selections.len(), file)),
-            Item::Short('T', _) | Item::Long("initial-tab", _) => {}
+            Item::Short('T', _) | Item::Long("initial-tab", _) => o.initial_tab = true,
             Item::Short('Z', _) | Item::Long("null", _) => o.null_sep = true,
             Item::Short('z', _) | Item::Long("null-data", _) => o.null_data = true,
             Item::Long("help", _) => help = true,
@@ -371,10 +375,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         }
     }
     if version {
-        return Ok(Parsed::Version);
+        return Ok(Parsed::Version(o.exclude_from.iter().map(|(_, f)| f.clone()).collect()));
     }
     if help || color_help {
-        return Ok(Parsed::Help);
+        return Ok(Parsed::Help(o.exclude_from.iter().map(|(_, f)| f.clone()).collect()));
     }
     if let Some(error) = unsupported {
         return Err(error);
@@ -814,8 +818,8 @@ impl<'a, W: Write> Search<'a, W> {
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
                 let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
-                let invert_binary = self.o.invert && st.binary && st.matched_any && st.selected == 0;
-                let selected = if zeroed { 0 } else if invert_binary { 1 } else { st.selected };
+                let invert_binary = self.o.invert && st.binary && st.matched_any;
+                let selected = if zeroed { 0 } else if invert_binary { st.selected + 1 } else { st.selected };
                 return Ok(InputResult { selected, binary: st.binary, binary_selected: st.binary_selected || invert_binary });
             }
             // Pass on what this block found before waiting for more input.
@@ -1023,6 +1027,9 @@ impl<'a, W: Write> Search<'a, W> {
         if let Some(offset) = offset {
             write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
         }
+        if self.o.initial_tab && (self.with_filename || self.o.line_number || offset.is_some()) {
+            self.out.write_all(b"\t").map_err(Failure::Write)?;
+        }
         Ok(())
     }
 
@@ -1162,22 +1169,16 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
             _ => {}
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        for (index, arg) in args.iter().enumerate() {
-            let file = arg.strip_prefix("--exclude-from=").or_else(|| {
-                if *arg == "--exclude-from" { args.get(index + 1).copied() } else { None }
-            });
-            if let Some(file) = file
-                && file != "-"
-                && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(file))
-            {
-                let _ = writeln!(context.stderr(), "grep: {file}: {}", os_error_text(&e));
-                return Ok(ExecutionResult::new(2));
-            }
-        }
         let status = match parse(&args) {
             Ok(Parsed::Run(o)) => run(&context, &o),
-            Ok(Parsed::Help) => print(&context, HELP),
-            Ok(Parsed::Version) => print(&context, &format!("grep (lajush) {}\n", env!("CARGO_PKG_VERSION"))),
+            Ok(Parsed::Help(files)) => match check_exclude_from(&context, &files) {
+                Some(status) => status,
+                None => print(&context, HELP),
+            },
+            Ok(Parsed::Version(files)) => match check_exclude_from(&context, &files) {
+                Some(status) => status,
+                None => print(&context, &format!("grep (lajush) {}\n", env!("CARGO_PKG_VERSION"))),
+            },
             Err(ParseError::Usage(message)) => {
                 let mut err = context.stderr();
                 if !message.is_empty() {
@@ -1199,6 +1200,19 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
         };
         Ok(ExecutionResult::new(status))
     }
+}
+
+/// @param context: execution context. @param files: exclude-from files.
+fn check_exclude_from<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, files: &[String]) -> Option<u8> {
+    for file in files {
+        if file != "-"
+            && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(file))
+        {
+            let _ = writeln!(context.stderr(), "grep: {file}: {}", os_error_text(&e));
+            return Some(2);
+        }
+    }
+    None
 }
 
 fn print<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, text: &str) -> u8 {
@@ -1380,8 +1394,8 @@ mod tests {
         assert_eq!(parse(&["-C", "-1", "p"]), bad("-1"));
         assert_eq!(parse(&["--before-context=2x", "p"]), bad("2x"));
         assert_eq!(parse(&["-B", "", "p"]), bad(""));
-        assert_eq!(parse(&["--color=sometimes", "p"]), Ok(Parsed::Help));
-        assert_eq!(parse(&["-V", "--color=zzz"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["--color=sometimes", "p"]), Ok(Parsed::Help(Vec::new())));
+        assert_eq!(parse(&["-V", "--color=zzz"]), Ok(Parsed::Version(Vec::new())));
         assert!(parse(&["--color=zzz", "--bogus"]).is_err());
         assert!(matches!(parse(&["--color=always", "p"]), Err(ParseError::Plain(m)) if m.contains("always")));
     }
@@ -1513,12 +1527,12 @@ mod tests {
         assert_eq!(grep(&["-aI", "hello"], bin), "");
         assert_eq!(options(&["-I", "x"]).binary, BinaryFiles::WithoutMatch);
         assert_eq!(parse(&["--binary-files=zzz", "x"]), Err(ParseError::Plain("unknown binary-files type".into())));
-        assert_eq!(parse(&["-V"]), Ok(Parsed::Version));
-        assert_eq!(parse(&["--help", "--version"]), Ok(Parsed::Version));
-        assert_eq!(parse(&["--version", "--help"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["-V"]), Ok(Parsed::Version(Vec::new())));
+        assert_eq!(parse(&["--help", "--version"]), Ok(Parsed::Version(Vec::new())));
+        assert_eq!(parse(&["--version", "--help"]), Ok(Parsed::Version(Vec::new())));
         assert!(parse(&["-V", "--bogus"]).is_err());
         assert!(matches!(parse(&["-V", "-d", "foo", "x"]), Err(ParseError::Usage1(_))));
-        assert_eq!(parse(&["-V", "-P", "x"]), Ok(Parsed::Version));
+        assert_eq!(parse(&["-V", "-P", "x"]), Ok(Parsed::Version(Vec::new())));
         assert_eq!(options(&["--label=LBL", "x"]).label.as_deref(), Some("LBL"));
         let text = b"bye\nhello x\nhello y\n";
         assert_eq!(grep(&["-b", "hello"], text), "4:hello x\n12:hello y\n");

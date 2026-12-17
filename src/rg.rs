@@ -278,9 +278,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--colors" => {
                 let spec = value()?;
                 let parts: Vec<&str> = spec.split(':').collect();
+                let colour = |v: &str| {
+                    matches!(v, "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white")
+                        || v.parse::<u8>().is_ok()
+                        || v.strip_prefix("0x").is_some_and(|h| u8::from_str_radix(h, 16).is_ok())
+                };
                 let valid = parts.len() == 3
                     && matches!(parts[0], "path" | "line" | "column" | "match")
-                    && matches!(parts[1], "fg" | "bg" | "style");
+                    && match parts[1] {
+                        "fg" | "bg" => colour(parts[2]),
+                        "style" => matches!(
+                            parts[2],
+                            "bold" | "nobold" | "dimmed" | "nodimmed" | "italic" | "noitalic" | "underline" | "nounderline"
+                        ),
+                        _ => false,
+                    };
                 if !valid {
                     return Err(format!(
                         "error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."
@@ -688,17 +700,17 @@ impl<W: Write> Printer<'_, W> {
         match o.mode {
             Mode::Quiet | Mode::ListFiles => {}
             Mode::FilesWith => {
-                if matched {
+                if matched && !o.quiet {
                     writeln!(self.out, "{name}")?;
                 }
             }
             Mode::FilesWithout => {
-                if !matched {
+                if !matched && !o.quiet {
                     writeln!(self.out, "{name}")?;
                 }
             }
             Mode::Count => {
-                if matched {
+                if matched && !o.quiet {
                     if self.with_filename {
                         write!(self.out, "{name}:")?;
                     }
@@ -845,9 +857,6 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         }
     }
     if o.action == Some(Action::TypeList) {
-        if o.quiet {
-            return 0;
-        }
         let mut out = context.stdout();
         for (name, globs) in TYPES {
             let _ = writeln!(out, "{name}: {}", globs.join(", "));
@@ -974,8 +983,8 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     if let Err(e) = printer.out.flush() {
         return failed(&e);
     }
-    if o.mode == Mode::Quiet && matched {
-        return 0;
+    if o.quiet && o.mode != Mode::ListFiles {
+        return if matched { 0 } else { 1 };
     }
     if errored {
         2

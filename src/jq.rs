@@ -63,7 +63,7 @@ def @tsv: if type != "array" then error("\(type) (\(tojson)) cannot be tsv-forma
 
 /// @param text: `--indent` argument, read as C `strtol` then `int`.
 fn indent_text(text: &str) -> Result<String, String> {
-    let text = text.trim_start();
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (sign, digits) = match text.strip_prefix('-') {
         Some(rest) => (-1i64, rest),
         None => (1, text.strip_prefix('+').unwrap_or(text)),
