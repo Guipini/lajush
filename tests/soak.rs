@@ -208,6 +208,32 @@ fn mixed_operations_do_not_leak() {
     // One batch fits the places plus the wait queue (4 + 4x4), so a refusal
     // means the queue cap itself misbehaved, not that the soak overfilled it.
     let batch_size = 20;
+    let mut warm_counts: Vec<usize> = Vec::new();
+    let mut warmed = 0usize;
+    let (warm_rss, warm_threads) = loop {
+        let mut commands: Vec<(String, Option<u64>)> = Vec::new();
+        for i in 0..batch_size {
+            let command = match (warmed + i) % 1000 {
+                999 => ("sleep 2; echo late".to_owned(), Some(50)),
+                500 => ("sleep 5 >/dev/null 2>&1 & echo bg".to_owned(), None),
+                _ => (format!("echo warm-{}", warmed + i), None),
+            };
+            commands.push(command);
+        }
+        let _ = server.batch(&commands);
+        warmed += batch_size;
+        if warmed.is_multiple_of(1_000) {
+            let (rss, threads) = sample(pid);
+            warm_counts.push(threads);
+            println!("soak warm-up: {warmed} ops, {threads} threads{}", thread_names(pid));
+            let window = &warm_counts[warm_counts.len().saturating_sub(6)..];
+            if window.len() == 6 && window.iter().max().unwrap() - window.iter().min().unwrap() <= 1 {
+                break (rss, threads);
+            }
+            assert!(warmed < 30_000, "threads never plateaued in warm-up: {warm_counts:?}");
+        }
+    };
+    samples.push((0, warm_rss, warm_threads));
     let mut done = 0usize;
     while done < ops {
         let mut commands = Vec::new();
@@ -259,10 +285,23 @@ fn mixed_operations_do_not_leak() {
     }
     assert!(refused * 100 < ops, "too many queue refusals: {refused}/{ops}");
     assert!(zombie_list.is_empty(), "zombie children of the server: {zombie_list:?}");
-    if samples.len() >= 3 {
-        // Warm-up is the second sample; slope from there to the end.
-        let (warm_at, warm_rss, warm_threads) = samples[1];
-        let (end_at, end_rss, end_threads) = *samples.last().unwrap();
+    if samples.len() >= 2 {
+        let (warm_at, warm_rss, warm_threads) = samples[0];
+        let mut end_samples: Vec<(u64, usize)> = Vec::new();
+        for _ in 0..3 {
+            end_samples.push(sample(pid));
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let mut end_rss_values: Vec<u64> = Vec::new();
+        let mut end_thread_values: Vec<usize> = Vec::new();
+        for (rss, threads) in &end_samples {
+            end_rss_values.push(*rss);
+            end_thread_values.push(*threads);
+        }
+        end_rss_values.sort_unstable();
+        end_thread_values.sort_unstable();
+        let (end_rss, end_threads) = (end_rss_values[1], end_thread_values[1]);
+        let end_at = ops;
         let growth = end_rss.saturating_sub(warm_rss);
         let per_10k = growth.saturating_mul(10_000) / (end_at - warm_at).max(1) as u64;
         println!(

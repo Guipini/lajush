@@ -70,6 +70,18 @@ published version.
 
 ### Fixed
 
+- The soak test now warms up with the same mixed operations until
+  the server thread count plateaus
+  (six samples 1k operations apart spanning at most one thread,
+  capped at 30k warm-up operations) instead of taking the sample at
+  a fixed operation count as the baseline, and compares the median
+  of three settled end samples against that plateau. The thread
+  bound (+4), RSS slope and total-growth bounds are unchanged; a
+  fixed-count baseline could sit below the pool plateau under load
+  and fail on pool growth alone (29 to 34 threads on one CI run,
+  a flat 33 on the rerun of the same head). Test-only change, no
+  behaviour change.
+
 - The awk pipe tests that open a pipe to a command which exits at
   once without reading (`exit 3`, `-`, `/dev/stdout`, `/dev/stderr`,
   `/dev/full`) now open it with an empty `printf` instead of
