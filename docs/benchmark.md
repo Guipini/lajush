@@ -66,13 +66,14 @@ the same small commands (`true`, `echo`, `head`, `grep`): cold CLI
 `lajush mcp` server). Each cell reports p50/p95 milliseconds and
 output bytes as a token-cost proxy (estimated tokens = bytes / 4;
 real tokens depend on the tokenizer and MCP framing). RSS is sampled
-outside the timing loop: the warm MCP process at idle and each cold
+outside the timing loop: the warm MCP process after the warm calls
+and each cold
 lane's process tree during a `sleep 2` command. A capped big-output
 call (`seq 1 100000`) checks the output cap still holds.
 
 Thresholds keep generous headroom over the 18 Dec 2026 baseline
 (cold `lajush run true` p50 6.28 ms against native 3.14 ms, warm MCP
-`true` p50 0.15 ms and p95 1.08 ms, MCP idle RSS 9,596 KB) because
+`true` p50 0.15 ms and p95 1.08 ms, MCP RSS 9,596 KB) because
 shared runners are noisier than the machine that produced the
 baseline. The gate fails on material regression only. Passing is not
 a claim that cold CLI beats native bash on Linux; on the baseline
