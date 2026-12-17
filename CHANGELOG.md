@@ -8,6 +8,18 @@ published version.
 
 ### Security
 
+- The Linux installer bootstrap now pins curl redirect protocols
+  (`--proto-redir "=https"`) to HTTPS only, so an HTTPS bootstrap
+  download cannot be redirected to `file://` or another weaker
+  protocol; a `file://` bootstrap download does not redirect.
+  `install.sh` pins each download and its redirects to its initial
+  scheme (HTTPS or `file://`). The installer end-to-end test asserts
+  both pins and rejects the weaker union redirect pin. Limit: the
+  published v0.0.10 `install.sh` asset predates this pin and lacks
+  it until a later release, so downloads made by that published
+  script remain unpinned; only the bootstrap one-liner in this
+  repository and `install.sh` from this change onward carry the pin.
+
 - The documented one-line installers are pinned to the published
   v0.0.10 release assets instead of the mutable `dev` branch. The
   bootstrap downloads the installer script and `SHA256SUMS`, verifies

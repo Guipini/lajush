@@ -81,6 +81,13 @@ def check_pinned_route():
         tags = re.findall(r"releases/download/(v\d+\.\d+\.\d+)", text)
         check(f"no other release tag pinned in {name}",
               all(tag == PINNED_RELEASE for tag in tags), str(tags))
+    check("Linux bootstrap pins redirect protocols",
+          texts["README.md"].count(
+              '--proto "=https,file" --proto-redir "=https"') == 2
+          and '--proto-redir "=https,file"' not in texts["README.md"])
+    check("Linux installer pins download and redirect protocols",
+          "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
+          and "--proto '=file' --proto-redir '=file'" in texts["install.sh"])
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
