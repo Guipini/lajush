@@ -118,6 +118,14 @@ def check_pinned_route():
     workflow_curls = workflow_curl_lines(ROOT / ".github" / "workflows")
     check("workflow curl downloads pin HTTPS and redirects",
           curl_downloads_pinned(workflow_curls), str(workflow_curls))
+    expected_timeouts = {"ci.yml": [45, 30, 15, 30],
+                         "code-comment-gate.yml": [10],
+                         "format.yml": [15]}
+    for name, want in expected_timeouts.items():
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        got = [int(value) for value in
+               re.findall(r"^    timeout-minutes: (\d+)$", text, re.M)]
+        check(f"{name} jobs bound their run time", got == want, str(got))
     with tempfile.TemporaryDirectory() as fixture:
         fixture = Path(fixture)
         (fixture / "pinned.yml").write_text(

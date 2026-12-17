@@ -70,6 +70,19 @@ published version.
 
 ### Fixed
 
+- The `ci`, `Code comment gate` and `format` workflow jobs now carry
+  `timeout-minutes` bounds (45/30/15/30, 10 and 15 minutes) instead
+  of GitHub's six-hour default, so a hung test, build or checker
+  fails in bounded time instead of holding a runner and the queue.
+  Each `ci` bound is at least 2.7 times that job's slowest time in
+  the last 24 successful `ci` runs; the checker finishes in about
+  a minute and the slowest of the last five format runs took 5.5
+  minutes. The installer end-to-end
+  test asserts the exact bounds. Workflow and test change only;
+  no program behaviour change. The release workflow remains
+  unbounded and is a separate slice, because its publish steps
+  need their own bound decision.
+
 - Installer downloads now bound connection and stall time instead of
   hanging indefinitely on a stalled connection. The Linux installer
   and bootstrap one-liner use the same curl bounds as the built-in
