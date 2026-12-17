@@ -665,11 +665,19 @@ impl Server {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts another thread that waits for the reader's turn.
+    /// Starts another thread that waits for the reader's turn; a failed
+    /// spawn is logged and uncounted, never a panic under the state lock.
+    /// @param state the locked server state the new thread is counted in
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
-        self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+        match spawn_serve(move || server.serve()) {
+            Ok(thread) => self.track(thread),
+            Err(e) => {
+                state.free_threads -= 1;
+                trace(&format!("lajush: cannot start a serving thread: {e}"));
+            }
+        }
     }
 
     /// Keeps a thread's handle, pruning and joining the finished ones
@@ -768,7 +776,9 @@ impl Server {
                 return;
             }
             self.turn.notify_one();
-            match classify(&line) {
+            let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(&line)))
+                .unwrap_or_else(|_| Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()));
+            match message {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
                         if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
@@ -810,7 +820,10 @@ impl Server {
                 }
                 Message::Request(id, method, params) => {
                     drop(state);
-                    self.answer(id, &method, &params);
+                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.answer(id.clone(), &method, &params)));
+                    if caught.is_err() {
+                        self.send(&error(&id, SERVER_ERROR, "internal error: answering the request panicked"));
+                    }
                 }
                 Message::Ignored => {}
                 Message::Invalid(code, message) => {
@@ -824,7 +837,10 @@ impl Server {
     /// Runs a call, then calls queued meanwhile, in the place the first took.
     fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
-            self.call(id, &params, &flag);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(id.clone(), &params, &flag)));
+            if caught.is_err() && self.end_present(&flag) == Some(false) {
+                self.send(&error(&id, SERVER_ERROR, "internal error: the call panicked; the session continues"));
+            }
             let mut state = self.state();
             match state.queue.pop_front() {
                 Some((next_id, next_params)) => {
@@ -898,7 +914,15 @@ impl Server {
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+            match spawn_serve(move || server.serve()) {
+                Ok(thread) => self.track(thread),
+                Err(e) => {
+                    // Uncount the thread promote() counted; a serving
+                    // thread takes the waiting work when its call ends.
+                    self.state().free_threads -= 1;
+                    trace(&format!("lajush: cannot start a serving thread: {e}"));
+                }
+            }
         }
     }
 
@@ -911,9 +935,23 @@ impl Server {
         flag.load(Ordering::Acquire)
     }
 
+    /// Like [`Server::end`], but `None` when the call is no longer
+    /// registered: its reply was already sent, so none is owed.
+    /// @param flag the call's cancel flag, identifying its running entry
+    fn end_present(&self, flag: &Arc<AtomicBool>) -> Option<bool> {
+        let mut state = self.state();
+        let place = state.running.iter().position(|(_, running)| Arc::ptr_eq(running, flag))?;
+        state.running.remove(place);
+        Some(flag.load(Ordering::Acquire))
+    }
+
     /// Runs one `tools/call` and sends its reply, unless it was cancelled.
     fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+        #[cfg(test)]
+        if name == "__panic" {
+            panic!("test panic in a call");
+        }
         if name != "run" && name != "run_batch" {
             if !self.end(flag) {
                 self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
@@ -975,6 +1013,8 @@ impl Server {
         let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
         // This call's own place, and more while they are free.
         let extra = self.take_places(count.min(self.max_calls) - 1);
+        // Returned on every path out, panic included.
+        let _places = PlacesGuard { server: self.clone(), count: extra };
         let slots = Mutex::new(vec![Slot::Waiting; count]);
         let changed = Condvar::new();
         let outcomes: Mutex<Vec<Option<Outcome>>> = Mutex::new((0..count).map(|_| None).collect());
@@ -982,7 +1022,24 @@ impl Server {
             for _ in 0..=extra {
                 scope.spawn(|| {
                     while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
-                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share);
+                        let started = Instant::now();
+                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            #[cfg(test)]
+                            if batch.commands[i] == "__panic" {
+                                panic!("test panic in a batch slot");
+                            }
+                            self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
+                        }))
+                        .unwrap_or_else(|_| Outcome {
+                            stdout: String::new(),
+                            stderr: String::new(),
+                            stdout_file: None,
+                            stderr_file: None,
+                            status: Status::Error("the command panicked; the session continues".into()),
+                            elapsed: started.elapsed(),
+                            cached: false,
+                            made: 0,
+                        });
                         let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                         outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
                         slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
@@ -991,7 +1048,7 @@ impl Server {
                 });
             }
         });
-        self.give_places(extra);
+        drop(_places);
         let cancelled = self.end(flag);
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1013,6 +1070,10 @@ impl Server {
 
     /// Answers a request other than `tools/call`.
     fn answer(&self, id: Value, method: &str, params: &Value) {
+        #[cfg(test)]
+        if method == "__panic" {
+            panic!("test panic in answer");
+        }
         let result = match method {
             "initialize" => {
                 trace(&format!("lajush: [{}ms] answering initialize", stamp_ms()));
@@ -1033,6 +1094,24 @@ impl Server {
             _ => return self.send(&error(&id, METHOD_NOT_FOUND, &format!("method not found: {method}"))),
         };
         self.send(&reply(&id, result));
+    }
+}
+
+/// Starts a serving thread, reporting failure instead of panicking.
+/// @param run the serving loop the new thread runs
+fn spawn_serve(run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+    std::thread::Builder::new().name("lajush-serve".into()).spawn(run)
+}
+
+/// Batch places held until dropped, so a panic cannot leak them.
+struct PlacesGuard {
+    server: Arc<Server>,
+    count: usize,
+}
+
+impl Drop for PlacesGuard {
+    fn drop(&mut self) {
+        self.server.give_places(self.count);
     }
 }
 
@@ -1569,5 +1648,90 @@ mod tests {
         assert!(matches!(classify(b"  \r\n"), Message::Ignored));
         assert!(matches!(classify(b"{nope"), Message::Invalid(PARSE_ERROR, _)));
         assert!(matches!(classify(b"[1]"), Message::Invalid(INVALID_REQUEST, _)));
+    }
+
+    /// A writer the test can read back.
+    #[derive(Clone, Default)]
+    struct SharedOut(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedOut {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn test_server(out: SharedOut) -> Arc<Server> {
+        let core = Arc::new(Core::cold(Config::default()));
+        Arc::new(Server::new(core, Box::new(|_| Ok(0)), Box::new(out)))
+    }
+
+    #[test]
+    fn a_panicking_call_is_answered_and_capacity_returns() {
+        let out = SharedOut::default();
+        let server = test_server(out.clone());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = server.state();
+            state.places = 1;
+            state.free_threads = 0;
+            state.running.push((json!(7), flag.clone()));
+        }
+        server.run_calls(json!(7), json!({"name": "__panic", "arguments": {}}), flag);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("the call panicked"), "{text}");
+        let state = server.state();
+        assert_eq!((state.places, state.free_threads, state.running.len()), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_panicking_batch_slot_fails_and_places_return() {
+        let out = SharedOut::default();
+        let server = test_server(out.clone());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = server.state();
+            state.places = 1;
+            state.running.push((json!(8), flag.clone()));
+        }
+        let Value::Object(args) = json!({"commands": ["__panic", "__panic"]}) else { panic!("object") };
+        server.batch(json!(8), args, &flag);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.matches("the command panicked").count(), 2, "{text}");
+        assert_eq!(server.state().places, 1, "batch places leaked");
+    }
+
+    #[test]
+    fn a_failed_spawn_is_an_error_not_a_panic() {
+        // An impossible stack size makes the spawn itself fail.
+        let failed = std::thread::Builder::new().stack_size(usize::MAX / 2).spawn(|| {});
+        assert!(failed.is_err(), "spawn unexpectedly succeeded");
+        assert!(spawn_serve(|| {}).is_ok());
+    }
+
+    #[test]
+    fn a_panicking_request_does_not_stop_the_reader() {
+        let out = SharedOut::default();
+        let core = Arc::new(Core::cold(Config::default()));
+        let mut lines = VecDeque::from([
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"__panic\"}\n".to_vec(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
+        ]);
+        let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
+            Some(next) => {
+                line.extend_from_slice(&next);
+                Ok(next.len())
+            }
+            None => Ok(0),
+        });
+        let server = Arc::new(Server::new(core, input, Box::new(out.clone())));
+        server.spawn_follower(&mut server.state());
+        server.serve();
+        server.join_threads();
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("answering the request panicked"), "{text}");
+        assert!(text.contains("\"id\":2"), "{text}");
     }
 }

@@ -108,6 +108,15 @@ published version.
 
 ### Fixed
 
+- A panic inside an MCP call, request, message classification or one
+  batch slot no longer kills the serving thread or leaks call places:
+  the call is answered with an internal error, batch places are
+  returned on every path, a panicking batch slot fails as a command
+  error, and a failed serving-thread spawn is logged and uncounted
+  instead of panicking under the state lock. Regression tests cover a
+  panicking call, panicking batch slots, a panicking request followed
+  by a normal one, and a failed spawn.
+
 - The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
   and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
   the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and
