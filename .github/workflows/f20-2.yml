@@ -668,9 +668,9 @@ jobs:
               json.dumps(result, indent=1), encoding="utf-8")
           Path("f20-2-summary.md").write_text(summary, encoding="utf-8")
           print(summary)
-          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
-          if step_summary:
-              with Path(step_summary).open("a", encoding="utf-8") as f:
+          if os.environ.get("GITHUB_STEP_SUMMARY"):
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
+                      "a", encoding="utf-8") as f:
                   f.write(summary)
           sys.exit(exit_code)
           PYEOF
