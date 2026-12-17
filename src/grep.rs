@@ -699,10 +699,14 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(())
     }
 
-    /// Searches the file at `path`, shown as `name`.
+    /// @param path: file path. @param name: shown name.
     fn file(&mut self, path: &Path, name: &str) -> io::Result<()> {
-        if self.o.devices_skip && std::fs::metadata(path).is_ok_and(|m| !m.is_file()) {
-            return Ok(());
+        if self.o.devices_skip {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if !meta.is_file() {
+                    return Ok(());
+                }
+            }
         }
         match File::open(path) {
             Ok(mut f) => self.whole_input(&mut f, name),

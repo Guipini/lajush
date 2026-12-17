@@ -570,17 +570,36 @@ impl<W: Write> Printer<'_, W> {
         };
         let mut selected = selected;
         let matched = !selected.is_empty() || (o.max_count == Some(0) && o.mode == Mode::FilesWithout);
-        let nul = if o.text { None } else { data.iter().position(|b| *b == 0) };
+        let mut nul = None;
+        if !o.text {
+            for (index, byte) in data.iter().enumerate() {
+                if *byte == 0 {
+                    nul = Some(index);
+                    break;
+                }
+            }
+        }
         let mut binary_note: Option<String> = None;
         if let Some(at) = nul {
-            let cutoff = lines.iter().position(|&(_, e)| at <= e).unwrap_or(lines.len());
+            let mut cutoff = lines.len();
+            for (index, span) in lines.iter().enumerate() {
+                if at <= span.1 {
+                    cutoff = index;
+                    break;
+                }
+            }
             if !explicit {
                 match o.mode {
                     Mode::FilesWithout | Mode::Count => return Ok(false),
                     Mode::FilesWith | Mode::Quiet if at < 65536 => return Ok(false),
                     Mode::Lines if at < 65536 => return Ok(false),
                     Mode::Lines => {
-                        selected.retain(|&i| i < cutoff);
+                        while let Some(last) = selected.last() {
+                            if *last < cutoff {
+                                break;
+                            }
+                            selected.pop();
+                        }
                         if matched {
                             binary_note = Some(format!(
                                 "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"
@@ -593,7 +612,12 @@ impl<W: Write> Printer<'_, W> {
                 if at < 65536 {
                     selected.clear();
                 } else {
-                    selected.retain(|&i| i < cutoff);
+                    while let Some(last) = selected.last() {
+                        if *last < cutoff {
+                            break;
+                        }
+                        selected.pop();
+                    }
                 }
                 binary_note = Some(format!("binary file matches (found \"\\0\" byte around offset {at})"));
             }
