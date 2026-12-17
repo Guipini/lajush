@@ -32,6 +32,17 @@ published version.
 
 ### Fixed
 
+- The awk pipe tests that open a pipe to a command which exits at
+  once without reading (`exit 3`, `-`, `/dev/stdout`, `/dev/stderr`,
+  `/dev/full`) now open it with an empty `printf` instead of
+  printing data into it. A data print raced the command's exit:
+  when the reader closed first, the write met a broken pipe and
+  the print was fatal, as gawk 5.2.1's is when the same timing
+  occurs, so the expected `close` status depended on scheduling.
+  The empty `printf` opens the same entry and writes no bytes, so
+  no broken pipe is possible; every expected status, output and
+  message is unchanged. Test-only change, no behaviour change.
+
 - The installer end-to-end test now asserts the exact published
   release tag pinned by both README one-liners and
   `docs/releases.md`, and rejects any other pinned release tag in
