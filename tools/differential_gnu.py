@@ -33,6 +33,14 @@ GREP_CASES = [
     ["grep", "-b", "-B1", "hello x", "txt.txt"],
     ["grep", "--label=LBL", "-H", "hello", "-"],
     ["grep", "-I", "-H", "hello", "bin.dat", "txt.txt"],
+    ["grep", "-U", "hello", "txt.txt"],
+    ["grep", "--binary", "hello", "txt.txt"],
+    ["grep", "-d", "skip", "hello", "tree"],
+    ["grep", "-d", "read", "hello", "tree"],
+    ["grep", "-d", "recurse", "hello", "tree/sub"],
+    ["grep", "--directories=skip", "hello", "tree", "txt.txt"],
+    ["grep", "-d", "foo", "hello", "txt.txt"],
+    ["grep", "-d", "r", "hello", "tree"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
@@ -43,6 +51,9 @@ RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
     ["rg", "--max-depth=2", "hello", "tree"],
     ["rg", "-n", "hello", "tree"],
+    ["rg", "-a", "hello", "bin.dat"],
+    ["rg", "--text", "hello", "bin.dat"],
+    ["rg", "--text=false", "hello", "bin.dat"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
