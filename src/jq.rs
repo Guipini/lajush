@@ -32,6 +32,9 @@ struct Options {
     /// `yq -y`: the outputs are YAML.
     yaml_output: bool,
     indent: Option<String>,
+    version: bool,
+    help: bool,
+    filter_file: Option<String>,
     /// `--arg` / `--argjson` values, with their `$` names.
     vars: Vec<(String, Val)>,
     filter: Option<String>,
@@ -53,6 +56,7 @@ def @tsv: if type != "array" then error("\(type) (\(tojson)) cannot be tsv-forma
       else error("\(type) (\(tojson)) is not valid in a tsv row") end) | join("\t") end;
 "#;
 
+/// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
     let mut i = 0;
@@ -61,7 +65,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         let a = args[i];
         i += 1;
         if options_end || !a.starts_with('-') || a == "-" {
-            if o.filter.is_none() {
+            if o.filter.is_none() && o.filter_file.is_none() {
                 o.filter = Some(a.to_owned());
             } else {
                 o.files.push(a.to_owned());
@@ -70,6 +74,15 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         }
         match a {
             "--" => options_end = true,
+            "--version" => o.version = true,
+            "--help" => o.help = true,
+            "--from-file" => {
+                let Some(name) = args.get(i) else {
+                    return Err("--from-file takes one parameter".to_owned());
+                };
+                i += 1;
+                o.filter_file = Some((*name).to_owned());
+            }
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
@@ -100,7 +113,11 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             }
             _ if a.starts_with("--") => return Err(format!("Unknown arguments: {a}")),
             _ => {
-                for c in a[1..].chars() {
+                let chars: Vec<char> = a[1..].chars().collect();
+                let mut k = 0;
+                while k < chars.len() {
+                    let c = chars[k];
+                    k += 1;
                     match c {
                         'n' => o.null_input = true,
                         's' => o.slurp = true,
@@ -110,8 +127,23 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'S' => o.sort_keys = true,
                         'e' => o.exit_status = true,
                         'R' => o.raw_input = true,
+                        'V' => o.version = true,
+                        'h' => o.help = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
+                        'f' => {
+                            let rest: String = chars[k..].iter().collect();
+                            if rest.is_empty() {
+                                let Some(name) = args.get(i) else {
+                                    return Err("-f takes one parameter".to_owned());
+                                };
+                                i += 1;
+                                o.filter_file = Some((*name).to_owned());
+                            } else {
+                                o.filter_file = Some(rest);
+                            }
+                            break;
+                        }
                         _ => return Err(format!("Unknown arguments: {a}")),
                     }
                 }
@@ -170,6 +202,25 @@ fn inputs(io: &mut Io, o: &Options) -> Result<Vec<Val>, (String, u8)> {
     Ok(values)
 }
 
+const HELP: &str = "Usage:\tjq [options] <jq filter> [file...]\n\
+\n\
+Options:\n\
+  -n, --null-input          use `null` as the single input value\n\
+  -R, --raw-input           read each line as string instead of JSON\n\
+  -s, --slurp               read all inputs into an array\n\
+  -c, --compact-output      compact instead of pretty-printed output\n\
+  -r, --raw-output          output strings without escapes and quotes\n\
+  -j, --join-output         implies -r and output without newline\n\
+  -S, --sort-keys           sort keys of objects on output\n\
+  -e, --exit-status         set the exit status from the last output\n\
+  -f, --from-file FILE      read the filter from FILE\n\
+      --arg NAME VALUE      set $NAME to the string VALUE\n\
+      --argjson NAME JSON   set $NAME to the JSON value\n\
+      --tab                 use tabs for indentation\n\
+      --indent N            use N spaces for indentation\n\
+  -V, --version             display version information and exit\n\
+  -h, --help                display this help text and exit\n";
+
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     run_as(io, args, false)
 }
@@ -178,15 +229,34 @@ fn run_yq(io: &mut Io, args: &[&str]) -> u8 {
     run_as(io, args, true)
 }
 
-/// `jq`, or with `yaml` set, `yq`.
+/// @param io: streams and files. @param args: arguments. @param yaml: `yq` mode.
 fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let o = match parse(args, yaml) {
         Ok(o) => o,
         Err(message) => return usage(io, &message),
     };
-    let Some(code) = o.filter.clone() else {
-        let _ = writeln!(io.err, "Usage:\tjq [OPTIONS] FILTER [FILES...]");
-        return 2;
+    let name = if yaml { "yq" } else { "jq" };
+    if o.version {
+        let _ = writeln!(io.out, "{name} (lajush) {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if o.help {
+        let _ = write!(io.out, "{}", HELP.replace("jq", name));
+        return 0;
+    }
+    let code = match (&o.filter, &o.filter_file) {
+        (Some(code), _) => code.clone(),
+        (None, Some(file)) => match io.read_all(file) {
+            Ok(data) => String::from_utf8_lossy(&data).into_owned(),
+            Err(e) => {
+                let _ = writeln!(io.err, "{name}: error: Could not open {file}: {}", os_error_text(&e));
+                return 2;
+            }
+        },
+        (None, None) => {
+            let _ = writeln!(io.err, "Usage:\t{name} [OPTIONS] FILTER [FILES...]");
+            return 2;
+        }
     };
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
@@ -301,6 +371,20 @@ fn shown(rest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_help_and_filter_file_parse() {
+        assert!(super::parse(&["--version"], false).unwrap().version);
+        assert!(super::parse(&["-V"], false).unwrap().version);
+        assert!(super::parse(&["--help"], false).unwrap().help);
+        assert!(super::parse(&["-h"], false).unwrap().help);
+        let o = super::parse(&["-f", "f.jq", "in.json"], false).unwrap();
+        assert_eq!((o.filter, o.filter_file.as_deref(), o.files), (None, Some("f.jq"), vec!["in.json".to_owned()]));
+        let o = super::parse(&["-rf.jq", "in.json"], false).unwrap();
+        assert!(o.raw_output && o.filter_file.as_deref() == Some("f.jq"));
+        let o = super::parse(&["--from-file", "f.jq"], false).unwrap();
+        assert_eq!(o.filter_file.as_deref(), Some("f.jq"));
+    }
+
     #[test]
     fn own_formats_parse() {
         let defs = jaq_core::load::parse(super::OWN_DEFS, |p| p.defs()).expect("OWN_DEFS parse");

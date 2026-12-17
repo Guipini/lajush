@@ -36,7 +36,7 @@ use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
-    flags: "EFGPiyvwxclLqsnhHorR0123456789",
+    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbU",
     valued: "efmABC",
     optional: &["color", "colour"],
     long: &[
@@ -74,6 +74,11 @@ const SPEC: Spec = Spec {
         ("with-filename", false),
         ("only-matching", false),
         ("max-count", true),
+        ("binary-files", true),
+        ("text", false),
+        ("byte-offset", false),
+        ("line-buffered", false),
+        ("label", true),
         ("help", false),
         ("version", false),
     ],
@@ -103,6 +108,14 @@ pub(crate) enum Mode {
     FilesWithout,
     /// `-q`: nothing; the status says whether any line was selected.
     Quiet,
+}
+
+/// How an input holding a NUL byte is treated (`--binary-files`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BinaryFiles {
+    Binary,
+    Text,
+    WithoutMatch,
 }
 
 /// Where patterns come from, in order.
@@ -140,6 +153,10 @@ pub(crate) struct Options {
     /// `--include` (true) and `--exclude` (false) globs, in order.
     pub selections: Vec<(bool, String)>,
     pub exclude_dirs: Vec<String>,
+    pub binary: BinaryFiles,
+    pub byte_offset: bool,
+    /// `--label`: the name shown for standard input.
+    pub label: Option<String>,
     pub files: Vec<String>,
 }
 
@@ -160,7 +177,7 @@ pub(crate) enum ParseError {
     Plain(String),
 }
 
-/// Reads `grep`'s arguments.
+/// @param args: command-line arguments after `grep`.
 pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
     let mut o = Options {
         kind: Kind::Basic,
@@ -181,6 +198,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         group_separator: None,
         selections: Vec::new(),
         exclude_dirs: Vec::new(),
+        binary: BinaryFiles::Binary,
+        byte_offset: false,
+        label: None,
         files: Vec::new(),
     };
     let mut operands = Vec::new();
@@ -254,8 +274,21 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             Item::Short('m', Some(n)) | Item::Long("max-count", Some(n)) => {
                 o.max_count = Some(n.trim().parse().map_err(|_| ParseError::Plain("invalid max count".into()))?);
             }
+            Item::Short('I', _) => o.binary = BinaryFiles::WithoutMatch,
+            Item::Short('a', _) | Item::Long("text", _) => o.binary = BinaryFiles::Text,
+            Item::Long("binary-files", Some(kind)) => {
+                o.binary = match kind.as_str() {
+                    "binary" => BinaryFiles::Binary,
+                    "text" => BinaryFiles::Text,
+                    "without-match" => BinaryFiles::WithoutMatch,
+                    _ => return Err(ParseError::Plain("unknown binary-files type".into())),
+                };
+            }
+            Item::Short('b', _) | Item::Long("byte-offset", _) => o.byte_offset = true,
+            Item::Short('U', _) | Item::Long("line-buffered", _) => {}
+            Item::Long("label", Some(name)) => o.label = Some(name),
             Item::Long("help", _) => return Ok(Parsed::Help),
-            Item::Long("version", _) => return Ok(Parsed::Version),
+            Item::Short('V', _) | Item::Long("version", _) => return Ok(Parsed::Version),
             other => unreachable!("{other:?} is in SPEC but not handled"),
         }
     }
@@ -435,11 +468,17 @@ struct Search<'a, W: Write> {
 /// What one input gave.
 struct InputResult {
     selected: u64,
+    binary: bool,
+    printed: bool,
 }
 
 /// Where the search of one input stands, in its current buffer.
 struct InputState {
     selected: u64,
+    binary: bool,
+    printed: bool,
+    /// Bytes of this input before the current buffer, for `-b`.
+    base: u64,
     /// Just past the last line printed; `None` when that is not in the
     /// buffer (or nothing was printed), as GNU's `lastout`.
     lastout: Option<usize>,
@@ -641,12 +680,11 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(())
     }
 
-    /// Searches `input`, named `name` in output; reads no further than the
-    /// answer needs.
+    /// @param input: bytes to search. @param name: name shown in output.
     fn input(&mut self, input: &mut impl Read, name: &str) -> Result<InputResult, Failure> {
-        let mut st = InputState { selected: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
+        let mut st = InputState { selected: 0, binary: false, printed: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
         if self.o.max_count == Some(0) {
-            return Ok(InputResult { selected: 0 });
+            return Ok(InputResult { selected: 0, binary: false, printed: false });
         }
         let lines_out = self.o.mode == Mode::Lines;
         let mut buf = vec![0u8; CHUNK];
@@ -667,6 +705,9 @@ impl<'a, W: Write> Search<'a, W> {
                     None => continue,
                 }
             };
+            if self.o.binary != BinaryFiles::Text && !st.binary && buf[keep..end].contains(&0) {
+                st.binary = true;
+            }
             let block = &buf[..end];
             let stop = self.block(block, keep, name, &mut st)?;
             if !stop && st.pending > 0 {
@@ -674,7 +715,8 @@ impl<'a, W: Write> Search<'a, W> {
             }
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
-                return Ok(InputResult { selected: st.selected });
+                let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && self.o.mode == Mode::Count;
+                return Ok(InputResult { selected: if zeroed { 0 } else { st.selected }, binary: st.binary, printed: st.printed });
             }
             // Pass on what this block found before waiting for more input.
             self.out.flush().map_err(Failure::Write)?;
@@ -695,6 +737,7 @@ impl<'a, W: Write> Search<'a, W> {
                 st.counted = 0;
             }
             buf.copy_within(beg..len, 0);
+            st.base += beg as u64;
             len -= beg;
             keep = end - beg;
         }
@@ -735,9 +778,15 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(false)
     }
 
-    /// Handles a selected line; `true` when this input needs no more reading.
+    /// @param block: buffer. @param start: line start. @param end: line end. @param name: shown name. @param st: input state.
     fn select(&mut self, block: &[u8], start: usize, end: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
+        if st.binary && self.o.binary == BinaryFiles::WithoutMatch {
+            return Ok(false);
+        }
         st.selected += 1;
+        if st.binary && self.o.mode == Mode::Lines {
+            return Ok(false);
+        }
         match self.o.mode {
             Mode::Quiet => {
                 self.quit = true;
@@ -784,8 +833,12 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(false)
     }
 
-    /// Prints owed trailing context, up to the line starting at `lim`.
+    /// @param block: buffer. @param lim: print before this offset. @param name: shown name. @param st: input state.
     fn pending_to(&mut self, block: &[u8], lim: usize, name: &str, st: &mut InputState) -> Result<(), Failure> {
+        if st.binary && self.o.binary != BinaryFiles::Text {
+            st.pending = 0;
+            return Ok(());
+        }
         let mut p = st.lastout.unwrap_or(0);
         while st.pending > 0 && p < lim {
             let end = memchr::memchr(b'\n', &block[p..]).map_or(block.len(), |i| p + i);
@@ -796,8 +849,8 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(())
     }
 
-    /// Prints the line `block[start..end]`, selected (`:` after its name
-    /// and number) or context (`-`).
+    /// @param block: buffer. @param start: line start. @param end: line end.
+    /// @param selected: match or context. @param name: shown name. @param st: state.
     fn line(&mut self, block: &[u8], start: usize, end: usize, selected: bool, name: &str, st: &mut InputState) -> Result<(), Failure> {
         let line_no = if self.o.line_number { st.line_no(block, start) } else { 0 };
         if self.o.only_matching {
@@ -805,19 +858,31 @@ impl<'a, W: Write> Search<'a, W> {
             // with -v are the context lines.
             if selected != self.o.invert {
                 let sep = if self.o.invert { b'-' } else { b':' };
-                self.print_matches(block, start, end, line_no, name, sep)?;
+                self.print_matches(block, start, end, line_no, name, sep, st)?;
             }
         } else {
-            self.prefix(name, line_no, if selected { b':' } else { b'-' })?;
+            let offset = self.o.byte_offset.then_some(st.base + start as u64);
+            self.prefix(name, line_no, offset, if selected { b':' } else { b'-' })?;
             self.out.write_all(&block[start..end]).map_err(Failure::Write)?;
             self.out.write_all(b"\n").map_err(Failure::Write)?;
+            st.printed = true;
         }
         st.lastout = Some((end + 1).min(block.len()));
         Ok(())
     }
 
-    /// `-o`: each non-empty match on the line, longest first-starting.
-    fn print_matches(&mut self, block: &[u8], start: usize, end: usize, line_no: u64, name: &str, sep: u8) -> Result<(), Failure> {
+    /// @param block: buffer. @param start: line start. @param end: line end. @param line_no: line number.
+    /// @param name: shown name. @param sep: separator byte. @param st: input state.
+    fn print_matches(
+        &mut self,
+        block: &[u8],
+        start: usize,
+        end: usize,
+        line_no: u64,
+        name: &str,
+        sep: u8,
+        st: &mut InputState,
+    ) -> Result<(), Failure> {
         let mut at = start;
         while at <= end {
             let Some((s, e)) = self.m.find(block, at, end) else { break };
@@ -828,21 +893,27 @@ impl<'a, W: Write> Search<'a, W> {
                 at = e + char_len(block, e);
                 continue;
             }
-            self.prefix(name, line_no, sep)?;
+            let offset = self.o.byte_offset.then_some(st.base + s as u64);
+            self.prefix(name, line_no, offset, sep)?;
             self.out.write_all(&block[s..e]).map_err(Failure::Write)?;
             self.out.write_all(b"\n").map_err(Failure::Write)?;
+            st.printed = true;
             at = e;
         }
         Ok(())
     }
 
-    fn prefix(&mut self, name: &str, line_no: u64, sep: u8) -> Result<(), Failure> {
+    /// @param name: shown name. @param line_no: line number. @param offset: byte offset. @param sep: separator.
+    fn prefix(&mut self, name: &str, line_no: u64, offset: Option<u64>, sep: u8) -> Result<(), Failure> {
         let sep = char::from(sep);
         if self.with_filename {
             write!(self.out, "{name}{sep}").map_err(Failure::Write)?;
         }
         if self.o.line_number {
             write!(self.out, "{line_no}{sep}").map_err(Failure::Write)?;
+        }
+        if let Some(offset) = offset {
+            write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
         }
         Ok(())
     }
@@ -851,8 +922,11 @@ impl<'a, W: Write> Search<'a, W> {
         writeln!(self.out, "{name}").map_err(Failure::Write)
     }
 
-    /// What follows an input: its count (`-c`) or its name (`-L`).
+    /// @param name: shown name. @param result: what the input gave.
     fn finish_input(&mut self, name: &str, result: &InputResult) -> Result<(), Failure> {
+        if self.o.mode == Mode::Lines && self.o.binary == BinaryFiles::Binary && result.binary && result.selected > 0 && !result.printed {
+            (self.complain)(name, "binary file matches");
+        }
         match self.o.mode {
             Mode::Count if self.with_filename => writeln!(self.out, "{name}:{}", result.selected).map_err(Failure::Write),
             Mode::Count => writeln!(self.out, "{}", result.selected).map_err(Failure::Write),
@@ -911,12 +985,19 @@ Pattern selection and interpretation:
 Miscellaneous:
   -s, --no-messages         suppress error messages
   -v, --invert-match        select non-matching lines
+  -V, --version             display version information and exit
       --help                display this help text and exit
-      --version             display version information and exit
 
 Output control:
   -m, --max-count=NUM       stop after NUM selected lines
+  -b, --byte-offset         print the byte offset with output lines
   -n, --line-number         print line number with output lines
+      --line-buffered       flush output on every line
+      --label=LABEL         use LABEL as the standard input file name prefix
+      --binary-files=TYPE   assume that binary files are TYPE;
+                            TYPE is 'binary', 'text', or 'without-match'
+  -a, --text                equivalent to --binary-files=text
+  -I                        equivalent to --binary-files=without-match
   -H, --with-filename       print file name with output lines
   -h, --no-filename         suppress the file name prefix on output
   -o, --only-matching       show only nonempty parts of lines that match
@@ -987,7 +1068,7 @@ fn print<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, text: &str) ->
     }
 }
 
-/// Runs a parsed command line; returns the status.
+/// @param context: execution context. @param o: parsed options.
 fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> u8 {
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "grep: {message}");
@@ -1049,7 +1130,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     } else {
         for &file in &files {
             let searched = if file == "-" {
-                search.whole_input(&mut context.stdin(), STDIN_NAME)
+                search.whole_input(&mut context.stdin(), o.label.as_deref().unwrap_or(STDIN_NAME))
             } else if let Some(mut input) = device(context, file) {
                 if search.skipped(file, true, false) { Ok(()) } else { search.whole_input(&mut input, file) }
             } else {
@@ -1239,6 +1320,33 @@ mod tests {
             grep(&["-n", "-C1", "^line 1000[05]$"], &text),
             "10000-line 9999\n10001:line 10000\n10002-line 10001\n--\n10005-line 10004\n10006:line 10005\n10007-line 10006\n"
         );
+    }
+
+    #[test]
+    fn binary_files_and_byte_offset() {
+        let bin: &[u8] = b"hello\0world\nhello again\nbye\n";
+        assert_eq!(grep(&["hello"], bin), "");
+        assert_eq!(grep(&["-I", "hello"], bin), "");
+        assert_eq!(grep(&["-a", "hello"], bin), "hello\0world\nhello again\n");
+        assert_eq!(grep(&["--binary-files=text", "hello"], bin), "hello\0world\nhello again\n");
+        assert_eq!(grep(&["-I", "-c", "hello"], bin), "0\n");
+        assert_eq!(grep(&["-c", "hello"], bin), "2\n");
+        assert_eq!(grep(&["-I", "-l", "hello"], bin), "");
+        assert_eq!(grep(&["-l", "hello"], bin), "-\n");
+        assert_eq!(grep(&["-I", "-L", "hello"], bin), "-\n");
+        assert_eq!(grep(&["-L", "hello"], bin), "");
+        assert_eq!(grep(&["-I", "-v", "hello"], bin), "");
+        assert_eq!(grep(&["-Ia", "hello"], bin), "hello\0world\nhello again\n");
+        assert_eq!(grep(&["-aI", "hello"], bin), "");
+        assert_eq!(options(&["-I", "x"]).binary, BinaryFiles::WithoutMatch);
+        assert_eq!(parse(&["--binary-files=zzz", "x"]), Err(ParseError::Plain("unknown binary-files type".into())));
+        assert_eq!(parse(&["-V"]), Ok(Parsed::Version));
+        assert_eq!(options(&["--label=LBL", "x"]).label.as_deref(), Some("LBL"));
+        let text = b"bye\nhello x\nhello y\n";
+        assert_eq!(grep(&["-b", "hello"], text), "4:hello x\n12:hello y\n");
+        assert_eq!(grep(&["-bn", "hello"], text), "2:4:hello x\n3:12:hello y\n");
+        assert_eq!(grep(&["-bo", "hello"], text), "4:hello\n12:hello\n");
+        assert_eq!(grep(&["-b", "-B1", "hello x"], text), "0-bye\n4:hello x\n");
     }
 
     #[test]

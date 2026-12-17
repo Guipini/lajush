@@ -98,6 +98,9 @@ struct Options {
     types: Vec<(String, bool)>,
     hidden: bool,
     no_ignore: bool,
+    version: bool,
+    help: bool,
+    max_depth: Option<usize>,
     paths: Vec<String>,
 }
 
@@ -108,6 +111,7 @@ enum Case {
     Smart,
 }
 
+/// @param args: command-line arguments.
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut o = Options {
         patterns: Vec::new(),
@@ -128,6 +132,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
         types: Vec::new(),
         hidden: false,
         no_ignore: false,
+        version: false,
+        help: false,
+        max_depth: None,
         paths: Vec::new(),
     };
     let mut positional = Vec::new();
@@ -215,11 +222,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--no-filename" => o.with_filename = Some(false),
             "--hidden" => o.hidden = true,
             "--no-ignore" => o.no_ignore = true,
+            "--version" => o.version = true,
+            "--help" => o.help = true,
+            "--max-depth" => o.max_depth = Some(number(&name, &value()?)? as usize),
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
             _ => return Err(format!("unrecognized flag {name}")),
         }
     }
-    let searching = !matches!(o.mode, Mode::ListFiles);
+    let searching = !matches!(o.mode, Mode::ListFiles) && !o.version && !o.help;
     if searching && o.patterns.is_empty() && o.pattern_files.is_empty() {
         if positional.is_empty() {
             return Err("ripgrep requires at least one pattern to execute a search".to_owned());
@@ -230,7 +240,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// One short flag with no value.
+/// @param o: options being built. @param c: flag letter.
 fn flag(o: &mut Options, c: char) -> Result<(), String> {
     match c {
         'i' => o.case = Case::Insensitive,
@@ -256,6 +266,8 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
             o.no_ignore = true;
         }
         'L' | 'p' => {}
+        'V' => o.version = true,
+        'h' => o.help = true,
         _ => return Err(format!("unrecognized flag -{c}")),
     }
     Ok(())
@@ -386,9 +398,18 @@ pub(crate) fn in_git_tree(dir: &Path) -> bool {
     dir.ancestors().any(|d| d.join(".git").exists())
 }
 
-/// The files under `dir` (shown as `shown`) ripgrep would search, in path
-/// order.
-fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String)>) {
+/// @param o: options. @param dir: folder. @param shown: shown name. @param rel: relative path.
+/// @param depth: depth below root. @param stack: ignore rules. @param git: in git tree. @param out: files found.
+fn walk(
+    o: &Options,
+    dir: &Path,
+    shown: &str,
+    rel: &str,
+    depth: usize,
+    stack: &mut Vec<Rules>,
+    git: bool,
+    out: &mut Vec<(PathBuf, String)>,
+) {
     let pushed = if o.no_ignore {
         false
     } else if let Some(rules) = read_rules(dir, rel, git, ".rgignore") {
@@ -418,7 +439,9 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
         }
         let child_shown = if shown.is_empty() { name.clone() } else { format!("{}/{name}", shown.trim_end_matches('/')) };
         if is_dir {
-            walk(o, &path, &child_shown, &child_rel, stack, git, out);
+            if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
+                walk(o, &path, &child_shown, &child_rel, depth + 1, stack, git, out);
+            }
         } else if selected(o, &child_rel, &name) {
             out.push((path, child_shown));
         }
@@ -568,6 +591,42 @@ impl<SE: ShellExtensions> Builtin<SE> for Rg {
     }
 }
 
+const HELP: &str = "Usage: rg [OPTIONS] PATTERN [PATH...]\n\
+       rg [OPTIONS] --files [PATH...]\n\
+\n\
+Options:\n\
+  -e, --regexp PATTERN      pattern to search for (repeatable)\n\
+  -f, --file FILE           read patterns from FILE\n\
+  -i, --ignore-case         case-insensitive search\n\
+  -S, --smart-case          case-insensitive unless PATTERN has capitals\n\
+  -F, --fixed-strings       PATTERN is a literal string\n\
+  -w, --word-regexp         only match whole words\n\
+  -x, --line-regexp         only match whole lines\n\
+  -v, --invert-match        select non-matching lines\n\
+  -c, --count               print only a count of matching lines\n\
+  -l, --files-with-matches  print only names of files with matches\n\
+      --files-without-match print only names of files without matches\n\
+  -o, --only-matching       print only the matching parts\n\
+  -n, --line-number         print line numbers\n\
+  -N, --no-line-number      do not print line numbers\n\
+  -H, --with-filename       print file names\n\
+  -I, --no-filename         do not print file names\n\
+  -q, --quiet               suppress output; status says if matched\n\
+  -m, --max-count NUM       stop after NUM matching lines per file\n\
+  -A, --after-context NUM   print NUM lines after each match\n\
+  -B, --before-context NUM  print NUM lines before each match\n\
+  -C, --context NUM         print NUM lines around each match\n\
+  -g, --glob GLOB           only search files matching GLOB\n\
+  -t, --type TYPE           only search files of TYPE\n\
+      --hidden              search hidden files and directories\n\
+      --no-ignore           do not respect ignore files\n\
+      --max-depth NUM       descend at most NUM levels\n\
+      --files               list files that would be searched\n\
+      --type-list           list file types\n\
+  -V, --version             display version information and exit\n\
+  -h, --help                display this help text and exit\n";
+
+/// @param context: execution context. @param args: command-line arguments.
 fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String]) -> u8 {
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
@@ -586,6 +645,14 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
             return 2;
         }
     };
+    if o.version {
+        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
+        return 0;
+    }
+    if o.help {
+        let _ = write!(context.stdout(), "{HELP}");
+        return 0;
+    }
     for (t, _) in &o.types {
         if !TYPES.iter().any(|(n, _)| n == t) {
             complain(&format!("error parsing flag -t: unrecognized file type: {t}"));
@@ -629,7 +696,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                     walked = true;
                     let git = in_git_tree(&path);
                     let mut stack = Vec::new();
-                    walk(&o, &path, root, "", &mut stack, git, &mut files);
+                    walk(&o, &path, root, "", 0, &mut stack, git, &mut files);
                 }
                 Ok(_) => files.push((path, root.clone())),
                 Err(e) => {
@@ -721,6 +788,12 @@ mod tests {
         let o = parse(&args(&["-e", "a", "-e", "b", "-g", "*.txt"])).unwrap();
         assert_eq!((o.patterns.len(), o.globs.len(), o.paths.len()), (2, 1, 0));
         assert!(parse(&args(&[])).is_err());
+        assert!(parse(&args(&["--version"])).unwrap().version);
+        assert!(parse(&args(&["-V"])).unwrap().version);
+        assert!(parse(&args(&["--help"])).unwrap().help);
+        assert!(parse(&args(&["-h"])).unwrap().help);
+        assert_eq!(parse(&args(&["--max-depth", "2", "x"])).unwrap().max_depth, Some(2));
+        assert_eq!(parse(&args(&["--max-depth=1", "x"])).unwrap().max_depth, Some(1));
     }
 
     #[test]

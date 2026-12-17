@@ -1,0 +1,149 @@
+"""@param argv: command-line arguments; see --help. Differential test vs native tools."""
+
+import argparse
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+GREP_CASES = [
+    ["grep", "hello", "bin.dat"],
+    ["grep", "-I", "hello", "bin.dat"],
+    ["grep", "-a", "hello", "bin.dat"],
+    ["grep", "--binary-files=without-match", "hello", "bin.dat"],
+    ["grep", "--binary-files=text", "hello", "bin.dat"],
+    ["grep", "--binary-files=binary", "hello", "bin.dat"],
+    ["grep", "--binary-files=zzz", "hello", "bin.dat"],
+    ["grep", "-I", "-c", "hello", "bin.dat"],
+    ["grep", "-c", "hello", "bin.dat"],
+    ["grep", "-l", "hello", "bin.dat"],
+    ["grep", "-I", "-l", "hello", "bin.dat"],
+    ["grep", "-L", "hello", "bin.dat"],
+    ["grep", "-I", "-L", "hello", "bin.dat"],
+    ["grep", "-q", "hello", "bin.dat"],
+    ["grep", "-I", "-q", "hello", "bin.dat"],
+    ["grep", "-v", "hello", "bin.dat"],
+    ["grep", "-I", "-v", "hello", "bin.dat"],
+    ["grep", "-I", "hello", "txt.txt"],
+    ["grep", "-b", "hello", "txt.txt"],
+    ["grep", "-bn", "hello", "txt.txt"],
+    ["grep", "-bo", "hello", "txt.txt"],
+    ["grep", "-b", "-B1", "hello x", "txt.txt"],
+    ["grep", "--label=LBL", "-H", "hello", "-"],
+    ["grep", "-I", "-H", "hello", "bin.dat", "txt.txt"],
+]
+JQ_CASES = [
+    ["jq", "-r", ".a", "in.json"],
+    ["jq", "-f", "f.jq", "in.json"],
+    ["jq", "--from-file", "f.jq", "in.json"],
+]
+RG_CASES = [
+    ["rg", "--max-depth", "1", "hello", "tree"],
+    ["rg", "--max-depth=2", "hello", "tree"],
+    ["rg", "-n", "hello", "tree"],
+]
+VERSION_CASES = [
+    ["grep", "-V"],
+    ["grep", "--version"],
+    ["jq", "--version"],
+    ["jq", "-V"],
+    ["rg", "--version"],
+    ["rg", "-V"],
+]
+HELP_CASES = [
+    ["grep", "--help"],
+    ["jq", "--help"],
+    ["jq", "-h"],
+    ["rg", "--help"],
+    ["rg", "-h"],
+]
+
+
+def fixtures(folder):
+    """@param folder: fixture folder to fill."""
+    Path(folder, "bin.dat").write_bytes(b"hello\x00world\nhello again\nbye\n")
+    Path(folder, "txt.txt").write_bytes(b"bye\nhello x\nhello y\n")
+    Path(folder, "in.json").write_text('{"a": 1}\n')
+    Path(folder, "f.jq").write_text(".a\n")
+    Path(folder, "tree").mkdir()
+    Path(folder, "tree", "top.txt").write_text("hello top\n")
+    Path(folder, "tree", "sub").mkdir()
+    Path(folder, "tree", "sub", "deep.txt").write_text("hello deep\n")
+
+
+def run(argv, cwd, stdin=b""):
+    """@param argv: command. @param cwd: folder. @param stdin: input bytes. @returns (status, stdout, stderr)."""
+    done = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def normalised(data):
+    """@param data: output bytes. @returns bytes with NUL shown as newline."""
+    return data.replace(b"\x00", b"\n")
+
+
+def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
+    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @returns failure text or None."""
+    native = run(argv, cwd, stdin)
+    command = " ".join(shlex.quote(word) for word in argv)
+    ours = run([lajush, "run", command], cwd, stdin)
+    if native[0] != ours[0]:
+        return f"{command}: status native {native[0]} vs lajush {ours[0]}"
+    native_out = b"\n".join(sorted(normalised(native[1]).splitlines())) if sort_lines else normalised(native[1])
+    ours_out = b"\n".join(sorted(normalised(ours[1]).splitlines())) if sort_lines else normalised(ours[1])
+    if native_out != ours_out:
+        return f"{command}: stdout native {native[1]!r} vs lajush {ours[1]!r}"
+    if normalised(native[2]) != normalised(ours[2]):
+        return f"{command}: stderr native {native[2]!r} vs lajush {ours[2]!r}"
+    return None
+
+
+def check_shape(lajush, argv, cwd, needle):
+    """@param lajush: binary. @param argv: command. @param cwd: folder. @param needle: expected word. @returns failure text or None."""
+    command = " ".join(shlex.quote(word) for word in argv)
+    status, stdout, stderr = run([lajush, "run", command], cwd)
+    if status != 0 or needle.encode() not in stdout:
+        return f"{command}: status {status}, stdout {stdout!r}, stderr {stderr!r}"
+    return None
+
+
+def main(argv=None):
+    """@param argv: arguments or None for sys.argv. @returns exit status."""
+    parser = argparse.ArgumentParser(description="Differential test against native grep/jq/rg")
+    parser.add_argument("--lajush", required=True)
+    args = parser.parse_args(argv)
+    lajush = str(Path(args.lajush).resolve())
+    failures = []
+    skipped = []
+    with tempfile.TemporaryDirectory() as cwd:
+        fixtures(cwd)
+        groups = [("grep", GREP_CASES), ("jq", JQ_CASES), ("rg", RG_CASES)]
+        for tool, cases in groups:
+            if shutil.which(tool) is None:
+                skipped.append(tool)
+                continue
+            for case in cases:
+                stdin = b"hello x\n" if case[-1] == "-" else b""
+                failure = compare(lajush, case, cwd, stdin, sort_lines=(tool == "rg"))
+                if failure:
+                    failures.append(failure)
+        for case in VERSION_CASES:
+            failure = check_shape(lajush, case, cwd, case[0])
+            if failure:
+                failures.append(failure)
+        for case in HELP_CASES:
+            failure = check_shape(lajush, case, cwd, "Usage")
+            if failure:
+                failures.append(failure)
+    for tool in skipped:
+        print(f"SKIP native {tool} not installed; its cases were not compared")
+    for failure in failures:
+        print(f"FAIL {failure}")
+    print(f"differential: {len(failures)} failures, skipped tools: {skipped or 'none'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

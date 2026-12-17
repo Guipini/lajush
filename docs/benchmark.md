@@ -54,3 +54,39 @@ Review date: 16 December 2026
 - **Tool time only.** The new-process columns time starting the process and running the command, nothing around it; none of these times include the agent's round trip.
 
 **No row is lost in this run:** lajush wins all 28. `true` measures the cost of a call itself: 0.246 ms here, against fastsh v1.4.2's 0.301 ms, 36.8 ms for a new Git Bash process and 275 ms for a new `pwsh` process.
+
+## Linux benchmark gate
+
+The `bench-linux` workflow runs on every push and pull request to
+`dev` and on demand. It builds the release binary on an Ubuntu runner,
+runs the GNU differential test (`tools/differential_gnu.py`: the
+built-in `grep`, `jq` and `rg` against the native tools where
+installed, comparing status, stdout and stderr), then measures with
+`tools/bench_linux.py`:
+
+- cold CLI: `lajush run true` and `lajush run echo hello`, each a new
+  process, against `bash -c` with the same command;
+- MCP warm: `true` and `echo hello` through one resident MCP server;
+- `run_batch` with 20 `echo x` commands over MCP and over the CLI,
+  against 20 sequential `bash -c` processes;
+- resident memory of the idle MCP server and the largest cold child;
+- reply bytes for `seq 1 100000` over MCP and the CLI against native
+  bash (a token proxy of bytes/4 is reported alongside).
+
+Method and limits: five rounds per lane, samples interleaved between
+lajush and native within each round so both share runner load; the
+reported p50 is the median of the per-round medians and p95 covers all
+samples. Shared runners are noisy, so the gate thresholds are set to
+catch order-of-magnitude regressions only (for example MCP warm
+`true` at most 5 ms and no slower than a cold native bash; cold CLI
+at most the larger of 25 ms and six times native bash; the
+`seq 1 100000` MCP reply at most 8192 bytes). p95 is reported, not
+gated. A passing gate therefore means "no large regression on this
+runner", not a precise speed claim; the raw samples summary
+(`bench-linux.json`) and table (`bench-linux.md`) are uploaded as the
+`bench-linux` artifact and written to the run summary.
+
+On Linux the warm MCP path is the default fast path for agents; the
+cold CLI pays a fresh process per command (roughly 3 ms more than a
+new native bash for small commands in local measurement). See
+[MCP reference](mcp.md) for the measured figures and their limits.
