@@ -128,10 +128,10 @@ fn scan_into(
             let &(full, takes_value) = match (exact, matches.as_slice()) {
                 (Some(exact), _) => exact,
                 (None, [one]) => *one,
-                (None, []) => return Err(format!("unrecognized option '--{name}'")),
+                (None, []) => return Err(format!("unrecognized option '--{long}'")),
                 (None, _) => {
                     let list: String = matches.iter().map(|(l, _)| format!(" '--{l}'")).collect();
-                    return Err(format!("option '--{name}' is ambiguous; possibilities:{list}"));
+                    return Err(format!("option '--{long}' is ambiguous; possibilities:{list}"));
                 }
             };
             let value = match (takes_value, inline) {

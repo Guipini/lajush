@@ -147,7 +147,9 @@ fn parse(args: &[String]) -> Result<Options, String> {
     let mut positional = Vec::new();
     let mut i = 0;
     let mut options_end = false;
-    let number = |flag: &str, v: &str| v.parse::<u64>().map_err(|_| format!("invalid value '{v}' for '{flag}': not a number"));
+    let number = |flag: &str, v: &str| {
+        v.parse::<u64>().map_err(|e| format!("error parsing flag {flag}: value is not a valid number: {e}"))
+    };
     while i < args.len() {
         let a = args[i].as_str();
         i += 1;
@@ -233,7 +235,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "-f" | "--file" => o.pattern_files.push(value()?),
             "-t" | "--type" => o.types.push((value()?, true)),
             "-T" | "--type-not" => o.types.push((value()?, false)),
-            "-g" | "--glob" => o.globs.push((value()?, false)),
+            "-g" | "--glob" => {
+                let glob = value()?;
+                if !glob.is_empty() {
+                    o.globs.push((glob, false));
+                }
+            }
             "--iglob" => o.globs.push((value()?, true)),
             "-m" | "--max-count" => o.max_count = Some(number(&name, &value()?)?),
             "-A" | "--after-context" => o.after = number(&name, &value()?)? as usize,
@@ -242,7 +249,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 let n = number(&name, &value()?)? as usize;
                 (o.before, o.after) = (n, n);
             }
-            "-j" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" => {
+            "-j" | "--threads" => {
+                let _ = number(&name, &value()?)?;
+            }
+            "--color" | "--colors" | "--sort" | "--sortr" => {
                 let _ = value()?;
             }
             "--ignore-case" => o.case = Case::Insensitive,
@@ -590,15 +600,22 @@ impl<W: Write> Printer<'_, W> {
             }
             if !explicit {
                 match o.mode {
-                    Mode::FilesWithout | Mode::Count => return Ok(false),
+                    Mode::FilesWithout => return Ok(o.max_count == Some(0)),
+                    Mode::Count => return Ok(false),
                     Mode::FilesWith | Mode::Quiet if at < 65536 => return Ok(false),
                     Mode::Lines if at < 65536 => return Ok(false),
                     Mode::Lines => {
+                        if o.invert {
+                            return Ok(false);
+                        }
                         while let Some(last) = selected.last() {
                             if *last < cutoff {
                                 break;
                             }
                             selected.pop();
+                        }
+                        if selected.is_empty() {
+                            return Ok(false);
                         }
                         if matched {
                             binary_note = Some(format!(

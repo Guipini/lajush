@@ -70,9 +70,9 @@ fn indent_text(text: &str) -> Result<String, String> {
     };
     let mut value: i64 = 0;
     for byte in digits.bytes().take_while(u8::is_ascii_digit) {
-        value = value.wrapping_mul(10).wrapping_add(i64::from(byte - b'0'));
+        value = value.saturating_mul(10).saturating_add(i64::from(byte - b'0'));
     }
-    match (sign.wrapping_mul(value)) as i32 {
+    match (sign.saturating_mul(value)) as i32 {
         -1 => Ok("\t".to_owned()),
         n @ 0..=7 => Ok(" ".repeat(n as usize)),
         _ => Err("--indent takes a number between -1 and 7".to_owned()),
@@ -187,29 +187,28 @@ fn usage(io: &mut Io, message: &str) -> u8 {
 }
 
 /// @param io: streams and files. @param o: parsed options.
-fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Option<(String, u8)>) {
+fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     let mut texts: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut failure: Option<(String, u8)> = None;
+    let mut failures: Vec<(String, u8)> = Vec::new();
     if o.files.is_empty() {
         if !o.null_input {
             let data = match io.read_all("-") {
                 Ok(data) => data,
-                Err(e) => return (Vec::new(), Some((format!("<stdin>: {}", os_error_text(&e)), 2))),
+                Err(e) => return (Vec::new(), vec![(format!("<stdin>: {}", os_error_text(&e)), 2)]),
             };
             texts.push(("<stdin>".to_owned(), data));
         }
-    } else {
+    } else if !o.null_input {
         for name in &o.files {
             match io.read_all(name) {
                 Ok(data) => texts.push((name.clone(), data)),
                 Err(e) => {
                     let text = os_error_text(&e);
-                    failure = Some(if text == "Is a directory" {
-                        (String::new(), 2)
+                    failures.push(if text == "Is a directory" {
+                        ("error: Is a directory".to_owned(), 2)
                     } else {
                         (format!("error: Could not open file {name}: {text}"), 2)
                     });
-                    break;
                 }
             }
         }
@@ -229,24 +228,42 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Option<(String, u8)>) {
             let text = String::from_utf8_lossy(&data);
             match crate::yaml::read(&text) {
                     Ok(read) => values.extend(read),
-                    Err(e) => return (values, Some((format!("{e} (while parsing {name})"), 2))),
+                    Err(e) => return finish_inputs(values, failures, o, Some((format!("{e} (while parsing {name})"), 2))),
                 }
             continue;
         }
         for v in jaq_json::read::parse_many(&data) {
             match v {
                 Ok(v) => values.push(v),
-                Err(e) => return (values, Some((format!("{e} (while parsing {name})"), 2))),
+                Err(e) => return finish_inputs(values, failures, o, Some((format!("parse error: {e}"), 5))),
             }
         }
     }
+    finish_inputs(values, failures, o, None)
+}
+
+/// @param values: values read. @param failures: open failures. @param o: options. @param last: parse failure.
+fn finish_inputs(
+    values: Vec<Val>,
+    mut failures: Vec<(String, u8)>,
+    o: &Options,
+    last: Option<(String, u8)>,
+) -> (Vec<Val>, Vec<(String, u8)>) {
+    if let Some(failure) = last {
+        failures.push(failure);
+    }
+    if values.is_empty() && !o.slurp && failures.iter().all(|(m, _)| m == "error: Is a directory") {
+        for (message, _) in &mut failures {
+            message.clear();
+        }
+    }
     if o.null_input {
-        return (vec![Val::Null], failure);
+        return (vec![Val::Null], failures);
     }
     if o.slurp && !o.raw_input {
-        return (vec![values.into_iter().collect()], failure);
+        return (vec![values.into_iter().collect()], failures);
     }
-    (values, failure)
+    (values, failures)
 }
 
 const HELP: &str = "Usage:\tjq [options] <jq filter> [file...]\n\
@@ -367,7 +384,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let (values, input_failure) = inputs(io, &o);
+    let (values, input_failures) = inputs(io, &o);
     let pp = jaq_json::write::Pp {
         indent: if o.compact { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
         sort_keys: o.sort_keys,
@@ -410,9 +427,13 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             }
         }
     }
-    if let Some((message, status)) = input_failure {
-        if !message.is_empty() {
-            let _ = writeln!(io.err, "jq: {message}");
+    if !input_failures.is_empty() {
+        let mut status = 2;
+        for (message, code) in &input_failures {
+            if !message.is_empty() {
+                let _ = writeln!(io.err, "jq: {message}");
+            }
+            status = *code;
         }
         return status;
     }

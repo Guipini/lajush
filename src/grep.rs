@@ -37,7 +37,7 @@ use crate::gnu_regex::{self, Syntax};
 /// `grep`'s options.
 const SPEC: Spec = Spec {
     flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbU",
-    valued: "efmABCd",
+    valued: "efmABCdD",
     optional: &["color", "colour"],
     long: &[
         ("after-context", true),
@@ -46,6 +46,7 @@ const SPEC: Spec = Spec {
         ("context", true),
         ("recursive", false),
         ("include", true),
+        ("extended-regexp", false),
         ("exclude", true),
         ("exclude-dir", true),
         ("color", false),
@@ -53,6 +54,7 @@ const SPEC: Spec = Spec {
         ("group-separator", true),
         ("no-group-separator", false),
         ("extended-regexp", false),
+        ("fixed-regexp", false),
         ("fixed-strings", false),
         ("perl-regexp", false),
         ("regexp", true),
@@ -268,7 +270,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 Some(_) => color_help = true,
             },
             Item::Short('E', _) | Item::Long("extended-regexp", _) => o.kind = Kind::Extended,
-            Item::Short('F', _) | Item::Long("fixed-strings", _) => o.kind = Kind::Fixed,
+            Item::Short('F', _) | Item::Long("fixed-strings" | "fixed-regexp", _) => o.kind = Kind::Fixed,
             Item::Short('G', _) | Item::Long("basic-regexp", _) => o.kind = Kind::Basic,
             Item::Short('P', _) | Item::Long("perl-regexp", _) => {
                 unsupported = Some(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));
@@ -323,7 +325,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 }
             }
             Item::Long("label", Some(name)) => o.label = Some(name),
-            Item::Long("devices", Some(method)) => match method.as_str() {
+            Item::Short('D', Some(method)) | Item::Long("devices", Some(method)) => match method.as_str() {
                 "read" => o.devices_skip = false,
                 "skip" => o.devices_skip = true,
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
@@ -1203,7 +1205,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
             let searched = if file == "-" {
                 search.whole_input(&mut context.stdin(), o.label.as_deref().unwrap_or(STDIN_NAME))
             } else if let Some(mut input) = device(context, file) {
-                if search.skipped(file, true, false) { Ok(()) } else { search.whole_input(&mut input, file) }
+                if o.devices_skip || search.skipped(file, true, false) { Ok(()) } else { search.whole_input(&mut input, file) }
             } else {
                 search.operand(&context.shell.absolute_path(file), file)
             };
