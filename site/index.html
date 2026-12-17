@@ -3,251 +3,157 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>lajush — one executable, warm shell for agents</title>
+<title>lajush — warm shell for agents</title>
 <meta name="description" content="lajush runs bash command lines for AI agents on Windows and Linux, served over MCP as run and run_batch. Work in progress, v0.0.10.">
 <style>
-/* lajush spec-sheet identity: warm paper, ink, ember. Tokens first. */
+/* lajush datasheet: paper, ink, ember. Ledger rules, radius 2px, no capsules. */
 :root{
-  --paper:#faf5ec; --surface:#fffdf8; --ink:#1b1510; --muted:#5c5042;
-  --ember:#a93a0c; --ember-deep:#8a2e08; --ember-soft:#f6e3d3;
-  --warn-bg:#f7e8c8; --warn-ink:#6e3b00;
-  --panel:#1b1510; --panel-ink:#f7f0e2; --panel-muted:#cdbfa8; --panel-ember:#ffa26b;
-  --rule:#d8cbb6; --rule-strong:#1b1510; --focus:#a93a0c;
+  color-scheme:light dark;
+  --paper:#f7f3ea; --surface:#fffdf7; --ink:#1c1712; --muted:#57493a;
+  --ember:#9c3408; --ember-deep:#7e2a06; --on-ember:#fff8ee; --ember-soft:#f3ddc9;
+  --panel:#1c1712; --panel-ink:#f5eedd; --panel-muted:#cdbfa8; --panel-ember:#ffa26b;
+  --rule:#d6c8b2; --focus:#9c3408;
   --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
   --mono:ui-monospace,"Cascadia Mono",Consolas,"SF Mono",Menlo,monospace;
-  --t-xs:.75rem; --t-sm:.875rem; --t-base:1.0625rem; --t-lg:1.25rem;
-  --t-xl:1.75rem; --t-display:clamp(2.75rem,7vw,4.75rem);
-  --s1:.25rem; --s2:.5rem; --s3:.75rem; --s4:1rem; --s6:1.5rem;
-  --s8:2rem; --s12:3rem; --s16:4rem;
-  --radius:4px; --wrap:70rem;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --paper:#16120e; --surface:#1e1913; --ink:#f2e9da; --muted:#c4b49c;
+    --ember:#ffa26b; --ember-deep:#ffb98a; --on-ember:#2a1503; --ember-soft:#3d2817;
+    --panel:#0f0c09; --rule:#4a3d2d; --focus:#ffa26b;
+  }
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
-body{
-  margin:0; color:var(--ink); font-family:var(--sans);
-  font-size:var(--t-base); line-height:1.55;
-  background:
-    repeating-linear-gradient(to bottom,transparent 0 31px,rgb(27 21 16/.045) 31px 32px),
-    var(--paper);
-}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:1.0625rem;line-height:1.55}
 ::selection{background:var(--ember-soft)}
-a{color:var(--ember-deep); text-underline-offset:.18em}
-:focus-visible{outline:3px solid var(--focus); outline-offset:3px; border-radius:2px}
-code{font-family:var(--mono); font-size:.94em}
-.skip{
-  position:absolute; left:var(--s4); top:-4rem; z-index:2;
-  background:var(--ink); color:var(--panel-ink); padding:var(--s3) var(--s4);
-  font-family:var(--mono); font-size:var(--t-sm);
-}
-.skip:focus{top:var(--s4); color:var(--panel-ink)}
-.wrap{max-width:var(--wrap); margin:0 auto; padding:0 var(--s6)}
-
-/* Shared components */
-.label{
-  font-family:var(--mono); font-size:var(--t-xs); font-weight:700;
-  letter-spacing:.14em; text-transform:uppercase; color:var(--muted);
-}
+a{color:var(--ember-deep);text-underline-offset:.18em}
+@media (prefers-color-scheme:dark){a{color:var(--ember)}}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px;border-radius:2px}
+code{font-family:var(--mono);font-size:.94em}
+.skip{position:absolute;left:1rem;top:-4rem;z-index:2;background:var(--ink);color:var(--paper);padding:.75rem 1rem;font-family:var(--mono);font-size:.875rem}
+.skip:focus{top:1rem;color:var(--paper)}
+.wrap{max-width:70rem;margin:0 auto;padding:0 1.5rem}
+.label{font-family:var(--mono);font-size:.75rem;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
 .label--ember{color:var(--ember)}
-.btn{
-  display:inline-flex; align-items:center; gap:var(--s2);
-  min-height:3rem; padding:var(--s3) var(--s6);
-  border:2px solid var(--ink); border-radius:var(--radius);
-  font-family:var(--mono); font-size:var(--t-sm); font-weight:700;
-  letter-spacing:.06em; text-transform:uppercase; text-decoration:none;
-  transition:transform .12s ease,background .12s ease,color .12s ease;
-}
-.btn--primary{background:var(--ember); border-color:var(--ember); color:#fff8ee}
-.btn--primary:hover{background:var(--ember-deep); border-color:var(--ember-deep)}
-.btn--ghost{background:transparent; color:var(--ink)}
-.btn--ghost:hover{background:var(--ink); color:var(--panel-ink)}
-.btn:active{transform:translateY(1px)}
-.status-note{
-  display:inline-flex; align-items:center; gap:var(--s2);
-  min-height:2rem; padding:var(--s1) var(--s3);
-  border:1.5px solid var(--ink); border-radius:var(--radius);
-  font-family:var(--mono); font-size:var(--t-xs); font-weight:700;
-  letter-spacing:.08em; text-transform:uppercase; background:var(--surface); white-space:nowrap;
-}
-.status-note--warn{background:var(--warn-bg); color:var(--warn-ink); border-color:var(--warn-ink)}
-.tag{
-  display:inline-block; padding:var(--s1) var(--s2);
-  background:var(--warn-bg); color:var(--warn-ink);
-  border:1.5px solid var(--warn-ink); border-radius:var(--radius);
-  font-family:var(--mono); font-size:var(--t-xs); font-weight:700;
-  letter-spacing:.08em; text-transform:uppercase; white-space:nowrap;
-}
-.panel{
-  background:var(--panel); color:var(--panel-ink);
-  border:2px solid var(--ink); border-radius:var(--radius);
-  box-shadow:8px 8px 0 var(--ember-soft);
-}
-.row-list{list-style:none; margin:0; padding:0; border-top:2px solid var(--rule-strong)}
-.row{
-  display:grid; gap:var(--s2) var(--s6); align-items:baseline;
-  padding:var(--s6) var(--s2); border-bottom:1px solid var(--rule);
-}
-.row:hover{background:var(--surface)}
-.row__index{font-family:var(--mono); font-size:var(--t-sm); font-weight:700; color:var(--ember)}
-.row__name{font-family:var(--mono); font-size:var(--t-lg); font-weight:700; margin:0}
-.row__desc{color:var(--muted); margin:0; max-width:38rem}
-.row__desc strong{color:var(--ink)}
-.row__side{font-family:var(--mono); font-size:var(--t-sm); color:var(--muted); overflow-wrap:anywhere}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:3rem;padding:.75rem 1.5rem;border:2px solid var(--ink);border-radius:2px;font-family:var(--mono);font-size:.875rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;text-decoration:none}
+.btn--primary{background:var(--ember);border-color:var(--ember);color:var(--on-ember)}
+.btn--primary:hover{background:var(--ember-deep);border-color:var(--ember-deep);color:var(--on-ember)}
+@media (prefers-color-scheme:dark){.btn--primary:hover{color:var(--on-ember)}}
+.text-link{display:inline-flex;align-items:center;min-height:2.75rem;padding:.5rem .25rem;font-family:var(--mono);font-size:.875rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase}
 
-/* Header */
-.topbar{border-bottom:2px solid var(--rule-strong)}
-.topbar__in{display:flex; align-items:center; justify-content:space-between; gap:var(--s4); flex-wrap:wrap}
-.logo{
-  display:inline-flex; align-items:center; min-height:3.5rem;
-  font-family:var(--mono); font-size:1.5rem; font-weight:800;
-  letter-spacing:-.03em; color:var(--ink); text-decoration:none;
-}
+/* Header: one row, anchor links, every target at least 44px */
+.topbar{border-bottom:2px solid var(--ink)}
+.topbar__in{display:flex;align-items:center;justify-content:space-between;gap:.5rem 1rem;flex-wrap:wrap}
+.logo{display:inline-flex;align-items:center;min-height:3rem;font-family:var(--mono);font-size:1.375rem;font-weight:800;letter-spacing:-.03em;color:var(--ink);text-decoration:none}
 .logo__cursor{color:var(--ember)}
-.nav{display:flex; flex-wrap:wrap; gap:var(--s1) var(--s2)}
-.nav a{
-  display:inline-flex; align-items:center; min-height:2.75rem;
-  padding:var(--s2) var(--s3); color:var(--ink); text-decoration:none;
-  font-family:var(--mono); font-size:var(--t-sm); font-weight:700;
-  letter-spacing:.08em; text-transform:uppercase;
-}
-.nav a:hover{color:var(--ember-deep); text-decoration:underline; text-underline-offset:.3em}
+.nav{display:flex;flex-wrap:wrap}
+.nav a{display:inline-flex;align-items:center;min-height:2.75rem;padding:.5rem .75rem;color:var(--ink);text-decoration:none;font-family:var(--mono);font-size:.875rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase}
+.nav a:hover{color:var(--ember-deep);text-decoration:underline;text-underline-offset:.3em}
+@media (prefers-color-scheme:dark){.nav a:hover{color:var(--ember)}}
 
-/* Hero: title left, datasheet right */
-.hero{
-  display:grid; grid-template-columns:minmax(0,1.5fr) minmax(16rem,1fr);
-  gap:var(--s8) var(--s12); padding:var(--s16) 0 var(--s12);
-}
-.hero h1{
-  margin:var(--s4) 0 var(--s6); font-size:var(--t-display);
-  line-height:1.02; letter-spacing:-.035em; font-weight:800;
-}
-.hero h1 .warm{color:var(--ember); box-shadow:inset 0 -.14em 0 var(--ember-soft)}
-.lead{margin:0; font-size:var(--t-lg); color:var(--muted); max-width:34rem}
+/* Hero: claim left, datasheet ledger right */
+.hero{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(16rem,1fr);gap:2rem 3rem;padding:2.5rem 0 2rem}
+.hero h1{margin:.75rem 0 1rem;font-size:clamp(2.375rem,6vw,3.625rem);line-height:1.04;letter-spacing:-.035em;font-weight:800}
+.hero h1 .warm{color:var(--ember)}
+.lead{margin:0;font-size:1.1875rem;color:var(--muted);max-width:34rem}
 .lead strong{color:var(--ink)}
-.cta{display:flex; flex-wrap:wrap; gap:var(--s3); margin-top:var(--s8)}
-.spec{align-self:start; border:2px solid var(--ink); background:var(--surface); border-radius:var(--radius)}
-.spec__head{
-  display:flex; justify-content:space-between; align-items:center; gap:var(--s3);
-  padding:var(--s3) var(--s4); border-bottom:2px solid var(--ink);
-}
+.cta{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-top:1.5rem}
+.spec{align-self:start;border:2px solid var(--ink);background:var(--surface);border-radius:2px}
+.spec__head{padding:.75rem 1rem;border-bottom:2px solid var(--ink)}
 .spec dl{margin:0}
-.spec__row{
-  display:grid; grid-template-columns:7.5rem 1fr; gap:var(--s4);
-  padding:var(--s3) var(--s4); border-bottom:1px solid var(--rule);
-}
+.spec__row{display:grid;grid-template-columns:7rem 1fr;gap:1rem;padding:.625rem 1rem;border-bottom:1px solid var(--rule)}
 .spec__row:last-child{border-bottom:0}
-.spec dt{font-family:var(--mono); font-size:var(--t-xs); font-weight:700; letter-spacing:.12em; text-transform:uppercase; color:var(--muted); padding-top:.2rem}
-.spec dd{margin:0; font-weight:600}
-.spec dd code{font-weight:700}
+.spec dt{font-family:var(--mono);font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:var(--muted);padding-top:.2rem}
+.spec dd{margin:0;font-weight:600}
 
-/* Terminal session panel */
-.session{margin:0 0 var(--s16)}
-.session__head{
-  display:flex; justify-content:space-between; align-items:center; gap:var(--s3); flex-wrap:wrap;
-  padding:var(--s3) var(--s4); border-bottom:1px solid rgb(247 240 226/.25);
-}
+/* Terminal panel: flat, no shadow, no window chrome */
+.session{margin:0 0 3rem;background:var(--panel);color:var(--panel-ink);border:2px solid var(--ink);border-radius:2px}
+.session__head{display:flex;justify-content:space-between;align-items:baseline;gap:.5rem 1rem;flex-wrap:wrap;padding:.625rem 1rem;border-bottom:1px solid rgb(245 238 221/.28)}
 .session__head .label{color:var(--panel-muted)}
-.session__status{font-family:var(--mono); font-size:var(--t-xs); font-weight:700; letter-spacing:.1em; text-transform:uppercase; color:var(--panel-ember)}
-.session pre{
-  margin:0; padding:var(--s6) var(--s4); white-space:pre-wrap; overflow-wrap:anywhere;
-  font-family:var(--mono); font-size:.9375rem; line-height:1.9;
-}
-.session .ln{color:var(--panel-muted); user-select:none}
-.session .prompt{color:var(--panel-ember); font-weight:700}
+.session__status{font-family:var(--mono);font-size:.75rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--panel-ember)}
+.session pre{margin:0;padding:1rem;white-space:pre-wrap;overflow-wrap:anywhere;font-family:var(--mono);font-size:.9375rem;line-height:1.85}
+.session .ln{color:var(--panel-muted);user-select:none}
+.session .prompt{color:var(--panel-ember);font-weight:700}
 .session .note{color:var(--panel-muted)}
 
-/* Sections */
-section.block{margin-bottom:var(--s16)}
-.block__head{display:flex; align-items:baseline; flex-wrap:wrap; gap:var(--s3) var(--s4); margin-bottom:var(--s6)}
-.block__head h2{margin:0; font-size:var(--t-xl); letter-spacing:-.02em}
-.block__rule{flex:1; min-width:var(--s8); border-top:2px solid var(--rule-strong); transform:translateY(-.35rem)}
-.row--tool{grid-template-columns:3rem minmax(10rem,.8fr) minmax(0,1.6fr) minmax(12rem,1fr)}
-.row--step{grid-template-columns:3rem minmax(10rem,.8fr) minmax(0,1.6fr) auto}
-.row--limit{grid-template-columns:8.5rem minmax(0,1fr)}
+/* Ledger sections */
+section.block{margin-bottom:3rem;scroll-margin-top:1rem}
+.block__head{display:flex;align-items:baseline;flex-wrap:wrap;gap:.5rem 1rem;margin-bottom:1rem}
+.block__head h2{margin:0;font-size:1.5rem;letter-spacing:-.02em}
+.block__rule{flex:1;min-width:2rem;border-top:2px solid var(--ink);transform:translateY(-.3rem)}
+.row-list{list-style:none;margin:0;padding:0;border-top:2px solid var(--ink)}
+.row{display:grid;gap:.375rem 1.5rem;align-items:baseline;padding:1rem .25rem;border-bottom:1px solid var(--rule)}
+.row__index{font-family:var(--mono);font-size:.875rem;font-weight:700;color:var(--ember)}
+.row__name{font-family:var(--mono);font-size:1.125rem;font-weight:700;margin:0}
+.row__desc{color:var(--muted);margin:0;max-width:40rem}
+.row__desc strong{color:var(--ink)}
+.row__side{font-family:var(--mono);font-size:.875rem;color:var(--muted);overflow-wrap:anywhere}
+.row--tool{grid-template-columns:2.5rem minmax(9rem,.7fr) minmax(0,1.6fr) minmax(11rem,1fr)}
+.row--step{grid-template-columns:2.5rem minmax(9rem,.7fr) minmax(0,1.6fr) auto}
+.row--limit{grid-template-columns:8rem minmax(0,1fr)}
 .row--limit .row__desc{max-width:52rem}
-.block__foot{margin-top:var(--s6); display:flex; flex-wrap:wrap; gap:var(--s3); align-items:center}
-.text-link{
-  display:inline-flex; align-items:center; min-height:2.75rem; padding:var(--s2) var(--s1);
-  font-family:var(--mono); font-size:var(--t-sm); font-weight:700;
-  letter-spacing:.06em; text-transform:uppercase;
-}
+.limit__label{font-family:var(--mono);font-size:.8125rem;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ember)}
 
-/* Measured comparison: CSS bars, exact linear scale stated per chart */
-.measure{margin-top:var(--s8)}
-.measure h3{margin:0 0 var(--s2); font-size:var(--t-lg); letter-spacing:-.01em}
-.measure__meta{margin:0 0 var(--s4); color:var(--muted); max-width:52rem}
+/* Measured comparison: linear bars, scale stated, data table visible */
+.measure__meta{margin:0 0 1rem;color:var(--muted);max-width:54rem}
 .measure__meta strong{color:var(--ink)}
-.legend{display:flex; flex-wrap:wrap; gap:var(--s2) var(--s6); margin:0 0 var(--s4);
-  font-family:var(--mono); font-size:var(--t-sm); font-weight:700}
-.legend span{display:inline-flex; align-items:center; gap:var(--s2)}
-.swatch{width:1.75rem; height:.875rem; border:1.5px solid var(--ink); border-radius:2px}
+.legend{display:flex;flex-wrap:wrap;gap:.5rem 1.5rem;margin:0 0 1rem;font-family:var(--mono);font-size:.875rem;font-weight:700}
+.legend span{display:inline-flex;align-items:center;gap:.5rem}
+.swatch{width:1.75rem;height:.875rem;border:1.5px solid var(--ink);border-radius:2px}
 .swatch--solid,.bar--solid{background:var(--ember)}
-.swatch--hatch,.bar--hatch{
-  background:repeating-linear-gradient(45deg,var(--ink) 0 2px,var(--surface) 2px 7px)}
-.chart{border:2px solid var(--ink); background:var(--surface); border-radius:var(--radius);
-  padding:var(--s4); margin-bottom:var(--s4)}
-.bar-row{display:grid; grid-template-columns:9rem minmax(0,1fr) 5.25rem;
-  gap:var(--s2) var(--s3); align-items:center; padding:var(--s1) 0}
-.bar-row--group{margin-top:var(--s3)}
+.swatch--hatch,.bar--hatch{background:repeating-linear-gradient(45deg,var(--ink) 0 2px,var(--surface) 2px 7px)}
+.charts{display:grid;gap:1.5rem}
+@media (min-width:64rem){.charts--pair{grid-template-columns:1fr 1fr}.charts--pair .measure__meta{min-height:4.65rem}}
+.measure h3{margin:0 0 .25rem;font-size:1.125rem;letter-spacing:-.01em}
+.measure .measure__meta{margin-bottom:.75rem;font-size:.9375rem}
+.chart{border:2px solid var(--ink);background:var(--surface);border-radius:2px;padding:1rem}
+.bar-row{display:grid;grid-template-columns:8.5rem minmax(0,1fr) 4.75rem;gap:.5rem .75rem;align-items:center;padding:.1875rem 0}
+.bar-row--group{margin-top:.625rem}
 .bar-row--group:first-child{margin-top:0}
-.bar__label{font-family:var(--mono); font-size:var(--t-sm); font-weight:700; overflow-wrap:anywhere}
-.bar__label .who{color:var(--muted); font-weight:400}
-.bar__track{height:1.125rem; border-left:2px solid var(--ink);
-  background:repeating-linear-gradient(to right,transparent 0 calc(25% - 1px),var(--rule) calc(25% - 1px) 25%)}
-.bar{display:block; height:100%; min-width:3px; border:1.5px solid var(--ink); border-left:0; border-radius:0 2px 2px 0}
-.bar__value{font-family:var(--mono); font-size:var(--t-sm); font-weight:700; text-align:right}
-.axis{display:grid; grid-template-columns:9rem minmax(0,1fr) 5.25rem; gap:var(--s2) var(--s3);
-  margin-top:var(--s2); font-family:var(--mono); font-size:var(--t-xs); color:var(--muted)}
-.axis__ticks{display:flex; justify-content:space-between; border-top:1px solid var(--rule); padding-top:var(--s1)}
-.data-table{width:100%; table-layout:fixed; border-collapse:collapse; margin:var(--s4) 0 var(--s6);
-  font-family:var(--mono); font-size:var(--t-sm)}
-.data-table caption{text-align:left; font-family:var(--sans); font-weight:700;
-  padding-bottom:var(--s2)}
-.data-table th,.data-table td{overflow-wrap:anywhere; padding:var(--s2); border-bottom:1px solid var(--rule); text-align:right}
+.bar__label{font-family:var(--mono);font-size:.875rem;font-weight:700;overflow-wrap:anywhere}
+.bar__label .who{color:var(--muted);font-weight:400}
+.bar__track{height:1.125rem;border-left:2px solid var(--ink);background:repeating-linear-gradient(to right,transparent 0 calc(25% - 1px),var(--rule) calc(25% - 1px) 25%)}
+.bar{display:block;height:100%;min-width:3px;border:1.5px solid var(--ink);border-left:0;border-radius:0 2px 2px 0}
+.bar__value{font-family:var(--mono);font-size:.875rem;font-weight:700;text-align:right;font-variant-numeric:tabular-nums}
+.axis{display:grid;grid-template-columns:8.5rem minmax(0,1fr) 4.75rem;gap:.5rem .75rem;margin-top:.5rem;font-family:var(--mono);font-size:.75rem;color:var(--muted)}
+.axis__ticks{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:.25rem}
+.data-table{width:100%;table-layout:fixed;border-collapse:collapse;margin:1rem 0 1.5rem;font-family:var(--mono);font-size:.875rem;font-variant-numeric:tabular-nums}
+.data-table caption{text-align:left;font-family:var(--sans);font-weight:700;padding-bottom:.5rem}
+.data-table th,.data-table td{overflow-wrap:anywhere;padding:.5rem;border-bottom:1px solid var(--rule);text-align:right}
 .data-table th:first-child,.data-table td:first-child{text-align:left}
-.data-table thead th{border-bottom:2px solid var(--rule-strong); font-size:var(--t-xs);
-  letter-spacing:.08em; text-transform:uppercase; color:var(--muted)}
-.scope-note{margin-top:var(--s6); padding:var(--s4); border:1.5px solid var(--ink);
-  background:var(--surface); border-radius:var(--radius); max-width:52rem}
-.scope-note p{margin:0}
+.data-table thead th{border-bottom:2px solid var(--ink);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 
-/* Footer */
-footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
-.footer__in{display:flex; justify-content:space-between; align-items:center; gap:var(--s4); flex-wrap:wrap}
-.footer__meta{font-family:var(--mono); font-size:var(--t-sm); color:var(--muted)}
+footer{border-top:2px solid var(--ink);padding:1rem 0 2.5rem}
+.footer__in{display:flex;justify-content:space-between;align-items:center;gap:.5rem 1rem;flex-wrap:wrap}
+.footer__meta{font-family:var(--mono);font-size:.875rem;color:var(--muted)}
 
 @media (max-width:56rem){
-  .hero{grid-template-columns:1fr; padding-top:var(--s12)}
+  .hero{grid-template-columns:1fr;padding-top:2rem}
   .row--tool,.row--step{grid-template-columns:2.5rem 1fr}
   .row--tool .row__desc,.row--tool .row__side,
   .row--step .row__desc,.row--step .row__side{grid-column:1/-1}
-  .row--limit{grid-template-columns:1fr; gap:var(--s3)}
+  .row--limit{grid-template-columns:1fr;gap:.25rem}
 }
 @media (max-width:30rem){
-  .wrap{padding:0 var(--s4)}
-  .nav a{padding:var(--s2); font-size:.8125rem; letter-spacing:.04em}
-  .logo{font-size:1.25rem}
-  .cta .btn{flex:1 1 100%; justify-content:center}
-  .spec__row{grid-template-columns:6.5rem 1fr}
-  .session pre{font-size:.8125rem; line-height:1.8}
-  .panel{box-shadow:5px 5px 0 var(--ember-soft)}
-  .chart{padding:var(--s3)}
-  .bar-row,.axis{grid-template-columns:6rem minmax(0,1fr) 4rem}
+  .wrap{padding:0 1rem}
+  .nav a{padding:.5rem .5rem;font-size:.8125rem;letter-spacing:.04em}
+  .cta .btn{flex:1 1 100%}
+  .spec__row{grid-template-columns:6.25rem 1fr}
+  .session pre{font-size:.8125rem;line-height:1.8}
+  .chart{padding:.75rem}
+  .bar-row,.axis{grid-template-columns:5.75rem minmax(0,1fr) 3.875rem}
   .bar__label,.bar__value{font-size:.8125rem}
   .data-table{font-size:.75rem}
-  .data-table th,.data-table td{padding:var(--s2) var(--s1)}
+  .data-table th,.data-table td{padding:.5rem .25rem}
 }
-@media (prefers-reduced-motion:reduce){
-  html{scroll-behavior:auto}
-  .btn{transition:none}
-  .btn:active{transform:none}
-}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media (forced-colors:active){
-  .panel,.spec,.status-note,.tag,.btn,.chart,.scope-note{border:1.5px solid CanvasText; box-shadow:none}
-  .hero h1 .warm{box-shadow:none}
-  .bar,.swatch{border:1.5px solid CanvasText; forced-color-adjust:none}
+  .session,.spec,.btn,.chart{border:1.5px solid CanvasText}
+  .bar,.swatch{border:1.5px solid CanvasText;forced-color-adjust:none}
   .bar--solid,.swatch--solid{background:Highlight}
   .bar--hatch,.swatch--hatch{background:repeating-linear-gradient(45deg,CanvasText 0 2px,Canvas 2px 7px)}
-  .bar__track{border-left:2px solid CanvasText; background:none}
+  .bar__track{border-left:2px solid CanvasText;background:none}
 }
 </style>
 </head>
@@ -258,9 +164,9 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
   <div class="wrap topbar__in">
     <a class="logo" href="https://github.com/UntaDotMy/lajush" aria-label="lajush on GitHub">lajush<span class="logo__cursor" aria-hidden="true">_</span></a>
     <nav class="nav" aria-label="Primary">
-      <a href="https://github.com/UntaDotMy/lajush#install">Install</a>
-      <a href="https://github.com/UntaDotMy/lajush/releases">Releases</a>
-      <a href="https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md">Docs</a>
+      <a href="#tools">Tools</a>
+      <a href="#measured">Measured</a>
+      <a href="#limits">Limits</a>
       <a href="https://github.com/UntaDotMy/lajush">GitHub</a>
     </nav>
   </div>
@@ -274,17 +180,14 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
       <p class="lead">Runs <strong>bash command lines</strong> for AI agents on Windows and Linux, in a bash-compatible shell <strong>kept warm</strong> in the MCP core process. Built-ins start no new process per command.</p>
       <div class="cta">
         <a class="btn btn--primary" href="https://github.com/UntaDotMy/lajush#install">Install lajush →</a>
-        <a class="btn btn--ghost" href="https://github.com/UntaDotMy/lajush/releases">Download v0.0.10</a>
+        <a class="text-link" href="https://github.com/UntaDotMy/lajush/releases">Download v0.0.10 →</a>
       </div>
     </div>
     <aside class="spec" aria-label="lajush datasheet">
-      <div class="spec__head">
-        <span class="label">Datasheet</span>
-        <span class="status-note status-note--warn">● WIP</span>
-      </div>
+      <div class="spec__head"><span class="label">Datasheet</span></div>
       <dl>
-        <div class="spec__row"><dt>Version</dt><dd>v0.0.10 — work in progress</dd></div>
-        <div class="spec__row"><dt>Runtime</dt><dd>Native Rust · one executable</dd></div>
+        <div class="spec__row"><dt>Status</dt><dd>Work in progress</dd></div>
+        <div class="spec__row"><dt>Version</dt><dd>v0.0.10</dd></div>
         <div class="spec__row"><dt>Platforms</dt><dd>Windows x64 · Linux x86_64</dd></div>
         <div class="spec__row"><dt>MCP tools</dt><dd>2 — <code>run</code> · <code>run_batch</code></dd></div>
         <div class="spec__row"><dt>Licence</dt><dd>MIT</dd></div>
@@ -292,17 +195,17 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
     </aside>
   </div>
 
-  <figure class="panel session" aria-label="Example session">
+  <figure class="session" aria-label="Example session">
     <figcaption class="session__head">
       <span class="label">Session — shell kept warm</span>
-      <span class="session__status">● Warm</span>
+      <span class="session__status">Warm</span>
     </figcaption>
     <pre><code><span class="ln">01</span>  <span class="prompt">$</span> lajush run "git status --short"
 <span class="ln">02</span>  <span class="prompt">$</span> lajush run_batch "cargo test" "git diff --stat"
 <span class="ln">03</span>  <span class="note"># two MCP tools: run · run_batch — no new process per built-in</span></code></pre>
   </figure>
 
-  <section class="block" aria-labelledby="tools-h">
+  <section class="block" id="tools" aria-labelledby="tools-h">
     <div class="block__head">
       <span class="label label--ember">§01</span>
       <h2 id="tools-h">Two tools. That is the surface.</h2>
@@ -324,7 +227,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
     </ul>
   </section>
 
-  <section class="block" aria-labelledby="install-h">
+  <section class="block" id="install" aria-labelledby="install-h">
     <div class="block__head">
       <span class="label label--ember">§02</span>
       <h2 id="install-h">Install in three checks</h2>
@@ -346,30 +249,27 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
       <li class="row row--step">
         <span class="row__index">03</span>
         <h3 class="row__name">Preview</h3>
-        <p class="row__desc"><code>lajush install --dry-run</code> shows what would change before lajush is added as an MCP server to the agent clients it finds.</p>
+        <p class="row__desc"><code>lajush install --dry-run</code> shows what would change before lajush is added as an MCP server to the agent clients it finds. Full steps in the <a href="https://github.com/UntaDotMy/lajush#install">install guide</a> and <a href="https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md">docs</a>.</p>
         <span class="row__side">--dry-run first</span>
       </li>
     </ul>
-    <div class="block__foot">
-      <a class="btn btn--primary" href="https://github.com/UntaDotMy/lajush#install">Install guide →</a>
-      <a class="text-link" href="https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md">Docs →</a>
-    </div>
   </section>
 
-  <section class="block" aria-labelledby="measured-h">
+  <section class="block" id="measured" aria-labelledby="measured-h">
     <div class="block__head">
       <span class="label label--ember">§03</span>
       <h2 id="measured-h">Measured, not claimed</h2>
       <span class="block__rule" aria-hidden="true"></span>
     </div>
-    <p class="measure__meta"><strong>lajush v0.0.10 vs fastsh v1.5.0</strong> · Windows CI benchmark, run <code>49633653526</code> · p50 milliseconds, lower is faster. These are released v0.0.10 numbers, <strong>not current dev</strong>. Bar length is linear from zero on the scale stated under each chart.</p>
+    <p class="measure__meta"><strong>lajush v0.0.10 vs fastsh v1.5.0</strong> · Windows CI benchmark, run <code>49633653526</code> · p50 milliseconds, lower is faster. Released v0.0.10 numbers, <strong>not current dev</strong>. Bar length is linear from zero on the scale stated under each chart; exact values are in the tables.</p>
     <p class="legend"><span><span class="swatch swatch--solid" aria-hidden="true"></span> lajush (solid)</span><span><span class="swatch swatch--hatch" aria-hidden="true"></span> fastsh / bash (hatched)</span></p>
 
-    <div class="measure">
-      <h3>Windows CI — warm, shell already running</h3>
-      <p class="measure__meta">Scale 0–3.5 ms. Exact values in the data table below.</p>
-      <div class="chart" role="img" aria-label="Bar chart of Windows CI warm p50 in milliseconds, scale 0 to 3.5. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
-        <div aria-hidden="true">
+    <div class="charts charts--pair">
+      <div class="measure">
+        <h3>Windows CI — warm</h3>
+        <p class="measure__meta">Shell already running. Scale 0–3.5 ms.</p>
+        <div class="chart" role="img" aria-label="Bar chart of Windows CI warm p50 in milliseconds, scale 0 to 3.5. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
+          <div aria-hidden="true">
         <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:12.07%"></span></span><span class="bar__value">0.4224</span></div>
         <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:25.09%"></span></span><span class="bar__value">0.8783</span></div>
         <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:13.15%"></span></span><span class="bar__value">0.4603</span></div>
@@ -378,16 +278,16 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
         <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:31.25%"></span></span><span class="bar__value">1.0938</span></div>
         <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:15.85%"></span></span><span class="bar__value">0.5547</span></div>
         <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:91.13%"></span></span><span class="bar__value">3.1894</span></div>
-        <div class="axis" aria-hidden="true"><span></span><span class="axis__ticks"><span>0</span><span>1.75</span><span>3.5 ms</span></span><span></span></div>
+          <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>1.75</span><span>3.5 ms</span></span><span></span></div>
+          </div>
         </div>
       </div>
-    </div>
 
-    <div class="measure">
-      <h3>Windows CI — process-cold, fresh process</h3>
-      <p class="measure__meta">Scale 0–20 ms. No 5 ms maximum is claimed for fresh-process startup; cold p50 measured 7.9747–8.9092 ms for lajush in this run.</p>
-      <div class="chart" role="img" aria-label="Bar chart of Windows CI process-cold p50 in milliseconds, scale 0 to 20. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
-        <div aria-hidden="true">
+      <div class="measure">
+        <h3>Windows CI — process-cold</h3>
+        <p class="measure__meta">Fresh process. Scale 0–20 ms. No 5 ms maximum is claimed for fresh-process startup; cold p50 measured 7.9747–8.9092 ms for lajush in this run.</p>
+        <div class="chart" role="img" aria-label="Bar chart of Windows CI process-cold p50 in milliseconds, scale 0 to 20. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
+          <div aria-hidden="true">
         <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:40.24%"></span></span><span class="bar__value">8.0479</span></div>
         <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:68.36%"></span></span><span class="bar__value">13.6720</span></div>
         <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:39.87%"></span></span><span class="bar__value">7.9747</span></div>
@@ -396,20 +296,22 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
         <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:72.77%"></span></span><span class="bar__value">14.5545</span></div>
         <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:44.55%"></span></span><span class="bar__value">8.9092</span></div>
         <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:89.11%"></span></span><span class="bar__value">17.8229</span></div>
-        <div class="axis" aria-hidden="true"><span></span><span class="axis__ticks"><span>0</span><span>10</span><span>20 ms</span></span><span></span></div>
+          <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>10</span><span>20 ms</span></span><span></span></div>
+          </div>
         </div>
       </div>
-      <table class="data-table">
-        <caption>Windows CI data — lajush v0.0.10 vs fastsh v1.5.0, run 49633653526, p50 ms</caption>
-        <thead><tr><th scope="col">Command</th><th scope="col">lajush warm</th><th scope="col">fastsh warm</th><th scope="col">lajush cold</th><th scope="col">fastsh cold</th></tr></thead>
-        <tbody>
+    </div>
+
+    <table class="data-table">
+      <caption>Windows CI data — lajush v0.0.10 vs fastsh v1.5.0, run 49633653526, p50 ms</caption>
+      <thead><tr><th scope="col">Command</th><th scope="col">lajush warm</th><th scope="col">fastsh warm</th><th scope="col">lajush cold</th><th scope="col">fastsh cold</th></tr></thead>
+      <tbody>
           <tr><th scope="row">true</th><td>0.4224</td><td>0.8783</td><td>8.0479</td><td>13.6720</td></tr>
           <tr><th scope="row">echo</th><td>0.4603</td><td>0.9107</td><td>7.9747</td><td>13.2603</td></tr>
           <tr><th scope="row">head</th><td>0.4568</td><td>1.0938</td><td>8.4656</td><td>14.5545</td></tr>
           <tr><th scope="row">grep</th><td>0.5547</td><td>3.1894</td><td>8.9092</td><td>17.8229</td></tr>
-        </tbody>
-      </table>
-    </div>
+      </tbody>
+    </table>
 
     <div class="measure">
       <h3>Linux VM — cold loses, warm wins</h3>
@@ -419,7 +321,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
         <div class="bar-row bar-row--group"><span class="bar__label">cold <span class="who">lajush run</span></span><span class="bar__track"><span class="bar bar--solid" style="width:89.71%"></span></span><span class="bar__value">6.28</span></div>
         <div class="bar-row"><span class="bar__label">cold <span class="who">bash</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:44.86%"></span></span><span class="bar__value">3.14</span></div>
         <div class="bar-row bar-row--group"><span class="bar__label">warm <span class="who">lajush MCP</span></span><span class="bar__track"><span class="bar bar--solid" style="width:2.14%"></span></span><span class="bar__value">0.15</span></div>
-        <div class="axis" aria-hidden="true"><span></span><span class="axis__ticks"><span>0</span><span>3.5</span><span>7 ms</span></span><span></span></div>
+        <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>3.5</span><span>7 ms</span></span><span></span></div>
         </div>
       </div>
       <table class="data-table">
@@ -433,41 +335,35 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
     </div>
   </section>
 
-  <section class="block" aria-labelledby="limits-h">
+  <section class="block" id="limits" aria-labelledby="limits-h">
     <div class="block__head">
       <span class="label label--ember">§04</span>
-      <h2 id="limits-h">Known limitations</h2>
+      <h2 id="limits-h">Known limitations — read first</h2>
       <span class="block__rule" aria-hidden="true"></span>
-      <span class="status-note status-note--warn">Read first</span>
     </div>
     <ul class="row-list">
       <li class="row row--limit">
-        <span><span class="tag">Crash</span></span>
+        <span class="limit__label">Crash</span>
         <p class="row__desc"><strong>Single-process</strong> crash behaviour: a hard crash or self-kill can end the parent or MCP session and concurrent calls; final output may be lost.</p>
       </li>
       <li class="row row--limit">
-        <span><span class="tag">Unsigned</span></span>
+        <span class="limit__label">Unsigned</span>
         <p class="row__desc"><code>SHA256SUMS</code> is <strong>unsigned</strong> and comes from the same origin as the release.</p>
       </li>
+      <li class="row row--limit">
+        <span class="limit__label">Scope</span>
+        <p class="row__desc">macOS is not supported. A 24-hour soak was not run. <a href="https://github.com/UntaDotMy/lajush#known-limitations">Full limitations in the README</a>.</p>
+      </li>
     </ul>
-    <div class="scope-note">
-      <p><span class="label">Scope notes</span><br>
-      macOS is not supported. A 24-hour soak was not run.</p>
-    </div>
-    <div class="block__foot">
-      <a class="text-link" href="https://github.com/UntaDotMy/lajush#known-limitations">Full limitations in the README →</a>
-    </div>
   </section>
 </main>
 
 <footer>
   <div class="wrap footer__in">
-    <span class="footer__meta">lajush_ · MIT licence · WIP v0.0.10</span>
+    <span class="footer__meta">lajush_ · MIT licence · work in progress v0.0.10</span>
     <nav class="nav" aria-label="Footer">
       <a href="https://github.com/UntaDotMy/lajush/blob/dev/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/UntaDotMy/lajush/blob/dev/SECURITY.md">Security</a>
-      <a href="https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md">Docs</a>
-      <a href="https://github.com/UntaDotMy/lajush">GitHub</a>
     </nav>
   </div>
 </footer>
