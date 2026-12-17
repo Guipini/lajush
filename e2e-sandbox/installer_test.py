@@ -92,6 +92,28 @@ def curl_downloads_pinned(lines):
         '--proto "=https" --proto-redir "=https"' in line for line in lines)
 
 
+def job_timeouts(text):
+    """@param text - workflow YAML text."""
+    timeouts = {}
+    job = None
+    in_jobs = False
+    for line in text.splitlines():
+        if line == "jobs:":
+            in_jobs = True
+            continue
+        if in_jobs and line and not line.startswith(" "):
+            break
+        match = re.match(r"  ([A-Za-z0-9_-]+):$", line) if in_jobs else None
+        if match:
+            job = match.group(1)
+            timeouts[job] = None
+            continue
+        match = re.match(r"    timeout-minutes: (\d+)$", line)
+        if match and job is not None:
+            timeouts[job] = int(match.group(1))
+    return timeouts
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -118,6 +140,21 @@ def check_pinned_route():
     workflow_curls = workflow_curl_lines(ROOT / ".github" / "workflows")
     check("workflow curl downloads pin HTTPS and redirects",
           curl_downloads_pinned(workflow_curls), str(workflow_curls))
+    expected_timeouts = {
+        "ci.yml": {"test": 45, "linux": 30, "shim": 15, "installer": 30},
+        "code-comment-gate.yml": {"code-comments": 10},
+        "format.yml": {"format": 15},
+        "release.yml": {"check": 10, "build": 30, "publish": 15}}
+    for name, want in expected_timeouts.items():
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        got = job_timeouts(text)
+        check(f"{name} jobs bound their run time", got == want, str(got))
+    swapped = ("jobs:\n  first:\n    timeout-minutes: 30\n"
+               "  second:\n    timeout-minutes: 45\n")
+    check("job timeout assertion binds values to job names",
+          job_timeouts(swapped) == {"first": 30, "second": 45}
+          and job_timeouts(swapped) != {"first": 45, "second": 30},
+          str(job_timeouts(swapped)))
     with tempfile.TemporaryDirectory() as fixture:
         fixture = Path(fixture)
         (fixture / "pinned.yml").write_text(
