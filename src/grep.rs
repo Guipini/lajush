@@ -633,6 +633,8 @@ impl<'a, W: Write> Search<'a, W> {
         if self.o.null_data { 0 } else { b'\n' }
     }
 
+    /// @param o: options. @param m: matcher. @param out: output.
+    /// @param with_filename: show names. @param complain: error reporter.
     fn new(o: &'a Options, m: &'a Matcher, out: W, with_filename: bool, complain: &'a dyn Fn(&str, &str)) -> Self {
         let glob = |include: bool, g: &String| (include, g.chars().collect());
         Search {
@@ -764,7 +766,10 @@ impl<'a, W: Write> Search<'a, W> {
                 }
             }
         }
-        self.line_width = std::fs::metadata(path).map_or(20, |m| m.len().to_string().len());
+        self.line_width = match std::fs::metadata(path) {
+            Ok(meta) => meta.len().to_string().len(),
+            Err(_) => 20,
+        };
         match File::open(path) {
             Ok(mut f) => self.whole_input(&mut f, name),
             Err(e) => {
@@ -846,7 +851,10 @@ impl<'a, W: Write> Search<'a, W> {
                 let mut kept = 0;
                 while kept < self.o.before && beg > 0 && st.lastout != Some(beg) {
                     kept += 1;
-                    beg = memchr::memrchr(self.delim(), &buf[..beg - 1]).map_or(0, |at| at + 1);
+                    beg = match memchr::memrchr(self.delim(), &buf[..beg - 1]) {
+                        Some(at) => at + 1,
+                        None => 0,
+                    };
                 }
             }
             st.lastout = (st.lastout == Some(beg)).then_some(0);
@@ -870,7 +878,10 @@ impl<'a, W: Write> Search<'a, W> {
         if self.o.invert {
             let mut start = from;
             while start < block.len() && !maxed(st) {
-                let end = memchr::memchr(self.delim(), &block[start..]).map_or(block.len(), |i| start + i);
+                let end = match memchr::memchr(self.delim(), &block[start..]) {
+                    Some(i) => start + i,
+                    None => block.len(),
+                };
                 if self.m.is_match(block, start, end) {
                     st.matched_any = true;
                 } else if self.select(block, start, end, name, st)? {
@@ -889,8 +900,14 @@ impl<'a, W: Write> Search<'a, W> {
                 // An empty match after the last line end: no line there.
                 break;
             }
-            let start = memchr::memrchr(self.delim(), &block[pos..e]).map_or(pos, |i| pos + i + 1);
-            let end = memchr::memchr(self.delim(), &block[e..]).map_or(block.len(), |i| e + i);
+            let start = match memchr::memrchr(self.delim(), &block[pos..e]) {
+                Some(i) => pos + i + 1,
+                None => pos,
+            };
+            let end = match memchr::memchr(self.delim(), &block[e..]) {
+                Some(i) => e + i,
+                None => block.len(),
+            };
             if self.select(block, start, end, name, st)? {
                 return Ok(true);
             }
@@ -935,7 +952,10 @@ impl<'a, W: Write> Search<'a, W> {
                     if p <= bound {
                         break;
                     }
-                    p = memchr::memrchr(self.delim(), &block[..p - 1]).map_or(0, |at| at + 1);
+                    p = match memchr::memrchr(self.delim(), &block[..p - 1]) {
+                        Some(at) => at + 1,
+                        None => 0,
+                    };
                 }
                 if let Some(separator) = &self.o.group_separator
                     && self.used
@@ -945,7 +965,10 @@ impl<'a, W: Write> Search<'a, W> {
                     self.out.write_all(&[self.delim()]).map_err(Failure::Write)?;
                 }
                 while p < start {
-                    let line_end = memchr::memchr(self.delim(), &block[p..]).map_or(block.len(), |i| p + i);
+                    let line_end = match memchr::memchr(self.delim(), &block[p..]) {
+                        Some(i) => p + i,
+                        None => block.len(),
+                    };
                     self.line(block, p, line_end, false, name, st)?;
                     p = line_end + 1;
                 }
@@ -965,7 +988,10 @@ impl<'a, W: Write> Search<'a, W> {
         }
         let mut p = st.lastout.unwrap_or(0);
         while st.pending > 0 && p < lim {
-            let end = memchr::memchr(self.delim(), &block[p..]).map_or(block.len(), |i| p + i);
+            let end = match memchr::memchr(self.delim(), &block[p..]) {
+                Some(i) => p + i,
+                None => block.len(),
+            };
             self.line(block, p, end, false, name, st)?;
             st.pending -= 1;
             p = end + 1;
@@ -1256,8 +1282,17 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
             i += 1;
             continue;
         }
-        if arg.starts_with("--") && !SPEC.long.iter().any(|(name, _)| name.starts_with(arg[2..].split('=').next().unwrap_or(""))) {
-            break;
+        if arg.starts_with("--") {
+            let wanted = arg[2..].split('=').next().unwrap_or("");
+            let mut known = false;
+            for entry in SPEC.long {
+                if entry.0.starts_with(wanted) {
+                    known = true;
+                }
+            }
+            if !known {
+                break;
+            }
         }
     }
     None
@@ -1293,7 +1328,10 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     for (at, file) in &o.exclude_from {
         let read = if file == "-" {
             let mut text = String::new();
-            context.stdin().read_to_string(&mut text).map(|_| text)
+            match context.stdin().read_to_string(&mut text) {
+                Ok(_) => Ok(text),
+                Err(e) => Err(e),
+            }
         } else {
             std::fs::read_to_string(context.shell.absolute_path(file))
         };
