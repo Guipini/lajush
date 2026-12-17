@@ -99,6 +99,7 @@ struct Options {
     hidden: bool,
     no_ignore: bool,
     text: bool,
+    quiet: bool,
     action: Option<Action>,
     max_depth: Option<usize>,
     paths: Vec<String>,
@@ -140,6 +141,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         hidden: false,
         no_ignore: false,
         text: false,
+        quiet: false,
         action: None,
         max_depth: None,
         paths: Vec::new(),
@@ -225,7 +227,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 return Ok(v);
             }
             let v = args.get(i).cloned().ok_or_else(|| {
-                if matches!(name.as_str(), "-d" | "--max-depth") {
+                if matches!(name.as_str(), "-d" | "--max-depth" | "--color" | "--sort" | "--sortr" | "--colors") {
                     format!("missing value for flag {name}: missing argument for option '{name}'")
                 } else {
                     format!("flag '{name}' requires a value")
@@ -274,7 +276,16 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 }
             }
             "--colors" => {
-                let _ = value()?;
+                let spec = value()?;
+                let parts: Vec<&str> = spec.split(':').collect();
+                let valid = parts.len() == 3
+                    && matches!(parts[0], "path" | "line" | "column" | "match")
+                    && matches!(parts[1], "fg" | "bg" | "style");
+                if !valid {
+                    return Err(format!(
+                        "error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."
+                    ));
+                }
             }
             "--no-hidden" => o.hidden = false,
             "--no-follow" | "--no-trim" => {}
@@ -287,10 +298,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--word-regexp" => o.word = true,
             "--line-regexp" => o.line = true,
             "--invert-match" => o.invert = true,
-            "--count" => (o.mode, o.action) = (Mode::Count, None),
-            "--files-with-matches" => (o.mode, o.action) = (Mode::FilesWith, None),
-            "--files-without-match" => (o.mode, o.action) = (Mode::FilesWithout, None),
-            "--quiet" => (o.mode, o.action) = (Mode::Quiet, None),
+            "--count" => { o.mode = Mode::Count; if o.action == Some(Action::TypeList) { o.action = None; } },
+            "--files-with-matches" => { o.mode = Mode::FilesWith; if o.action == Some(Action::TypeList) { o.action = None; } },
+            "--files-without-match" => { o.mode = Mode::FilesWithout; if o.action == Some(Action::TypeList) { o.action = None; } },
+            "--quiet" => { o.quiet = true; if o.mode == Mode::Lines { o.mode = Mode::Quiet; } }
             "--files" => {
                 o.mode = Mode::ListFiles;
                 if o.action == Some(Action::TypeList) {
@@ -355,9 +366,9 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         'w' => o.word = true,
         'x' => o.line = true,
         'v' => o.invert = true,
-        'c' => (o.mode, o.action) = (Mode::Count, None),
-        'l' => (o.mode, o.action) = (Mode::FilesWith, None),
-        'q' => (o.mode, o.action) = (Mode::Quiet, None),
+        'c' => { o.mode = Mode::Count; if o.action == Some(Action::TypeList) { o.action = None; } },
+        'l' => { o.mode = Mode::FilesWith; if o.action == Some(Action::TypeList) { o.action = None; } },
+        'q' => { o.quiet = true; if o.mode == Mode::Lines { o.mode = Mode::Quiet; } }
         'o' => o.only_matching = true,
         'n' => o.line_number = Some(true),
         'N' => o.line_number = Some(false),
@@ -628,6 +639,9 @@ impl<W: Write> Printer<'_, W> {
                     Mode::FilesWithout => return Ok(o.max_count == Some(0)),
                     Mode::Count => return Ok(false),
                     Mode::FilesWith | Mode::Quiet => {
+                        if at < 65536 {
+                            return Ok(false);
+                        }
                         let mut early = false;
                         for &i in &selected {
                             if lines[i].1 < 65536 {
@@ -649,7 +663,7 @@ impl<W: Write> Printer<'_, W> {
                         if selected.is_empty() {
                             return Ok(false);
                         }
-                        if matched {
+                        if matched && o.max_count.is_none_or(|m| (selected.len() as u64) < m) {
                             binary_note = Some(format!(
                                 "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"
                             ));
@@ -831,6 +845,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         }
     }
     if o.action == Some(Action::TypeList) {
+        if o.quiet {
+            return 0;
+        }
         let mut out = context.stdout();
         for (name, globs) in TYPES {
             let _ = writeln!(out, "{name}: {}", globs.join(", "));
@@ -890,6 +907,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     }
     let mut out = BufWriter::with_capacity(64 * 1024, context.stdout());
     if o.mode == Mode::ListFiles {
+        if o.quiet {
+            return if errored { 2 } else { u8::from(files.is_empty()) };
+        }
         for (_, shown, _) in &files {
             if let Err(e) = writeln!(out, "{shown}") {
                 return failed(&e);

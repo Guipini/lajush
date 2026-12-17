@@ -197,6 +197,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     }
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
     let mut lines_before = 0usize;
+    let mut raw_slurp = String::new();
     let mut pending_directory = false;
     for name in &names {
         if pending_directory {
@@ -210,9 +211,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 if name == "-" && o.files.is_empty() {
                     failures.push((format!("<stdin>: {text}"), 2));
                 } else if text == "Is a directory" {
-                    if o.raw_input && o.slurp {
-                        values.push(Val::from(String::new()));
-                    }
+
                     pending_directory = true;
                 } else {
                     failures.push((format!("error: Could not open file {name}: {text}"), 2));
@@ -223,7 +222,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
         if o.raw_input {
             let text = String::from_utf8_lossy(&data).into_owned();
             if o.slurp {
-                values.push(Val::from(text));
+                raw_slurp.push_str(&text);
             } else {
                 values.extend(text.lines().map(|l| Val::from(l.to_owned())));
             }
@@ -263,16 +262,11 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
             }
         }
     }
-    let mut all_directory = true;
-    for (message, _) in &failures {
-        if message != "error: Is a directory" {
-            all_directory = false;
-        }
+    if pending_directory {
+        failures.push((String::new(), 2));
     }
-    if values.is_empty() && !o.slurp && all_directory {
-        for (message, _) in &mut failures {
-            message.clear();
-        }
+    if o.raw_input && o.slurp {
+        values.push(Val::from(raw_slurp));
     }
     if o.slurp && !o.raw_input {
         let mut parse_code = false;

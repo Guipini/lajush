@@ -36,8 +36,8 @@ use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
-    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbUz",
-    valued: "efmABCdDT",
+    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbUTZ",
+    valued: "efmABCdD",
     optional: &["color", "colour"],
     long: &[
         ("after-context", true),
@@ -63,7 +63,7 @@ const SPEC: Spec = Spec {
         ("regexp", true),
         ("file", true),
         ("ignore-case", false),
-        ("initial-tab", true),
+        ("initial-tab", false),
         ("invert-match", false),
         ("with-filename", false),
         ("word-regexp", false),
@@ -78,8 +78,6 @@ const SPEC: Spec = Spec {
         ("line-buffered", false),
         ("line-number", false),
         ("line-regexp", false),
-        ("no-filename", false),
-        ("with-filename", false),
         ("only-matching", false),
         ("max-count", true),
         ("binary-files", true),
@@ -170,9 +168,11 @@ pub(crate) struct Options {
     /// `--devices=skip`: device operands are passed over silently.
     pub devices_skip: bool,
     /// `--exclude-from` files holding exclude globs.
-    pub exclude_from: Vec<String>,
+    pub exclude_from: Vec<(usize, String)>,
     /// `-z`: NUL line delimiter (not implemented).
     pub null_data: bool,
+    /// `--null`/`-Z`: NUL after file names.
+    pub null_sep: bool,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -199,7 +199,7 @@ pub(crate) enum ParseError {
 
 /// @param text: `-m` argument, read as GNU `strtol` with no trailing junk.
 fn parse_max_count(text: &str) -> Result<Option<u64>, ParseError> {
-    let trimmed = text.trim_start();
+    let trimmed = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (sign, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (-1i128, rest),
         None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
@@ -242,6 +242,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         devices_skip: false,
         exclude_from: Vec::new(),
         null_data: false,
+        null_sep: false,
         label: None,
         files: Vec::new(),
     };
@@ -360,9 +361,9 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 "skip" => o.devices_skip = true,
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
             },
-            Item::Long("exclude-from", Some(file)) => o.exclude_from.push(file),
-            Item::Short('T', Some(_)) | Item::Long("initial-tab", Some(_)) => {}
-            Item::Long("null", _) => {}
+            Item::Long("exclude-from", Some(file)) => o.exclude_from.push((o.selections.len(), file)),
+            Item::Short('T', _) | Item::Long("initial-tab", _) => {}
+            Item::Short('Z', _) | Item::Long("null", _) => o.null_sep = true,
             Item::Short('z', _) | Item::Long("null-data", _) => o.null_data = true,
             Item::Long("help", _) => help = true,
             Item::Short('V', _) | Item::Long("version", _) => version = true,
@@ -563,6 +564,7 @@ struct InputState {
     selected: u64,
     binary: bool,
     binary_selected: bool,
+    matched_any: bool,
     /// Bytes of this input before the current buffer, for `-b`.
     base: u64,
     /// Just past the last line printed; `None` when that is not in the
@@ -778,7 +780,7 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param input: bytes to search. @param name: name shown in output.
     fn input(&mut self, input: &mut impl Read, name: &str) -> Result<InputResult, Failure> {
-        let mut st = InputState { selected: 0, binary: false, binary_selected: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
+        let mut st = InputState { selected: 0, binary: false, binary_selected: false, matched_any: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
         if self.o.max_count == Some(0) {
             return Ok(InputResult { selected: 0, binary: false, binary_selected: false });
         }
@@ -812,7 +814,9 @@ impl<'a, W: Write> Search<'a, W> {
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
                 let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
-                return Ok(InputResult { selected: if zeroed { 0 } else { st.selected }, binary: st.binary, binary_selected: st.binary_selected });
+                let invert_binary = self.o.invert && st.binary && st.matched_any && st.selected == 0;
+                let selected = if zeroed { 0 } else if invert_binary { 1 } else { st.selected };
+                return Ok(InputResult { selected, binary: st.binary, binary_selected: st.binary_selected || invert_binary });
             }
             // Pass on what this block found before waiting for more input.
             self.out.flush().map_err(Failure::Write)?;
@@ -848,7 +852,9 @@ impl<'a, W: Write> Search<'a, W> {
             let mut start = from;
             while start < block.len() && !maxed(st) {
                 let end = memchr::memchr(b'\n', &block[start..]).map_or(block.len(), |i| start + i);
-                if !self.m.is_match(block, start, end) && self.select(block, start, end, name, st)? {
+                if self.m.is_match(block, start, end) {
+                    st.matched_any = true;
+                } else if self.select(block, start, end, name, st)? {
                     return Ok(true);
                 }
                 start = end + 1;
@@ -1004,7 +1010,12 @@ impl<'a, W: Write> Search<'a, W> {
     fn prefix(&mut self, name: &str, line_no: u64, offset: Option<u64>, sep: u8) -> Result<(), Failure> {
         let sep = char::from(sep);
         if self.with_filename {
-            write!(self.out, "{name}{sep}").map_err(Failure::Write)?;
+            if self.o.null_sep {
+                write!(self.out, "{name}").map_err(Failure::Write)?;
+                self.out.write_all(&[0]).map_err(Failure::Write)?;
+            } else {
+                write!(self.out, "{name}{sep}").map_err(Failure::Write)?;
+            }
         }
         if self.o.line_number {
             write!(self.out, "{line_no}{sep}").map_err(Failure::Write)?;
@@ -1016,6 +1027,10 @@ impl<'a, W: Write> Search<'a, W> {
     }
 
     fn write_name_line(&mut self, name: &str) -> Result<(), Failure> {
+        if self.o.null_sep {
+            self.out.write_all(name.as_bytes()).map_err(Failure::Write)?;
+            return self.out.write_all(&[0]).map_err(Failure::Write);
+        }
         writeln!(self.out, "{name}").map_err(Failure::Write)
     }
 
@@ -1025,6 +1040,12 @@ impl<'a, W: Write> Search<'a, W> {
             (self.complain)(name, "binary file matches");
         }
         match self.o.mode {
+            Mode::Count if self.o.max_count == Some(0) => Ok(()),
+            Mode::Count if self.with_filename && self.o.null_sep => {
+                self.out.write_all(name.as_bytes()).map_err(Failure::Write)?;
+                self.out.write_all(&[0]).map_err(Failure::Write)?;
+                writeln!(self.out, "{}", result.selected).map_err(Failure::Write)
+            }
             Mode::Count if self.with_filename => writeln!(self.out, "{name}:{}", result.selected).map_err(Failure::Write),
             Mode::Count => writeln!(self.out, "{}", result.selected).map_err(Failure::Write),
             Mode::FilesWithout if result.selected == 0 => self.write_name_line(name),
@@ -1140,6 +1161,18 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
             _ => {}
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        for (index, arg) in args.iter().enumerate() {
+            let file = arg.strip_prefix("--exclude-from=").or_else(|| {
+                if *arg == "--exclude-from" { args.get(index + 1).copied() } else { None }
+            });
+            if let Some(file) = file
+                && file != "-"
+                && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(file))
+            {
+                let _ = writeln!(context.stderr(), "grep: {file}: {}", os_error_text(&e));
+                return Ok(ExecutionResult::new(2));
+            }
+        }
         let status = match parse(&args) {
             Ok(Parsed::Run(o)) => run(&context, &o),
             Ok(Parsed::Help) => print(&context, HELP),
@@ -1230,11 +1263,19 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     });
     let complain_about = |name: &str, what: &str| complain(&format!("{name}: {what}"));
     let mut search = Search::new(o, &matcher, BufWriter::with_capacity(CHUNK, context.stdout()), with_filename, &complain_about);
-    for file in &o.exclude_from {
-        match std::fs::read_to_string(context.shell.absolute_path(file)) {
+    let mut inserted = 0usize;
+    for (at, file) in &o.exclude_from {
+        let read = if file == "-" {
+            let mut text = String::new();
+            context.stdin().read_to_string(&mut text).map(|_| text)
+        } else {
+            std::fs::read_to_string(context.shell.absolute_path(file))
+        };
+        match read {
             Ok(text) => {
                 for line in text.lines() {
-                    search.file_globs.push((false, line.chars().collect()));
+                    search.file_globs.insert(at + inserted, (false, line.chars().collect()));
+                    inserted += 1;
                 }
             }
             Err(e) => {
@@ -1253,7 +1294,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
         }
     } else {
         for &file in &files {
-            let searched = if file == "-" {
+            let searched = if o.max_count == Some(0) && o.mode != Mode::FilesWithout {
+                Ok(())
+            } else if file == "-" {
                 search.whole_input(&mut context.stdin(), o.label.as_deref().unwrap_or(STDIN_NAME))
             } else if let Some(mut input) = device(context, file) {
                 if o.devices_skip || search.skipped(file, true, false) { Ok(()) } else { search.whole_input(&mut input, file) }
