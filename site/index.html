@@ -4,6 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>lajush — a warm bash shell for agents</title>
+<link rel="icon" href="assets/logo/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/logo/favicon-16.svg" type="image/svg+xml" sizes="16x16">
+<link rel="apple-touch-icon" href="assets/logo/app-icon.svg">
+<meta name="theme-color" content="#191713">
 <meta name="description" content="lajush runs bash command lines for AI agents on Windows and Linux, served over MCP as run and run_batch. Work in progress, v0.0.10.">
 <style>
 /* lajush as its own man page: ink terminal first, paper ledger after.
@@ -39,6 +43,8 @@ code{font-family:var(--mono);font-size:.94em}
 .manhead a{display:inline-flex;align-items:center;min-height:2.75rem;padding:.5rem .625rem;color:var(--term-ink);text-decoration:none;font-weight:700}
 .manhead a:hover{color:var(--term-ember);text-decoration:underline;text-underline-offset:.3em}
 .manhead .doc{display:inline-flex;align-items:center;min-height:2.75rem}
+.manhead .brand{display:inline-flex;align-items:center;min-height:2.75rem;padding:.25rem 0}
+.manhead .brand img{display:block;height:2.75rem;width:auto}
 .transcript{padding-top:2.25rem;font-family:var(--mono)}
 .cmd{margin:0;font-size:1rem;color:var(--term-muted);overflow-wrap:anywhere}
 .cmd .p{color:var(--term-ember);font-weight:700}
@@ -162,7 +168,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
 <header class="term">
   <div class="wrap">
     <div class="manhead">
-      <span class="doc">lajush(1)</span>
+      <a class="brand" href="./" aria-label="lajush home"><img src="assets/logo/lockup-dark.svg" alt="lajush" width="215" height="64"></a>
       <nav aria-label="Primary">
         <a href="#tools">Tools</a>
         <a href="#measured">Measured</a>

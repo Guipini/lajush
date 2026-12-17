@@ -6,6 +6,14 @@ published version.
 
 ## Unreleased
 
+### Added
+
+- Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
+  and app icon in light, dark and mono variants), wired into the
+  landing page header and favicon links and shown at the top of the
+  README with a light/dark variant. Asset and documentation change
+  only; no program behaviour change.
+
 ### Security
 
 - Dependabot now proposes weekly updates, capped at three open pull
