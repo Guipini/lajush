@@ -608,7 +608,6 @@ struct State {
     gone: bool,
 }
 
-// Whether this thread has begun sending the current reply: set before the write, so a panic inside `send` is not answered again over a possibly partial line.
 thread_local! {
     static REPLIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -656,7 +655,7 @@ impl Server {
         });
     }
 
-    /// Sends one message, as a line of its own. @param message: the JSON-RPC message to write.
+    /// Sends one message, as a line of its own, marking this thread as having begun the reply before the write so a panic inside `send` is not answered again over a possibly partial line. @param message: the JSON-RPC message to write.
     fn send(&self, message: &Value) {
         REPLIED.set(true);
         let mut line = message.to_string();
@@ -1640,8 +1639,8 @@ mod tests {
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
-    /// Idle sessions are capped: extras are shut down instead of pooled, so the pool cannot grow to peak concurrency and stay there for the process's life.
     #[test]
+    /// Idle sessions are capped: extras are shut down instead of pooled, so the pool cannot grow to peak concurrency and stay there for the process's life.
     fn the_idle_session_pool_is_capped_at_four() {
         let core = Core::cold(Config::default());
         for _ in 0..7 {
@@ -1774,6 +1773,7 @@ mod tests {
             b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
         ]);
         /// Feeds the queued lines, then end of input. @param line: the buffer each line is appended to.
+        #[allow(unused_doc_comments)]
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
             Some(next) => {
                 line.extend_from_slice(&next);

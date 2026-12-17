@@ -31,7 +31,7 @@ const IDLE_EXPIRY: Duration = Duration::from_secs(30 * 60);
 const RETRY_AFTER_SECS: u64 = 60;
 
 /// Serves MCP over HTTP at `address` until the process is stopped.
-/// Every session gets a [`Core`] of its own, created when the session starts; its shell runs in this process, so its version is this server's until restart after an update. @param config: the settings each session's Core is created from. @param address: the loopback address and port to listen on.
+/// Every session gets a [`Core`] of its own, created when the session starts; its shell runs in this process, so its version is this server's until restart after an update. A failed accept is logged, never swallowed: a connection left in the backlog unread looks exactly like a server that never answers. @param config: the settings each session's Core is created from. @param address: the loopback address and port to listen on.
 pub(super) fn main(config: super::Config, address: &str) -> u8 {
     let address: SocketAddr = match address.parse() {
         Ok(a) => a,
@@ -78,7 +78,6 @@ pub(super) fn main(config: super::Config, address: &str) -> u8 {
     for result in listener.incoming() {
         let stream = match result {
             Ok(stream) => stream,
-            // A failed accept is logged, never swallowed: a connection left in the backlog unread looks exactly like a server that never answers.
             Err(e) => {
                 super::trace(&format!("lajush: cannot accept a connection: {e}"));
                 continue;
@@ -126,9 +125,8 @@ struct Request {
 }
 
 impl Service {
-    /// Serves the requests of one connection, kept alive between them. @param stream: the accepted connection, read and written through this one handle.
+    /// Serves the requests of one connection, kept alive between them, through one socket handle only, never `try_clone`: a cloned socket is inheritable on Windows, so a program a command starts inherits it and holds the connection open after this side closes, and the client waits for its timeout (runs 415, 418, 423; run 425's EOF probe: accepted socket EOF in 13.6us, cloned reader no EOF within 2 s). @param stream: the accepted connection, read and written through this one handle.
     fn connection(&self, stream: TcpStream) -> io::Result<()> {
-        // One handle only, never `try_clone`: a cloned socket is inheritable on Windows, so a program a command starts inherits it and holds the connection open after this side closes, and the client waits for its timeout (runs 415, 418, 423; run 425's EOF probe: accepted socket EOF in 13.6us, cloned reader no EOF within 2 s).
         let mut stream = BufReader::new(stream);
         while let Some(request) = read_request(&mut stream)? {
             let (status, headers, body) = self.answer(&request);
@@ -170,7 +168,7 @@ impl Service {
         }
     }
 
-    /// Handles a `POST /mcp`: starts a session for `initialize`, else finds the named one. @param request: the parsed request carrying the JSON-RPC message. @param session_id: the `Mcp-Session-Id` header, if sent.
+    /// Handles a `POST /mcp`: starts a session for `initialize`, else finds the named one. A place is reserved before starting anything (prune, cap check and reservation under one lock, so concurrent initializes cannot each start a session past the cap), and a session is counted active under the lock so no concurrent prune can expire it before its request runs. @param request: the parsed request carrying the JSON-RPC message. @param session_id: the `Mcp-Session-Id` header, if sent.
     fn post(&self, request: &Request, session_id: Option<String>) -> (u16, Vec<(String, String)>, Vec<u8>) {
         let Ok(message) = serde_json::from_slice::<Value>(&request.body) else {
             return error(400, "the body must be one JSON-RPC message");
@@ -178,7 +176,6 @@ impl Service {
         let method = message.get("method").and_then(Value::as_str);
         let (session, new_id) = match (method, session_id) {
             (Some("initialize"), _) => {
-                // Reserve a place before starting anything: prune, cap check and reservation under one lock, so concurrent initializes cannot each start a session past the cap.
                 let (reserved, expired) = {
                     let mut sessions = self.lock();
                     let expired = self.prune_locked(&mut sessions, Instant::now());
@@ -206,7 +203,6 @@ impl Service {
                 };
                 {
                     let mut sessions = self.lock();
-                    // Counted active under the lock, so no concurrent prune can expire it before its first request runs.
                     session.begin();
                     sessions.insert(id.clone(), session.clone());
                     self.starting.fetch_sub(1, Ordering::AcqRel);
@@ -219,7 +215,6 @@ impl Service {
                     let expired = self.prune_locked(&mut sessions, Instant::now());
                     let found = sessions.get(&id).cloned();
                     if let Some(session) = &found {
-                        // Counted active under the lock, so no concurrent prune can expire it before this request runs.
                         session.begin();
                     }
                     (found, expired)
@@ -239,7 +234,7 @@ impl Service {
         answer
     }
 
-    /// Posts one message to a session already chosen (and counted active) and waits for its answer. @param session: the session the message goes to. @param message: the parsed JSON-RPC message. @param method: the message's method, if it has one. @param request: the HTTP request carrying the raw body. @param new_id: the new session id to name in the response, for `initialize`.
+    /// Posts one message to a session already chosen (and counted active) and waits for its answer; a notification or a response gets no answer back. @param session: the session the message goes to. @param message: the parsed JSON-RPC message. @param method: the message's method, if it has one. @param request: the HTTP request carrying the raw body. @param new_id: the new session id to name in the response, for `initialize`.
     fn post_on(
         &self,
         session: &Arc<Session>,
@@ -254,7 +249,6 @@ impl Service {
         }
         let request_id = if method.is_some() { message.get("id").map(Value::to_string) } else { None };
         let Some(request_id) = request_id else {
-            // A notification or a response: nothing comes back.
             session.send(&request.body);
             return (202, headers, Vec::new());
         };
@@ -277,12 +271,10 @@ impl Service {
     }
 
     /// Removes the sessions idle past the expiry at `now` (the caller ends
-    /// them once the lock is dropped); a session with a request running is kept however long it has been since it last started one. @param sessions: the session map, held under its lock. @param now: the moment idle time is measured against.
+    /// them once the lock is dropped); a session with a request running is kept however long it has been since it last started one. Expired ids are collected first and removed after, so a panic mid-scan leaves every session in the map, and active is read before last-seen because `finish` stamps last-seen before dropping the active count. @param sessions: the session map, held under its lock. @param now: the moment idle time is measured against.
     fn prune_locked(&self, sessions: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
-        // Expired ids are collected first and removed after, so a panic mid-scan leaves every session in the map.
         let mut expired_ids = Vec::new();
         for (id, session) in sessions.iter() {
-            // Active first, then last-seen: `finish` stamps last-seen before dropping the active count, so this order never pairs a stale stamp with a finished request.
             let active = session.active.load(Ordering::Acquire);
             let idle_for = now.checked_duration_since(*session.last_seen.lock().unwrap_or_else(PoisonError::into_inner));
             if active == 0 && matches!(idle_for, Some(idle) if idle > self.idle) {
@@ -311,14 +303,14 @@ impl Session {
         let core = Arc::new(Core::cold(config));
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
-        /// Feeds posted messages to the server, one per read. @param line: the buffer each message is appended to.
+        /// Feeds posted messages to the server, one per read; no more messages means the server's input has ended. @param line: the buffer each message is appended to.
+        #[allow(unused_doc_comments)]
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
             Ok(message) => {
                 line.extend_from_slice(&message);
                 line.push(b'\n');
                 Ok(message.len() + 1)
             }
-            // No more messages: the server's input has ended.
             Err(_) => Ok(0),
         });
         let waiting: Arc<Mutex<HashMap<String, Sender<Vec<u8>>>>> = Arc::default();
@@ -333,10 +325,9 @@ impl Session {
         Ok(Arc::new(Self { input: Mutex::new(Some(tx)), waiting, last_seen: Mutex::new(Instant::now()), active: AtomicUsize::new(0) }))
     }
 
-    /// Sends one message to the session's server. @param message: the raw JSON-RPC message body.
+    /// Sends one message to the session's server as one line: JSON text has no raw newline outside strings. @param message: the raw JSON-RPC message body.
     fn send(&self, message: &[u8]) {
         if let Some(input) = self.input.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            // One line per message: JSON text has no raw newline outside strings.
             let mut one_line = Vec::with_capacity(message.len());
             for &b in message {
                 if b != b'\n' && b != b'\r' {
@@ -435,7 +426,7 @@ fn local_origin(origin: &str) -> bool {
     }
 }
 
-/// A new random-looking id: a session's, or a token made at start.
+/// A new random-looking id: a session's, or a token made at start; RandomState keys come from the OS's random source.
 fn new_id() -> String {
     use sha2::{Digest, Sha256};
     use std::hash::BuildHasher;
@@ -447,7 +438,6 @@ fn new_id() -> String {
     };
     let mut hash = Sha256::new();
     hash.update(format!("{nanos}-{n}-{}-{:p}", std::process::id(), &n));
-    // RandomState keys come from the OS's random source.
     for i in 0..4u64 {
         hash.update(std::collections::hash_map::RandomState::new().hash_one(i).to_le_bytes());
     }
