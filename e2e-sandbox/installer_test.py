@@ -65,6 +65,33 @@ def bootstrap_line(windows):
     raise AssertionError(f"no pinned bootstrap one-liner for {script} in README")
 
 
+def workflow_curl_lines(directory):
+    """@param directory - workflow directory to scan for curl downloads."""
+    lines = []
+    workflows = sorted([*directory.glob("*.yml"),
+                        *directory.glob("*.yaml")])
+    for workflow in workflows:
+        logical = ""
+        for raw in workflow.read_text().splitlines():
+            logical += raw
+            trailing = len(raw) - len(raw.rstrip("\\"))
+            if trailing % 2 == 1:
+                logical = logical[:-1]
+                continue
+            lines.append(" ".join(logical.split()))
+            logical = ""
+        if logical:
+            lines.append(" ".join(logical.split()))
+    return [line for line in lines
+            if "curl " in line and not line.startswith("#")]
+
+
+def curl_downloads_pinned(lines):
+    """@param lines - curl download lines that must carry both HTTPS pins."""
+    return bool(lines) and all(
+        '--proto "=https" --proto-redir "=https"' in line for line in lines)
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -88,14 +115,26 @@ def check_pinned_route():
     check("Linux installer pins download and redirect protocols",
           "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
           and "--proto '=file' --proto-redir '=file'" in texts["install.sh"])
-    workflow_curls = [line.strip() for workflow in
-                      sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-                      for line in workflow.read_text().splitlines()
-                      if "curl " in line and not line.strip().startswith("#")]
+    workflow_curls = workflow_curl_lines(ROOT / ".github" / "workflows")
     check("workflow curl downloads pin HTTPS and redirects",
-          bool(workflow_curls) and all(
-              '--proto "=https" --proto-redir "=https"' in line
-              for line in workflow_curls), str(workflow_curls))
+          curl_downloads_pinned(workflow_curls), str(workflow_curls))
+    with tempfile.TemporaryDirectory() as fixture:
+        fixture = Path(fixture)
+        (fixture / "pinned.yml").write_text(
+            'curl --proto "=https" --proto-redir "=https" -fsSL '
+            "https://example.invalid/a\n")
+        (fixture / "unpinned.yaml").write_text(
+            "curl -fsSL https://example.invalid/b\n")
+        scanned = workflow_curl_lines(fixture)
+        check("workflow curl assertion scans .yaml files",
+              len(scanned) == 2 and not curl_downloads_pinned(scanned),
+              str(scanned))
+        (fixture / "unpinned.yaml").write_text(
+            'curl --proto "=https" \\\n'
+            '  --proto-redir "=https" -fsSL https://example.invalid/b\n')
+        check("workflow curl assertion joins continued lines",
+              curl_downloads_pinned(workflow_curl_lines(fixture)),
+              str(workflow_curl_lines(fixture)))
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
