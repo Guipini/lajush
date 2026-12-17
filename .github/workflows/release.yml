@@ -29,6 +29,8 @@ jobs:
       tag: ${{ steps.name.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Require a passing ci run on this commit
         run: |
           passed=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --json conclusion \
@@ -65,6 +67,8 @@ jobs:
       LANE: ${{ inputs.lane }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust 1.99.0
         run: |
           rustup toolchain install 1.99.0 --profile minimal
@@ -136,6 +140,8 @@ jobs:
       # The release notes live in the repo (release-notes/v<version>.md) and
       # become the published body, so disclosures written there reach users.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           path: dist

@@ -25,6 +25,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: macOS refusal (no macOS asset, not macOS support)
         run: |
           set -o pipefail

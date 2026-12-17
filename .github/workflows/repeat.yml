@@ -15,7 +15,7 @@ on:
         description: How many rounds
         default: "30"
       relay:
-        description: LAJUSH_RELAY for the rounds (on or off)
+        description: LAJUSH_RELAY value for the rounds, on or off
         default: "on"
 
 permissions:
@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Install Rust 1.99.0
         run: |
           rustup toolchain install 1.99.0 --profile minimal

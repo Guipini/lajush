@@ -114,6 +114,97 @@ def job_timeouts(text):
     return timeouts
 
 
+def workflow_permissions(text):
+    """@param text - workflow YAML text."""
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
+        match = re.match(
+            r"""["']?permissions["']?\s*:(?:\s+(\S+))?$""",
+            line, re.I)
+        if not match:
+            continue
+        if match.group(1):
+            return {"*": match.group(1)}
+        permissions = {}
+        for entry in lines[index + 1:]:
+            if not entry.strip() or entry.lstrip().startswith("#"):
+                continue
+            if not entry.startswith(" "):
+                break
+            item = re.match(
+                r"""  (["']?)([A-Za-z-]+)\1:\s*(["']?)([a-z]+)\3"""
+                r"""(?:\s+#.*)?$""", entry, re.I)
+            if not item:
+                return {"*": "unparsed"}
+            permissions[item.group(2).lower()] = item.group(4).lower()
+        return permissions
+    return None
+
+
+def job_permissions_override(text):
+    """@param text - workflow YAML text."""
+    return bool(re.search(
+        r"""(?:^[ ]+|[{,]\s*)["']?permissions["']?\s*:"""
+        r"""|^[ ]+\?\s*["']?permissions["']?\s*$""",
+        text, re.M | re.I))
+
+
+def checkout_persist_disabled(text):
+    """@param text - workflow YAML text."""
+    lines = text.splitlines()
+    disabled = []
+    for index, line in enumerate(lines):
+        if re.search(r"""uses["']?\s*:\s*\*\S+""", line, re.I):
+            disabled.append(False)
+            continue
+        if not re.search(
+                r"""uses["']?\s*:\s*(?:&\S+\s+)?["']?"""
+                r"""actions/checkout@""", line, re.I):
+            continue
+        indent = len(line) - len(line.lstrip())
+        dash = indent if line.lstrip().startswith("- ") else indent - 2
+        values = []
+        flow = re.search(
+            r"""with["']?\s*:\s*\{([^}]*)\}""",
+            re.sub(r'"[^"]*"|\'[^\']*\'', "", line), re.I)
+        if flow:
+            segment = re.sub(r'"[^"]*"|\'[^\']*\'', "", flow.group(1))
+            values += re.findall(
+                r"(?:^|,)\s*persist-credentials\s*:\s*(false|true)\b",
+                segment, re.I)
+        in_with = False
+        for entry in lines[index + 1:]:
+            if not entry.strip():
+                continue
+            entry_indent = len(entry) - len(entry.lstrip())
+            if entry_indent <= dash:
+                break
+            if entry_indent == dash + 2:
+                in_with = bool(re.match(
+                    r"""["']?with["']?\s*:""", entry.strip(), re.I))
+                if in_with:
+                    flow = re.search(
+                        r"""with["']?\s*:\s*\{([^}]*)\}""",
+                        re.sub(r'"[^"]*"|\'[^\']*\'', "", entry),
+                        re.I)
+                    if flow:
+                        segment = re.sub(
+                            r'"[^"]*"|\'[^\']*\'', "", flow.group(1))
+                        values += re.findall(
+                            r"(?:^|,)\s*persist-credentials\s*:\s*"
+                            r"(false|true)\b", segment, re.I)
+                continue
+            if in_with and entry_indent == dash + 4:
+                item = re.match(
+                    r"""["']?persist-credentials["']?\s*:\s*"""
+                    r"""(false|true)\b""", entry.strip(), re.I)
+                if item:
+                    values.append(item.group(1).lower())
+        disabled.append([value.lower() for value in values]
+                        == ["false"])
+    return disabled
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -167,6 +258,121 @@ def check_pinned_route():
           job_timeouts(swapped) == {"first": 30, "second": 45}
           and job_timeouts(swapped) != {"first": 45, "second": 30},
           str(job_timeouts(swapped)))
+    read_only = {"contents": "read"}
+    expected_permissions = {
+        "bench.yml": read_only,
+        "ci.yml": read_only,
+        "code-comment-gate.yml": {"contents": "read",
+                                  "pull-requests": "read"},
+        "f20-2.yml": read_only,
+        "format.yml": read_only,
+        "macos-refusal.yml": read_only,
+        "oracle.yml": read_only,
+        "profile.yml": read_only,
+        "release.yml": {"contents": "write", "actions": "read"},
+        "repeat.yml": read_only,
+        "seamless-repeat.yml": read_only}
+    check("every workflow declares its token permissions",
+          found == set(expected_permissions), str(sorted(found)))
+    for name, want in expected_permissions.items():
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        got = workflow_permissions(text)
+        check(f"{name} token permissions are least-privilege",
+              got == want and not job_permissions_override(text),
+              str(got))
+        disabled = checkout_persist_disabled(text)
+        check(f"{name} checkouts do not persist credentials",
+              bool(disabled) and all(disabled), str(disabled))
+    check("workflow permission assertion catches a missing block",
+          workflow_permissions("jobs:\n") is None
+          and workflow_permissions("permissions: write-all\n")
+          == {"*": "write-all"})
+    check("workflow permission assertion reads quoted entries",
+          workflow_permissions(
+              "permissions:\n  contents: read\n"
+              "  actions: write # needed\n")
+          == {"contents": "read", "actions": "write"}
+          and workflow_permissions(
+              "permissions:\n  contents: read\n# note\n"
+              '  "actions": "write"\n')
+          == {"contents": "read", "actions": "write"}
+          and workflow_permissions(
+              "permissions:\n  contents: read\n"
+              "  actions: [write]\n") == {"*": "unparsed"})
+    check("job permission override assertion catches quoted keys",
+          job_permissions_override(
+              "jobs:\n  a:\n    permissions : write-all\n")
+          and job_permissions_override(
+              'jobs:\n  a:\n    "permissions": write-all\n')
+          and not job_permissions_override(
+              "permissions:\n  contents: read\n"))
+    check("job permission override assertion catches flow position",
+          job_permissions_override(
+              "jobs: {a: {runs-on: x, permissions: write-all}}\n")
+          and job_permissions_override(
+              "jobs:\n  a:\n    Permissions: write-all\n")
+          and job_permissions_override(
+              "jobs:\n  a:\n    ? permissions\n    : write-all\n"))
+    two_checkouts = ("steps:\n"
+                     "      - uses: actions/checkout@v7\n"
+                     "        with:\n"
+                     "          persist-credentials: false\n"
+                     "      - name: Base\n"
+                     "        uses: actions/checkout@v7\n"
+                     "        with:\n"
+                     "          path: base-src\n")
+    check("checkout credential assertion binds to each step",
+          checkout_persist_disabled(two_checkouts) == [True, False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: true\n") == [False],
+          str(checkout_persist_disabled(two_checkouts)))
+    check("checkout credential assertion catches quoted uses",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: false\n"
+              '      - uses: "actions/checkout@v7"\n') == [True, False]
+          and checkout_persist_disabled(
+              "      - uses : actions/checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7}\n") == [False])
+    check("checkout credential assertion catches anchors and case",
+          checkout_persist_disabled(
+              "      - uses: &co actions/checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - Uses: Actions/Checkout@v7\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: *co\n") == [False])
+    check("checkout credential assertion ignores flow text fakes",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7"
+              " # {persist-credentials: false}\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with: # {persist-credentials: false}\n"
+              "          fetch-depth: 0\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, name: "
+              '"{persist-credentials: false}"}\n') == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, env: "
+              "{persist-credentials: false}}\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, with: "
+              "{persist-credentials: false}}\n") == [True])
+    check("checkout credential assertion requires the with block",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        env:\n"
+              "          X: |\n"
+              "            persist-credentials: false\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with:\n"
+              "          persist-credentials: false\n"
+              "          persist-credentials: false\n") == [False])
     with tempfile.TemporaryDirectory() as fixture:
         fixture = Path(fixture)
         (fixture / "pinned.yml").write_text(
