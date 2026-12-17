@@ -608,6 +608,7 @@ extern "C" fn freeze_handler(_signal: i32) {
 /// teardown, and a signalled thread that has since exited counts as
 /// parked. The caller must end the process without returning to
 /// normal work: parked threads never resume.
+/// @param exclude: thread to spare, or `None` to freeze all others.
 #[cfg(target_os = "linux")]
 pub fn stop_other_threads(exclude: Option<i32>) {
     // The acknowledgement pipe first, so no parked thread can write
@@ -619,15 +620,8 @@ pub fn stop_other_threads(exclude: Option<i32>) {
     if unsafe { libc::pipe2(ack.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0 {
         FREEZE_ACK_FD.store(ack[1], Ordering::SeqCst);
     }
-    // SAFETY: installing the parking handler for the teardown signal;
-    // nothing else in the process uses SIGUSR2. SA_NODEFER is load-
-    // bearing: teardown freezes twice (the outcome freeze, then the
-    // end-of-tree freeze), and a handler that blocks its own signal
-    // can never acknowledge the second freeze, so every already-parked
-    // thread stayed silent and that freeze waited out its full
-    // one-second bound on every Linux single-process run. Re-entering
-    // the handler only writes another acknowledgement and parks again,
-    // one frame per freeze in a process that is about to end.
+    // SAFETY: parking handler for SIGUSR2, unused elsewhere; SA_NODEFER
+    // lets parked threads re-acknowledge the second teardown freeze.
     let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
     action.sa_sigaction = freeze_handler as *const () as usize;
     action.sa_flags = libc::SA_NODEFER;

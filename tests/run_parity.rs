@@ -383,12 +383,8 @@ fn repeated_runs_match() {
     }
 }
 
-/// A Linux single-process run ends promptly: teardown freezes the
-/// other threads twice, and the second freeze must be acknowledged by
-/// the already-parked threads instead of waiting out its one-second
-/// bound, which made every forced single-process `true` take over a
-/// second. The bound below sits under that freeze bound alone, so the
-/// regression cannot pass, with headroom for a loaded debug runner.
+/// Linux single-process teardown must not wait out the freeze bound:
+/// 800 ms sits under the bound alone, so the regression cannot pass.
 #[test]
 #[cfg(target_os = "linux")]
 fn single_process_teardown_does_not_wait_out_the_freeze_bound() {
