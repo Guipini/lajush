@@ -561,6 +561,7 @@ struct Search<'a, W: Write> {
     used: bool,
     /// Some input could not be read; some line was selected.
     error: bool,
+    line_width: usize,
     success: bool,
 }
 
@@ -628,6 +629,10 @@ fn child_name(dir: &str, name: &str) -> String {
 }
 
 impl<'a, W: Write> Search<'a, W> {
+    fn delim(&self) -> u8 {
+        if self.o.null_data { 0 } else { b'\n' }
+    }
+
     fn new(o: &'a Options, m: &'a Matcher, out: W, with_filename: bool, complain: &'a dyn Fn(&str, &str)) -> Self {
         let glob = |include: bool, g: &String| (include, g.chars().collect());
         Search {
@@ -640,6 +645,7 @@ impl<'a, W: Write> Search<'a, W> {
             file_globs: o.selections.iter().map(|(include, g)| glob(*include, g)).collect(),
             dir_globs: o.exclude_dirs.iter().map(|g| glob(false, g)).collect(),
             quit: false,
+            line_width: 20,
             used: false,
             error: false,
             success: false,
@@ -758,6 +764,7 @@ impl<'a, W: Write> Search<'a, W> {
                 }
             }
         }
+        self.line_width = std::fs::metadata(path).map_or(20, |m| m.len().to_string().len());
         match File::open(path) {
             Ok(mut f) => self.whole_input(&mut f, name),
             Err(e) => {
@@ -810,12 +817,12 @@ impl<'a, W: Write> Search<'a, W> {
             let end = if eof {
                 len
             } else {
-                match memchr::memrchr(b'\n', &buf[keep..len]) {
+                match memchr::memrchr(self.delim(), &buf[keep..len]) {
                     Some(at) => keep + at + 1,
                     None => continue,
                 }
             };
-            if self.o.binary != BinaryFiles::Text && !st.binary && buf[keep..end].contains(&0) {
+            if !self.o.null_data && self.o.binary != BinaryFiles::Text && !st.binary && buf[keep..end].contains(&0) {
                 st.binary = true;
             }
             let block = &buf[..end];
@@ -826,7 +833,7 @@ impl<'a, W: Write> Search<'a, W> {
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
                 let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
-                let invert_binary = self.o.invert && st.binary && st.matched_any;
+                let invert_binary = self.o.invert && st.binary;
                 let selected = if zeroed { 0 } else if invert_binary { st.selected + 1 } else { st.selected };
                 return Ok(InputResult { selected, binary: st.binary, binary_selected: st.binary_selected || invert_binary });
             }
@@ -839,13 +846,13 @@ impl<'a, W: Write> Search<'a, W> {
                 let mut kept = 0;
                 while kept < self.o.before && beg > 0 && st.lastout != Some(beg) {
                     kept += 1;
-                    beg = memchr::memrchr(b'\n', &buf[..beg - 1]).map_or(0, |at| at + 1);
+                    beg = memchr::memrchr(self.delim(), &buf[..beg - 1]).map_or(0, |at| at + 1);
                 }
             }
             st.lastout = (st.lastout == Some(beg)).then_some(0);
             if self.o.line_number {
                 debug_assert!(st.counted <= beg);
-                st.lines += memchr::memchr_iter(b'\n', &buf[st.counted..beg]).count() as u64;
+                st.lines += memchr::memchr_iter(self.delim(), &buf[st.counted..beg]).count() as u64;
                 st.counted = 0;
             }
             buf.copy_within(beg..len, 0);
@@ -863,7 +870,7 @@ impl<'a, W: Write> Search<'a, W> {
         if self.o.invert {
             let mut start = from;
             while start < block.len() && !maxed(st) {
-                let end = memchr::memchr(b'\n', &block[start..]).map_or(block.len(), |i| start + i);
+                let end = memchr::memchr(self.delim(), &block[start..]).map_or(block.len(), |i| start + i);
                 if self.m.is_match(block, start, end) {
                     st.matched_any = true;
                 } else if self.select(block, start, end, name, st)? {
@@ -878,12 +885,12 @@ impl<'a, W: Write> Search<'a, W> {
             // The line holding a match end `e` (a non-empty match has its
             // last character at e-1, never a line end, so e is in its line).
             let Some(e) = self.m.first_end(block, pos, block.len()) else { break };
-            if e == block.len() && block.last() == Some(&b'\n') {
+            if e == block.len() && block.last() == Some(&self.delim()) {
                 // An empty match after the last line end: no line there.
                 break;
             }
-            let start = memchr::memrchr(b'\n', &block[pos..e]).map_or(pos, |i| pos + i + 1);
-            let end = memchr::memchr(b'\n', &block[e..]).map_or(block.len(), |i| e + i);
+            let start = memchr::memrchr(self.delim(), &block[pos..e]).map_or(pos, |i| pos + i + 1);
+            let end = memchr::memchr(self.delim(), &block[e..]).map_or(block.len(), |i| e + i);
             if self.select(block, start, end, name, st)? {
                 return Ok(true);
             }
@@ -928,17 +935,17 @@ impl<'a, W: Write> Search<'a, W> {
                     if p <= bound {
                         break;
                     }
-                    p = memchr::memrchr(b'\n', &block[..p - 1]).map_or(0, |at| at + 1);
+                    p = memchr::memrchr(self.delim(), &block[..p - 1]).map_or(0, |at| at + 1);
                 }
                 if let Some(separator) = &self.o.group_separator
                     && self.used
                     && st.lastout != Some(p)
                 {
                     self.out.write_all(separator.as_bytes()).map_err(Failure::Write)?;
-                    self.out.write_all(b"\n").map_err(Failure::Write)?;
+                    self.out.write_all(&[self.delim()]).map_err(Failure::Write)?;
                 }
                 while p < start {
-                    let line_end = memchr::memchr(b'\n', &block[p..]).map_or(block.len(), |i| p + i);
+                    let line_end = memchr::memchr(self.delim(), &block[p..]).map_or(block.len(), |i| p + i);
                     self.line(block, p, line_end, false, name, st)?;
                     p = line_end + 1;
                 }
@@ -958,7 +965,7 @@ impl<'a, W: Write> Search<'a, W> {
         }
         let mut p = st.lastout.unwrap_or(0);
         while st.pending > 0 && p < lim {
-            let end = memchr::memchr(b'\n', &block[p..]).map_or(block.len(), |i| p + i);
+            let end = memchr::memchr(self.delim(), &block[p..]).map_or(block.len(), |i| p + i);
             self.line(block, p, end, false, name, st)?;
             st.pending -= 1;
             p = end + 1;
@@ -981,7 +988,7 @@ impl<'a, W: Write> Search<'a, W> {
             let offset = self.o.byte_offset.then_some(st.base + start as u64);
             self.prefix(name, line_no, offset, if selected { b':' } else { b'-' })?;
             self.out.write_all(&block[start..end]).map_err(Failure::Write)?;
-            self.out.write_all(b"\n").map_err(Failure::Write)?;
+            self.out.write_all(&[self.delim()]).map_err(Failure::Write)?;
         }
         st.lastout = Some((end + 1).min(block.len()));
         Ok(())
@@ -1012,7 +1019,7 @@ impl<'a, W: Write> Search<'a, W> {
             let offset = self.o.byte_offset.then_some(st.base + s as u64);
             self.prefix(name, line_no, offset, sep)?;
             self.out.write_all(&block[s..e]).map_err(Failure::Write)?;
-            self.out.write_all(b"\n").map_err(Failure::Write)?;
+            self.out.write_all(&[self.delim()]).map_err(Failure::Write)?;
             at = e;
         }
         Ok(())
@@ -1030,7 +1037,11 @@ impl<'a, W: Write> Search<'a, W> {
             }
         }
         if self.o.line_number {
-            write!(self.out, "{line_no}{sep}").map_err(Failure::Write)?;
+            if self.o.initial_tab {
+                write!(self.out, "{line_no:>width$}{sep}", width = self.line_width).map_err(Failure::Write)?;
+            } else {
+                write!(self.out, "{line_no}{sep}").map_err(Failure::Write)?;
+            }
         }
         if let Some(offset) = offset {
             write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
@@ -1181,6 +1192,9 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
             _ => {}
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if let Some(status) = exclude_before_error(&context, &args) {
+            return Ok(ExecutionResult::new(status));
+        }
         let status = match parse(&args) {
             Ok(Parsed::Run(o)) => run(&context, &o),
             Ok(Parsed::Help(files)) => match check_exclude_from(&context, &files) {
@@ -1214,6 +1228,41 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
     }
 }
 
+/// @param context: execution context. @param args: arguments.
+fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[&str]) -> Option<u8> {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        i += 1;
+        if arg == "--" {
+            break;
+        }
+        if let Some(file) = arg.strip_prefix("--exclude-from=").or_else(|| {
+            if arg.starts_with("--exclude-f") && !arg.contains('=') {
+                args.get(i).copied()
+            } else {
+                None
+            }
+        }) {
+            if file != "-"
+                && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(file))
+            {
+                let _ = writeln!(context.stderr(), "grep: {file}: {}", os_error_text(&e));
+                return Some(2);
+            }
+            continue;
+        }
+        if matches!(arg, "-e" | "-f" | "--regexp" | "--file") {
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("--") && !SPEC.long.iter().any(|(name, _)| name.starts_with(arg[2..].split('=').next().unwrap_or(""))) {
+            break;
+        }
+    }
+    None
+}
+
 /// @param context: execution context. @param files: exclude-from files.
 fn check_exclude_from<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, files: &[String]) -> Option<u8> {
     for file in files {
@@ -1240,6 +1289,22 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "grep: {message}");
     };
+    let mut exclude_texts: Vec<(usize, String)> = Vec::new();
+    for (at, file) in &o.exclude_from {
+        let read = if file == "-" {
+            let mut text = String::new();
+            context.stdin().read_to_string(&mut text).map(|_| text)
+        } else {
+            std::fs::read_to_string(context.shell.absolute_path(file))
+        };
+        match read {
+            Ok(text) => exclude_texts.push((*at, text)),
+            Err(e) => {
+                complain(&format!("{file}: {}", os_error_text(&e)));
+                return 2;
+            }
+        }
+    }
     // Patterns: each source may hold several, one per line.
     let mut patterns = Vec::new();
     for source in &o.patterns {
@@ -1291,32 +1356,11 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     let complain_about = |name: &str, what: &str| complain(&format!("{name}: {what}"));
     let mut search = Search::new(o, &matcher, BufWriter::with_capacity(CHUNK, context.stdout()), with_filename, &complain_about);
     let mut inserted = 0usize;
-    for (at, file) in &o.exclude_from {
-        let read = if file == "-" {
-            let mut text = String::new();
-            match context.stdin().read_to_string(&mut text) {
-                Ok(_) => Ok(text),
-                Err(e) => Err(e),
-            }
-        } else {
-            std::fs::read_to_string(context.shell.absolute_path(file))
-        };
-        match read {
-            Ok(text) => {
-                for line in text.lines() {
-                    search.file_globs.insert(at + inserted, (false, line.chars().collect()));
-                    inserted += 1;
-                }
-            }
-            Err(e) => {
-                complain(&format!("{file}: {}", os_error_text(&e)));
-                return 2;
-            }
+    for (at, text) in &exclude_texts {
+        for line in text.lines() {
+            search.file_globs.insert(at + inserted, (false, line.chars().collect()));
+            inserted += 1;
         }
-    }
-    if o.null_data {
-        complain("option '--null-data' is not supported");
-        return 2;
     }
     if implied_dot {
         if let Err(e) = search.walk(&context.shell.absolute_path("."), "", &mut Vec::new()) {
