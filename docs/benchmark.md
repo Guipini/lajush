@@ -54,3 +54,29 @@ Review date: 16 December 2026
 - **Tool time only.** The new-process columns time starting the process and running the command, nothing around it; none of these times include the agent's round trip.
 
 **No row is lost in this run:** lajush wins all 28. `true` measures the cost of a call itself: 0.246 ms here, against fastsh v1.4.2's 0.301 ms, 36.8 ms for a new Git Bash process and 275 ms for a new `pwsh` process.
+
+## Linux benchmark regression gate
+
+The `linux-bench-gate` workflow measures Linux performance on every
+code change so regressions are caught in CI instead of by hand. It
+builds lajush from the exact commit and interleaves three lanes over
+the same small commands (`true`, `echo`, `head`, `grep`): cold CLI
+(a fresh `lajush run` process per sample), cold native bash (a fresh
+`bash -c` process per sample) and warm MCP (one persistent
+`lajush mcp` server). Each cell reports p50/p95 milliseconds and
+output bytes as a token-cost proxy (estimated tokens = bytes / 4;
+real tokens depend on the tokenizer and MCP framing). RSS is sampled
+outside the timing loop: the warm MCP process at idle and each cold
+lane's process tree during a `sleep 2` command. A capped big-output
+call (`seq 1 100000`) checks the output cap still holds.
+
+Thresholds keep generous headroom over the 18 Dec 2026 baseline
+(cold `lajush run true` p50 6.28 ms against native 3.14 ms, warm MCP
+`true` p50 0.15 ms and p95 1.08 ms, MCP idle RSS 9,596 KB) because
+shared runners are noisier than the machine that produced the
+baseline. The gate fails on material regression only. Passing is not
+a claim that cold CLI beats native bash on Linux; on the baseline
+machine it measured about twice as slow, while warm MCP measured far
+below native. Tighten thresholds only with fresh measured evidence,
+recorded beside the change. Run it locally with
+`python3 tools/linux_bench_gate.py --lajush <binary> --n 50`.
