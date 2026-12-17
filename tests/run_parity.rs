@@ -181,6 +181,14 @@ fn basic_commands_and_exit_statuses_match() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn single_process_teardown_does_not_wait_out_the_freeze_bound() {
+    let out = run_backend(true, &["true"], None, &[]);
+    assert_eq!(out.code, Some(0), "{}", text(&out.stderr));
+    assert!(out.elapsed < Duration::from_millis(800), "single-process true took {:?}; the freeze bound is 1s", out.elapsed);
+}
+
+#[test]
 fn errors_match() {
     for args in [
         &["--nope", "true"][..],
@@ -381,16 +389,6 @@ fn repeated_runs_match() {
         );
         assert_eq!(single.code, Some(0), "run {i}: {}", text(&single.stderr));
     }
-}
-
-/// Linux single-process teardown must not wait out the freeze bound:
-/// 800 ms sits under the bound alone, so the regression cannot pass.
-#[test]
-#[cfg(target_os = "linux")]
-fn single_process_teardown_does_not_wait_out_the_freeze_bound() {
-    let out = run_backend(true, &["true"], None, &[]);
-    assert_eq!(out.code, Some(0), "{}", text(&out.stderr));
-    assert!(out.elapsed < Duration::from_millis(800), "single-process true took {:?}; the freeze bound is 1s", out.elapsed);
 }
 
 /// Background work left behind ends with the run, on both backends, and
