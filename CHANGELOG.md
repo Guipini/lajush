@@ -123,6 +123,16 @@ published version.
 
 ### Fixed
 
+- The awk pipe-flush test cases no longer race the pipe command's
+  exit. Both cases printed to a `cat <file>` command that never
+  reads its standard input, so whether the buffered print reached
+  the pipe before `cat` exited decided between success and a fatal
+  broken pipe (the same head passed one CI run and failed its
+  duplicate). The pipe commands now drain standard input after
+  reading the file, which keeps the flush-order assertion exact
+  and removes the scheduling race. Test change only; no program
+  behaviour change.
+
 - A forced single-process run on Linux no longer waits a full second
   in teardown. Teardown freezes the process's other threads twice —
   once when the outcome is reported and once at the end of the tree —
