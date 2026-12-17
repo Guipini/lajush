@@ -131,10 +131,8 @@ install_from_release() {
     if [ -n "${LAJUSH_RELEASE_BASE_URL:-}" ]; then
         base="${LAJUSH_RELEASE_BASE_URL%/}"
     elif [ -n "${LAJUSH_VERSION:-}" ]; then
-        case "$LAJUSH_VERSION" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) die "LAJUSH_VERSION must look like v0.0.10, got: $LAJUSH_VERSION" ;;
-        esac
+        printf '%s' "$LAJUSH_VERSION" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta)\.[0-9]+)?$' || \
+            die "LAJUSH_VERSION must look like v0.0.10, got: $LAJUSH_VERSION"
         base="https://github.com/UntaDotMy/lajush/releases/download/$LAJUSH_VERSION"
     else
         base="https://github.com/UntaDotMy/lajush/releases/latest/download"

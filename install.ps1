@@ -100,7 +100,7 @@ function Invoke-InstallFromRelease {
     if ($env:LAJUSH_RELEASE_BASE_URL) {
         $base = $env:LAJUSH_RELEASE_BASE_URL.TrimEnd("/")
     } elseif ($env:LAJUSH_VERSION) {
-        if ($env:LAJUSH_VERSION -notmatch '^v\d+\.\d+\.\d+') {
+        if ($env:LAJUSH_VERSION -notmatch '^v\d+\.\d+\.\d+(-(alpha|beta)\.\d+)?$') {
             Die "LAJUSH_VERSION must look like v0.0.10, got: $($env:LAJUSH_VERSION)"
         }
         $base = "https://github.com/UntaDotMy/lajush/releases/download/$($env:LAJUSH_VERSION)"

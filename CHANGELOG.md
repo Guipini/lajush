@@ -8,6 +8,13 @@ published version.
 
 ### Security
 
+- Both installers now anchor `LAJUSH_VERSION` to the full release-tag
+  grammar (`vX.Y.Z`, `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`) and refuse
+  any other value before downloading. Previously a value such as
+  `v0.0.10/../../v0.0.9` passed the prefix check and was interpolated
+  into the release download URL, so the requested tag was not the
+  tag actually fetched.
+
 - The built-in updater now pins curl redirect protocols to HTTPS
   (`--proto-redir "=https"`) alongside the existing initial-request
   pin, so a release, checksum or release-list download cannot be

@@ -53,7 +53,7 @@ placed in command lines, repository files or logs.
 | `LAJUSH_UPDATE` | Set to `off` to disable automatic update checks. |
 | `LAJUSH_UPDATE_CHECK_SECS` | Automatic update-check interval in seconds; default one hour. |
 | `LAJUSH_PREFIX` | Installer prefix. Defaults are `~/.local` on Linux and `%LOCALAPPDATA%\lajush` on Windows. |
-| `LAJUSH_VERSION` | Pins an installer release tag, for example `v0.0.10`. |
+| `LAJUSH_VERSION` | Pins an installer release tag: `vX.Y.Z`, `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`. Any other value is refused before downloading. |
 | `LAJUSH_NO_CLIENT_INSTALL` | Set to `1` to skip agent-client configuration during scripted installation. |
 | `LAJUSH_NO_PATH` | Set to `1` to skip PATH modification during scripted installation. |
 | `LAJUSH_RELEASE_BASE_URL` | Overrides the installer download base URL for a mirror or testing; must be `https://` or `file://`. The downloaded program is still verified against `SHA256SUMS` from that base. |
