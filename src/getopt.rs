@@ -129,13 +129,25 @@ fn scan_into(
                     break;
                 }
             }
-            let matches: Vec<_> = spec.long.iter().filter(|(l, _)| l.starts_with(name)).collect();
+            let mut matches: Vec<_> = Vec::new();
+            for entry in spec.long {
+                if entry.0.starts_with(name) {
+                    matches.push(entry);
+                }
+            }
             let mut groups: Vec<&str> = Vec::new();
             for (l, _) in &matches {
-                let alias = groups.iter().any(|g| {
-                    *g == *l
-                        || matches!((*g, *l), ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp"))
-                });
+                let mut alias = false;
+                for g in &groups {
+                    if *g == *l
+                        || matches!(
+                            (*g, *l),
+                            ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp")
+                        )
+                    {
+                        alias = true;
+                    }
+                }
                 if !alias {
                     groups.push(l);
                 }
@@ -145,11 +157,12 @@ fn scan_into(
                 (None, [_]) => matches[0],
                 (None, []) => return Err(format!("unrecognized option '--{long}'")),
                 (None, _) => {
-                    let list: String = matches
-                        .iter()
-                        .filter(|(l, _)| *l != "fixed-strings")
-                        .map(|(l, _)| format!(" '--{l}'"))
-                        .collect();
+                    let mut list = String::new();
+                    for (l, _) in &matches {
+                        if *l != "fixed-strings" {
+                            list.push_str(&format!(" '--{l}'"));
+                        }
+                    }
                     return Err(format!("option '--{long}' is ambiguous; possibilities:{list}"));
                 }
             };

@@ -843,8 +843,8 @@ impl<'a, W: Write> Search<'a, W> {
         }
     }
 
-    /// Searches the whole lines of `block` from `from` on (what comes before
-    /// is kept context); `true` when this input needs no more reading.
+    /// @param block: buffer. @param from: first whole line offset.
+    /// @param name: shown name. @param st: input state.
     fn block(&mut self, block: &[u8], from: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
         let max = self.o.max_count;
         let maxed = |st: &InputState| max == Some(st.selected);
@@ -1026,6 +1026,7 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(())
     }
 
+    /// @param name: shown name.
     fn write_name_line(&mut self, name: &str) -> Result<(), Failure> {
         if self.o.null_sep {
             self.out.write_all(name.as_bytes()).map_err(Failure::Write)?;
@@ -1267,7 +1268,10 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     for (at, file) in &o.exclude_from {
         let read = if file == "-" {
             let mut text = String::new();
-            context.stdin().read_to_string(&mut text).map(|_| text)
+            match context.stdin().read_to_string(&mut text) {
+                Ok(_) => Ok(text),
+                Err(e) => Err(e),
+            }
         } else {
             std::fs::read_to_string(context.shell.absolute_path(file))
         };

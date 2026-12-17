@@ -663,7 +663,7 @@ impl<W: Write> Printer<'_, W> {
                         if selected.is_empty() {
                             return Ok(false);
                         }
-                        if matched && o.max_count.is_none_or(|m| (selected.len() as u64) < m) {
+                        if matched && (selected.len() as u64) < o.max_count.unwrap_or(u64::MAX) {
                             binary_note = Some(format!(
                                 "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"
                             ));
