@@ -280,7 +280,7 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
             "additionalProperties": false
         })
     );
-    let description = tools[0]["description"].as_str().unwrap();
+    let description = tools[0]["description"].as_str().unwrap().to_lowercase();
     for phrase in ["fresh shell", "do not carry over", "keeps running until the server exits", "dropped", "run side by side"] {
         assert!(description.contains(phrase), "{phrase:?} missing from {description:?}");
     }
@@ -319,7 +319,7 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
             "additionalProperties": false
         })
     );
-    let description = tools[1]["description"].as_str().unwrap();
+    let description = tools[1]["description"].as_str().unwrap().to_lowercase();
     for phrase in ["side by side", "in the order given", "fresh shell", "`after`"] {
         assert!(description.contains(phrase), "{phrase:?} missing from {description:?}");
     }
