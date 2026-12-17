@@ -110,7 +110,27 @@ uninstall() {
 # @param $2 - destination path.
 download() {
     case "$1" in
-        https://*) curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 102400 --speed-time 10 -o "$2" "$1" ;;
+        https://*)
+            download_started=$(date +%s)
+            download_stagnant=0
+            while :; do
+                download_before=0
+                [ -f "$2" ] && download_before=$(wc -c < "$2")
+                if curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 30 --speed-limit 102400 --speed-time 10 --continue-at - -o "$2" "$1"; then
+                    return 0
+                fi
+                download_after=0
+                [ -f "$2" ] && download_after=$(wc -c < "$2")
+                if [ "$download_after" -gt "$download_before" ]; then
+                    download_stagnant=0
+                else
+                    download_stagnant=$((download_stagnant + 1))
+                    [ "$download_stagnant" -ge 6 ] && return 1
+                fi
+                [ $(( $(date +%s) - download_started )) -ge 1800 ] && return 1
+                sleep 1
+            done
+            ;;
         file://*)  curl -fsSL --proto '=file' --proto-redir '=file' -o "$2" "$1" ;;
         *) die "refusing non-HTTPS download URL: $1" ;;
     esac

@@ -110,7 +110,7 @@ def check_pinned_route():
               all(tag == PINNED_RELEASE for tag in tags), str(tags))
     check("Linux bootstrap pins redirect protocols",
           texts["README.md"].count(
-              '--proto "=https,file" --proto-redir "=https"') == 2
+              '--proto "=https,file" --proto-redir "=https"') == 1
           and '--proto-redir "=https,file"' not in texts["README.md"])
     check("Linux installer pins download and redirect protocols",
           "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
@@ -137,12 +137,21 @@ def check_pinned_route():
               str(workflow_curl_lines(fixture)))
     check("installer downloads bound connection and stall time",
           "--tlsv1.2 --connect-timeout 30 --speed-limit 102400 "
-          "--speed-time 10" in texts["install.sh"]
+          "--speed-time 10 --continue-at -" in texts["install.sh"]
           and texts["README.md"].count(
               "--connect-timeout 30 --speed-limit 102400 "
-              "--speed-time 10") == 2
+              "--speed-time 10 --continue-at -") == 1
           and "-UseBasicParsing -TimeoutSec 600" in texts["install.ps1"]
           and "-UseBasicParsing -TimeoutSec 600" in texts["README.md"])
+    check("installer slow-link retry and resume counts are exact",
+          texts["install.sh"].count("--continue-at -") == 1
+          and texts["README.md"].count("--continue-at -") == 1
+          and texts["README.md"].count('dl "$b/') == 2
+          and "download_stagnant\" -ge 6" in texts["install.sh"]
+          and '"$dl_s" -ge 6' in texts["README.md"]
+          and "-ge 1800" in texts["install.sh"]
+          and "-ge 1800" in texts["README.md"]
+          and "--proto '=file' --proto-redir '=file' -o" in texts["install.sh"])
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])

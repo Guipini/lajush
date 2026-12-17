@@ -74,12 +74,17 @@ published version.
   hanging indefinitely on a stalled connection. The Linux installer
   and bootstrap one-liner use the same curl bounds as the built-in
   updater (`--connect-timeout 30 --speed-limit 102400
-  --speed-time 10`); the Windows installer and bootstrap one-liner
-  pass `-TimeoutSec 600` to `Invoke-WebRequest`, which has no
-  speed-floor option, so that bound covers the whole download.
-  Local `file://` downloads in `install.sh` and `install.ps1` are
-  unchanged. Limit: the published v0.0.10 installer assets predate
-  this bound and lack it until a later release.
+  --speed-time 10`) and, like the updater, resume a dropped slow
+  download from the bytes already received (`--continue-at -`) in a
+  new curl invocation while it keeps growing, bounded by six
+  stagnant attempts and 30 minutes overall, so a healthy link below
+  the speed floor can still finish; the Windows installer and
+  bootstrap one-liner pass `-TimeoutSec 600` to
+  `Invoke-WebRequest`, which has no speed-floor option, so that
+  bound covers the whole download. Local `file://` downloads in
+  `install.sh` and `install.ps1` are unchanged. Limit: the
+  published v0.0.10 installer assets predate this bound and lack it
+  until a later release.
 
 - The soak test now warms up with the same mixed operations until
   the server thread count plateaus
