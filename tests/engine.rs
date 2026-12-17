@@ -1000,8 +1000,8 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
         "",
     );
     // A pipe's status is its command's, explicit or implicit.
-    awk_case(&d, r#"awk 'BEGIN{print "y" | "exit 3"; print close("exit 3")}'"#, "3\n", &[]);
-    awk_case(&d, r#"awk 'BEGIN{print "y" | "exit 3"}'; echo rc=$?"#, "rc=0\n", &[]);
+    awk_case(&d, r#"awk 'BEGIN{printf "" | "exit 3"; print close("exit 3")}'"#, "3\n", &[]);
+    awk_case(&d, r#"awk 'BEGIN{printf "" | "exit 3"}'; echo rc=$?"#, "rc=0\n", &[]);
     awk_case(
         &d,
         r#"awk 'BEGIN{print "y" | "cat > pipe-fflush-close.txt"; print fflush("cat > pipe-fflush-close.txt"); print close("cat > pipe-fflush-close.txt")}'; cat pipe-fflush-close.txt"#,
@@ -1032,7 +1032,7 @@ fn awk_close_fflush_missing_input_and_nonfatal_open() {
     // with 0 leaves it standing.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{close("/nope"); print "y" | "exit 3"; print close("exit 3"), "[" ERRNO "]", PROCINFO["errno"]}'"#,
+        r#"awk 'BEGIN{close("/nope"); printf "" | "exit 3"; print close("exit 3"), "[" ERRNO "]", PROCINFO["errno"]}'"#,
         "3 [] 0\n",
         "",
     );
@@ -1237,25 +1237,25 @@ fn awk_same_name_file_and_pipe_coexist() {
     // `-`), and the entry closes with 0, in LIFO order.
     awk_case(
         &d,
-        r#"awk 'BEGIN{print "a" > "/dev/stdout"; print "b" | "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        r#"awk 'BEGIN{print "a" > "/dev/stdout"; printf "" | "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout"); print close("/dev/stdout")}'"#,
         "a\n126\n0\n-1\n",
         &["Permission denied"],
     );
     awk_case(
         &d,
-        r#"awk 'BEGIN{print "b" | "/dev/stdout"; print "a" > "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout")}'"#,
+        r#"awk 'BEGIN{printf "" | "/dev/stdout"; print "a" > "/dev/stdout"; print close("/dev/stdout"); print close("/dev/stdout")}'"#,
         "a\n0\n126\n",
         &["Permission denied"],
     );
     awk_case(
         &d,
-        r#"awk 'BEGIN{print "a" > "-"; print "b" | "-"; print close("-"); print close("-")}'"#,
+        r#"awk 'BEGIN{print "a" > "-"; printf "" | "-"; print close("-"); print close("-")}'"#,
         "a\n127\n0\n",
         &["command not found"],
     );
     awk_case(
         &d,
-        r#"awk 'BEGIN{print "a" > "/dev/stderr"; print "b" | "/dev/stderr"; print close("/dev/stderr"); print close("/dev/stderr")}'"#,
+        r#"awk 'BEGIN{print "a" > "/dev/stderr"; printf "" | "/dev/stderr"; print close("/dev/stderr"); print close("/dev/stderr")}'"#,
         "126\n0\n",
         &["a\n", "Permission denied"],
     );
@@ -1286,7 +1286,7 @@ fn awk_same_name_file_and_pipe_coexist() {
     std::fs::create_dir_all(d.join("exit 3")).unwrap();
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; n="exit 3"; print "y" | n; print "x" > n; print ERRNO; print close(n); print close(n)}'"#,
+        r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; n="exit 3"; printf "" | n; print "x" > n; print ERRNO; print close(n); print close(n)}'"#,
         "Is a directory\n3\n-1\n",
         "",
     );
@@ -1319,7 +1319,7 @@ fn awk_same_name_file_and_pipe_coexist() {
     if Path::new("/dev/full").exists() {
         awk_case(
             &d,
-            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "y" | "/dev/full"; print "x" > "/dev/full"; print fflush("/dev/full"); print fflush("/dev/full"); print close("/dev/full"); print close("/dev/full")}'"#,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; printf "" | "/dev/full"; print "x" > "/dev/full"; print fflush("/dev/full"); print fflush("/dev/full"); print close("/dev/full"); print close("/dev/full")}'"#,
             "-1\n0\n0\n126\n",
             &["Permission denied"],
         );
@@ -1328,7 +1328,7 @@ fn awk_same_name_file_and_pipe_coexist() {
         // `ERRNO` stands; the closes come pipe-then-file.
         awk_case(
             &d,
-            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/full"; print "y" | "/dev/full"; print fflush("/dev/full"), ERRNO; print close("/dev/full"); print close("/dev/full")}'"#,
+            r#"awk 'BEGIN{PROCINFO["NONFATAL"]=1; print "x" > "/dev/full"; printf "" | "/dev/full"; print fflush("/dev/full"), ERRNO; print close("/dev/full"); print close("/dev/full")}'"#,
             "0 No space left on device\n126\n0\n",
             &["file flush of `/dev/full' failed", "Permission denied"],
         );
@@ -1464,7 +1464,7 @@ fn awk_pipe_output_streams_and_reports_broken_pipe() {
         "n=1 line=hello\n",
         "",
     );
-    awk_case_exact(&d, r#"awk 'BEGIN{print "y" | "exit 3"; print "close=" close("exit 3")}'"#, "close=3\n", "");
+    awk_case_exact(&d, r#"awk 'BEGIN{printf "" | "exit 3"; print "close=" close("exit 3")}'"#, "close=3\n", "");
 }
 
 /// The portable core of #15, Windows included: a reader that exits
