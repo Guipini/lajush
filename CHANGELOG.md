@@ -92,18 +92,21 @@ published version.
   is caught. Workflow and test change only; no program behaviour
   change.
 
-- Installer downloads now bound connection and stall time instead of
-  hanging indefinitely on a stalled connection. The Linux installer
-  and bootstrap one-liner use the same curl bounds as the built-in
-  updater (`--connect-timeout 30 --speed-limit 102400
-  --speed-time 10`) and, like the updater, resume a dropped slow
-  download from the bytes already received (`--continue-at -`) in a
-  new curl invocation while it keeps growing, bounded by six
-  stagnant attempts, 100 attempts and 30 minutes overall, so a healthy link below
-  the speed floor can still finish; the Windows installer and
-  bootstrap one-liner pass `-TimeoutSec 600` to
-  `Invoke-WebRequest`, which has no speed-floor option, so that
-  bound covers the whole download. Local `file://` downloads in
+- Installer and updater downloads now bound connection and stall
+  time instead of hanging indefinitely on a stalled connection, and
+  resume a dropped slow download from the bytes already received.
+  The Linux and Windows installers, both bootstrap one-liners and
+  the built-in updater share one bound: curl
+  (`%SystemRoot%\System32\curl.exe` on Windows) with
+  `--connect-timeout 30 --speed-limit 102400 --speed-time 10`, a new
+  `--continue-at -` invocation while the file keeps growing, six
+  stagnant attempts (installers), 100 attempts and 30 minutes
+  overall, with each attempt capped at the time left
+  (`--max-time`), so a healthy link below the speed floor can still
+  finish. The updater no longer passes curl `--retry` for a file
+  download, which restarted it at byte 0, and its attempt bound
+  rises from 20 to the installers' 100; body fetches keep
+  `--retry 5` inside 60 seconds. Local `file://` downloads in
   `install.sh` and `install.ps1` are unchanged. Limit: the
   published v0.0.10 installer assets predate this bound and lack it
   until a later release.

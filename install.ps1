@@ -87,7 +87,28 @@ function Invoke-Uninstall {
 
 function Get-Download($Url, $Destination) {
     if ($Url -like "https://*") {
-        Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing -TimeoutSec 600
+        $curl = Join-Path $env:SystemRoot "System32\curl.exe"
+        if (-not (Test-Path -LiteralPath $curl -PathType Leaf)) {
+            Die "curl.exe is required (expected at $curl)"
+        }
+        $started = Get-Date
+        $stagnant = 0
+        for ($attempt = 1; $attempt -le 100; $attempt++) {
+            $remaining = 1800 - [int]((Get-Date) - $started).TotalSeconds
+            if ($remaining -le 0) { break }
+            $before = if (Test-Path -LiteralPath $Destination) {
+                (Get-Item -LiteralPath $Destination).Length } else { 0 }
+            & $curl -fsSL --proto "=https" --proto-redir "=https" --tlsv1.2 `
+                --connect-timeout 30 --speed-limit 102400 --speed-time 10 `
+                --max-time $remaining --continue-at - -o $Destination $Url
+            if ($LASTEXITCODE -eq 0) { return }
+            $after = if (Test-Path -LiteralPath $Destination) {
+                (Get-Item -LiteralPath $Destination).Length } else { 0 }
+            if ($after -gt $before) { $stagnant = 0 }
+            else { $stagnant++; if ($stagnant -ge 6) { break } }
+            Start-Sleep -Seconds 1
+        }
+        Die "could not download $Url (curl exit $LASTEXITCODE)"
     } elseif ($Url -like "file://*") {
         $source = ([Uri]$Url).LocalPath
         Copy-Item -LiteralPath $source -Destination $Destination -Force

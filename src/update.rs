@@ -140,45 +140,39 @@ fn curl() -> PathBuf {
     if system.is_file() { system.to_path_buf() } else { PathBuf::from("curl") }
 }
 
-/// @param url HTTPS address to fetch.
-/// @param to destination file, if any.
-fn curl_args(url: &str, to: Option<&Path>) -> Vec<std::ffi::OsString> {
+/// @param url HTTPS address to fetch; @param to destination file, if any.
+/// @param remaining seconds left of the overall bound for this attempt.
+fn curl_args(url: &str, to: Option<&Path>, remaining: u64) -> Vec<std::ffi::OsString> {
     let flags =
         ["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "30"];
     let mut args: Vec<std::ffi::OsString> = flags.iter().map(Into::into).collect();
-    // A connection that crawls is dropped after 10 s below 100 KB/s, and a
-    // new one takes over; `fetch` bounds the whole download overall.
-    args.extend(["--speed-limit", "102400", "--speed-time", "10", "--retry", "5"].iter().map(Into::into));
+    args.extend(["--speed-limit", "102400", "--speed-time", "10", "--max-time"].iter().map(Into::into));
+    args.push(remaining.to_string().into());
     if let Some(to) = to {
-        // Each retry goes on from the bytes already there.
         args.extend(["--continue-at", "-", "--output"].iter().map(Into::into));
         args.push(to.into());
+    } else {
+        args.extend(["--retry", "5"].iter().map(Into::into));
     }
     args.push(url.into());
     args
 }
 
-/// The overall bound on one fetch (#25): a file download gets 30
-/// minutes and 20 curl invocations, a body fetch (the release list,
-/// the sums) 60 seconds and one invocation. Growth alone never
-/// extends either: a download that keeps growing a little per try
-/// used to retry without limit.
+/// @param to_file whether the fetch writes a file (30 minutes, 100
+/// attempts, as the installers) rather than a body (60 seconds, one).
 fn fetch_limits(to_file: bool) -> (Duration, u32) {
-    if to_file { (Duration::from_secs(30 * 60), 20) } else { (Duration::from_secs(60), 1) }
+    if to_file { (Duration::from_secs(30 * 60), 100) } else { (Duration::from_secs(60), 1) }
 }
 
-/// Whether a failed fetch may go on: its file grew (see [`grew`])
-/// and neither overall bound is reached yet.
+/// @param to_file file fetch; @param attempts_done attempts so far.
+/// @param elapsed time so far; @param grew whether the file grew.
 fn fetch_may_retry(to_file: bool, attempts_done: u32, elapsed: Duration, grew: bool) -> bool {
     let (limit, attempts) = fetch_limits(to_file);
     grew && attempts_done < attempts && elapsed < limit
 }
 
-/// Fetches `url` over HTTPS: its body, or into `to` if given.
-/// Bounded overall (see [`fetch_limits`]): the deadline is enforced
-/// on the curl subprocess itself, so curl's own retries cannot run
-/// past it, and a file fetch goes on from where it stopped while it
-/// grows, up to the invocation bound.
+/// @param url HTTPS address to fetch; @param to destination file, if
+/// any. Each attempt gets only the time left of the overall bound.
 fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
     let (limit, max_attempts) = fetch_limits(to.is_some());
     let started = Instant::now();
@@ -187,8 +181,12 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
     let mut attempts = 0;
     loop {
         attempts += 1;
+        let remaining = deadline.saturating_duration_since(Instant::now()).as_secs();
+        if remaining == 0 {
+            return Err(format!("cannot fetch {url}: the {} second overall limit was reached", limit.as_secs()));
+        }
         let mut cmd = Command::new(curl());
-        cmd.args(curl_args(url, to)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(curl_args(url, to, remaining)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", curl().display()))?;
         let mut out_pipe = child.stdout.take().expect("stdout is piped");
         let mut err_pipe = child.stderr.take().expect("stderr is piped");
@@ -224,12 +222,16 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
         if status.success() {
             return Ok(stdout);
         }
-        // A link slower than curl's floor uses up its retries while
-        // the file still grows: go on from where it is, inside the
-        // overall bound.
-        let size = to.and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+        let mut size = None;
+        if let Some(path) = to {
+            if let Ok(meta) = std::fs::metadata(path) {
+                size = Some(meta.len());
+            }
+        }
         if !fetch_may_retry(to.is_some(), attempts, started.elapsed(), grew(size_before, size)) {
-            let why = if attempts >= max_attempts && to.is_some() {
+            let why = if started.elapsed() >= limit {
+                format!("the {} second overall limit was reached: ", limit.as_secs())
+            } else if attempts >= max_attempts && to.is_some() {
                 format!("the {max_attempts} attempt overall limit was reached: ")
             } else {
                 String::new()
@@ -1004,30 +1006,33 @@ mod tests {
 
     #[test]
     fn a_stalled_download_starts_again_where_it_stopped() {
-        let args = curl_args("https://example.invalid/x", Some(Path::new("x.part")));
+        let args = curl_args("https://example.invalid/x", Some(Path::new("x.part")), 1800);
         let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let pairs = [
             ("--proto", "=https"),
             ("--proto-redir", "=https"),
             ("--speed-limit", "102400"),
             ("--speed-time", "10"),
-            ("--retry", "5"),
+            ("--max-time", "1800"),
             ("--continue-at", "-"),
         ];
         for (flag, value) in pairs {
             let at = args.iter().position(|a| a == flag).unwrap_or_else(|| panic!("{flag} missing: {args:?}"));
             assert_eq!(args.get(at + 1).map(String::as_str), Some(value), "{args:?}");
         }
-        assert!(!args.iter().any(|a| a == "--max-time"), "{args:?}");
+        assert!(!args.contains(&"--retry".to_string()), "curl --retry restarts a file at byte 0: {args:?}");
         let mut body: Vec<String> = Vec::new();
-        for arg in curl_args("https://example.invalid/x", None) {
+        for arg in curl_args("https://example.invalid/x", None, 60) {
             body.push(arg.to_string_lossy().into_owned());
         }
-        let mut pinned = false;
-        for at in 0..body.len().saturating_sub(1) {
-            pinned |= body[at] == "--proto-redir" && body[at + 1] == "=https";
+        for pair in [["--proto-redir", "=https"], ["--max-time", "60"], ["--retry", "5"]] {
+            let mut found = false;
+            for at in 0..body.len().saturating_sub(1) {
+                found |= body[at] == pair[0] && body[at + 1] == pair[1];
+            }
+            assert!(found, "{pair:?} missing: {body:?}");
         }
-        assert!(pinned, "{body:?}");
+        assert!(!body.contains(&"--continue-at".to_string()), "{body:?}");
     }
 
     fn tag(t: &str) -> Release {
@@ -1078,8 +1083,6 @@ mod tests {
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
-    /// A failed download goes on while its file grows, and stops once a try
-    /// leaves it no larger or there is no file.
     #[test]
     fn a_failed_download_goes_on_while_its_file_grows() {
         assert!(grew(None, Some(0)), "the first failure, file there");
@@ -1090,15 +1093,12 @@ mod tests {
         assert!(!grew(Some(10), None));
     }
 
-    /// A download is bounded overall (#25): a file fetch gets 30
-    /// minutes and 20 curl invocations, a body fetch 60 seconds and
-    /// one invocation, and growth alone never extends either.
     #[test]
     fn a_download_is_bounded_overall() {
-        assert_eq!(fetch_limits(true), (Duration::from_secs(30 * 60), 20));
+        assert_eq!(fetch_limits(true), (Duration::from_secs(30 * 60), 100));
         assert_eq!(fetch_limits(false), (Duration::from_secs(60), 1));
-        assert!(fetch_may_retry(true, 1, Duration::from_secs(60), true), "growing, inside both bounds");
-        assert!(!fetch_may_retry(true, 20, Duration::from_secs(60), true), "the invocation bound stops it");
+        assert!(fetch_may_retry(true, 99, Duration::from_secs(60), true), "growing, inside both bounds");
+        assert!(!fetch_may_retry(true, 100, Duration::from_secs(60), true), "the invocation bound stops it");
         assert!(!fetch_may_retry(true, 1, Duration::from_secs(30 * 60), true), "the time bound stops it");
         assert!(!fetch_may_retry(true, 1, Duration::from_secs(60), false), "no growth stops it");
         assert!(!fetch_may_retry(false, 1, Duration::from_secs(1), true), "a body fetch is one invocation");
