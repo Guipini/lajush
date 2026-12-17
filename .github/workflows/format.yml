@@ -17,6 +17,7 @@ permissions:
 jobs:
   format:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: Install Rust 1.99.0 with rustfmt
