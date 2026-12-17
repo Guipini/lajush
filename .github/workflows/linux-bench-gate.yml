@@ -2,6 +2,8 @@ name: linux-bench-gate
 
 on:
   push:
+    branches:
+      - dev
     paths:
       - "src/**"
       - "Cargo.toml"
@@ -21,6 +23,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: linux-bench-gate-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   linux-bench-gate:
