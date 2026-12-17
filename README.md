@@ -132,13 +132,6 @@ Known, tracked, and not fixed in v0.0.10 (full detail in the
   another before containment, or daemonizes out of the Unix parent
   chain, can escape per-engine containment.
 
-## Scope outside the limitations
-
-Startup is optimised and measured on the cold worker, cold
-single-process and warm MCP paths, with no fixed 5 ms target or claim.
-A 24-hour soak has not been run; it is outside the release gate, and
-the shorter soak evidence is not presented as 24-hour evidence.
-
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
 later jobs (D-2, #24, fixed in v0.0.10). Up to 48
@@ -160,6 +153,13 @@ does not guarantee CPU availability.
   contained per engine (a Windows job, recorded pids on Unix). The
   HTTP server's shell version is the server's until it is restarted
   after an update.
+
+## Scope outside the limitations
+
+Startup is optimised and measured on the cold worker, cold
+single-process and warm MCP paths, with no fixed 5 ms target or claim.
+A 24-hour soak has not been run; it is outside the release gate, and
+the shorter soak evidence is not presented as 24-hour evidence.
 
 ## Documentation
 

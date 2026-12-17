@@ -12,8 +12,8 @@ published version.
   cold single-process and warm MCP timing is measured in CI and the
   Unix process scans on those paths are cheaper (the single-process
   descendant baseline walks children files instead of scanning all of
-  `/proc`, and the session scan streams instead of collecting and
-  hashing every process). macOS remains unsupported and a 24-hour
+  `/proc`, and the session scan drops the all-pids list and the
+  per-process session field, hashing only tree ids). macOS remains unsupported and a 24-hour
   soak remains not run; both are stated plainly in the README and
   release documentation, outside the known limitations and the
   release gate.

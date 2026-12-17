@@ -502,25 +502,32 @@ pub(crate) fn child_pids(pid: u32) -> Vec<u32> {
     if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
         for task in tasks.flatten() {
             if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
-                children.extend(text.split_whitespace().filter_map(|n| n.parse::<u32>().ok()));
+                for field in text.split_whitespace() {
+                    if let Ok(child) = field.parse::<u32>() {
+                        children.push(child);
+                    }
+                }
             }
         }
     }
     children
 }
 
-/// The running (not ended) processes of `session`, and the processes they
-/// started that began a session of their own (a nested `timeout` does), and
-/// theirs: everything below the session while the parent is still there.
+/// Running processes in `session` and their nested-session descendants.
+/// @param session: session id whose tree is listed.
 fn in_session(session: i32) -> io::Result<Vec<u32>> {
     let mut tree: Vec<(u32, bool)> = Vec::new();
+    let mut tree_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
     let mut others: Vec<(u32, u32, bool)> = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
         let Ok(entry) = entry else { continue };
-        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
+        let name = entry.file_name();
+        let Some(text) = name.to_str() else { continue };
+        let Ok(pid) = text.parse::<u32>() else { continue };
         let Some(stat) = proc_stat_light(pid) else { continue };
         if stat.session == session {
             tree.push((pid, stat.zombie));
+            tree_ids.insert(pid);
         } else {
             others.push((pid, stat.parent, stat.zombie));
         }
@@ -528,15 +535,22 @@ fn in_session(session: i32) -> io::Result<Vec<u32>> {
     loop {
         let before = tree.len();
         for &(pid, parent, zombie) in &others {
-            if !tree.iter().any(|&(id, _)| id == pid) && tree.iter().any(|&(id, _)| id == parent) {
+            if !tree_ids.contains(&pid) && tree_ids.contains(&parent) {
                 tree.push((pid, zombie));
+                tree_ids.insert(pid);
             }
         }
         if tree.len() == before {
             break;
         }
     }
-    Ok(tree.into_iter().filter_map(|(pid, zombie)| (!zombie).then_some(pid)).collect())
+    let mut ids = Vec::new();
+    for (pid, zombie) in tree {
+        if !zombie {
+            ids.push(pid);
+        }
+    }
+    Ok(ids)
 }
 
 /// Ends process `pid` and waits until it has ended. The caller must keep
