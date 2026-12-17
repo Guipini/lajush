@@ -5,6 +5,7 @@ import argparse
 import json
 import math
 import os
+import select
 import subprocess
 import sys
 import tempfile
@@ -22,13 +23,13 @@ CALL_TIMEOUT_S = 30
 COLD_RATIO_MAX = 3.0
 COLD_P50_MAX_MS = 15.0
 COLD_OVERHEAD_MAX_MS = 10.0
-WARM_P50_MAX_MS = 2.0
+WARM_P50_MAX_MS = 1.0
 WARM_P95_MAX_MS = 10.0
-WARM_NATIVE_FRACTION_MAX = 0.5
+WARM_NATIVE_FRACTION_MAX = 0.35
 SMALL_OUTPUT_SLACK_BYTES = 64
-BIG_OUTPUT_MAX_BYTES = 8192
-MCP_RSS_MAX_KB = 32768
-COLD_RSS_MAX_KB = 49152
+BIG_OUTPUT_MAX_BYTES = 6144
+MCP_RSS_MAX_KB = 24576
+COLD_RSS_MAX_KB = 32768
 
 
 def percentile(samples, pct):
@@ -50,18 +51,18 @@ def summarise(samples):
 
 
 def run_cold(argv, cwd):
-    """One fresh-process sample; returns (ms, output bytes, error). @param argv: command line to spawn. @param cwd: working directory holding the fixture file."""
+    """One fresh-process sample; returns (ms, bytes, text, error). @param argv: command line to spawn. @param cwd: working directory holding the fixture file."""
     start = time.perf_counter_ns()
     try:
         done = subprocess.run(argv, cwd=cwd, capture_output=True,
                               timeout=CALL_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, 0, f"{type(exc).__name__}: {exc}"
+        return None, 0, "", f"{type(exc).__name__}: {exc}"
     ms = (time.perf_counter_ns() - start) / 1e6
     out = done.stdout.decode("utf-8", "replace")
     if done.returncode != 0:
-        return None, len(done.stdout), f"exit {done.returncode}: {out[:200]}"
-    return ms, len(done.stdout), None
+        return None, len(done.stdout), out, f"exit {done.returncode}: {out[:200]}"
+    return ms, len(done.stdout), out, None
 
 
 class Mcp:
@@ -92,6 +93,10 @@ class Mcp:
         self.send({"jsonrpc": "2.0", "id": rid, "method": method,
                    "params": params})
         while True:
+            ready, _, _ = select.select([self.child.stdout], [], [],
+                                        CALL_TIMEOUT_S)
+            if not ready:
+                raise RuntimeError("MCP response timeout")
             line = self.child.stdout.readline()
             if not line:
                 raise RuntimeError("MCP server ended")
@@ -100,20 +105,22 @@ class Mcp:
                 return reply
 
     def call(self, command):
-        """One warm run-tool sample; returns (ms, output bytes, error). @param command: shell command for the run tool."""
+        """One warm run-tool sample; returns (ms, bytes, text, error). @param command: shell command for the run tool."""
         start = time.perf_counter_ns()
         try:
             reply = self.request("tools/call", {
                 "name": "run", "arguments": {"command": command}})
         except (OSError, RuntimeError, ValueError) as exc:
-            return None, 0, f"{type(exc).__name__}: {exc}"
+            return None, 0, "", f"{type(exc).__name__}: {exc}"
         ms = (time.perf_counter_ns() - start) / 1e6
+        if reply.get("error") is not None:
+            return None, 0, "", f"MCP error reply: {reply['error']}"
         result = reply.get("result") or {}
         text = "".join(c.get("text", "")
                        for c in result.get("content", []))
         if result.get("isError"):
-            return None, len(text.encode()), f"MCP isError: {text[:200]}"
-        return ms, len(text.encode()), None
+            return None, len(text.encode()), text, f"MCP isError: {text[:200]}"
+        return ms, len(text.encode()), text, None
 
     def rss_kb(self):
         """Resident set size of the server process, in KB."""
@@ -160,7 +167,7 @@ def tree_rss_kb(root_pid):
 
 
 def cold_tree_rss_kb(argv, cwd):
-    """Process-tree RSS during a `sleep 2` cold command, in KB. @param argv: command line that runs the sleep command. @param cwd: working directory for the command."""
+    """Process-tree RSS during a `sleep 2` cold command; returns (KB, error). @param argv: command line that runs the sleep command. @param cwd: working directory for the command."""
     child = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
     peak = 0
@@ -168,8 +175,16 @@ def cold_tree_rss_kb(argv, cwd):
     while child.poll() is None and time.monotonic() < deadline:
         peak = max(peak, tree_rss_kb(child.pid))
         time.sleep(0.05)
-    child.wait(timeout=10)
-    return peak
+    try:
+        code = child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        return peak, "sleep command timed out"
+    if code != 0:
+        return peak, f"sleep command exit {code}"
+    if peak <= 0:
+        return peak, "RSS unreadable during sleep command"
+    return peak, None
 
 
 def check_cell(lane, command, cell, native_cell, failures):
@@ -216,7 +231,7 @@ def measure(lajush, n, work):
         for cmd, _ in COMMANDS:
             server.call(cmd)
         for _round in range(n):
-            for cmd, _expected in COMMANDS:
+            for cmd, expected in COMMANDS:
                 lanes = [
                     ("cold-native", lambda: run_cold(
                         ["bash", "-c", cmd], work)),
@@ -225,14 +240,16 @@ def measure(lajush, n, work):
                     ("warm-mcp", lambda: server.call(cmd)),
                 ]
                 for lane, sample in lanes:
-                    ms, size, error = sample()
+                    ms, size, text, error = sample()
+                    if error is None and expected not in text:
+                        error = f"expected {expected!r} missing from output"
                     if error is None:
                         raw[(lane, cmd)].append(ms)
                         out_bytes[(lane, cmd)] = size
                     else:
                         errors.setdefault((lane, cmd), []).append(error)
         mcp_rss = server.rss_kb()
-        big_ms, big_bytes, big_error = server.call("seq 1 100000")
+        big_ms, big_bytes, _big_text, big_error = server.call("seq 1 100000")
     finally:
         server.close()
     cells = {}
@@ -267,18 +284,27 @@ def measure(lajush, n, work):
     elif big_bytes > BIG_OUTPUT_MAX_BYTES:
         failures.append(f"warm-mcp big output {big_bytes} bytes exceeds "
                         f"cap gate {BIG_OUTPUT_MAX_BYTES} bytes")
+    cold_rss, cold_rss_error = cold_tree_rss_kb(
+        [str(lajush), "run", "sleep 2"], work)
+    native_rss, native_rss_error = cold_tree_rss_kb(
+        ["bash", "-c", "sleep 2"], work)
     rss = {
-        "mcp_idle_kb": mcp_rss,
-        "cold_cli_tree_kb": cold_tree_rss_kb(
-            [str(lajush), "run", "sleep 2"], work),
-        "cold_native_tree_kb": cold_tree_rss_kb(
-            ["bash", "-c", "sleep 2"], work),
+        "mcp_after_warm_kb": mcp_rss,
+        "cold_cli_tree_kb": cold_rss,
+        "cold_native_tree_kb": native_rss,
         "big_output_bytes": big_bytes,
         "big_output_ms": None if big_ms is None else round(big_ms, 3),
     }
-    if rss["mcp_idle_kb"] > MCP_RSS_MAX_KB:
-        failures.append(f"MCP idle RSS {rss['mcp_idle_kb']} KB exceeds "
+    if rss["mcp_after_warm_kb"] <= 0:
+        failures.append("MCP RSS unreadable after warm calls")
+    elif rss["mcp_after_warm_kb"] > MCP_RSS_MAX_KB:
+        failures.append(f"MCP RSS {rss['mcp_after_warm_kb']} KB exceeds "
                         f"{MCP_RSS_MAX_KB} KB")
+    if cold_rss_error is not None:
+        failures.append(f"cold CLI RSS measurement failed: {cold_rss_error}")
+    if native_rss_error is not None:
+        failures.append(
+            f"native RSS measurement failed: {native_rss_error}")
     if rss["cold_cli_tree_kb"] > COLD_RSS_MAX_KB:
         failures.append(f"cold CLI tree RSS {rss['cold_cli_tree_kb']} KB "
                         f"exceeds {COLD_RSS_MAX_KB} KB")
@@ -313,7 +339,7 @@ def render_markdown(cells, rss, failures, n):
             f"{warm['out_bytes']} |")
     lines += [
         "",
-        f"- MCP idle RSS: {rss['mcp_idle_kb']} KB "
+        f"- MCP RSS after warm calls: {rss['mcp_after_warm_kb']} KB "
         f"(gate {MCP_RSS_MAX_KB} KB)",
         f"- Cold CLI tree RSS during sleep: {rss['cold_cli_tree_kb']} KB "
         f"(gate {COLD_RSS_MAX_KB} KB); native tree "
