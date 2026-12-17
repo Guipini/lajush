@@ -51,12 +51,10 @@ macro_rules! description {
         concat!(
             "Run a bash command line on ",
             $system,
-            "; returns stdout, then stderr after `[stderr]`, then a status line such as \
-`[exit 0 · 12 ms]`. Each call is a fresh shell: `cd`, variables and functions do not carry over; stdin is empty. \
-Long output keeps its first and last lines; its `[... cut: <command> ...]` line prints the rest from a file. \
-Output given before may come as a `[same output as ...]` note or as the lines that changed (`[stdout changed since ...]`), \
-each naming a file with all of it; `· cached` marks an answer from memory. Calls sent together run side by side. \
-Work left in the background (`cmd &`) keeps running until the server exits; its later output is dropped."
+            "; returns stdout, stderr after `[stderr]`, then a status line. Fresh shell each call: `cd`, variables and \
+functions do not carry over; stdin empty. Long or repeated output may be cut or noted by reference, naming a file \
+with the rest. Parallel calls run side by side. Background work keeps running until the server exits; later output \
+is dropped."
         )
     };
 }
@@ -67,10 +65,9 @@ const DESCRIPTION: &str = description!("Linux");
 #[cfg(all(unix, not(target_os = "linux")))]
 const DESCRIPTION: &str = description!("Unix");
 
-const BATCH_DESCRIPTION: &str = "Run several bash command lines side by side, each in its own fresh shell; returns each one's part \
-in the order given (`[n] command`, output, status), then a `[batch: ...]` summary. With `after`, a command waits for the \
-earlier ones it names and is skipped if one did not exit 0. At most LAJUSH_MAX_CALLS run at once (one per logical processor by \
-default); the rest wait their turn. An error only when no command exited 0.";
+const BATCH_DESCRIPTION: &str = "Run several bash command lines side by side, each in a fresh shell; returns each part \
+in the order given, then a `[batch: ...]` summary. With `after`, a command waits for the earlier ones it names and is \
+skipped if one did not exit 0. Concurrency is capped; the rest wait. An error only when no command exited 0.";
 
 /// `lajush mcp --help`.
 pub const MCP_HELP: &str = "usage: lajush mcp
@@ -1099,8 +1096,8 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "Bash command line to run."},
-            "cwd": {"type": "string", "description": "Working directory. Default: the server's working directory."},
+            "command": {"type": "string", "description": "Bash command line."},
+            "cwd": {"type": "string", "description": "Working directory (default: server's)."},
             "timeout_ms": timeout_schema("the command")
         },
         "required": ["command"],
@@ -1116,18 +1113,18 @@ fn batch_schema() -> Value {
                 "type": "array",
                 "items": {"type": "string"},
                 "minItems": 1,
-                "description": "Bash command lines to run side by side, each in its own fresh shell."
+                "description": "Bash command lines, run side by side in fresh shells."
             },
-            "cwd": {"type": "string", "description": "Working directory of every command. Default: the server's working directory."},
+            "cwd": {"type": "string", "description": "Working directory for every command (default: server's)."},
             "timeout_ms": timeout_schema("each command"),
             "fail_fast": {
                 "type": "boolean",
-                "description": "Once a command fails (exits non-zero, times out or cannot run), do not start the ones still waiting. Default: false."
+                "description": "Do not start waiting commands once one fails. Default: false."
             },
             "after": {
                 "type": "array",
                 "items": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                "description": "For each command in turn, the numbers (as in its `[n]` line) of earlier commands it waits for; when one of them did not exit 0, it is not run. Only the order changes: each command still runs in its own fresh shell."
+                "description": "For each command, numbers of earlier commands it waits for; skipped if one did not exit 0."
             }
         },
         "required": ["commands"],
@@ -1143,7 +1140,7 @@ fn timeout_schema(what: &str) -> Value {
         "minimum": 1,
         "maximum": MAX_TIMEOUT.as_millis() as u64,
         "description": format!(
-            "Stop {what} and everything it started after this many milliseconds. Default: the server's setting (LAJUSH_TIMEOUT_MS, else {default_ms})."
+            "Stop {what} and its children after this many ms (default: LAJUSH_TIMEOUT_MS, else {default_ms})."
         )
     })
 }

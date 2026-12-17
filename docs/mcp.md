@@ -12,13 +12,42 @@ HTTP requests require a bearer token. The token is supplied through `LAJUSH_HTTP
 
 ## Tools
 
+Discovery is two-stage: `tools/list` returns compact descriptions so the
+tool definitions cost little context on every turn, and this page carries
+the full semantics.
+
 ### `run`
 
-Runs one bash command line in a fresh shell. Required input is `command`; optional inputs include `cwd` and `timeout_ms`; when `timeout_ms` is omitted, `LAJUSH_TIMEOUT_MS` applies, defaulting to 120000 ms (120 seconds). The response contains standard output, standard error when present and a final status line.
+Runs one bash command line in a fresh shell: `cd`, variables and functions
+do not carry over between calls, and standard input is empty. Required input
+is `command`; optional inputs include `cwd` (default: the server's working
+directory) and `timeout_ms`; when `timeout_ms` is omitted,
+`LAJUSH_TIMEOUT_MS` applies, defaulting to 120000 ms (120 seconds). On
+timeout the command and everything it started are stopped. The response
+contains standard output, then standard error after a `[stderr]` line when
+present, then a final status line such as `[exit 0 · 12 ms]`. Long output
+keeps its first and last lines; its `[... cut: <command> ...]` line prints
+the rest from a file. Output given before may come as a
+`[same output as ...]` note or as the lines that changed
+(`[stdout changed since ...]`), each naming a file with all of it; a
+`· cached` mark means the answer came from memory. Calls sent together run
+side by side. Work left in the background (`cmd &`) keeps running until the
+server exits; its later output is dropped.
 
 ### `run_batch`
 
-Runs multiple independent command lines concurrently. Required input is `commands`; optional inputs include shared `cwd`, `timeout_ms` (same 120-second server default), `fail_fast` and dependency ordering through `after`. Results retain input order and end with a batch summary.
+Runs multiple command lines side by side, each in its own fresh shell.
+Required input is `commands`; optional inputs include shared `cwd`,
+`timeout_ms` per command (same 120-second server default, stopping the
+command and everything it started), `fail_fast` (once a command fails, do
+not start the ones still waiting; default false) and dependency ordering
+through `after`: for each command in turn, the numbers, as in its `[n]`
+line, of earlier commands it waits for; when one of them did not exit 0 it
+is not run, and only the order changes. At most `LAJUSH_MAX_CALLS` commands
+run at once (one per logical processor by default); the rest wait their
+turn. Results retain input order, each part headed `[n] command` with its
+output and status, and end with a `[batch: ...]` summary. The call is an
+error only when no command exited 0.
 
 ## Concurrency and output
 

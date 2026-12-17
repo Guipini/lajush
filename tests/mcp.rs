@@ -267,13 +267,13 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
         json!({
             "type": "object",
             "properties": {
-                "command": {"type": "string", "description": "Bash command line to run."},
-                "cwd": {"type": "string", "description": "Working directory. Default: the server's working directory."},
+                "command": {"type": "string", "description": "Bash command line."},
+                "cwd": {"type": "string", "description": "Working directory (default: server's)."},
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 86400000,
-                    "description": "Stop the command and everything it started after this many milliseconds. Default: the server's setting (LAJUSH_TIMEOUT_MS, else 120000)."
+                    "description": "Stop the command and its children after this many ms (default: LAJUSH_TIMEOUT_MS, else 120000)."
                 }
             },
             "required": ["command"],
@@ -285,7 +285,7 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
         assert!(description.contains(phrase), "{phrase:?} missing from {description:?}");
     }
     // Sent to the model on every turn: kept short.
-    assert!(description.len() <= 700, "{} bytes: {description:?}", description.len());
+    assert!(description.len() <= 400, "{} bytes: {description:?}", description.len());
     assert_eq!(tools[1]["name"], "run_batch");
     assert_eq!(
         tools[1]["inputSchema"],
@@ -296,23 +296,23 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
                     "type": "array",
                     "items": {"type": "string"},
                     "minItems": 1,
-                    "description": "Bash command lines to run side by side, each in its own fresh shell."
+                    "description": "Bash command lines, run side by side in fresh shells."
                 },
-                "cwd": {"type": "string", "description": "Working directory of every command. Default: the server's working directory."},
+                "cwd": {"type": "string", "description": "Working directory for every command (default: server's)."},
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 86400000,
-                    "description": "Stop each command and everything it started after this many milliseconds. Default: the server's setting (LAJUSH_TIMEOUT_MS, else 120000)."
+                    "description": "Stop each command and its children after this many ms (default: LAJUSH_TIMEOUT_MS, else 120000)."
                 },
                 "fail_fast": {
                     "type": "boolean",
-                    "description": "Once a command fails (exits non-zero, times out or cannot run), do not start the ones still waiting. Default: false."
+                    "description": "Do not start waiting commands once one fails. Default: false."
                 },
                 "after": {
                     "type": "array",
                     "items": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                    "description": "For each command in turn, the numbers (as in its `[n]` line) of earlier commands it waits for; when one of them did not exit 0, it is not run. Only the order changes: each command still runs in its own fresh shell."
+                    "description": "For each command, numbers of earlier commands it waits for; skipped if one did not exit 0."
                 }
             },
             "required": ["commands"],
@@ -324,7 +324,11 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
         assert!(description.contains(phrase), "{phrase:?} missing from {description:?}");
     }
     // Sent to the model on every turn: kept short.
-    assert!(description.len() <= 450, "{} bytes: {description:?}", description.len());
+    assert!(description.len() <= 340, "{} bytes: {description:?}", description.len());
+    // The whole discovery reply is budgeted: compact first stage, full
+    // detail in docs/mcp.md, so it cannot quietly bloat again.
+    let bytes = serde_json::to_string(&reply).unwrap().len();
+    assert!(bytes <= 2200, "{bytes} bytes: {reply}");
 }
 
 /// A client shell tool's `run_in_background` and `description` are taken and
