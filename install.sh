@@ -106,8 +106,9 @@ uninstall() {
     say "Restart your agent clients so they drop the lajush MCP server."
 }
 
+# @param $1 - download URL.
+# @param $2 - destination path.
 download() {
-    # @param $1 - download URL; @param $2 - destination path.
     case "$1" in
         https://*) curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 -o "$2" "$1" ;;
         file://*)  curl -fsSL --proto '=file' --proto-redir '=file' -o "$2" "$1" ;;
