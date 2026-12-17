@@ -1907,10 +1907,8 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
     }
 }
 
-/// `nstrftime` for one time: jiff's `strftime`, with `%N` (nanoseconds)
-/// filled in first.
-/// @param zoned: zoned date and time.
-/// @param format: strftime format.
+/// `nstrftime` for one time, with `%N` filled in first.
+/// @param zoned: zoned date and time. @param format: strftime format.
 pub(crate) fn strftime(zoned: &jiff::ZonedDateTime, format: &str) -> Option<String> {
     let mut spec = String::with_capacity(format.len() + 8);
     let mut chars = format.chars();

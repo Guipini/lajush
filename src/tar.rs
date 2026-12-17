@@ -324,15 +324,14 @@ fn mode_text(m: &Member) -> String {
 }
 
 /// A `tar -tv` line, as GNU tar lays it out.
-/// @param m: archive member.
-/// @param tz: time zone.
+/// @param m: archive member. @param tz: time zone.
 fn long_line(m: &Member, tz: &jiff::tz::TimeZone) -> String {
-    let when = i64::try_from(m.mtime)
-        .ok()
-        .and_then(|s| jiff::Timestamp::from_second(s).ok())
-        // @param t: member timestamp.
-        .map(|t| t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default();
+    let mut when = String::new();
+    if let Ok(seconds) = i64::try_from(m.mtime)
+        && let Ok(t) = jiff::Timestamp::from_second(seconds)
+    {
+        when = t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d %H:%M").to_string();
+    }
     let size = m.data.len().to_string();
     let width = 19usize.saturating_sub(m.owner.len() + 1).max(size.len());
     format!("{} {} {size:>width$} {when} {}", mode_text(m), m.owner, m.name)
