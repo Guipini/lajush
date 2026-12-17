@@ -123,6 +123,16 @@ published version.
 
 ### Fixed
 
+- Continuous integration no longer runs the same commit twice for a
+  pull-request branch push: `ci` and `seamless-repeat` push triggers
+  are scoped to `dev`, pull-request triggers are scoped to the `dev`
+  base, and superseded pull-request runs are cancelled while `dev`
+  push runs are never cancelled, so exact-head evidence for the
+  latest head is kept. The installer end-to-end test asserts the
+  trigger of every workflow, with a fixture proving an unscoped push
+  trigger is caught. Workflow and test change only; no program
+  behaviour change.
+
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
 
