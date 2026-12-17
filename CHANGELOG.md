@@ -70,7 +70,8 @@ published version.
 
 ### Fixed
 
-- The soak test now warms up until the server thread count plateaus
+- The soak test now warms up with the same mixed operations until
+  the server thread count plateaus
   (six samples 1k operations apart spanning at most one thread,
   capped at 30k warm-up operations) instead of taking the sample at
   a fixed operation count as the baseline, and compares the median

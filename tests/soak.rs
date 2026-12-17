@@ -213,11 +213,18 @@ fn mixed_operations_do_not_leak() {
     let (warm_rss, warm_threads) = loop {
         let mut commands: Vec<(String, Option<u64>)> = Vec::new();
         for i in 0..batch_size {
-            commands.push((format!("echo warm-{warmed}-{i}"), None));
+            // Same mix as the measured phase: echo-only warm-up plateaus
+            // below the pools that timeouts and background work spawn.
+            let command = match (warmed + i) % 1000 {
+                999 => ("sleep 2; echo late".to_owned(), Some(50)),
+                500 => ("sleep 5 >/dev/null 2>&1 & echo bg".to_owned(), None),
+                _ => (format!("echo warm-{}", warmed + i), None),
+            };
+            commands.push(command);
         }
         let _ = server.batch(&commands);
         warmed += batch_size;
-        if warmed % 1_000 == 0 {
+        if warmed.is_multiple_of(1_000) {
             let (rss, threads) = sample(pid);
             warm_counts.push(threads);
             println!("soak warm-up: {warmed} ops, {threads} threads{}", thread_names(pid));
