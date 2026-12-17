@@ -13,8 +13,10 @@ published version.
   (`--proto "=https" --proto-redir "=https"`), matching the installer
   redirect pin; each tarball remains verified against its pinned
   SHA256 before extraction. The installer end-to-end test now asserts
-  that every curl download line in the workflow files carries both
-  pins. Workflow and test change only; no program behaviour change.
+  that every curl download line in the `.yml` and `.yaml` workflow
+  files, including backslash-continued lines, carries both pins, with
+  regression fixtures proving an unpinned `.yaml` download is caught.
+  Workflow and test change only; no program behaviour change.
 
 - The Linux installer bootstrap now pins curl redirect protocols
   (`--proto-redir "=https"`) to HTTPS only, so an HTTPS bootstrap
