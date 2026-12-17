@@ -141,10 +141,22 @@ def check_pinned_route():
     check("workflow curl downloads pin HTTPS and redirects",
           curl_downloads_pinned(workflow_curls), str(workflow_curls))
     expected_timeouts = {
+        "bench.yml": {"bench": 180},
         "ci.yml": {"test": 45, "linux": 30, "shim": 15, "installer": 30},
         "code-comment-gate.yml": {"code-comments": 10},
+        "f20-2.yml": {"windows-startup": 30},
         "format.yml": {"format": 15},
-        "release.yml": {"check": 10, "build": 30, "publish": 15}}
+        "macos-refusal.yml": {"refusal": 15},
+        "oracle.yml": {"goldens": 30},
+        "profile.yml": {"linux": 60},
+        "release.yml": {"check": 10, "build": 30, "publish": 15},
+        "repeat.yml": {"windows": 120},
+        "seamless-repeat.yml": {"linux-20x": 60}}
+    workflows = ROOT / ".github" / "workflows"
+    found = {path.name for path in
+             [*workflows.glob("*.yml"), *workflows.glob("*.yaml")]}
+    check("every workflow bounds its job run time",
+          found == set(expected_timeouts), str(sorted(found)))
     for name, want in expected_timeouts.items():
         text = (ROOT / ".github" / "workflows" / name).read_text()
         got = job_timeouts(text)

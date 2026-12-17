@@ -70,6 +70,15 @@ published version.
 
 ### Fixed
 
+- The installer end-to-end test now asserts the job-to-timeout
+  mapping for every workflow file, not only `ci`, `Code comment
+  gate`, `format` and `release`, and fails when a workflow file
+  has no asserted bound, so removing a bound from `bench`,
+  `f20-2`, `macos-refusal`, `oracle`, `profile`, `repeat` or
+  `seamless-repeat`, or adding an unbounded workflow, is caught
+  instead of silently restoring GitHub's six-hour default.
+  Test-only change; no program behaviour change.
+
 - The `ci`, `Code comment gate` and `format` workflow jobs now carry
   `timeout-minutes` bounds (45/30/15/30, 10 and 15 minutes) instead
   of GitHub's six-hour default, so a hung test, build or checker
