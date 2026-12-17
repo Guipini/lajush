@@ -142,12 +142,48 @@ def workflow_permissions(text):
     return None
 
 
-def job_permissions_override(text):
+def job_permissions(text):
     """@param text - workflow YAML text."""
-    return bool(re.search(
-        r"""(?:^[ ]+|[{,]\s*)["']?permissions["']?\s*:"""
-        r"""|^[ ]+\?\s*["']?permissions["']?\s*$""",
-        text, re.M | re.I))
+    if re.search(r"""[{,]\s*["']?permissions["']?\s*:""", text, re.I):
+        return {"*": "unparsed"}
+    jobs = {}
+    job = None
+    in_jobs = False
+    in_permissions = False
+    for line in text.splitlines():
+        if line == "jobs:":
+            in_jobs = True
+            continue
+        if in_jobs and line and not line.startswith(" "):
+            break
+        if not in_jobs:
+            continue
+        match = re.match(r"  ([A-Za-z0-9_-]+):$", line)
+        if match:
+            job = match.group(1)
+            in_permissions = False
+            continue
+        if (re.match(r"""^[ ]+["']?permissions["']?\s*:""", line, re.I)
+                or re.match(r"""^[ ]+\?\s*["']?permissions["']?\s*$""",
+                            line, re.I)):
+            if line != "    permissions:" or job is None or job in jobs:
+                return {"*": "unparsed"}
+            jobs[job] = {}
+            in_permissions = True
+            continue
+        if in_permissions:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            item = re.match(r"      ([a-z-]+): (read|write|none)$", line)
+            if item:
+                if item.group(1) in jobs[job]:
+                    return {"*": "unparsed"}
+                jobs[job][item.group(1)] = item.group(2)
+                continue
+            if line.startswith("      "):
+                return {"*": "unparsed"}
+            in_permissions = False
+    return jobs
 
 
 def checkout_persist_disabled(text):
@@ -364,7 +400,7 @@ def check_pinned_route():
         "macos-refusal.yml": {"refusal": 15},
         "oracle.yml": {"goldens": 30},
         "profile.yml": {"linux": 60},
-        "release.yml": {"check": 10, "build": 30, "publish": 15},
+        "release.yml": {"check": 10, "build": 30, "publish": 30},
         "repeat.yml": {"windows": 120},
         "seamless-repeat.yml": {"linux-20x": 60}}
     workflows = ROOT / ".github" / "workflows"
@@ -393,17 +429,24 @@ def check_pinned_route():
         "macos-refusal.yml": read_only,
         "oracle.yml": read_only,
         "profile.yml": read_only,
-        "release.yml": {"contents": "write", "actions": "read"},
+        "release.yml": {"contents": "read", "actions": "read"},
         "repeat.yml": read_only,
         "seamless-repeat.yml": read_only}
+    # Only the release publish job may override: it alone writes contents
+    # and attests build provenance. Every other job inherits read-only.
+    expected_job_permissions = {name: {} for name in expected_permissions}
+    expected_job_permissions["release.yml"] = {"publish": {
+        "contents": "write", "id-token": "write",
+        "attestations": "write"}}
     check("every workflow declares its token permissions",
           found == set(expected_permissions), str(sorted(found)))
     for name, want in expected_permissions.items():
         text = (ROOT / ".github" / "workflows" / name).read_text()
         got = workflow_permissions(text)
         check(f"{name} token permissions are least-privilege",
-              got == want and not job_permissions_override(text),
-              str(got))
+              got == want
+              and job_permissions(text) == expected_job_permissions[name],
+              str((got, job_permissions(text))))
         disabled = checkout_persist_disabled(text)
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
@@ -415,11 +458,35 @@ def check_pinned_route():
         "actions/upload-artifact":
             "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         "actions/download-artifact":
-            "9000827ccba6bdab643e8b6fd33ac0654aef8333"}
+            "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "actions/attest-build-provenance":
+            "4d101475d8b20a2381f78447822ac1eab6504dd8"}
     for name in expected_permissions:
         text = (ROOT / ".github" / "workflows" / name).read_text()
         check(f"{name} actions are pinned to full commits",
               action_refs_pinned(text, pinned_actions))
+    release_text = (ROOT / ".github" / "workflows"
+                    / "release.yml").read_text()
+    attest_pin = pinned_actions["actions/attest-build-provenance"]
+    check("release attestation is pinned, retried, covers every asset",
+          release_text.count(
+              f"uses: actions/attest-build-provenance@{attest_pin}") == 3
+          and release_text.count("continue-on-error: true") == 2
+          and all(release_text.count(f"            dist/{asset}\n") == 3
+                  for asset in ("lajush.exe", "lajush-linux-x86_64",
+                                "install.sh", "install.ps1",
+                                "SHA256SUMS"))
+          and release_text.index("name: Package")
+          < release_text.index("id: attest1")
+          < release_text.index("id: attest2")
+          < release_text.index("name: Publish"))
+    verify = ("gh attestation verify <file> -R UntaDotMy/lajush")
+    signer = ("--signer-workflow "
+              "UntaDotMy/lajush/.github/workflows/release.yml")
+    check("attestation verification is documented for manual checks",
+          verify in texts["README.md"] and signer in texts["README.md"]
+          and verify in texts["docs/releases.md"]
+          and signer in texts["docs/releases.md"])
     checkout_pin = pinned_actions["actions/checkout"]
     check("action pin assertion catches mutable and unknown refs",
           action_refs_pinned(
@@ -471,20 +538,39 @@ def check_pinned_route():
           and workflow_permissions(
               "permissions:\n  contents: read\n"
               "  actions: [write]\n") == {"*": "unparsed"})
-    check("job permission override assertion catches quoted keys",
-          job_permissions_override(
-              "jobs:\n  a:\n    permissions : write-all\n")
-          and job_permissions_override(
-              'jobs:\n  a:\n    "permissions": write-all\n')
-          and not job_permissions_override(
-              "permissions:\n  contents: read\n"))
-    check("job permission override assertion catches flow position",
-          job_permissions_override(
+    unparsed = {"*": "unparsed"}
+    check("job permission assertion catches quoted and scalar keys",
+          job_permissions(
+              "jobs:\n  a:\n    permissions : write-all\n") == unparsed
+          and job_permissions(
+              'jobs:\n  a:\n    "permissions": write-all\n') == unparsed
+          and job_permissions(
+              "permissions:\n  contents: read\n") == {})
+    check("job permission assertion catches flow position",
+          job_permissions(
               "jobs: {a: {runs-on: x, permissions: write-all}}\n")
-          and job_permissions_override(
-              "jobs:\n  a:\n    Permissions: write-all\n")
-          and job_permissions_override(
-              "jobs:\n  a:\n    ? permissions\n    : write-all\n"))
+          == unparsed
+          and job_permissions(
+              "jobs:\n  a:\n    Permissions: write-all\n") == unparsed
+          and job_permissions(
+              "jobs:\n  a:\n    ? permissions\n    : write-all\n")
+          == unparsed)
+    publish_only = ("jobs:\n  publish:\n    permissions:\n"
+                    "      contents: write\n      id-token: write\n"
+                    "      attestations: write\n    steps: []\n")
+    check("job permission assertion binds values to the publish job",
+          job_permissions(publish_only) == {"publish": {
+              "contents": "write", "id-token": "write",
+              "attestations": "write"}}
+          and job_permissions(publish_only.replace("publish", "build"))
+          != {"publish": {"contents": "write", "id-token": "write",
+                          "attestations": "write"}}
+          and job_permissions(publish_only.replace(
+              "attestations: write", "attestations: write\n"
+              "      actions: write")) != job_permissions(publish_only)
+          and job_permissions(publish_only.replace(
+              "id-token: write", "id-token: read"))
+          != job_permissions(publish_only))
     two_checkouts = ("steps:\n"
                      "      - uses: actions/checkout@v7\n"
                      "        with:\n"

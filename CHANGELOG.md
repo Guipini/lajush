@@ -8,6 +8,25 @@ published version.
 
 ### Security
 
+- The release workflow now attests SLSA build provenance for every
+  release asset (both programs, both installer scripts and
+  `SHA256SUMS`) before publishing, using the SHA-pinned
+  `actions/attest-build-provenance` with three tries; a release
+  whose attestation still fails is not published. Only the publish
+  job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the workflow's other jobs are read-only
+  (previously the whole workflow held `contents: write`). Verify a
+  download manually with `gh attestation verify <file> -R
+  UntaDotMy/lajush --signer-workflow
+  UntaDotMy/lajush/.github/workflows/release.yml`. The published
+  v0.0.10 release predates attestation and has none, and the
+  installer and updater do not yet verify attestations themselves;
+  they still check `SHA256SUMS` only. The installer end-to-end test
+  now asserts the exact per-job permissions, the pinned attestation
+  action, its retry shape and asset coverage, and the documented
+  verification command. Workflow, test and documentation change
+  only; no program behaviour change.
+
 - Dependabot now proposes weekly updates, capped at three open pull
   requests per ecosystem, for the SHA-pinned GitHub Actions and the
   Cargo dependencies, targeting the `dev` branch. Pinned actions and
