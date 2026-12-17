@@ -6,7 +6,7 @@ Review date: 18 December 2026
 
 | Symptom | Check | Action |
 |---|---|---|
-| Installer refuses on macOS | Operating system | Use Windows x64 or Linux x86_64; macOS is unsupported. |
+| Installer refuses on macOS | Operating system | Use Windows x64 or Linux x86_64; macOS is unsupported and outside the product scope. |
 | `LAJUSH_VERSION` is refused | Value is not a full release tag (`vX.Y.Z`, `vX.Y.Z-alpha.N` or `vX.Y.Z-beta.N`); unreleased refusal, absent from the published v0.0.10 installer assets | Set `LAJUSH_VERSION` to a published release tag, or unset it to use the pinned release. |
 | Download stalls or restarts | Connection and stall bounds: 30 seconds to connect, a 102400 byte-per-second floor over 10 seconds, resume while progress continues, six stagnant attempts, 100 attempts and 30 minutes overall (unreleased; published v0.0.10 assets predate the bound) | Check the connection and retry; a resumed download continues from the bytes already received, and the completed file is still checksum-verified before use. |
 | Checksum mismatch | Release tag, asset name and `SHA256SUMS` | Stop installation, download from the official release again and verify before retrying. |
