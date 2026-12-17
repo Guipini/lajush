@@ -88,6 +88,14 @@ def check_pinned_route():
     check("Linux installer pins download and redirect protocols",
           "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
           and "--proto '=file' --proto-redir '=file'" in texts["install.sh"])
+    workflow_curls = [line.strip() for workflow in
+                      sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+                      for line in workflow.read_text().splitlines()
+                      if "curl " in line and not line.strip().startswith("#")]
+    check("workflow curl downloads pin HTTPS and redirects",
+          bool(workflow_curls) and all(
+              '--proto "=https" --proto-redir "=https"' in line
+              for line in workflow_curls), str(workflow_curls))
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])

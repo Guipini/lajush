@@ -47,7 +47,7 @@ jobs:
           cd "$RUNNER_TEMP/gnu"
           fetch() {
             local dir=$1 name=$2 want=$3
-            curl -fsSL --retry 3 -o "$name.tar.xz" "https://ftp.gnu.org/gnu/$dir/$name.tar.xz"
+            curl --proto "=https" --proto-redir "=https" -fsSL --retry 3 -o "$name.tar.xz" "https://ftp.gnu.org/gnu/$dir/$name.tar.xz"
             local got
             got=$(openssl dgst -sha256 -binary "$name.tar.xz" | base64)
             if [ "$got" != "$want" ]; then
