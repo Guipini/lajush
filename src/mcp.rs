@@ -609,6 +609,12 @@ struct State {
 }
 
 /// What a message asks for.
+// Whether this thread already sent the current call's reply, so a panic
+// after sending is not answered a second time.
+thread_local! {
+    static REPLIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 enum Message {
     /// `tools/call`, with its id and params.
     Call(Value, Value),
@@ -651,8 +657,9 @@ impl Server {
         });
     }
 
-    /// Sends one message, as a line of its own.
+    /// Sends one message, as a line of its own. @param message: the JSON-RPC message to write.
     fn send(&self, message: &Value) {
+        REPLIED.set(true);
         let mut line = message.to_string();
         line.push('\n');
         let mut out = self.output.lock().unwrap_or_else(PoisonError::into_inner);
@@ -775,10 +782,7 @@ impl Server {
                 return;
             }
             self.turn.notify_one();
-            let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(&line))) {
-                Ok(message) => message,
-                Err(_) => Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()),
-            };
+            let message = classify_guarded(&line);
             match message {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
@@ -835,12 +839,16 @@ impl Server {
         }
     }
 
-    /// Runs a call, then calls queued meanwhile, in the place the first took. @param flag: value. @param id: value. @param params: value.
+    /// Runs a call, then calls queued meanwhile, in the place the first took; a panicking call is answered unless cancelled or already replied to. @param id: the first call's request id. @param params: the first call's `tools/call` params. @param flag: the first call's cancel flag.
     fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
+            REPLIED.set(false);
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(id.clone(), &params, &flag)));
-            if caught.is_err() && self.end_present(&flag) == Some(false) {
-                self.send(&error(&id, SERVER_ERROR, "internal error: the call panicked; the session continues"));
+            if caught.is_err() {
+                self.end_present(&flag);
+                if !REPLIED.get() && !flag.load(Ordering::Acquire) {
+                    self.send(&error(&id, SERVER_ERROR, "internal error: the call panicked; the session continues"));
+                }
             }
             let mut state = self.state();
             match state.queue.pop_front() {
@@ -911,7 +919,7 @@ impl Server {
     }
 
     /// Starts the threads [`Server::promote`] decided on; each serves, so
-    /// it takes waiting work first and then reads like any other thread. @param spawns: value.
+    /// it takes waiting work first and then reads like any other thread; a failed spawn is logged and uncounted, and waiting work is taken by a serving thread when its call ends. @param spawns: how many serving threads to start.
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
@@ -934,8 +942,7 @@ impl Server {
         flag.load(Ordering::Acquire)
     }
 
-    /// Like [`Server::end`], but `None` when the call is no longer
-    /// registered: its reply was already sent, so none is owed. @param flag: the call's cancel flag, identifying its running entry
+    /// Like [`Server::end`], but `None` when the call is no longer registered (it already unregistered itself, whether or not its reply was then sent). @param flag: the call's cancel flag, identifying its running entry.
     fn end_present(&self, flag: &Arc<AtomicBool>) -> Option<bool> {
         let mut state = self.state();
         let mut place = None;
@@ -950,7 +957,7 @@ impl Server {
         Some(flag.load(Ordering::Acquire))
     }
 
-    /// Runs one `tools/call` and sends its reply, unless it was cancelled. @param flag: value. @param id: value. @param params: value.
+    /// Runs one `tools/call` and sends its reply, unless it was cancelled. @param id: the request id the reply carries. @param params: the `tools/call` params naming the tool and its arguments. @param flag: the call's cancel flag.
     fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         #[cfg(test)]
@@ -1002,7 +1009,7 @@ impl Server {
         }
     }
 
-    /// @param arguments: value. @param flag: value. @param id: value.
+    /// Runs a `run_batch` call: its commands side by side in the places it can take, one reply for all. @param id: the request id the reply carries. @param arguments: the tool arguments naming the commands. @param flag: the call's cancel flag.
     fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
@@ -1037,13 +1044,13 @@ impl Server {
                         })) {
                             Ok(outcome) => outcome,
                             Err(_) => Outcome {
-                            stdout: String::new(),
-                            stderr: String::new(),
-                            stdout_file: None,
-                            stderr_file: None,
-                            status: Status::Error("the command panicked; the session continues".into()),
-                            elapsed: started.elapsed(),
-                            cached: false,
+                                stdout: String::new(),
+                                stderr: String::new(),
+                                stdout_file: None,
+                                stderr_file: None,
+                                status: Status::Error("the command panicked; the session continues".into()),
+                                elapsed: started.elapsed(),
+                                cached: false,
                                 made: 0,
                             },
                         };
@@ -1075,7 +1082,7 @@ impl Server {
         self.send(&reply(&id, tool_result(&text, is_error)));
     }
 
-    /// Answers a request other than `tools/call`. @param id: value. @param method: value. @param params: value.
+    /// Answers a request other than `tools/call`. @param id: the request id the reply carries. @param method: the JSON-RPC method name. @param params: the request params.
     fn answer(&self, id: Value, method: &str, params: &Value) {
         #[cfg(test)]
         if method == "__panic" {
@@ -1104,13 +1111,21 @@ impl Server {
     }
 }
 
-/// Starts a serving thread, reporting failure instead of panicking.
-/// @param run: the serving loop the new thread runs
+/// Starts a serving thread, reporting failure instead of panicking. @param run: the serving loop the new thread runs.
 fn spawn_serve(run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
-    std::thread::Builder::new().name("lajush-serve".into()).spawn(run)
+    spawn_serve_stack(run, None)
 }
 
-/// Batch places held until dropped, so a panic cannot leak them.
+/// [`spawn_serve`] with a chosen stack size, so tests can force failure. @param run: the serving loop the new thread runs. @param stack: stack size in bytes, or `None` for the default.
+fn spawn_serve_stack(run: impl FnOnce() + Send + 'static, stack: Option<usize>) -> io::Result<JoinHandle<()>> {
+    let mut builder = std::thread::Builder::new().name("lajush-serve".into());
+    if let Some(stack) = stack {
+        builder = builder.stack_size(stack);
+    }
+    builder.spawn(run)
+}
+
+/// Extra batch places held until dropped, so a panic in the batch returns them on the unwind path as well as the normal one.
 struct PlacesGuard {
     server: Arc<Server>,
     count: usize,
@@ -1122,8 +1137,20 @@ impl Drop for PlacesGuard {
     }
 }
 
-/// Reads one line as a JSON-RPC message.
+/// Reads one line as a JSON-RPC message, a panic becoming an error message instead of a dead reader. @param line: the raw line read from the client.
+fn classify_guarded(line: &[u8]) -> Message {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(line))) {
+        Ok(message) => message,
+        Err(_) => Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()),
+    }
+}
+
+/// Reads one line as a JSON-RPC message. @param line: the raw line read from the client.
 fn classify(line: &[u8]) -> Message {
+    #[cfg(test)]
+    if line.trim_ascii() == b"__panic" {
+        panic!("test panic in classify");
+    }
     let text = line.trim_ascii();
     if text.is_empty() {
         return Message::Ignored;
@@ -1656,7 +1683,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct SharedOut(Arc<Mutex<Vec<u8>>>);
     impl Write for SharedOut {
-        /// @param buf: value.
+        /// Appends to the shared buffer. @param buf: the bytes written.
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
@@ -1714,9 +1741,26 @@ mod tests {
 
     #[test]
     fn a_failed_spawn_is_an_error_not_a_panic() {
-        let failed = std::thread::Builder::new().stack_size(usize::MAX / 2).spawn(|| {});
-        assert!(failed.is_err(), "spawn unexpectedly succeeded");
+        assert!(spawn_serve_stack(|| {}, Some(usize::MAX / 2)).is_err(), "spawn unexpectedly succeeded");
         assert!(spawn_serve(|| {}).is_ok());
+    }
+
+    #[test]
+    fn a_panicking_classify_becomes_an_error_message() {
+        assert!(matches!(classify_guarded(b"__panic"), Message::Invalid(SERVER_ERROR, _)));
+    }
+
+    #[test]
+    fn batch_places_return_when_the_guard_unwinds() {
+        let server = test_server(SharedOut::default());
+        server.state().places = 2;
+        let guard = PlacesGuard { server: server.clone(), count: 1 };
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = guard;
+            panic!("test panic holding batch places");
+        }));
+        assert!(caught.is_err());
+        assert_eq!(server.state().places, 1, "places leaked on unwind");
     }
 
     #[test]
@@ -1727,7 +1771,7 @@ mod tests {
             b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"__panic\"}\n".to_vec(),
             b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
         ]);
-        /// @param line: value.
+        /// Feeds the queued lines, then end of input. @param line: the buffer each line is appended to.
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
             Some(next) => {
                 line.extend_from_slice(&next);
