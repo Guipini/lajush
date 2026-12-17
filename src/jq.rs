@@ -169,16 +169,23 @@ fn usage(io: &mut Io, message: &str) -> u8 {
     2
 }
 
-/// The values to run the filter on.
+/// @param io: streams and files. @param o: parsed options.
 fn inputs(io: &mut Io, o: &Options) -> Result<Vec<Val>, (String, u8)> {
     let mut texts: Vec<(String, Vec<u8>)> = Vec::new();
     if o.files.is_empty() {
         if !o.null_input {
-            texts.push(("<stdin>".to_owned(), io.read_all("-").map_err(|e| (format!("<stdin>: {}", os_error_text(&e)), 2))?));
+            let data = match io.read_all("-") {
+                Ok(data) => data,
+                Err(e) => return Err((format!("<stdin>: {}", os_error_text(&e)), 2)),
+            };
+            texts.push(("<stdin>".to_owned(), data));
         }
     } else {
         for name in &o.files {
-            let data = io.read_all(name).map_err(|e| (format!("Could not open file {name}: {}", os_error_text(&e)), 2))?;
+            let data = match io.read_all(name) {
+                Ok(data) => data,
+                Err(e) => return Err((format!("Could not open file {name}: {}", os_error_text(&e)), 2)),
+            };
             texts.push((name.clone(), data));
         }
     }
