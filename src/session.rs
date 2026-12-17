@@ -192,8 +192,8 @@ impl Session {
     /// them (they are reentrant and the owner is this thread), but the
     /// boundary is fragile, so the fork happens before any lock is held.
     /// The caller must be single-threaded — the CLI's one-shot run is;
-    /// `run_batch` (scoped threads) and the MCP server are not, and keep
-    /// [`Session::single`]. A worker that does not start here is started
+    /// `run_batch` (scoped threads) and the MCP server are not, and
+    /// execute their workers. A worker that does not start here is started
     /// again with the call, as [`Session::cold`] does.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, true);

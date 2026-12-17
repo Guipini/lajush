@@ -18,7 +18,7 @@ Runs one bash command line in a fresh shell. Required input is `command`; option
 
 ### `run_batch`
 
-Runs multiple independent command lines concurrently. Required input is `commands`; optional inputs include shared `cwd`, `timeout_ms` (same 120-second server default), `fail_fast` and dependency ordering through `after`. Results retain input order and end with a batch summary.
+Runs multiple independent command lines concurrently. Required input is `commands`; optional inputs include shared `cwd`, `timeout_ms` (same 120-second server default), `fail_fast` and dependency ordering through `after`. Results retain input order and end with a batch summary carrying the batch elapsed time; a part's exit status omits that command's own elapsed time.
 
 ## Concurrency and output
 

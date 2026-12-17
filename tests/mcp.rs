@@ -627,9 +627,9 @@ fn a_batch_runs_its_commands_side_by_side_and_reports_them_in_order() {
         "timeout_ms": 15000
     }));
     let want = format!(
-        "[1] {AWAIT_GO}\nwent\n[exit 0 · N ms]\n\n\
-         [2] echo > go; echo made\nmade\n[exit 0 · N ms]\n\n\
-         [3] echo oops >&2; exit 4\n[stderr]\noops\n[exit 4 · N ms]\n\n\
+        "[1] {AWAIT_GO}\nwent\n[exit 0]\n\
+         [2] echo > go; echo made\nmade\n[exit 0]\n\
+         [3] echo oops >&2; exit 4\n[stderr]\noops\n[exit 4]\n\
          [batch: 3 commands, 2 exited 0 · N ms]"
     );
     assert_eq!((mask_all(&text), error), (want, false));
@@ -641,8 +641,8 @@ fn a_failing_batch_is_an_error_and_fail_fast_skips_what_waits() {
     let cwd = dir.to_str().unwrap();
     let mut c = Client::start_env(0, &[("LAJUSH_MAX_CALLS", "1")]);
     let (text, error) = c.batch(json!({"commands": ["exit 1", "echo > ran"], "cwd": cwd, "fail_fast": true}));
-    let want = "[1] exit 1\n[exit 1 · N ms]\n\n\
-                [2] echo > ran\n[not run: an earlier command failed]\n\n\
+    let want = "[1] exit 1\n[exit 1]\n\
+                [2] echo > ran\n[not run: an earlier command failed]\n\
                 [batch: 2 commands, 0 exited 0 · N ms]";
     assert_eq!((mask_all(&text).as_str(), error), (want, true));
     assert!(!dir.join("ran").exists());
@@ -669,12 +669,12 @@ fn after_orders_commands_and_skips_those_waiting_on_a_failure() {
         "after": [[], [1], [], [3], [], [4]],
         "cwd": cwd
     }));
-    let want = "[1] sleep 1; echo a > f.txt\n[exit 0 · N ms]\n\n\
-                [2] cat f.txt\na\n[exit 0 · N ms]\n\n\
-                [3] exit 2\n[exit 2 · N ms]\n\n\
-                [4] echo > never\n[not run: command 3 did not exit 0]\n\n\
-                [5] echo free\nfree\n[exit 0 · N ms]\n\n\
-                [6] echo > nor\n[not run: command 4 did not exit 0]\n\n\
+    let want = "[1] sleep 1; echo a > f.txt\n[exit 0]\n\
+                [2] cat f.txt\na\n[exit 0]\n\
+                [3] exit 2\n[exit 2]\n\
+                [4] echo > never\n[not run: command 3 did not exit 0]\n\
+                [5] echo free\nfree\n[exit 0]\n\
+                [6] echo > nor\n[not run: command 4 did not exit 0]\n\
                 [batch: 6 commands, 3 exited 0 · N ms]";
     assert_eq!((mask_all(&text).as_str(), error), (want, false));
     assert!(!dir.join("never").exists() && !dir.join("nor").exists());
@@ -737,7 +737,7 @@ fn replies_leave_out_terminal_decoration() {
         }
     }
     let (text, _) = c.batch(json!({"commands": [r"printf '\033[1mb\033[0m\n'"]}));
-    if !text.contains("\nb\n[exit 0 · ") {
+    if !text.contains("\nb\n[exit 0]") {
         bad.push(format!("run_batch\n  got: {text:?}"));
     }
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
@@ -979,7 +979,7 @@ fn a_changed_output_is_sent_as_the_lines_that_changed() {
     c.batch(json!({"commands": [both], "cwd": cwd}));
     std::fs::write(dir.join("f.txt"), lines(150)).unwrap();
     let (batch, _) = c.batch(json!({"commands": [both], "cwd": cwd}));
-    assert!(batch.contains(&format!("\n{hunk}[stderr]\nwarn\n[exit 0 · ")), "{batch}");
+    assert!(batch.contains(&format!("\n{hunk}[stderr]\nwarn\n[exit 0]")), "{batch}");
 
     // Turned off, and a bad value.
     let mut c = Client::start_env(0, &[("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_DELTA", "off")]);

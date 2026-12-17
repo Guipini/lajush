@@ -12,7 +12,12 @@
 //! nothing it started is left running, and the cap, streams and statuses
 //! below are the same code for both backends. `run` passes its own
 //! standard input on to the command; `run_batch` gives its commands
-//! none, as the MCP tools do, and always uses workers.
+//! none, as the MCP tools do, and runs them in a pool of warm workers:
+//! one worker per place, reused for every command that place runs, each
+//! command in a fresh shell copy, so a command that ends its shell ends
+//! only its worker and the place gets a replacement. Work a batch
+//! command leaves in the background runs until the batch ends, then
+//! ends with its worker.
 //!
 //! `run` writes the command's bytes unchanged, the first half of the cap as
 //! they come. Past the cap the first and last parts stay, with a line naming
@@ -65,8 +70,11 @@ pub const BATCH_HELP: &str = "usage: lajush run_batch [option]... [--] <command>
        lajush run_batch [option]... --file <path>
 Runs several bash command lines side by side, each in its own fresh shell,
 and prints each one's part in the order given ([n] command, output, status),
-then a [batch: ...] summary. At most LAJUSH_MAX_CALLS run at once (one per
-logical processor by default); the rest wait their turn.
+then a [batch: ...] summary. Commands run in a pool of warm workers reused
+across the batch; work left in the background ends when the batch ends. A
+part's status omits that command's own elapsed time; the summary carries the
+batch's. At most LAJUSH_MAX_CALLS run at once (one per logical processor by
+default); the rest wait their turn.
 
   --cwd <dir>         run the commands in <dir>
   --cap <bytes>       share twice this much of output among the commands (each
@@ -672,25 +680,19 @@ pub fn run_batch(args: &[&str]) -> u8 {
     std::thread::scope(|scope| {
         for _ in 0..count.min(config.max_calls) {
             scope.spawn(|| {
+                // One warm worker per place, reused across the batch:
+                // one worker start per place, not one per command.
+                let mut session = Session::cold(config.clone(), program.clone());
                 while let Some(i) = next_slot(&slots, &changed, &batch, &cancel) {
-                    let (config, program, outcomes, cwd) = (config.clone(), program.clone(), &outcomes, args.cwd.as_deref());
-                    let mut session = Session::single(config, program);
-                    let outcome = session.run_capped(&commands[i], cwd, timeout, None, share);
-                    // Always stop-and-wait here: this process lives on
-                    // until every slot ends, so a worker left unreaped
-                    // would stay a zombie until the whole batch exits.
-                    // Dropping the session alone does not wait (it only
-                    // ends the workers via their jobs), so stop and wait
-                    // explicitly first. Only `lajush run` — which exits
-                    // at once — may release a clean worker without
-                    // waiting (see `Session::release_clean`).
-                    session.shutdown();
-                    drop(session);
+                    let outcome = session.run_capped(&commands[i], args.cwd.as_deref(), timeout, None, share);
                     let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                     outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = Some(outcome);
                     slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = done;
                     changed.notify_all();
                 }
+                // Stop and wait: a worker left unreaped would stay a
+                // zombie, and background work ends here (module docs).
+                session.shutdown();
             });
         }
     });

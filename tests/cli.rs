@@ -236,6 +236,65 @@ fn run_batch_runs_its_commands_and_reports_each() {
     assert!(text(&help.stdout).contains("run_batch"));
 }
 
+/// One place reuses its worker across the batch, but each command still
+/// gets a fresh shell: an exported variable does not carry over.
+#[test]
+fn run_batch_reuses_a_worker_but_not_its_shell() {
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .args(["run_batch", "export LAJUSH_POOL_MARK=seen; echo first", "echo ${LAJUSH_POOL_MARK:-unset}"])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("first\n[exit 0]\n[2]"), "{said}");
+    assert!(said.contains("unset\n[exit 0]\n[batch: 2 commands, 2 exited 0"), "{said}");
+}
+
+/// In one place, a command that ends its shell and one that times out
+/// each end only their worker: the next command still runs.
+#[test]
+fn run_batch_recovers_in_one_place_after_death_and_timeout() {
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .args(["run_batch", "--timeout-ms", "2000", "kill -9 $$", "sleep 30", "echo after"])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("[the shell process died after"), "{said}");
+    assert!(said.contains("[timed out after"), "{said}");
+    assert!(said.contains("[3] echo after\nafter\n[exit 0]"), "{said}");
+    assert!(said.contains("[batch: 3 commands, 1 exited 0"), "{said}");
+}
+
+/// Work a batch command leaves in the background runs until the batch
+/// ends, so a later command in the same place can see its file.
+#[test]
+fn run_batch_background_work_ends_with_the_batch() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_batch_bg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .env("LAJUSH_DRAIN_MS", "50")
+        .args([
+            "run_batch",
+            "--cwd",
+            dir.to_str().unwrap(),
+            "(sleep 0.5; echo late > late.txt) & echo started",
+            "sleep 1.2; cat late.txt",
+        ])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("started\n[exit 0 · background work still running]"), "{said}");
+    assert!(said.contains("\nlate\n[exit 0]"), "{said}");
+    assert!(said.contains("[batch: 2 commands, 2 exited 0"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `run_batch` summarises a cut output that names a single file, on
 /// either stream, as `run` and the MCP tools do (F22b): the file line
 /// used to need two files before it appeared at all. A plain cut with
