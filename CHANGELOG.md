@@ -108,6 +108,12 @@ published version.
 
 ### Fixed
 
+- The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
+  and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
+  the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and
+  time formatting call sites use the renamed jiff 1.x API; no
+  program behaviour change is intended.
+
 - The Windows `windows-sys` dependency is updated from 0.61.2 to
   0.101.0 with the same feature set. Dependency update only; no
   program behaviour change is intended.

@@ -3796,6 +3796,8 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// @param b: built-in function.
+    /// @param args: argument expressions.
     fn builtin(&mut self, b: Builtin, args: &[Expr]) -> R<Value> {
         let num = |x: f64| Ok(Value::Num(x));
         match b {
@@ -4072,7 +4074,7 @@ impl<'p> Interp<'p> {
                 let utc = args.get(2).is_some() && self.arg(args, 2)?.truthy();
                 let tz = if utc { jiff::tz::TimeZone::UTC } else { crate::ls::time_zone(self.host.tz.as_deref()) };
                 let Ok(ts) = jiff::Timestamp::from_second(when) else { return Ok(Value::str("")) };
-                let text = crate::ls::strftime(&ts.to_zoned(tz), &fmt).unwrap_or_default();
+                let text = crate::ls::strftime(&ts.to_zoned_datetime(tz), &fmt).unwrap_or_default();
                 Ok(Value::Str(Rc::from(text)))
             }
             Builtin::Systime => num(now_secs() as f64),
@@ -4205,6 +4207,7 @@ fn now_secs() -> i64 {
 }
 
 /// gawk's `mktime("YYYY MM DD HH MM SS [DST]")`, out-of-range parts carried.
+/// @param spec: date and time fields. @param tz: time zone.
 fn mktime(spec: &str, tz: jiff::tz::TimeZone) -> Option<i64> {
     let parts: Vec<i64> = spec.split_whitespace().map(|p| p.parse::<i64>().ok()).collect::<Option<Vec<_>>>()?;
     if parts.len() < 6 {
@@ -4224,7 +4227,7 @@ fn mktime(spec: &str, tz: jiff::tz::TimeZone) -> Option<i64> {
         .try_seconds(parts[5])
         .ok()?;
     let dt = base.checked_add(span).ok()?;
-    Some(dt.to_zoned(tz).ok()?.timestamp().as_second())
+    Some(dt.to_zoned_datetime(tz).ok()?.timestamp().as_second())
 }
 
 /// gawk's `strtonum`: `0x` hexadecimal, a leading `0` octal, else decimal.
