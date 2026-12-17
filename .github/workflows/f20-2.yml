@@ -668,12 +668,15 @@ jobs:
               json.dumps(result, indent=1), encoding="utf-8")
           Path("f20-2-summary.md").write_text(summary, encoding="utf-8")
           print(summary)
-          if os.environ.get("GITHUB_STEP_SUMMARY"):
-              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open(
-                      "a", encoding="utf-8") as f:
-                  f.write(summary)
           sys.exit(exit_code)
           PYEOF
+      - name: Publish f20 summary
+        if: ${{ always() && hashFiles('f20-2-summary.md') != '' }}
+        shell: pwsh
+        run: >-
+          Get-Content f20-2-summary.md |
+          Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          -Encoding utf8
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
         with:
