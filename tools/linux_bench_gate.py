@@ -1,35 +1,5 @@
 #!/usr/bin/env python3
-"""Linux benchmark gate: cold CLI and warm MCP against native bash.
-
-Baseline (18 Dec 2026, lajush 0.0.10 on the development VM, n=50):
-cold `lajush run true` p50 6.28 ms against `bash -c true` 3.14 ms
-(about 2x, about +3 ms fixed overhead); warm MCP `true` p50 0.15 ms,
-p95 1.08 ms; MCP idle RSS 9,596 KB; cold run tree RSS 15,084 KB;
-`seq 1 100000` output capped at 4,188 bytes. Shared CI runners are
-noisier and often slower than that VM, so the thresholds below keep
-generous headroom over the baseline and fail only on material
-regression. They are a regression gate, not a speed claim: passing
-does not prove lajush is faster than native on Linux, and the cold
-CLI lane is expected to stay slower than native until the cold path
-improves. Tighten the thresholds only with fresh measured evidence.
-
-Lanes, interleaved per round to share runner drift:
-- cold-cli: fresh `lajush run <command>` process per sample.
-- cold-native: fresh `bash -c <command>` process per sample.
-- warm-mcp: one persistent `lajush mcp` server, tools/call per
-  sample, after unmeasured warm-up calls.
-
-Output bytes are reported as a token-cost proxy (estimated tokens =
-bytes / 4, labelled as an estimate; real tokens depend on the
-tokenizer and MCP framing). RSS is sampled outside the timing loop:
-the warm MCP process at idle, and each cold lane's process tree
-during a `sleep 2` command. Percentiles are nearest-rank over
-successful samples; failures are counted and fail the gate.
-
-Usage (Linux CI):
-  python3 tools/linux_bench_gate.py --lajush target/release/lajush \
-      --n 50 --out linux-bench-out
-"""
+"""Linux benchmark gate: cold CLI and warm MCP against native bash."""
 
 import argparse
 import json
@@ -49,7 +19,6 @@ COMMANDS = [
 ]
 CALL_TIMEOUT_S = 30
 
-# Regression thresholds; see the module docstring for the baseline.
 COLD_RATIO_MAX = 3.0
 COLD_P50_MAX_MS = 15.0
 COLD_OVERHEAD_MAX_MS = 10.0
@@ -63,21 +32,14 @@ COLD_RSS_MAX_KB = 49152
 
 
 def percentile(samples, pct):
-    """Nearest-rank percentile of a non-empty sample list.
-
-    @param samples: successful sample values, milliseconds.
-    @param pct: percentile to read, 0-100.
-    """
+    """Nearest-rank percentile of a non-empty sample list. @param samples: successful sample values, milliseconds. @param pct: percentile to read, 0-100."""
     ordered = sorted(samples)
     rank = max(1, math.ceil(pct / 100 * len(ordered)))
     return ordered[rank - 1]
 
 
 def summarise(samples):
-    """p50/p95/min/max summary of one lane and command cell.
-
-    @param samples: successful sample values, milliseconds.
-    """
+    """p50/p95/min/max summary of one lane and command cell. @param samples: successful sample values, milliseconds."""
     return {
         "n": len(samples),
         "p50_ms": round(percentile(samples, 50), 3),
@@ -88,11 +50,7 @@ def summarise(samples):
 
 
 def run_cold(argv, cwd):
-    """One fresh-process sample; returns (ms, output bytes, error).
-
-    @param argv: command line to spawn.
-    @param cwd: working directory holding the fixture file.
-    """
+    """One fresh-process sample; returns (ms, output bytes, error). @param argv: command line to spawn. @param cwd: working directory holding the fixture file."""
     start = time.perf_counter_ns()
     try:
         done = subprocess.run(argv, cwd=cwd, capture_output=True,
@@ -110,11 +68,7 @@ class Mcp:
     """One persistent lajush MCP stdio server for the warm lane."""
 
     def __init__(self, exe, cwd):
-        """Spawn and initialise the server.
-
-        @param exe: path to the lajush binary.
-        @param cwd: working directory holding the fixture file.
-        """
+        """Spawn and initialise the server. @param exe: path to the lajush binary. @param cwd: working directory holding the fixture file."""
         env = dict(os.environ, LAJUSH_CACHE="off", LAJUSH_SAME_MIN="off")
         self.child = subprocess.Popen(
             [str(exe), "mcp"], cwd=cwd, env=env,
@@ -127,19 +81,12 @@ class Mcp:
         self.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def send(self, msg):
-        """Write one JSON-RPC message line.
-
-        @param msg: message object to serialise.
-        """
+        """Write one JSON-RPC message line. @param msg: message object to serialise."""
         self.child.stdin.write(json.dumps(msg) + "\n")
         self.child.stdin.flush()
 
     def request(self, method, params):
-        """Send a request and wait for the matching response.
-
-        @param method: JSON-RPC method name.
-        @param params: JSON-RPC params object.
-        """
+        """Send a request and wait for the matching response. @param method: JSON-RPC method name. @param params: JSON-RPC params object."""
         rid = self.next_id
         self.next_id += 1
         self.send({"jsonrpc": "2.0", "id": rid, "method": method,
@@ -153,10 +100,7 @@ class Mcp:
                 return reply
 
     def call(self, command):
-        """One warm run-tool sample; returns (ms, output bytes, error).
-
-        @param command: shell command for the run tool.
-        """
+        """One warm run-tool sample; returns (ms, output bytes, error). @param command: shell command for the run tool."""
         start = time.perf_counter_ns()
         try:
             reply = self.request("tools/call", {
@@ -185,10 +129,7 @@ class Mcp:
 
 
 def process_rss_kb(pid):
-    """VmRSS of one process from /proc, in KB; 0 when unreadable.
-
-    @param pid: process id to sample.
-    """
+    """VmRSS of one process from /proc, in KB; 0 when unreadable. @param pid: process id to sample."""
     try:
         for line in Path(f"/proc/{pid}/status").read_text().splitlines():
             if line.startswith("VmRSS:"):
@@ -199,10 +140,7 @@ def process_rss_kb(pid):
 
 
 def tree_rss_kb(root_pid):
-    """Summed VmRSS of a process and its descendants, in KB.
-
-    @param root_pid: root process id of the tree.
-    """
+    """Summed VmRSS of a process and its descendants, in KB. @param root_pid: root process id of the tree."""
     children = {}
     for entry in Path("/proc").iterdir():
         if not entry.name.isdigit():
@@ -222,11 +160,7 @@ def tree_rss_kb(root_pid):
 
 
 def cold_tree_rss_kb(argv, cwd):
-    """Process-tree RSS during a `sleep 2` cold command, in KB.
-
-    @param argv: command line that runs the sleep command.
-    @param cwd: working directory for the command.
-    """
+    """Process-tree RSS during a `sleep 2` cold command, in KB. @param argv: command line that runs the sleep command. @param cwd: working directory for the command."""
     child = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
     peak = 0
@@ -239,14 +173,7 @@ def cold_tree_rss_kb(argv, cwd):
 
 
 def check_cell(lane, command, cell, native_cell, failures):
-    """Apply the regression thresholds to one measured cell.
-
-    @param lane: lane name, cold-cli or warm-mcp.
-    @param command: shell command that was measured.
-    @param cell: summary dict for this lane and command.
-    @param native_cell: summary dict for cold-native, same command.
-    @param failures: list collecting gate failure messages.
-    """
+    """Apply the regression thresholds to one measured cell. @param lane: lane name, cold-cli or warm-mcp. @param command: shell command that was measured. @param cell: summary dict for this lane and command. @param native_cell: summary dict for cold-native, same command. @param failures: list collecting gate failure messages."""
     if cell["failures"]:
         failures.append(f"{lane} {command!r}: {cell['failures']} failed "
                         f"samples, first: {cell['first_error']}")
@@ -278,12 +205,7 @@ def check_cell(lane, command, cell, native_cell, failures):
 
 
 def measure(lajush, n, work):
-    """Run all lanes interleaved; returns (cells, rss, failures).
-
-    @param lajush: path to the lajush binary under test.
-    @param n: samples per lane and command.
-    @param work: directory holding the fixture file.
-    """
+    """Run all lanes interleaved; returns (cells, rss, failures). @param lajush: path to the lajush binary under test. @param n: samples per lane and command. @param work: directory holding the fixture file."""
     raw = {(lane, cmd): [] for lane in ("cold-cli", "cold-native",
                                         "warm-mcp")
            for cmd, _ in COMMANDS}
@@ -364,13 +286,7 @@ def measure(lajush, n, work):
 
 
 def render_markdown(cells, rss, failures, n):
-    """Markdown summary table for the CI step summary.
-
-    @param cells: per-command lane summaries from measure.
-    @param rss: RSS and big-output measurements from measure.
-    @param failures: gate failure messages, empty on pass.
-    @param n: samples per lane and command.
-    """
+    """Markdown summary table for the CI step summary. @param cells: per-command lane summaries from measure. @param rss: RSS and big-output measurements from measure. @param failures: gate failure messages, empty on pass. @param n: samples per lane and command."""
     lines = [
         "## Linux benchmark gate",
         "",
@@ -416,10 +332,7 @@ def render_markdown(cells, rss, failures, n):
 
 
 def main(argv=None):
-    """Entry point; returns 0 on gate pass, 1 on failure.
-
-    @param argv: argument list, defaults to sys.argv.
-    """
+    """Entry point; returns 0 on gate pass, 1 on failure. @param argv: argument list, defaults to sys.argv."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--lajush", required=True,
                         help="path to the lajush binary under test")
