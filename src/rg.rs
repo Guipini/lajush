@@ -245,7 +245,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     o.globs.push((glob, false));
                 }
             }
-            "--iglob" => o.globs.push((value()?, true)),
+            "--iglob" => {
+                let glob = value()?;
+                if !glob.is_empty() {
+                    o.globs.push((glob, true));
+                }
+            }
             "-m" | "--max-count" => o.max_count = Some(number(&name, &value()?)?),
             "-A" | "--after-context" => o.after = number(&name, &value()?)? as usize,
             "-B" | "--before-context" => o.before = number(&name, &value()?)? as usize,
@@ -606,14 +611,21 @@ impl<W: Write> Printer<'_, W> {
                 match o.mode {
                     Mode::FilesWithout => return Ok(o.max_count == Some(0)),
                     Mode::Count => return Ok(false),
-                    Mode::FilesWith | Mode::Quiet if at < 65536 => return Ok(false),
-                    Mode::Lines if at < 65536 => return Ok(false),
-                    Mode::Lines => {
-                        if o.invert {
+                    Mode::FilesWith | Mode::Quiet => {
+                        let mut early = false;
+                        for &i in &selected {
+                            if lines[i].1 <= 65536 {
+                                early = true;
+                            }
+                        }
+                        if !early {
                             return Ok(false);
                         }
+                    }
+                    Mode::Lines if at < 65536 => return Ok(false),
+                    Mode::Lines => {
                         while let Some(last) = selected.last() {
-                            if *last < cutoff {
+                            if lines[*last].1 <= 65536 {
                                 break;
                             }
                             selected.pop();

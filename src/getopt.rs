@@ -123,7 +123,16 @@ fn scan_into(
                 None => (long, None),
             };
             let exact = spec.long.iter().find(|(l, _)| *l == name);
-            let matches: Vec<_> = spec.long.iter().filter(|(l, _)| l.starts_with(name)).collect();
+            let mut matches: Vec<_> = Vec::new();
+            for entry in spec.long.iter().filter(|(l, _)| l.starts_with(name)) {
+                let alias = matches.iter().any(|(l, _)| {
+                    *l == entry.0
+                        || matches!((*l, entry.0), ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp"))
+                });
+                if !alias {
+                    matches.push(entry);
+                }
+            }
             let &(full, takes_value) = match (exact, matches.as_slice()) {
                 (Some(exact), _) => exact,
                 (None, [one]) => *one,

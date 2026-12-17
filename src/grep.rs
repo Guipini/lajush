@@ -53,7 +53,6 @@ const SPEC: Spec = Spec {
         ("colour", false),
         ("group-separator", true),
         ("no-group-separator", false),
-        ("extended-regexp", false),
         ("fixed-regexp", false),
         ("fixed-strings", false),
         ("perl-regexp", false),

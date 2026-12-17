@@ -51,6 +51,9 @@ GREP_CASES = [
     ["grep", "-D", "skip", "hello", "/dev/null"],
     ["grep", "-Dskip", "hello", "txt.txt"],
     ["grep", "-D", "foo", "hello", "txt.txt"],
+    ["grep", "--extended", "hello", "txt.txt"],
+    ["grep", "--fixed", "hello", "txt.txt"],
+    ["grep", "--colo", "hello", "txt.txt"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
@@ -73,6 +76,14 @@ JQ_CASES = [
     ["jq", "-n", ".", "missing"],
     ["jq", "-s", ".", "missing", "in.json"],
     ["jq", "--indent", "99999999999999999999999999", ".", "in.json"],
+    ["jq", "--indent", "-9223372036854775809", ".", "in.json"],
+    ["jq", "--indent", "0", ".", "in.json"],
+    ["jq", "-c", "--indent", "3", ".", "in.json"],
+    ["jq", ".", "in.json", "tree"],
+    ["jq", "-s", ".", "tree"],
+    ["jq", ".", "missing", "bad.json"],
+    ["jq", ".", "bad.json", "missing"],
+    ["jq", "-s", ".", "in.json", "bad.json"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -107,6 +118,8 @@ RG_CASES = [
     ["rg", "-m=", "hello", "txt.txt"],
     ["rg", "-m0", "--files-without-match", "hello", "treebin"],
     ["rg", "hello", "treebin2"],
+    ["rg", "-v", "hello", "treebin2"],
+    ["rg", "--iglob=", "hello", "tree"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
@@ -151,7 +164,8 @@ def fixtures(folder):
     Path(folder, "treebin").mkdir()
     Path(folder, "treebin", "big.dat").write_bytes(big)
     Path(folder, "treebin2").mkdir()
-    Path(folder, "treebin2", "big.dat").write_bytes(b"bye\n" + b"x" * 202000 + b"\nhello\x00nul\n")
+    Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
+    Path(folder, "bad.json").write_text("x\n")
 
 
 def run(argv, cwd, stdin=b""):
