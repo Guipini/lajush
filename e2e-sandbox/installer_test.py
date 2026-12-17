@@ -83,7 +83,8 @@ def check_pinned_route():
               all(tag == PINNED_RELEASE for tag in tags), str(tags))
     check("Linux bootstrap pins redirect protocols",
           texts["README.md"].count(
-              '--proto "=https,file" --proto-redir "=https,file"') == 2)
+              '--proto "=https,file" --proto-redir "=https"') == 2
+          and '--proto-redir "=https,file"' not in texts["README.md"])
     check("Linux installer pins download and redirect protocols",
           "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
           and "--proto '=file' --proto-redir '=file'" in texts["install.sh"])

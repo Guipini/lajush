@@ -1,6 +1,6 @@
 # Security model
 
-Status: current for v0.0.10
+Status: current for v0.0.10, except the unreleased installer redirect pin and its published-asset limit noted under Controls
 Owner role: Documentation
 Review date: 16 December 2026
 
@@ -11,7 +11,7 @@ lajush executes shell commands requested by a local user or agent client. It is 
 ## Controls
 
 - Release downloads are verified against `SHA256SUMS` before installation or update activation.
-- The documented installer one-liners are pinned to a published release and verify the installer script against that release's `SHA256SUMS` before execution, failing closed on a missing, duplicated or mismatching entry. Linux bootstrap and installer downloads pin curl redirect protocols to the initial request protocol, so HTTPS cannot redirect to a weaker protocol. `SHA256SUMS` is unsigned and same-origin, so this does not prove the release itself; see `docs/releases.md`.
+- The documented installer one-liners are pinned to a published release and verify the installer script against that release's `SHA256SUMS` before execution, failing closed on a missing, duplicated or mismatching entry. In this repository, Linux bootstrap downloads allow HTTPS or `file://` initially but pin curl redirects to HTTPS only (`--proto-redir "=https"`), so an HTTPS bootstrap cannot redirect to `file://` or another weaker protocol, and `install.sh` pins each download and its redirects to its initial scheme. Limit: the published v0.0.10 `install.sh` asset predates this pin and lacks it until a later release, so downloads made by that published script remain unpinned. `SHA256SUMS` is unsigned and same-origin, so this does not prove the release itself; see `docs/releases.md`.
 - MCP HTTP binds only to loopback, refuses non-loopback origins and requires a bearer token.
 - Shared-core pipes are restricted to the local user context.
 - Output limits reduce context exposure but do not redact secrets printed by commands.
