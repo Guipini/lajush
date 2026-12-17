@@ -8,6 +8,17 @@ published version.
 
 ### Security
 
+- Dependabot now proposes weekly updates, capped at three open pull
+  requests per ecosystem, for the SHA-pinned GitHub Actions and the
+  Cargo dependencies, targeting the `dev` branch. Pinned actions and
+  locked dependencies otherwise age silently until a manual sweep.
+  Each proposal still passes the normal review and CI gate; nothing
+  is merged automatically. The installer end-to-end test asserts the
+  exact ecosystems, directory, target branch, schedule and limit,
+  with fixtures proving schedule or branch drift, a duplicate
+  ecosystem and an unreviewed extra key are caught. Configuration
+  and test change only; no program behaviour change.
+
 - Every GitHub Actions step now pins its action to a full commit
   SHA instead of a mutable major-version tag (`actions/checkout`,
   `actions/cache`, `actions/upload-artifact` and

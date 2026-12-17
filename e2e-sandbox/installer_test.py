@@ -281,6 +281,54 @@ def action_refs_pinned(text, pinned):
         for ref in refs)
 
 
+def dependabot_updates(text):
+    """@param text - Dependabot YAML text."""
+    if not re.search(r"^version: 2$", text, re.M):
+        return None
+    updates = {}
+    entry = None
+    in_schedule = False
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line in ("version: 2", "updates:"):
+            continue
+        match = re.match(
+            r'  - package-ecosystem: "([a-z-]+)"$', line)
+        if match:
+            if match.group(1) in updates:
+                return None
+            entry = {}
+            updates[match.group(1)] = entry
+            in_schedule = False
+            continue
+        if entry is None:
+            return None
+        if line == "    schedule:":
+            in_schedule = True
+            continue
+        match = re.match(
+            r'      interval: "([a-z]+)"$', line) if in_schedule else None
+        if match:
+            key, value = "interval", match.group(1)
+        else:
+            in_schedule = False
+            match = re.match(
+                r'    (directory|target-branch): "([^"]+)"$', line)
+            if match:
+                key, value = match.group(1), match.group(2)
+            else:
+                match = re.match(
+                    r"    open-pull-requests-limit: (\d+)$", line)
+                if not match:
+                    return None
+                key, value = "open-pull-requests-limit", int(match.group(1))
+        if key in entry:
+            return None
+        entry[key] = value
+    return updates or None
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -577,6 +625,26 @@ def check_pinned_route():
           in texts["install.sh"]
           and "-cnotmatch '^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?\\z'"
           in texts["install.ps1"])
+    dependabot_path = ROOT / ".github" / "dependabot.yml"
+    dependabot_text = (dependabot_path.read_text()
+                       if dependabot_path.exists() else "")
+    weekly = {"directory": "/", "target-branch": "dev",
+              "interval": "weekly", "open-pull-requests-limit": 3}
+    expected_updates = {"github-actions": weekly, "cargo": weekly}
+    got_updates = dependabot_updates(dependabot_text)
+    check("dependabot proposes weekly action and Cargo updates",
+          got_updates == expected_updates, str(got_updates))
+    check("dependabot assertion catches drift and duplicates",
+          dependabot_updates(dependabot_text.replace(
+              '"weekly"', '"daily"', 1)) != expected_updates
+          and dependabot_updates(dependabot_text.replace(
+              '"dev"', '"main"', 1)) != expected_updates
+          and dependabot_updates(
+              dependabot_text
+              + '  - package-ecosystem: "cargo"\n') is None
+          and dependabot_updates(
+              dependabot_text + "    ignore: []\n") is None
+          and dependabot_updates("version: 1\nupdates: []\n") is None)
 
 
 def main():
