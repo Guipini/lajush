@@ -339,7 +339,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                     _ => return Err(ParseError::Plain("unknown binary-files type".into())),
                 };
             }
-            Item::Short('b', _) | Item::Long("byte-offset" | "unix-byte-offsets", _) => o.byte_offset = true,
+            Item::Short('b', _) | Item::Long("byte-offset", _) => o.byte_offset = true,
+            Item::Long("unix-byte-offsets", _) => o.byte_offset = true,
             Item::Short('U', _) | Item::Long("binary", _) => {}
             Item::Long("line-buffered", _) => {}
             Item::Short('d', Some(action)) | Item::Long("directories", Some(action)) => {
@@ -374,11 +375,18 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             other => unreachable!("{other:?} is in SPEC but not handled"),
         }
     }
-    if version {
-        return Ok(Parsed::Version(o.exclude_from.iter().map(|(_, f)| f.clone()).collect()));
+    let mut excluded = Vec::new();
+    for entry in &o.exclude_from {
+        excluded.push(entry.1.clone());
     }
-    if help || color_help {
-        return Ok(Parsed::Help(o.exclude_from.iter().map(|(_, f)| f.clone()).collect()));
+    if version {
+        return Ok(Parsed::Version(excluded));
+    }
+    if help {
+        return Ok(Parsed::Help(excluded));
+    }
+    if color_help {
+        return Ok(Parsed::Help(excluded));
     }
     if let Some(error) = unsupported {
         return Err(error);
@@ -1027,8 +1035,12 @@ impl<'a, W: Write> Search<'a, W> {
         if let Some(offset) = offset {
             write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
         }
-        if self.o.initial_tab && (self.with_filename || self.o.line_number || offset.is_some()) {
-            self.out.write_all(b"\t").map_err(Failure::Write)?;
+        if self.o.initial_tab {
+            if self.with_filename || self.o.line_number {
+                self.out.write_all(b"\t").map_err(Failure::Write)?;
+            } else if offset.is_some() {
+                self.out.write_all(b"\t").map_err(Failure::Write)?;
+            }
         }
         Ok(())
     }

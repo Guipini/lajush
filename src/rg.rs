@@ -278,11 +278,19 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--colors" => {
                 let spec = value()?;
                 let parts: Vec<&str> = spec.split(':').collect();
-                let colour = |v: &str| {
-                    matches!(v, "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white")
-                        || v.parse::<u8>().is_ok()
-                        || v.strip_prefix("0x").is_some_and(|h| u8::from_str_radix(h, 16).is_ok())
-                };
+                /// @param v: colour name or number.
+                fn colour(v: &str) -> bool {
+                    if matches!(v, "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white") {
+                        return true;
+                    }
+                    if v.parse::<u8>().is_ok() {
+                        return true;
+                    }
+                    match v.strip_prefix("0x") {
+                        Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
+                        None => false,
+                    }
+                }
                 let valid = parts.len() == 3
                     && matches!(parts[0], "path" | "line" | "column" | "match")
                     && match parts[1] {
