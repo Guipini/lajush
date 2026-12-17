@@ -76,13 +76,18 @@ installed, comparing status, stdout and stderr), then measures with
 Method and limits: five rounds per lane, samples interleaved between
 lajush and native within each round so both share runner load; the
 reported p50 is the median of the per-round medians and p95 covers all
-samples. Shared runners are noisy, so the gate thresholds are set to
-catch order-of-magnitude regressions only (for example MCP warm
-`true` at most 5 ms and no slower than a cold native bash; cold CLI
-at most the larger of 25 ms and six times native bash; the
-`seq 1 100000` MCP reply at most 8192 bytes). p95 is reported, not
-gated. A passing gate therefore means "no large regression on this
-runner", not a precise speed claim; the raw samples summary
+samples. Shared runners are noisy, so the gate thresholds are regression
+tripwires set from measured runner figures, not precise speed
+claims. Cold CLI is gated on absolute overhead (at most native bash
+plus 4 ms and at most 10 ms) rather than a ratio, because native
+bash is about 1 ms on the runner and a ratio flips on denominator
+noise: the first measured gate run was 3.595 ms against 1.127 ms
+native, a 3.19x ratio for 2.47 ms of overhead. MCP warm `true` and
+`echo hello` are gated at 2 ms and warm `true` must beat a cold
+native bash; `run_batch` CLI is gated at 3 ms per command; idle MCP
+RSS at 32 MiB; the `seq 1 100000` MCP reply at 8192 bytes. p95 is
+reported, not gated. A passing gate therefore means "no material
+regression on this runner", not a precise speed claim; the raw samples summary
 (`bench-linux.json`) and table (`bench-linux.md`) are uploaded as the
 `bench-linux` artifact and written to the run summary.
 

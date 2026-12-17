@@ -16,7 +16,7 @@ GOOD = {
     "mcp_warm_echo": {"p50_ms": 0.3, "p95_ms": 0.6, "samples": 250},
     "batch20": {
         "mcp": {"p50_ms": 4.0, "p95_ms": 6.0, "samples": 50},
-        "cli": {"p50_ms": 100.0, "p95_ms": 120.0, "samples": 50},
+        "cli": {"p50_ms": 40.0, "p95_ms": 48.0, "samples": 50},
         "native_sequential": {"p50_ms": 60.0, "p95_ms": 70.0, "samples": 50},
     },
     "rss": {"mcp_idle_kib": 12000, "cold_child_max_kib": 20000},
@@ -44,11 +44,18 @@ class BenchLinux(unittest.TestCase):
         failures = bench.evaluate(report)
         self.assertTrue(any(f.startswith("mcp-warm-true") for f in failures))
 
-    def test_cold_regression_beyond_ratio_fails_gate(self):
+    def test_cold_regression_beyond_overhead_fails_gate(self):
         report = copy.deepcopy(GOOD)
         report["cold_cli_true"]["lajush"]["p50_ms"] = 100.0
         failures = bench.evaluate(report)
         self.assertTrue(any(f.startswith("cold-cli-true") for f in failures))
+
+    def test_cold_ratio_noise_within_overhead_passes_gate(self):
+        report = copy.deepcopy(GOOD)
+        report["cold_cli_true"] = {
+            "lajush": {"p50_ms": 3.595, "p95_ms": 4.683, "samples": 100},
+            "native_bash": {"p50_ms": 1.127, "p95_ms": 1.589, "samples": 100}}
+        self.assertEqual(bench.evaluate(report), [])
 
     def test_output_cap_regression_fails_gate(self):
         report = copy.deepcopy(GOOD)
