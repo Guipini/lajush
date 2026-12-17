@@ -383,6 +383,20 @@ fn repeated_runs_match() {
     }
 }
 
+/// A Linux single-process run ends promptly: teardown freezes the
+/// other threads twice, and the second freeze must be acknowledged by
+/// the already-parked threads instead of waiting out its one-second
+/// bound, which made every forced single-process `true` take over a
+/// second. The bound below sits under that freeze bound alone, so the
+/// regression cannot pass, with headroom for a loaded debug runner.
+#[test]
+#[cfg(target_os = "linux")]
+fn single_process_teardown_does_not_wait_out_the_freeze_bound() {
+    let out = run_backend(true, &["true"], None, &[]);
+    assert_eq!(out.code, Some(0), "{}", text(&out.stderr));
+    assert!(out.elapsed < Duration::from_millis(800), "single-process true took {:?}; the freeze bound is 1s", out.elapsed);
+}
+
 /// Background work left behind ends with the run, on both backends, and
 /// a background child holding the output pipe does not hang the run.
 #[test]

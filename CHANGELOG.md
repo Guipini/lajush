@@ -108,6 +108,19 @@ published version.
 
 ### Fixed
 
+- A forced single-process run on Linux no longer waits a full second
+  in teardown. Teardown freezes the process's other threads twice —
+  once when the outcome is reported and once at the end of the tree —
+  and the parking signal handler blocked its own signal while it ran,
+  so already-parked threads could never acknowledge the second
+  freeze, which then waited out its one-second bound on every run
+  (`true` measured at about 1,016 ms). The handler is now installed
+  with `SA_NODEFER`, so a parked thread re-enters it, acknowledges
+  again and parks again; containment, statuses and output are
+  unchanged, and single-process remains opt-in on Linux
+  (`LAJUSH_FORCE_SINGLE_PROCESS=1`), with the worker still the
+  default there.
+
 - The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
   and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
   the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and

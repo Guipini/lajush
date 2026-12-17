@@ -620,8 +620,22 @@ pub fn stop_other_threads(exclude: Option<i32>) {
         FREEZE_ACK_FD.store(ack[1], Ordering::SeqCst);
     }
     // SAFETY: installing the parking handler for the teardown signal;
-    // nothing else in the process uses SIGUSR2.
-    unsafe { libc::signal(libc::SIGUSR2, freeze_handler as *const () as usize) };
+    // nothing else in the process uses SIGUSR2. SA_NODEFER is load-
+    // bearing: teardown freezes twice (the outcome freeze, then the
+    // end-of-tree freeze), and a handler that blocks its own signal
+    // can never acknowledge the second freeze, so every already-parked
+    // thread stayed silent and that freeze waited out its full
+    // one-second bound on every Linux single-process run. Re-entering
+    // the handler only writes another acknowledgement and parks again,
+    // one frame per freeze in a process that is about to end.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = freeze_handler as *const () as usize;
+    action.sa_flags = libc::SA_NODEFER;
+    // SAFETY: plain arguments; the mask is emptied before use.
+    unsafe {
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut());
+    }
     let me = std::process::id() as i32;
     // SAFETY: plain arguments; gettid cannot fail.
     let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
