@@ -138,6 +138,11 @@ def check_pinned_route():
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
+    check("installers anchor the LAJUSH_VERSION tag grammar",
+          "'^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?$'"
+          in texts["install.sh"]
+          and "-cnotmatch '^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?\\z'"
+          in texts["install.ps1"])
 
 
 def main():
@@ -251,6 +256,20 @@ def main():
         program = prefix / "bin" / ("lajush.exe" if windows else "lajush")
         good = make_release(td / "release", binary, asset)
         bad = make_release(td / "release-bad", binary, asset, corrupt=True)
+
+        for bad_version in ("v0.0.10/../../v0.0.9", "v0.0.10junk",
+                            "v0.0.10-alpha", "v0.0.10-rc.1",
+                            "v1.2.3\n/../../v0.0.9", "junk\nv1.2.3",
+                            "v1.2.3\n", "v١.2.3", "V1.2.3",
+                            "v1.2.3-ALPHA.1"):
+            result = run_installer("install",
+                                   {"LAJUSH_VERSION": bad_version})
+            check(f"malformed LAJUSH_VERSION refused: {ascii(bad_version)}",
+                  result.returncode != 0
+                  and "LAJUSH_VERSION must look like"
+                  in (result.stdout + result.stderr)
+                  and not program.exists(),
+                  result.stdout + result.stderr)
 
         result = run_installer("install", {"LAJUSH_RELEASE_BASE_URL": good})
         check("install", result.returncode == 0 and program.exists(),
