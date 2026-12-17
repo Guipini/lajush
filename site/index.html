@@ -61,14 +61,14 @@ code{font-family:var(--mono); font-size:.94em}
 .btn--ghost{background:transparent; color:var(--ink)}
 .btn--ghost:hover{background:var(--ink); color:var(--panel-ink)}
 .btn:active{transform:translateY(1px)}
-.chip{
+.status-note{
   display:inline-flex; align-items:center; gap:var(--s2);
   min-height:2rem; padding:var(--s1) var(--s3);
   border:1.5px solid var(--ink); border-radius:var(--radius);
   font-family:var(--mono); font-size:var(--t-xs); font-weight:700;
   letter-spacing:.08em; text-transform:uppercase; background:var(--surface); white-space:nowrap;
 }
-.chip--warn{background:var(--warn-bg); color:var(--warn-ink); border-color:var(--warn-ink)}
+.status-note--warn{background:var(--warn-bg); color:var(--warn-ink); border-color:var(--warn-ink)}
 .tag{
   display:inline-block; padding:var(--s1) var(--s2);
   background:var(--warn-bg); color:var(--warn-ink);
@@ -242,7 +242,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
   .btn:active{transform:none}
 }
 @media (forced-colors:active){
-  .panel,.spec,.chip,.tag,.btn,.chart,.scope-note{border:1.5px solid CanvasText; box-shadow:none}
+  .panel,.spec,.status-note,.tag,.btn,.chart,.scope-note{border:1.5px solid CanvasText; box-shadow:none}
   .hero h1 .warm{box-shadow:none}
   .bar,.swatch{border:1.5px solid CanvasText; forced-color-adjust:none}
   .bar--solid,.swatch--solid{background:Highlight}
@@ -280,7 +280,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
     <aside class="spec" aria-label="lajush datasheet">
       <div class="spec__head">
         <span class="label">Datasheet</span>
-        <span class="chip chip--warn">● WIP</span>
+        <span class="status-note status-note--warn">● WIP</span>
       </div>
       <dl>
         <div class="spec__row"><dt>Version</dt><dd>v0.0.10 — work in progress</dd></div>
@@ -438,7 +438,7 @@ footer{border-top:2px solid var(--rule-strong); padding:var(--s6) 0 var(--s12)}
       <span class="label label--ember">§04</span>
       <h2 id="limits-h">Known limitations</h2>
       <span class="block__rule" aria-hidden="true"></span>
-      <span class="chip chip--warn">Read first</span>
+      <span class="status-note status-note--warn">Read first</span>
     </div>
     <ul class="row-list">
       <li class="row row--limit">
