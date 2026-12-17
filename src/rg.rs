@@ -205,7 +205,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     | "--invert-match" | "--count" | "--files-with-matches" | "--files-without-match" | "--quiet" | "--files"
                     | "--only-matching" | "--line-number" | "--no-line-number" | "--with-filename" | "--no-filename" | "--hidden"
                     | "--text" | "--no-text" | "--no-ignore" | "--version" | "--help" | "--type-list" | "--follow" | "--heading"
-                    | "--no-heading" | "--no-messages" | "--no-config" | "--trim"
+                    | "--no-heading" | "--no-messages" | "--no-config" | "--trim" | "--no-hidden" | "--no-follow" | "--no-trim" | "--no-invert-match" | "--no-fixed-strings"
             )
         {
             return Err(format!("unrecognized flag {name}"));
@@ -261,9 +261,25 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "-j" | "--threads" => {
                 let _ = number(&name, &value()?)?;
             }
-            "--color" | "--colors" | "--sort" | "--sortr" => {
+            "--color" => {
+                let choice = value()?;
+                if !matches!(choice.as_str(), "never" | "auto" | "always" | "ansi") {
+                    return Err(format!("error parsing flag --color: choice '{choice}' is unrecognized"));
+                }
+            }
+            "--sort" | "--sortr" => {
+                let choice = value()?;
+                if !matches!(choice.as_str(), "none" | "path" | "modified" | "accessed" | "created") {
+                    return Err(format!("error parsing flag {name}: choice '{choice}' is unrecognized"));
+                }
+            }
+            "--colors" => {
                 let _ = value()?;
             }
+            "--no-hidden" => o.hidden = false,
+            "--no-follow" | "--no-trim" => {}
+            "--no-invert-match" => o.invert = false,
+            "--no-fixed-strings" => o.fixed = false,
             "--ignore-case" => o.case = Case::Insensitive,
             "--case-sensitive" => o.case = Case::Sensitive,
             "--smart-case" => o.case = Case::Smart,
@@ -271,10 +287,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--word-regexp" => o.word = true,
             "--line-regexp" => o.line = true,
             "--invert-match" => o.invert = true,
-            "--count" => o.mode = Mode::Count,
-            "--files-with-matches" => o.mode = Mode::FilesWith,
-            "--files-without-match" => o.mode = Mode::FilesWithout,
-            "--quiet" => o.mode = Mode::Quiet,
+            "--count" => (o.mode, o.action) = (Mode::Count, None),
+            "--files-with-matches" => (o.mode, o.action) = (Mode::FilesWith, None),
+            "--files-without-match" => (o.mode, o.action) = (Mode::FilesWithout, None),
+            "--quiet" => (o.mode, o.action) = (Mode::Quiet, None),
             "--files" => {
                 o.mode = Mode::ListFiles;
                 if o.action == Some(Action::TypeList) {
@@ -339,9 +355,9 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         'w' => o.word = true,
         'x' => o.line = true,
         'v' => o.invert = true,
-        'c' => o.mode = Mode::Count,
-        'l' => o.mode = Mode::FilesWith,
-        'q' => o.mode = Mode::Quiet,
+        'c' => (o.mode, o.action) = (Mode::Count, None),
+        'l' => (o.mode, o.action) = (Mode::FilesWith, None),
+        'q' => (o.mode, o.action) = (Mode::Quiet, None),
         'o' => o.only_matching = true,
         'n' => o.line_number = Some(true),
         'N' => o.line_number = Some(false),
@@ -614,7 +630,7 @@ impl<W: Write> Printer<'_, W> {
                     Mode::FilesWith | Mode::Quiet => {
                         let mut early = false;
                         for &i in &selected {
-                            if lines[i].1 <= 65536 {
+                            if lines[i].1 < 65536 {
                                 early = true;
                             }
                         }
@@ -625,7 +641,7 @@ impl<W: Write> Printer<'_, W> {
                     Mode::Lines if at < 65536 => return Ok(false),
                     Mode::Lines => {
                         while let Some(last) = selected.last() {
-                            if lines[*last].1 <= 65536 {
+                            if lines[*last].1 < 65536 {
                                 break;
                             }
                             selected.pop();

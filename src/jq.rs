@@ -116,7 +116,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             "--exit-status" => o.exit_status = true,
             "--raw-input" => o.raw_input = true,
             "--yaml-output" if yaml => o.yaml_output = true,
-            "--tab" => o.indent = Some("\t".to_owned()),
+            "--tab" => (o.indent, o.compact) = (Some("\t".to_owned()), false),
             "--color-output" | "--monochrome-output" | "--ascii-output" | "--seq" | "--stream-errors" => {}
             "--indent" => {
                 let text = args.get(i).ok_or("--indent takes one parameter")?;
@@ -197,8 +197,12 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     }
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
     let mut lines_before = 0usize;
-    let mut succeeded = false;
+    let mut pending_directory = false;
     for name in &names {
+        if pending_directory {
+            failures.push(("error: Is a directory".to_owned(), 2));
+            pending_directory = false;
+        }
         let data = match io.read_all(name) {
             Ok(data) => data,
             Err(e) => {
@@ -206,15 +210,16 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 if name == "-" && o.files.is_empty() {
                     failures.push((format!("<stdin>: {text}"), 2));
                 } else if text == "Is a directory" {
-                    let shown = if succeeded && !o.slurp { String::new() } else { "error: Is a directory".to_owned() };
-                    failures.push((shown, 2));
+                    if o.raw_input && o.slurp {
+                        values.push(Val::from(String::new()));
+                    }
+                    pending_directory = true;
                 } else {
                     failures.push((format!("error: Could not open file {name}: {text}"), 2));
                 }
                 continue;
             }
         };
-        succeeded = true;
         if o.raw_input {
             let text = String::from_utf8_lossy(&data).into_owned();
             if o.slurp {

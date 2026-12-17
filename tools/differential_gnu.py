@@ -54,6 +54,9 @@ GREP_CASES = [
     ["grep", "--extended", "hello", "txt.txt"],
     ["grep", "--fixed", "hello", "txt.txt"],
     ["grep", "--colo", "hello", "txt.txt"],
+    ["grep", "-m", "-1", "hello", "txt.txt"],
+    ["grep", "-m", "1 ", "hello", "txt.txt"],
+    ["grep", "--exclude-", "hello", "txt.txt"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
@@ -84,6 +87,10 @@ JQ_CASES = [
     ["jq", ".", "missing", "bad.json"],
     ["jq", ".", "bad.json", "missing"],
     ["jq", "-s", ".", "in.json", "bad.json"],
+    ["jq", "-c", "--tab", ".", "in.json"],
+    ["jq", ".", "tree", "tree"],
+    ["jq", ".", "missing", "tree"],
+    ["jq", "-R", "-s", ".", "tree"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -120,6 +127,10 @@ RG_CASES = [
     ["rg", "hello", "treebin2"],
     ["rg", "-v", "hello", "treebin2"],
     ["rg", "--iglob=", "hello", "tree"],
+    ["rg", "--type-list", "-c"],
+    ["rg", "--no-hidden", "--no-invert-match", "hello", "txt.txt"],
+    ["rg", "--color", "bogus", "hello", "txt.txt"],
+    ["rg", "--sort", "bogus", "hello", "tree"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],

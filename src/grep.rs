@@ -36,8 +36,8 @@ use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
-    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbU",
-    valued: "efmABCdD",
+    flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbUz",
+    valued: "efmABCdDT",
     optional: &["color", "colour"],
     long: &[
         ("after-context", true),
@@ -48,10 +48,14 @@ const SPEC: Spec = Spec {
         ("include", true),
         ("extended-regexp", false),
         ("exclude", true),
+        ("exclude-from", true),
         ("exclude-dir", true),
         ("color", false),
         ("colour", false),
+        ("count", false),
         ("group-separator", true),
+        ("no-ignore-case", false),
+        ("no-filename", false),
         ("no-group-separator", false),
         ("fixed-regexp", false),
         ("fixed-strings", false),
@@ -59,15 +63,17 @@ const SPEC: Spec = Spec {
         ("regexp", true),
         ("file", true),
         ("ignore-case", false),
-        ("no-ignore-case", false),
+        ("initial-tab", true),
         ("invert-match", false),
+        ("with-filename", false),
         ("word-regexp", false),
-        ("count", false),
         ("files-with-matches", false),
         ("files-without-match", false),
         ("quiet", false),
         ("silent", false),
         ("no-messages", false),
+        ("null", false),
+        ("null-data", false),
         ("label", true),
         ("line-buffered", false),
         ("line-number", false),
@@ -163,6 +169,10 @@ pub(crate) struct Options {
     pub dir_skip: bool,
     /// `--devices=skip`: device operands are passed over silently.
     pub devices_skip: bool,
+    /// `--exclude-from` files holding exclude globs.
+    pub exclude_from: Vec<String>,
+    /// `-z`: NUL line delimiter (not implemented).
+    pub null_data: bool,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -185,6 +195,24 @@ pub(crate) enum ParseError {
     Plain(String),
     /// Like `Usage`, but the status is 1, as GNU's argmatch errors.
     Usage1(String),
+}
+
+/// @param text: `-m` argument, read as GNU `strtol` with no trailing junk.
+fn parse_max_count(text: &str) -> Result<Option<u64>, ParseError> {
+    let trimmed = text.trim_start();
+    let (sign, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1i128, rest),
+        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ParseError::Plain("invalid max count".into()));
+    }
+    let mut value: i128 = 0;
+    for byte in digits.bytes() {
+        value = value.saturating_mul(10).saturating_add(i128::from(byte - b'0'));
+    }
+    let value = sign * value;
+    Ok(if value < 0 { None } else { Some(value.min(i128::from(u64::MAX)) as u64) })
 }
 
 /// @param args: command-line arguments after `grep`.
@@ -212,6 +240,8 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         byte_offset: false,
         dir_skip: false,
         devices_skip: false,
+        exclude_from: Vec::new(),
+        null_data: false,
         label: None,
         files: Vec::new(),
     };
@@ -292,7 +322,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             Item::Short('H', _) | Item::Long("with-filename", _) => o.with_filename = Some(true),
             Item::Short('o', _) | Item::Long("only-matching", _) => o.only_matching = true,
             Item::Short('m', Some(n)) | Item::Long("max-count", Some(n)) => {
-                o.max_count = Some(n.trim().parse().map_err(|_| ParseError::Plain("invalid max count".into()))?);
+                o.max_count = parse_max_count(&n)?;
             }
             Item::Short('I', _) => o.binary = BinaryFiles::WithoutMatch,
             Item::Short('a', _) | Item::Long("text", _) => o.binary = BinaryFiles::Text,
@@ -330,6 +360,10 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 "skip" => o.devices_skip = true,
                 _ => return Err(ParseError::Plain("unknown devices method".into())),
             },
+            Item::Long("exclude-from", Some(file)) => o.exclude_from.push(file),
+            Item::Short('T', Some(_)) | Item::Long("initial-tab", Some(_)) => {}
+            Item::Long("null", _) => {}
+            Item::Short('z', _) | Item::Long("null-data", _) => o.null_data = true,
             Item::Long("help", _) => help = true,
             Item::Short('V', _) | Item::Long("version", _) => version = true,
             other => unreachable!("{other:?} is in SPEC but not handled"),
@@ -1196,6 +1230,23 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     });
     let complain_about = |name: &str, what: &str| complain(&format!("{name}: {what}"));
     let mut search = Search::new(o, &matcher, BufWriter::with_capacity(CHUNK, context.stdout()), with_filename, &complain_about);
+    for file in &o.exclude_from {
+        match std::fs::read_to_string(context.shell.absolute_path(file)) {
+            Ok(text) => {
+                for line in text.lines() {
+                    search.file_globs.push((false, line.chars().collect()));
+                }
+            }
+            Err(e) => {
+                complain(&format!("{file}: {}", os_error_text(&e)));
+                return 2;
+            }
+        }
+    }
+    if o.null_data {
+        complain("option '--null-data' is not supported");
+        return 2;
+    }
     if implied_dot {
         if let Err(e) = search.walk(&context.shell.absolute_path("."), "", &mut Vec::new()) {
             return write_failed(context, &e);

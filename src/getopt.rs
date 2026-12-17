@@ -129,32 +129,27 @@ fn scan_into(
                     break;
                 }
             }
-            let mut matches: Vec<_> = Vec::new();
-            for entry in spec.long {
-                if !entry.0.starts_with(name) {
-                    continue;
-                }
-                let mut alias = false;
-                for seen in &matches {
-                    if seen.0 == entry.0
-                        || matches!(
-                            (seen.0, entry.0),
-                            ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp")
-                        )
-                    {
-                        alias = true;
-                    }
-                }
+            let matches: Vec<_> = spec.long.iter().filter(|(l, _)| l.starts_with(name)).collect();
+            let mut groups: Vec<&str> = Vec::new();
+            for (l, _) in &matches {
+                let alias = groups.iter().any(|g| {
+                    *g == *l
+                        || matches!((*g, *l), ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp"))
+                });
                 if !alias {
-                    matches.push(entry);
+                    groups.push(l);
                 }
             }
-            let &(full, takes_value) = match (exact, matches.as_slice()) {
+            let &(full, takes_value) = match (exact, groups.as_slice()) {
                 (Some(exact), _) => exact,
-                (None, [one]) => *one,
+                (None, [_]) => matches[0],
                 (None, []) => return Err(format!("unrecognized option '--{long}'")),
                 (None, _) => {
-                    let list: String = matches.iter().map(|(l, _)| format!(" '--{l}'")).collect();
+                    let list: String = matches
+                        .iter()
+                        .filter(|(l, _)| *l != "fixed-strings")
+                        .map(|(l, _)| format!(" '--{l}'"))
+                        .collect();
                     return Err(format!("option '--{long}' is ambiguous; possibilities:{list}"));
                 }
             };
