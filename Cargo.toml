@@ -99,7 +99,7 @@ jaq-std = "3.0.4"
 jiff = "0.2.46"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 memchr = "2"
-parse_datetime = "0.16.0"
+parse_datetime = "0.18.0"
 regex-automata = "0.4"
 regex-syntax = "0.8"
 same-file = "1.0.6"
