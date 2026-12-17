@@ -379,7 +379,7 @@ mod tests {
         assert!(super::parse(&["-h"], false).unwrap().help);
         let o = super::parse(&["-f", "f.jq", "in.json"], false).unwrap();
         assert_eq!((o.filter, o.filter_file.as_deref(), o.files), (None, Some("f.jq"), vec!["in.json".to_owned()]));
-        let o = super::parse(&["-rf.jq", "in.json"], false).unwrap();
+        let o = super::parse(&["-rff.jq", "in.json"], false).unwrap();
         assert!(o.raw_output && o.filter_file.as_deref() == Some("f.jq"));
         let o = super::parse(&["--from-file", "f.jq"], false).unwrap();
         assert_eq!(o.filter_file.as_deref(), Some("f.jq"));
