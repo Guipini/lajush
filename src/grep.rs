@@ -31,13 +31,13 @@ use std::path::{Path, PathBuf};
 use crate::backtrack::Backtrack;
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, os_error_text, read_some};
 use crate::fnmatch::fnmatch;
-use crate::getopt::{Item, Spec, scan_with_origins};
+use crate::getopt::{Item, Spec, argmatch, scan_with_origins};
 use crate::gnu_regex::{self, Syntax};
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
     flags: "EFGPiyvwxclLqsnhHorR0123456789IaVbU",
-    valued: "efmABC",
+    valued: "efmABCd",
     optional: &["color", "colour"],
     long: &[
         ("after-context", true),
@@ -77,6 +77,8 @@ const SPEC: Spec = Spec {
         ("binary-files", true),
         ("text", false),
         ("byte-offset", false),
+        ("binary", false),
+        ("directories", true),
         ("line-buffered", false),
         ("label", true),
         ("help", false),
@@ -155,6 +157,8 @@ pub(crate) struct Options {
     pub exclude_dirs: Vec<String>,
     pub binary: BinaryFiles,
     pub byte_offset: bool,
+    /// `-d skip`: directory operands are passed over silently.
+    pub dir_skip: bool,
     /// `--label`: the name shown for standard input.
     pub label: Option<String>,
     pub files: Vec<String>,
@@ -175,6 +179,8 @@ pub(crate) enum ParseError {
     Usage(String),
     /// Reported alone.
     Plain(String),
+    /// Like `Usage`, but the status is 1, as GNU's argmatch errors.
+    Usage1(String),
 }
 
 /// @param args: command-line arguments after `grep`.
@@ -200,6 +206,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
         exclude_dirs: Vec::new(),
         binary: BinaryFiles::Binary,
         byte_offset: false,
+        dir_skip: false,
         label: None,
         files: Vec::new(),
     };
@@ -232,8 +239,14 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
             Item::Long("group-separator", Some(s)) => separator = Some(s),
             Item::Long("no-group-separator", _) => separator = None,
             // -R follows every symbolic link, and a later -r does not undo it.
-            Item::Short('R', _) | Item::Long("dereference-recursive", _) => o.recursive = Some(true),
-            Item::Short('r', _) | Item::Long("recursive", _) => o.recursive = Some(o.recursive.unwrap_or(false)),
+            Item::Short('R', _) | Item::Long("dereference-recursive", _) => {
+                o.dir_skip = false;
+                o.recursive = Some(true);
+            }
+            Item::Short('r', _) | Item::Long("recursive", _) => {
+                o.dir_skip = false;
+                o.recursive = Some(o.recursive.unwrap_or(false));
+            }
             Item::Long("include", Some(g)) => o.selections.push((true, g)),
             Item::Long("exclude", Some(g)) => o.selections.push((false, g)),
             Item::Long("exclude-dir", Some(g)) => {
@@ -285,7 +298,25 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 };
             }
             Item::Short('b', _) | Item::Long("byte-offset", _) => o.byte_offset = true,
-            Item::Short('U', _) | Item::Long("line-buffered", _) => {}
+            Item::Short('U', _) | Item::Long("binary", _) => {}
+            Item::Long("line-buffered", _) => {}
+            Item::Short('d', Some(action)) | Item::Long("directories", Some(action)) => {
+                let table = [("read", 0), ("recurse", 1), ("skip", 2)];
+                match argmatch("--directories", &action, &table).map_err(ParseError::Usage1)? {
+                    0 => {
+                        o.dir_skip = false;
+                        o.recursive = None;
+                    }
+                    2 => {
+                        o.dir_skip = true;
+                        o.recursive = None;
+                    }
+                    _ => {
+                        o.dir_skip = false;
+                        o.recursive = Some(o.recursive.unwrap_or(false));
+                    }
+                }
+            }
             Item::Long("label", Some(name)) => o.label = Some(name),
             Item::Long("help", _) => return Ok(Parsed::Help),
             Item::Short('V', _) | Item::Long("version", _) => return Ok(Parsed::Version),
@@ -559,7 +590,7 @@ impl<'a, W: Write> Search<'a, W> {
         excluded(if is_dir { &self.dir_globs } else { &self.file_globs }, name, command_line)
     }
 
-    /// A file operand other than `-`, at `path`.
+    /// @param path: file path. @param name: shown name.
     fn operand(&mut self, path: &Path, name: &str) -> io::Result<()> {
         let is_dir = match std::fs::metadata(path) {
             Ok(m) => m.is_dir(),
@@ -569,6 +600,9 @@ impl<'a, W: Write> Search<'a, W> {
             }
         };
         if self.skipped(name, true, is_dir) {
+            return Ok(());
+        }
+        if is_dir && self.o.dir_skip {
             return Ok(());
         }
         match (is_dir, self.o.recursive) {
@@ -858,7 +892,7 @@ impl<'a, W: Write> Search<'a, W> {
             // with -v are the context lines.
             if selected != self.o.invert {
                 let sep = if self.o.invert { b'-' } else { b':' };
-                self.print_matches(block, start, end, line_no, name, sep, st)?;
+                self.print_matches(block, (start, end), line_no, name, sep, st)?;
             }
         } else {
             let offset = self.o.byte_offset.then_some(st.base + start as u64);
@@ -871,18 +905,18 @@ impl<'a, W: Write> Search<'a, W> {
         Ok(())
     }
 
-    /// @param block: buffer. @param start: line start. @param end: line end. @param line_no: line number.
+    /// @param block: buffer. @param span: line start and end. @param line_no: line number.
     /// @param name: shown name. @param sep: separator byte. @param st: input state.
     fn print_matches(
         &mut self,
         block: &[u8],
-        start: usize,
-        end: usize,
+        span: (usize, usize),
         line_no: u64,
         name: &str,
         sep: u8,
         st: &mut InputState,
     ) -> Result<(), Failure> {
+        let (start, end) = span;
         let mut at = start;
         while at <= end {
             let Some((s, e)) = self.m.find(block, at, end) else { break };
@@ -998,6 +1032,9 @@ Output control:
                             TYPE is 'binary', 'text', or 'without-match'
   -a, --text                equivalent to --binary-files=text
   -I                        equivalent to --binary-files=without-match
+  -d, --directories=ACTION  how to handle directories;
+                            ACTION is 'read', 'recurse' or 'skip'
+  -U, --binary              do not strip CR characters at EOL
   -H, --with-filename       print file name with output lines
   -h, --no-filename         suppress the file name prefix on output
   -o, --only-matching       show only nonempty parts of lines that match
@@ -1030,6 +1067,7 @@ if any error occurs and -q is not given, the exit status is 2.
 impl<SE: ShellExtensions> Builtin<SE> for Grep {
     type Error = brush_core::Error;
 
+    /// @param context: execution context.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let mut args = crate::builtin_io::arg_texts(&self.args);
         // `egrep` and `fgrep` are `grep -E "$@"` and `grep -F "$@"`, as GNU's scripts.
@@ -1054,6 +1092,12 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
             Err(ParseError::Plain(message)) => {
                 let _ = writeln!(context.stderr(), "grep: {message}");
                 2
+            }
+            Err(ParseError::Usage1(message)) => {
+                let mut err = context.stderr();
+                let _ = writeln!(err, "grep: {message}");
+                let _ = writeln!(err, "{USAGE_LINE}\nTry 'grep --help' for more information.");
+                1
             }
         };
         Ok(ExecutionResult::new(status))
@@ -1347,6 +1391,25 @@ mod tests {
         assert_eq!(grep(&["-bn", "hello"], text), "2:4:hello x\n3:12:hello y\n");
         assert_eq!(grep(&["-bo", "hello"], text), "4:hello\n12:hello\n");
         assert_eq!(grep(&["-b", "-B1", "hello x"], text), "0-bye\n4:hello x\n");
+    }
+
+    #[test]
+    fn binary_flag_and_directories() {
+        let text = b"hello\nbye\n";
+        assert_eq!(grep(&["-U", "hello"], text), "hello\n");
+        assert_eq!(grep(&["--binary", "hello"], text), "hello\n");
+        assert_eq!(options(&["-d", "skip", "x"]).dir_skip, true);
+        assert_eq!(options(&["--directories=skip", "x"]).dir_skip, true);
+        assert_eq!(options(&["-dskip", "x"]).dir_skip, true);
+        assert_eq!(options(&["-d", "s", "x"]).dir_skip, true);
+        assert_eq!(options(&["-d", "recurse", "x"]).recursive, Some(false));
+        assert_eq!(options(&["-d", "read", "x"]).recursive, None);
+        assert_eq!(options(&["-r", "-d", "read", "x"]).recursive, None);
+        assert_eq!(options(&["-d", "recurse", "-d", "read", "x"]).recursive, None);
+        assert_eq!(options(&["-d", "skip", "-r", "x"]).dir_skip, false);
+        assert_eq!(options(&["-d", "skip", "-r", "x"]).recursive, Some(false));
+        assert!(matches!(parse(&["-d", "foo", "x"]), Err(ParseError::Usage1(_))));
+        assert!(matches!(parse(&["-d", "r", "x"]), Err(ParseError::Usage1(_))));
     }
 
     #[test]

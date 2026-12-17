@@ -98,6 +98,7 @@ struct Options {
     types: Vec<(String, bool)>,
     hidden: bool,
     no_ignore: bool,
+    text: bool,
     version: bool,
     help: bool,
     max_depth: Option<usize>,
@@ -132,6 +133,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         types: Vec::new(),
         hidden: false,
         no_ignore: false,
+        text: false,
         version: false,
         help: false,
         max_depth: None,
@@ -221,6 +223,18 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--with-filename" => o.with_filename = Some(true),
             "--no-filename" => o.with_filename = Some(false),
             "--hidden" => o.hidden = true,
+            "--text" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--text': \"{v}\""));
+                }
+                o.text = true;
+            }
+            "--no-text" => {
+                if let Some(v) = inline {
+                    return Err(format!("invalid CLI arguments: unexpected argument for option '--no-text': \"{v}\""));
+                }
+                o.text = false;
+            }
             "--no-ignore" => o.no_ignore = true,
             "--version" => o.version = true,
             "--help" => o.help = true,
@@ -266,6 +280,7 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
             o.no_ignore = true;
         }
         'L' | 'p' => {}
+        'a' => o.text = true,
         'V' => o.version = true,
         'h' => o.help = true,
         _ => return Err(format!("unrecognized flag -{c}")),
@@ -399,17 +414,9 @@ pub(crate) fn in_git_tree(dir: &Path) -> bool {
 }
 
 /// @param o: options. @param dir: folder. @param shown: shown name. @param rel: relative path.
-/// @param depth: depth below root. @param stack: ignore rules. @param git: in git tree. @param out: files found.
-fn walk(
-    o: &Options,
-    dir: &Path,
-    shown: &str,
-    rel: &str,
-    depth: usize,
-    stack: &mut Vec<Rules>,
-    git: bool,
-    out: &mut Vec<(PathBuf, String)>,
-) {
+/// @param stack: ignore rules. @param git: in git tree. @param out: files found.
+fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String)>) {
+    let depth = if rel.is_empty() { 0 } else { rel.matches('/').count() + 1 };
     let pushed = if o.no_ignore {
         false
     } else if let Some(rules) = read_rules(dir, rel, git, ".rgignore") {
@@ -440,7 +447,7 @@ fn walk(
         let child_shown = if shown.is_empty() { name.clone() } else { format!("{}/{name}", shown.trim_end_matches('/')) };
         if is_dir {
             if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
-                walk(o, &path, &child_shown, &child_rel, depth + 1, stack, git, out);
+                walk(o, &path, &child_shown, &child_rel, stack, git, out);
             }
         } else if selected(o, &child_rel, &name) {
             out.push((path, child_shown));
@@ -620,6 +627,7 @@ Options:\n\
   -t, --type TYPE           only search files of TYPE\n\
       --hidden              search hidden files and directories\n\
       --no-ignore           do not respect ignore files\n\
+  -a, --text                search binary files as text\n\
       --max-depth NUM       descend at most NUM levels\n\
       --files               list files that would be searched\n\
       --type-list           list file types\n\
@@ -696,7 +704,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                     walked = true;
                     let git = in_git_tree(&path);
                     let mut stack = Vec::new();
-                    walk(&o, &path, root, "", 0, &mut stack, git, &mut files);
+                    walk(&o, &path, root, "", &mut stack, git, &mut files);
                 }
                 Ok(_) => files.push((path, root.clone())),
                 Err(e) => {
@@ -743,8 +751,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                 continue;
             }
         };
-        // ripgrep stops at a NUL byte: binary files are not searched.
-        if data.contains(&0) {
+        if !o.text && data.contains(&0) {
             continue;
         }
         match printer.search(shown, &data) {
@@ -794,6 +801,10 @@ mod tests {
         assert!(parse(&args(&["-h"])).unwrap().help);
         assert_eq!(parse(&args(&["--max-depth", "2", "x"])).unwrap().max_depth, Some(2));
         assert_eq!(parse(&args(&["--max-depth=1", "x"])).unwrap().max_depth, Some(1));
+        assert!(parse(&args(&["-a", "x"])).unwrap().text);
+        assert!(parse(&args(&["--text", "x"])).unwrap().text);
+        assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);
+        assert!(parse(&args(&["--text=false", "x"])).is_err());
     }
 
     #[test]

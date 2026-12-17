@@ -11,14 +11,15 @@ published version.
 - GNU-style flags agents commonly write are now accepted by the
   built-ins instead of failing with a usage error: `grep -I`, `-a`,
   `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
-  `-V`, `--line-buffered` and `--label`; `jq --version`/`-V`,
+  `-U`/`--binary`, `-d`/`--directories=read|recurse|skip`, `-V`,
+  `--line-buffered` and `--label`; `jq --version`/`-V`,
   `--help`/`-h` and `-f`/`--from-file`; `rg --version`/`-V`,
-  `--help`/`-h` and `--max-depth`. Binary handling in `grep` follows
-  GNU: a matching binary input reports `binary file matches` on
-  standard error instead of printing lines, `-I` treats it as no
-  match, and `-a` searches it as text. A differential test
-  (`tools/differential_gnu.py`) compares status, stdout and stderr
-  against the native tools in CI.
+  `--help`/`-h`, `-a`/`--text` and `--max-depth`. Binary handling
+  in `grep` follows GNU: a matching binary input reports `binary
+  file matches` on standard error instead of printing lines, `-I`
+  treats it as no match, and `-a` searches it as text. A
+  differential test (`tools/differential_gnu.py`) compares status,
+  stdout and stderr against the native tools in CI.
 - A Linux benchmark gate (`bench-linux` workflow,
   `tools/bench_linux.py`) runs on pushes and pull requests to `dev`:
   cold CLI, MCP warm, `run_batch`, resident memory and reply bytes
@@ -122,6 +123,21 @@ published version.
 
 ### Documentation
 
+- Documentation completeness audit corrections: `docs/releases.md`
+  now states the current download bound (100 attempts with resume
+  while progress continues, replacing the stale 20-attempt figure)
+  and its unreleased status against the published v0.0.10 assets;
+  `docs/configuration.md` now lists `LAJUSH_BOOTSTRAP_BASE_URL` and
+  marks the `LAJUSH_VERSION` grammar refusal as unreleased;
+  `docs/commands.md` carries its correct title; `SECURITY.md` names
+  the supported release; troubleshooting covers a refused
+  `LAJUSH_VERSION` value and bounded, resuming downloads; the README
+  no longer calls the current release an alpha and its duplicated
+  MCP containment limitation is merged into one entry; and the
+  package description and metadata in `Cargo.toml` name both
+  supported platforms and the repository, documentation and README.
+  Documentation and metadata only; no behaviour change.
+
 - The README and `docs/releases.md` now document the installer
   variables `LAJUSH_PREFIX` (install prefix; default `~/.local`
   on Linux, `%LOCALAPPDATA%\lajush` on Windows) and
@@ -131,6 +147,9 @@ published version.
   only; no behaviour change.
 
 ### Fixed
+
+- The `tokio` dependency is updated from 1.54.1 to 1.54.2.
+  Dependency update only; no program behaviour change is intended.
 
 - The Linux benchmark gate thresholds are now set from measured
   runner figures: cold CLI is gated on absolute overhead (native
