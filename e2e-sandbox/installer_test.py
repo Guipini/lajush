@@ -132,7 +132,7 @@ def check_pinned_route():
               all(tag == PINNED_RELEASE for tag in tags), str(tags))
     check("Linux bootstrap pins redirect protocols",
           texts["README.md"].count(
-              '--proto "=https,file" --proto-redir "=https"') == 2
+              '--proto "=https,file" --proto-redir "=https"') == 1
           and '--proto-redir "=https,file"' not in texts["README.md"])
     check("Linux installer pins download and redirect protocols",
           "--proto '=https' --proto-redir '=https'" in texts["install.sh"]
@@ -174,12 +174,59 @@ def check_pinned_route():
               str(workflow_curl_lines(fixture)))
     check("installer downloads bound connection and stall time",
           "--tlsv1.2 --connect-timeout 30 --speed-limit 102400 "
-          "--speed-time 10" in texts["install.sh"]
+          "--speed-time 10 --max-time \"$download_remaining\" "
+          "--continue-at -" in texts["install.sh"]
           and texts["README.md"].count(
               "--connect-timeout 30 --speed-limit 102400 "
-              "--speed-time 10") == 2
-          and "-UseBasicParsing -TimeoutSec 600" in texts["install.ps1"]
-          and "-UseBasicParsing -TimeoutSec 600" in texts["README.md"])
+              "--speed-time 10 --max-time \"$dl_r\" "
+              "--continue-at -") == 1
+          and '--proto "=https" --proto-redir "=https" --tlsv1.2 `'
+          in texts["install.ps1"]
+          and "--connect-timeout 30 --speed-limit 102400 "
+          "--speed-time 10 `" in texts["install.ps1"]
+          and "--max-time $remaining --continue-at -" in texts["install.ps1"]
+          and "--proto '=https' --proto-redir '=https' --tlsv1.2 "
+          "--connect-timeout 30 --speed-limit 102400 "
+          "--speed-time 10 --max-time $r --continue-at -"
+          in texts["README.md"]
+          and "TimeoutSec" not in texts["install.ps1"]
+          and "TimeoutSec" not in texts["README.md"]
+          and "Invoke-WebRequest" not in texts["install.ps1"]
+          and "Invoke-WebRequest" not in texts["README.md"])
+    check("installer slow-link retry and resume counts are exact",
+          texts["install.sh"].count("--continue-at -") == 1
+          and texts["install.ps1"].count("--continue-at -") == 1
+          and texts["README.md"].count("--continue-at -") == 2
+          and texts["README.md"].count('dl "$b/') == 2
+          and texts["README.md"].count("dl '") == 2
+          and "download_stagnant\" -ge 6" in texts["install.sh"]
+          and '"$dl_s" -ge 6' in texts["README.md"]
+          and "$stagnant -ge 6" in texts["install.ps1"]
+          and "$s -ge 6" in texts["README.md"]
+          and "1800 - ($(date +%s) - download_started)" in texts["install.sh"]
+          and "1800-($(date +%s)-dl_t)" in texts["README.md"]
+          and "1800 - [int]((Get-Date) - $started).TotalSeconds"
+          in texts["install.ps1"]
+          and "1800-[int]((Get-Date)-$t).TotalSeconds" in texts["README.md"]
+          and '"$download_attempt" -lt 100' in texts["install.sh"]
+          and '"$dl_n" -lt 100' in texts["README.md"]
+          and "$attempt -le 100" in texts["install.ps1"]
+          and "$n -le 100" in texts["README.md"]
+          and 'Join-Path $env:SystemRoot "System32\\curl.exe"'
+          in texts["install.ps1"]
+          and "Join-Path $env:SystemRoot 'System32\\curl.exe'"
+          in texts["README.md"]
+          and "--proto '=file' --proto-redir '=file' -o" in texts["install.sh"])
+    updater = (ROOT / "src" / "update.rs").read_text()
+    curl_args = updater.split("fn curl_args", 1)[1].split(
+        "fn fetch_limits", 1)[0]
+    check("updater download bound matches the installers",
+          "Duration::from_secs(30 * 60), 100" in updater
+          and '"--max-time"' in curl_args
+          and curl_args.count('"--continue-at"') == 1
+          and curl_args.index('"--continue-at"')
+          < curl_args.index("} else {")
+          < curl_args.index('"--retry"'))
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
