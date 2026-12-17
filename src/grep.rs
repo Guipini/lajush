@@ -781,8 +781,8 @@ impl<'a, W: Write> Search<'a, W> {
             }
         }
         self.line_width = match std::fs::metadata(path) {
-            Ok(meta) => meta.len().to_string().len(),
-            Err(_) => 20,
+            Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len().to_string().len(),
+            _ => 19,
         };
         match File::open(path) {
             Ok(mut f) => self.whole_input(&mut f, name),
@@ -887,6 +887,12 @@ impl<'a, W: Write> Search<'a, W> {
     /// @param block: buffer. @param from: first whole line offset.
     /// @param name: shown name. @param st: input state.
     fn block(&mut self, block: &[u8], from: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
+        let swapped: Vec<u8> = if self.o.null_data {
+            block.iter().map(|b| match b { 0 => b'\n', b'\n' => 0, _ => *b }).collect()
+        } else {
+            Vec::new()
+        };
+        let hay: &[u8] = if self.o.null_data { &swapped } else { block };
         let max = self.o.max_count;
         let maxed = |st: &InputState| max == Some(st.selected);
         if self.o.invert {
@@ -896,7 +902,7 @@ impl<'a, W: Write> Search<'a, W> {
                     Some(i) => start + i,
                     None => block.len(),
                 };
-                if self.m.is_match(block, start, end) {
+                if self.m.is_match(hay, start, end) {
                     st.matched_any = true;
                 } else if self.select(block, start, end, name, st)? {
                     return Ok(true);
@@ -909,7 +915,7 @@ impl<'a, W: Write> Search<'a, W> {
         while pos < block.len() && !maxed(st) {
             // The line holding a match end `e` (a non-empty match has its
             // last character at e-1, never a line end, so e is in its line).
-            let Some(e) = self.m.first_end(block, pos, block.len()) else { break };
+            let Some(e) = self.m.first_end(hay, pos, block.len()) else { break };
             if e == block.len() && block.last() == Some(&self.delim()) {
                 // An empty match after the last line end: no line there.
                 break;
@@ -1333,6 +1339,38 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
                 break;
             }
         }
+        if arg == "--binary-files" && args.get(i).is_some_and(|k| !matches!(*k, "binary" | "text" | "without-match")) {
+            break;
+        }
+        if let Some(value) = arg.strip_prefix("--max-count=") {
+            if parse_max_count(value).is_err() {
+                break;
+            }
+        }
+        if matches!(arg, "-d" | "--directories") && args.get(i).is_some_and(|v| !matches!(*v, "read" | "recurse" | "skip" | "r" | "s")) {
+            break;
+        }
+        if matches!(arg, "-A" | "-B" | "-C") && args.get(i).is_some_and(|v| context_length(v).is_err()) {
+            break;
+        }
+        if arg.starts_with("--file=") {
+            let file = &arg["--file=".len()..];
+            if file != "-" && std::fs::read_to_string(context.shell.absolute_path(file)).is_err() {
+                break;
+            }
+        }
+        if arg.starts_with("--") {
+            let wanted = arg[2..].split('=').next().unwrap_or("");
+            let mut count = 0;
+            for entry in SPEC.long {
+                if entry.0.starts_with(wanted) && entry.0 != "fixed-strings" {
+                    count += 1;
+                }
+            }
+            if count != 1 && !SPEC.long.iter().any(|(n, _)| *n == wanted) {
+                break;
+            }
+        }
         if arg.starts_with("--") {
             let wanted = arg[2..].split('=').next().unwrap_or("");
             let mut known = false;
@@ -1375,6 +1413,16 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "grep: {message}");
     };
+    for source in &o.patterns {
+        if let PatternSource::File(name) = source
+            && name != "-"
+            && device(context, name).is_none()
+            && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(name))
+        {
+            complain(&format!("{name}: {}", os_error_text(&e)));
+            return 2;
+        }
+    }
     let mut pattern_stdin = String::new();
     if o.stdin_first == Some(true) {
         let _ = context.stdin().read_to_string(&mut pattern_stdin);
@@ -1465,6 +1513,9 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
         }
     } else {
         for &file in &files {
+            if file == "-" {
+                search.line_width = 19;
+            }
             let searched = if o.max_count == Some(0) && o.mode != Mode::FilesWithout {
                 Ok(())
             } else if file == "-" {

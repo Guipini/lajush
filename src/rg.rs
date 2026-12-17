@@ -381,6 +381,17 @@ fn parse(args: &[String]) -> Result<Options, String> {
         };
         if name.starts_with("--")
             && inline.is_some()
+            && name.len() == 3
+            && !"eftTgmABCjd".contains(&name[2..])
+        {
+            return Err(format!(
+                "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
+                inline.as_deref().unwrap_or_default()
+            ));
+        }
+        if name.starts_with("--")
+            && inline.is_some()
+            && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
             && !matches!(
                 name.as_str(),
                 "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
@@ -422,7 +433,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
             i += 1;
             Ok(v)
         };
-        let name = if name.starts_with("--") && name.len() == 3 {
+        let name = if name.starts_with("--") && name.len() == 3 && !matches!(&name[2..], "V" | "h") {
             format!("-{}", &name[2..])
         } else {
             name
@@ -494,12 +505,12 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     }
                     n == 3
                 };
-                let valid = (parts.len() == 2 && parts[1] == "none" || parts.len() == 3)
+                let valid = (parts.len() >= 2 && parts[1].eq_ignore_ascii_case("none") || parts.len() == 3)
                     && matches!(parts[0].to_ascii_lowercase().as_str(), "path" | "line" | "column" | "match")
-                    && (parts.len() == 2
-                        || match parts[1] {
+                    && (parts[1].eq_ignore_ascii_case("none")
+                        || match parts[1].to_ascii_lowercase().as_str() {
                             "fg" | "bg" => colour(parts[2]) || rgb(parts[2]),
-                            "style" => matches!(parts[2], "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"),
+                            "style" => matches!(parts[2].to_ascii_lowercase().as_str(), "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"),
                             _ => false,
                         });
                 if !valid {
