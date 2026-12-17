@@ -223,10 +223,10 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
             return Ok(stdout);
         }
         let mut size = None;
-        if let Some(path) = to {
-            if let Ok(meta) = std::fs::metadata(path) {
-                size = Some(meta.len());
-            }
+        if let Some(path) = to
+            && let Ok(meta) = std::fs::metadata(path)
+        {
+            size = Some(meta.len());
         }
         if !fetch_may_retry(to.is_some(), attempts, started.elapsed(), grew(size_before, size)) {
             let why = if started.elapsed() >= limit {
