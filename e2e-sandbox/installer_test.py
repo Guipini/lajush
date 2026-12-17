@@ -1,24 +1,12 @@
 #!/usr/bin/env python3
 """End-to-end test for the one-line installers (install.sh / install.ps1).
-
-Builds a local fixture "release" from a real lajush binary (the CI-built
-artifact), then drives the installer through install, a corrupt-checksum
-refusal, update by verified download, and uninstall, asserting that no
-lajush files, PATH entries or temporary output remain afterwards.
-
-On macOS there is no binary to install: the test asserts install.sh
-refuses clearly and installs nothing.
-
-Usage: installer_test.py --binary target/release/lajush[.exe]
-       installer_test.py --expect-refusal        (macOS, native)
-       installer_test.py --expect-refusal-stubbed (uname stubbed to Darwin;
-                                                   synthetic, not native)
-"""
+Usage: installer_test.py --binary <path> | --expect-refusal | --expect-refusal-stubbed"""
 
 import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -26,16 +14,19 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+PINNED_RELEASE = "v0.0.10"
 FAILURES = []
 
 
 def check(name, condition, extra=""):
+    """@param name - check label; @param condition - pass condition; @param extra - failure detail."""
     print(("PASS " if condition else "FAIL ") + name + ("" if condition else f" {extra}"))
     if not condition:
         FAILURES.append(name)
 
 
 def user_path_segments(env):
+    """@param env - environment for PowerShell."""
     out = subprocess.run(
         ["powershell", "-NoProfile", "-Command",
          "[Environment]::GetEnvironmentVariable('Path','User')"],
@@ -81,8 +72,15 @@ def check_pinned_route():
     for name, text in texts.items():
         check(f"no mutable dev installer in {name}",
               "lajush/dev/install" not in text)
-    check("README pins a published release download",
-          "releases/download/v" in texts["README.md"])
+    exact = f"releases/download/{PINNED_RELEASE}"
+    check("README one-liners pin the exact published release",
+          texts["README.md"].count(exact) >= 2)
+    check("release docs pin the exact published release",
+          exact in texts["docs/releases.md"])
+    for name, text in texts.items():
+        tags = re.findall(r"releases/download/(v\d+\.\d+\.\d+)", text)
+        check(f"no other release tag pinned in {name}",
+              all(tag == PINNED_RELEASE for tag in tags), str(tags))
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
@@ -123,12 +121,12 @@ def main():
             TEMP=str(tmp),
             TMP=str(tmp),
         )
-        # The installer's PATH step must not see the prefix already on PATH.
         env["PATH"] = os.pathsep.join(
             p for p in env.get("PATH", "").split(os.pathsep) if str(prefix) not in p
         )
 
         def run_installer(mode, extra_env=None):
+            """@param mode - installer mode; @param extra_env - env overrides."""
             run_env = dict(env)
             if extra_env:
                 run_env.update(extra_env)

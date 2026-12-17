@@ -32,6 +32,15 @@ published version.
 
 ### Fixed
 
+- The installer end-to-end test now asserts the exact published
+  release tag pinned by both README one-liners and
+  `docs/releases.md`, and rejects any other pinned release tag in
+  the README, release documentation or installer scripts, instead
+  of asserting only a download-path prefix that a stale tag would
+  also satisfy. The same test file's comments and parameter
+  documentation now meet the code comment gate. Test-only change,
+  no behaviour change.
+
 - The awk pipe-ordering tests no longer assert stdout order where a
   buffered line is flushed before the pipe command is waited for:
   a standard-output entry opened after the pipe, a `/dev/full`
