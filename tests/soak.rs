@@ -336,7 +336,10 @@ fn cold_run_ms(program: &str, force_single: bool) -> f64 {
 #[test]
 #[ignore = "startup timing: run with --ignored --nocapture"]
 fn startup_timing() {
-    let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+    let program = match std::env::var("LAJUSH_SOAK_BIN") {
+        Ok(program) => program,
+        Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+    };
     let traced = Command::new(&program)
         .args(["run", "true"])
         .env("LAJUSH_FORCE_SINGLE_PROCESS", "1")
