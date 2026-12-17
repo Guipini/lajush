@@ -205,6 +205,31 @@ def checkout_persist_disabled(text):
     return disabled
 
 
+def action_refs_pinned(text, pinned):
+    """@param text - workflow YAML text.
+    @param pinned - exact action reference to commit mapping."""
+    refs = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        match = re.search(
+            r"""(?:^|[{,]\s*)(?:-\s*)?["']?uses["']?\s*:\s*"""
+            r"""(?:&\S+\s+)?["']?([A-Za-z0-9_.-]+/"""
+            r"""[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?@[^\s"',}\]]+)""",
+            stripped, re.I)
+        if match:
+            refs.append(match.group(1))
+        elif re.search(r"""(?:^|[{,]\s*)(?:-\s*)?["']?uses["']?\s*:""",
+                       stripped, re.I):
+            return False
+    return bool(refs) and all(
+        ref.rsplit("@", 1)[0].lower() in pinned
+        and ref.rsplit("@", 1)[1].lower()
+        == pinned[ref.rsplit("@", 1)[0].lower()]
+        for ref in refs)
+
+
 def check_pinned_route():
     """No parameters; assert no mutable-branch installer route remains."""
     texts = {name: (ROOT / name).read_text() for name in
@@ -283,6 +308,34 @@ def check_pinned_route():
         disabled = checkout_persist_disabled(text)
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
+    pinned_actions = {
+        "actions/checkout":
+            "3d3c42e5aac5ba805825da76410c181273ba90b1",
+        "actions/cache":
+            "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        "actions/upload-artifact":
+            "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
+        "actions/download-artifact":
+            "9000827ccba6bdab643e8b6fd33ac0654aef8333"}
+    for name in expected_permissions:
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        check(f"{name} actions are pinned to full commits",
+              action_refs_pinned(text, pinned_actions))
+    checkout_pin = pinned_actions["actions/checkout"]
+    check("action pin assertion catches mutable and unknown refs",
+          action_refs_pinned(
+              f"      - uses: actions/checkout@{checkout_pin}\n",
+              pinned_actions)
+          and not action_refs_pinned(
+              "      - uses: actions/checkout@v7\n", pinned_actions)
+          and not action_refs_pinned(
+              "      - uses: actions/checkout@" + "0" * 40 + "\n",
+              pinned_actions)
+          and not action_refs_pinned(
+              "      - uses: *checkout\n", pinned_actions)
+          and action_refs_pinned(
+              f'      - {{uses: "actions/checkout@{checkout_pin}"}}\n',
+              pinned_actions))
     check("workflow permission assertion catches a missing block",
           workflow_permissions("jobs:\n") is None
           and workflow_permissions("permissions: write-all\n")

@@ -8,6 +8,16 @@ published version.
 
 ### Security
 
+- Every GitHub Actions step now pins its action to a full commit
+  SHA instead of a mutable major-version tag (`actions/checkout`,
+  `actions/cache`, `actions/upload-artifact` and
+  `actions/download-artifact`; the code-comment gate checkout was
+  already pinned). The installer end-to-end test asserts that every
+  workflow action reference is one of the exact pinned commits, with
+  fixtures proving a mutable tag, an unknown commit and an alias are
+  rejected. Workflow and test change only; no program behaviour
+  change.
+
 - Every workflow checkout now sets `persist-credentials: false`, so
   the workflow token is not left in the local git configuration for
   later steps. Previously only the code-comment gate disabled it;

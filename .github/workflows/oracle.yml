@@ -39,7 +39,7 @@ jobs:
       GNU_GREP: grep-3.12
       GNU_GREP_SHA256: JkmyfA6Q5jLq3NdXvgbG6aT0jZQd5R58D4P/dkCKB7k=
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Download and check the GNU tarballs
@@ -124,7 +124,7 @@ jobs:
               '{oracle: {version: $version, path: $path, locale: $locale, commit: $commit}, cases: .}' "$cases" > "$out/$tool.json"
             echo "$tool: $version ($path), $(jq '.cases | length' "$out/$tool.json") cases"
           done
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: goldens
           path: ${{ runner.temp }}/goldens
