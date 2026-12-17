@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the Linux benchmark gate threshold logic.
-
-These tests need no lajush binary: they pin the percentile maths and
-prove each regression threshold both passes at the recorded baseline
-and fails on a material regression, so the gate cannot silently rot
-into an always-pass check.
-"""
+"""Unit tests for the Linux benchmark gate threshold logic."""
 
 import sys
 import unittest
@@ -16,12 +10,7 @@ import linux_bench_gate as gate
 
 
 def cell(p50, p95=None, failures=0):
-    """Build a summary cell like measure produces.
-
-    @param p50: median milliseconds.
-    @param p95: 95th percentile milliseconds, defaults to p50.
-    @param failures: failed sample count.
-    """
+    """Build a summary cell like measure produces. @param p50: median milliseconds. @param p95: 95th percentile milliseconds, defaults to p50. @param failures: failed sample count."""
     return {"n": 50, "p50_ms": p50, "p95_ms": p50 if p95 is None else p95,
             "min_ms": p50, "max_ms": p50, "failures": failures,
             "first_error": "boom" if failures else None,
@@ -43,12 +32,7 @@ class ThresholdTest(unittest.TestCase):
     """Baseline passes; material regression fails, per lane."""
 
     def check(self, lane, measured, native):
-        """Run check_cell and return its failure list.
-
-        @param lane: lane name under test.
-        @param measured: summary cell for the lane.
-        @param native: summary cell for cold-native.
-        """
+        """Run check_cell and return its failure list. @param lane: lane name under test. @param measured: summary cell for the lane. @param native: summary cell for cold-native."""
         failures = []
         gate.check_cell(lane, "true", measured, native, failures)
         return failures
