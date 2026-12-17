@@ -135,6 +135,14 @@ def check_pinned_route():
         check("workflow curl assertion joins continued lines",
               curl_downloads_pinned(workflow_curl_lines(fixture)),
               str(workflow_curl_lines(fixture)))
+    check("installer downloads bound connection and stall time",
+          "--tlsv1.2 --connect-timeout 30 --speed-limit 102400 "
+          "--speed-time 10" in texts["install.sh"]
+          and texts["README.md"].count(
+              "--connect-timeout 30 --speed-limit 102400 "
+              "--speed-time 10") == 2
+          and "-UseBasicParsing -TimeoutSec 600" in texts["install.ps1"]
+          and "-UseBasicParsing -TimeoutSec 600" in texts["README.md"])
     check("installers resolve a release download base",
           "releases/download/" in texts["install.sh"]
           and "releases/download/" in texts["install.ps1"])
