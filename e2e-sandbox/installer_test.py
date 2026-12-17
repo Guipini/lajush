@@ -211,7 +211,7 @@ def action_refs_pinned(text, pinned):
     @param pinned - exact action reference to commit mapping."""
     refs = []
     key_pattern = re.compile(
-        r"""(?:^|[{,]\s*|-\s+)(?:\?\s*)?"""
+        r"""(?:^|[{,]\s*|-\s+)(?P<explicit>\?\s*)?"""
         r"""(?:(?:!(?:<[^>]+>|[^\s{},\]]+)|&[^\s{},\]]+)\s+)?"""
         r"""(?P<key>"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|uses|<<)"""
         r"""\s*(?P<colon>:)?(?=[\s{},\]"'A-Za-z0-9_./@*!&>-]|$)""")
@@ -236,11 +236,15 @@ def action_refs_pinned(text, pinned):
             else:
                 key = raw_key
             if key == "<<":
-                return False
+                if match.group("colon") or match.group("explicit"):
+                    return False
+                continue
             if key != "uses":
                 continue
             if not match.group("colon"):
-                return False
+                if match.group("explicit"):
+                    return False
+                continue
             tail = stripped[match.end():].lstrip()
             while True:
                 prefix = re.match(
