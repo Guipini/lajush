@@ -263,7 +263,7 @@ def main():
                             "v1.2.3\n", "v١.2.3"):
             result = run_installer("install",
                                    {"LAJUSH_VERSION": bad_version})
-            check(f"malformed LAJUSH_VERSION refused: {bad_version!r}",
+            check(f"malformed LAJUSH_VERSION refused: {ascii(bad_version)}",
                   result.returncode != 0
                   and "LAJUSH_VERSION must look like"
                   in (result.stdout + result.stderr)
