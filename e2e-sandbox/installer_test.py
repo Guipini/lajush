@@ -141,7 +141,7 @@ def check_pinned_route():
     check("installers anchor the LAJUSH_VERSION tag grammar",
           "'^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?$'"
           in texts["install.sh"]
-          and "'^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?\\z'"
+          and "-cnotmatch '^v[0-9]+\\.[0-9]+\\.[0-9]+(-(alpha|beta)\\.[0-9]+)?\\z'"
           in texts["install.ps1"])
 
 
@@ -260,7 +260,8 @@ def main():
         for bad_version in ("v0.0.10/../../v0.0.9", "v0.0.10junk",
                             "v0.0.10-alpha", "v0.0.10-rc.1",
                             "v1.2.3\n/../../v0.0.9", "junk\nv1.2.3",
-                            "v1.2.3\n", "v١.2.3"):
+                            "v1.2.3\n", "v١.2.3", "V1.2.3",
+                            "v1.2.3-ALPHA.1"):
             result = run_installer("install",
                                    {"LAJUSH_VERSION": bad_version})
             check(f"malformed LAJUSH_VERSION refused: {ascii(bad_version)}",
