@@ -114,6 +114,10 @@ published version.
   time formatting call sites use the renamed jiff 1.x API; no
   program behaviour change is intended.
 
+- The Windows `windows-sys` dependency is updated from 0.61.2 to
+  0.101.0 with the same feature set. Dependency update only; no
+  program behaviour change is intended.
+
 - The `f20-2` workflow now publishes its summary from a dedicated
   always-run PowerShell step when `f20-2-summary.md` exists, instead
   of appending it from the benchmark process, so the summary still
