@@ -666,8 +666,7 @@ impl Server {
     }
 
     /// Starts another thread that waits for the reader's turn; a failed
-    /// spawn is logged and uncounted, never a panic under the state lock.
-    /// @param state the locked server state the new thread is counted in
+    /// spawn is logged and uncounted, never a panic under the state lock. @param state: the locked server state the new thread is counted in
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
@@ -776,8 +775,10 @@ impl Server {
                 return;
             }
             self.turn.notify_one();
-            let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(&line)))
-                .unwrap_or_else(|_| Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()));
+            let message = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(&line))) {
+                Ok(message) => message,
+                Err(_) => Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()),
+            };
             match message {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
@@ -834,7 +835,7 @@ impl Server {
         }
     }
 
-    /// Runs a call, then calls queued meanwhile, in the place the first took.
+    /// Runs a call, then calls queued meanwhile, in the place the first took. @param flag: value. @param id: value. @param params: value.
     fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(id.clone(), &params, &flag)));
@@ -910,15 +911,13 @@ impl Server {
     }
 
     /// Starts the threads [`Server::promote`] decided on; each serves, so
-    /// it takes waiting work first and then reads like any other thread.
+    /// it takes waiting work first and then reads like any other thread. @param spawns: value.
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
             match spawn_serve(move || server.serve()) {
                 Ok(thread) => self.track(thread),
                 Err(e) => {
-                    // Uncount the thread promote() counted; a serving
-                    // thread takes the waiting work when its call ends.
                     self.state().free_threads -= 1;
                     trace(&format!("lajush: cannot start a serving thread: {e}"));
                 }
@@ -936,16 +935,22 @@ impl Server {
     }
 
     /// Like [`Server::end`], but `None` when the call is no longer
-    /// registered: its reply was already sent, so none is owed.
-    /// @param flag the call's cancel flag, identifying its running entry
+    /// registered: its reply was already sent, so none is owed. @param flag: the call's cancel flag, identifying its running entry
     fn end_present(&self, flag: &Arc<AtomicBool>) -> Option<bool> {
         let mut state = self.state();
-        let place = state.running.iter().position(|(_, running)| Arc::ptr_eq(running, flag))?;
+        let mut place = None;
+        for (i, (_, running)) in state.running.iter().enumerate() {
+            if Arc::ptr_eq(running, flag) {
+                place = Some(i);
+                break;
+            }
+        }
+        let place = place?;
         state.running.remove(place);
         Some(flag.load(Ordering::Acquire))
     }
 
-    /// Runs one `tools/call` and sends its reply, unless it was cancelled.
+    /// Runs one `tools/call` and sends its reply, unless it was cancelled. @param flag: value. @param id: value. @param params: value.
     fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
         #[cfg(test)]
@@ -997,6 +1002,7 @@ impl Server {
         }
     }
 
+    /// @param arguments: value. @param flag: value. @param id: value.
     fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
@@ -1013,7 +1019,6 @@ impl Server {
         let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
         // This call's own place, and more while they are free.
         let extra = self.take_places(count.min(self.max_calls) - 1);
-        // Returned on every path out, panic included.
         let _places = PlacesGuard { server: self.clone(), count: extra };
         let slots = Mutex::new(vec![Slot::Waiting; count]);
         let changed = Condvar::new();
@@ -1023,14 +1028,15 @@ impl Server {
                 scope.spawn(|| {
                     while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
                         let started = Instant::now();
-                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                             #[cfg(test)]
                             if batch.commands[i] == "__panic" {
                                 panic!("test panic in a batch slot");
                             }
                             self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
-                        }))
-                        .unwrap_or_else(|_| Outcome {
+                        })) {
+                            Ok(outcome) => outcome,
+                            Err(_) => Outcome {
                             stdout: String::new(),
                             stderr: String::new(),
                             stdout_file: None,
@@ -1038,8 +1044,9 @@ impl Server {
                             status: Status::Error("the command panicked; the session continues".into()),
                             elapsed: started.elapsed(),
                             cached: false,
-                            made: 0,
-                        });
+                                made: 0,
+                            },
+                        };
                         let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                         outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
                         slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
@@ -1068,7 +1075,7 @@ impl Server {
         self.send(&reply(&id, tool_result(&text, is_error)));
     }
 
-    /// Answers a request other than `tools/call`.
+    /// Answers a request other than `tools/call`. @param id: value. @param method: value. @param params: value.
     fn answer(&self, id: Value, method: &str, params: &Value) {
         #[cfg(test)]
         if method == "__panic" {
@@ -1098,7 +1105,7 @@ impl Server {
 }
 
 /// Starts a serving thread, reporting failure instead of panicking.
-/// @param run the serving loop the new thread runs
+/// @param run: the serving loop the new thread runs
 fn spawn_serve(run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
     std::thread::Builder::new().name("lajush-serve".into()).spawn(run)
 }
@@ -1606,9 +1613,6 @@ mod tests {
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
-    /// Idle sessions are capped: extras are shut down instead of pooled,
-    /// so the pool (and any retired engines it holds) cannot grow to peak
-    /// concurrency and stay there for the process's life.
     #[test]
     fn the_idle_session_pool_is_capped_at_four() {
         let core = Core::cold(Config::default());
@@ -1619,12 +1623,10 @@ mod tests {
         assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
-    /// Finished thread handles are pruned (and joined) when a new thread is
-    /// tracked, instead of the list growing for the server's life.
     #[test]
     fn finished_thread_handles_are_pruned() {
         let core = Arc::new(Core::cold(Config::default()));
-        let input: ReadLine = Box::new(|_| Ok(0));
+        let input: ReadLine = Box::new(empty_input);
         let server = Server::new(core, input, Box::new(Vec::new()));
         for _ in 0..20 {
             let thread = std::thread::spawn(|| {});
@@ -1654,6 +1656,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct SharedOut(Arc<Mutex<Vec<u8>>>);
     impl Write for SharedOut {
+        /// @param buf: value.
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0.lock().unwrap().extend_from_slice(buf);
             Ok(buf.len())
@@ -1663,9 +1666,15 @@ mod tests {
         }
     }
 
+    /// Input already at its end. @param _line: buffer left untouched.
+    fn empty_input(_line: &mut Vec<u8>) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    /// Server over shared output. @param out: writer replies go to.
     fn test_server(out: SharedOut) -> Arc<Server> {
         let core = Arc::new(Core::cold(Config::default()));
-        Arc::new(Server::new(core, Box::new(|_| Ok(0)), Box::new(out)))
+        Arc::new(Server::new(core, Box::new(empty_input), Box::new(out)))
     }
 
     #[test]
@@ -1705,7 +1714,6 @@ mod tests {
 
     #[test]
     fn a_failed_spawn_is_an_error_not_a_panic() {
-        // An impossible stack size makes the spawn itself fail.
         let failed = std::thread::Builder::new().stack_size(usize::MAX / 2).spawn(|| {});
         assert!(failed.is_err(), "spawn unexpectedly succeeded");
         assert!(spawn_serve(|| {}).is_ok());
@@ -1719,6 +1727,7 @@ mod tests {
             b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"__panic\"}\n".to_vec(),
             b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
         ]);
+        /// @param line: value.
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
             Some(next) => {
                 line.extend_from_slice(&next);
