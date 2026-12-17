@@ -122,13 +122,29 @@ fn scan_into(
                 Some((n, v)) => (n, Some(v)),
                 None => (long, None),
             };
-            let exact = spec.long.iter().find(|(l, _)| *l == name);
+            let mut exact = None;
+            for entry in spec.long {
+                if entry.0 == name {
+                    exact = Some(entry);
+                    break;
+                }
+            }
             let mut matches: Vec<_> = Vec::new();
-            for entry in spec.long.iter().filter(|(l, _)| l.starts_with(name)) {
-                let alias = matches.iter().any(|(l, _)| {
-                    *l == entry.0
-                        || matches!((*l, entry.0), ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp"))
-                });
+            for entry in spec.long {
+                if !entry.0.starts_with(name) {
+                    continue;
+                }
+                let mut alias = false;
+                for seen in &matches {
+                    if seen.0 == entry.0
+                        || matches!(
+                            (seen.0, entry.0),
+                            ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp")
+                        )
+                    {
+                        alias = true;
+                    }
+                }
                 if !alias {
                     matches.push(entry);
                 }

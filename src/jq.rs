@@ -252,16 +252,31 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
             }
             break;
         }
-        lines_before += data.iter().filter(|b| **b == b'
-').count();
+        for byte in data.iter() {
+            if *byte == 10 {
+                lines_before += 1;
+            }
+        }
     }
-    if values.is_empty() && !o.slurp && failures.iter().all(|(m, _)| m == "error: Is a directory") {
+    let mut all_directory = true;
+    for (message, _) in &failures {
+        if message != "error: Is a directory" {
+            all_directory = false;
+        }
+    }
+    if values.is_empty() && !o.slurp && all_directory {
         for (message, _) in &mut failures {
             message.clear();
         }
     }
     if o.slurp && !o.raw_input {
-        if failures.iter().any(|(_, code)| *code == 5) {
+        let mut parse_code = false;
+        for failure in &failures {
+            if failure.1 == 5 {
+                parse_code = true;
+            }
+        }
+        if parse_code {
             return (Vec::new(), failures);
         }
         return (vec![values.into_iter().collect()], failures);
@@ -271,16 +286,23 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
 
 /// @param error: jaq parse error. @param data: input bytes. @param lines_before: newlines in earlier files.
 fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
-    let offset: usize = error
-        .strip_prefix("byte offset ")
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0);
+    let mut offset = 0usize;
+    if let Some(rest) = error.strip_prefix("byte offset ") {
+        if let Some(head) = rest.split(':').next() {
+            if let Ok(parsed) = head.parse() {
+                offset = parsed;
+            }
+        }
+    }
     let upto = &data[..offset.min(data.len())];
-    let line = 2 + lines_before + upto.iter().filter(|b| **b == b'
-').count();
-    let column = upto.iter().rposition(|b| *b == b'
-').map_or(offset, |at| offset - at - 1);
+    let mut line = 2 + lines_before;
+    let mut column = offset;
+    for (index, byte) in upto.iter().enumerate() {
+        if *byte == 10 {
+            line += 1;
+            column = offset - index - 1;
+        }
+    }
     let what = if error.contains("value expected") { "Invalid numeric literal" } else { error };
     format!("parse error: {what} at line {line}, column {column}")
 }
