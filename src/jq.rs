@@ -112,14 +112,15 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 let value = if a == "--arg" {
                     Val::from((*value).to_owned())
                 } else {
-                    jaq_json::read::parse_single(value.as_bytes()).map_err(|_| "invalid JSON text passed to --argjson".to_owned())?
+                    match jaq_json::read::parse_single(value.as_bytes()) {
+                        Ok(parsed) => parsed,
+                        Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                    }
                 };
                 o.vars.push((format!("${name}"), value));
             }
             _ if a.starts_with("--") => return Err(format!("Unknown option {a}")),
             _ => {
-                // jq scans a short cluster for `h`/`V` before the rest:
-                // `h` wins, then `V`, even beside unknown letters.
                 if a[1..].contains('h') {
                     o.action = Some(Action::Help);
                     return Ok(o);
@@ -154,6 +155,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     Ok(o)
 }
 
+/// @param io: streams. @param message: error text.
 fn usage(io: &mut Io, message: &str) -> u8 {
     let _ = writeln!(io.err, "jq: {message}");
     let _ = writeln!(io.err, "Use jq --help for help with command-line options,");
@@ -248,7 +250,6 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         }
         None => {}
     }
-    // `-f` takes no argument: the first operand names the filter file.
     let code = if o.from_file {
         let file = o.filter.as_deref().unwrap_or(".");
         match io.read_all(file) {

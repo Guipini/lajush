@@ -248,9 +248,14 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "-d" | "--max-depth" => {
                 let v = value()?;
-                o.max_depth = Some(v.parse::<usize>().map_err(|_| {
-                    format!("error parsing flag {name}: value is not a valid number: invalid digit found in string")
-                })?);
+                o.max_depth = Some(match v.parse::<usize>() {
+                    Ok(depth) => depth,
+                    Err(_) => {
+                        return Err(format!(
+                            "error parsing flag {name}: value is not a valid number: invalid digit found in string"
+                        ));
+                    }
+                });
             }
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
             _ => return Err(format!("unrecognized flag {name}")),
@@ -462,7 +467,7 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
             if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
                 walk(o, &path, &child_shown, &child_rel, stack, git, out);
             }
-        } else if selected(o, &child_rel, &name) && o.max_depth.is_none_or(|max| depth + 1 <= max) {
+        } else if selected(o, &child_rel, &name) && depth + 1 <= o.max_depth.unwrap_or(usize::MAX) {
             out.push((path, child_shown, false));
         }
     }
@@ -524,10 +529,15 @@ impl<W: Write> Printer<'_, W> {
             found
         };
         let matched = !selected.is_empty();
-        // An explicit binary input reports the match instead of lines,
-        // as ripgrep does; counts and file lists still follow the mode.
         if explicit && !o.text && matched && matches!(o.mode, Mode::Lines | Mode::Quiet) {
-            if let Some(at) = data.iter().position(|&b| b == 0) {
+            let mut nul = None;
+            for (index, byte) in data.iter().enumerate() {
+                if *byte == 0 {
+                    nul = Some(index);
+                    break;
+                }
+            }
+            if let Some(at) = nul {
                 if self.with_filename {
                     write!(self.out, "{name}: ")?;
                 }
