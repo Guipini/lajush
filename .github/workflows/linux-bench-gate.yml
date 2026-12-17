@@ -1,9 +1,3 @@
-# Linux benchmark regression gate: cold CLI and warm MCP against native
-# bash on a GitHub Linux runner. Thresholds keep generous headroom over
-# the 18 Dec 2026 baseline recorded in tools/linux_bench_gate.py and
-# fail only on material regression; passing is not a claim that cold
-# CLI beats native. Runs when code, the gate itself or workflows
-# change, and by hand for a fresh measurement.
 name: linux-bench-gate
 
 on:
