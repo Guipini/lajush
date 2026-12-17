@@ -164,10 +164,14 @@ def checkout_persist_disabled(text):
         indent = len(line) - len(line.lstrip())
         dash = indent if line.lstrip().startswith("- ") else indent - 2
         values = []
-        if "{" in line:
+        flow = re.search(
+            r"""with["']?\s*:\s*\{([^}]*)\}""",
+            re.sub(r'"[^"]*"|\'[^\']*\'', "", line), re.I)
+        if flow:
+            segment = re.sub(r'"[^"]*"|\'[^\']*\'', "", flow.group(1))
             values += re.findall(
-                r"persist-credentials:\s*(false|true)\b",
-                line, re.I)
+                r"(?:^|,)\s*persist-credentials\s*:\s*(false|true)\b",
+                segment, re.I)
         in_with = False
         for entry in lines[index + 1:]:
             if not entry.strip():
@@ -178,10 +182,17 @@ def checkout_persist_disabled(text):
             if entry_indent == dash + 2:
                 in_with = bool(re.match(
                     r"""["']?with["']?\s*:""", entry.strip(), re.I))
-                if in_with and "{" in entry:
-                    values += re.findall(
-                        r"persist-credentials:\s*(false|true)\b",
-                        entry, re.I)
+                if in_with:
+                    flow = re.search(
+                        r"""with["']?\s*:\s*\{([^}]*)\}""",
+                        re.sub(r'"[^"]*"|\'[^\']*\'', "", entry),
+                        re.I)
+                    if flow:
+                        segment = re.sub(
+                            r'"[^"]*"|\'[^\']*\'', "", flow.group(1))
+                        values += re.findall(
+                            r"(?:^|,)\s*persist-credentials\s*:\s*"
+                            r"(false|true)\b", segment, re.I)
                 continue
             if in_with and entry_indent == dash + 4:
                 item = re.match(
@@ -334,6 +345,23 @@ def check_pinned_route():
               "      - Uses: Actions/Checkout@v7\n") == [False]
           and checkout_persist_disabled(
               "      - uses: *co\n") == [False])
+    check("checkout credential assertion ignores flow text fakes",
+          checkout_persist_disabled(
+              "      - uses: actions/checkout@v7"
+              " # {persist-credentials: false}\n") == [False]
+          and checkout_persist_disabled(
+              "      - uses: actions/checkout@v7\n"
+              "        with: # {persist-credentials: false}\n"
+              "          fetch-depth: 0\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, name: "
+              '"{persist-credentials: false}"}\n') == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, env: "
+              "{persist-credentials: false}}\n") == [False]
+          and checkout_persist_disabled(
+              "      - {uses: actions/checkout@v7, with: "
+              "{persist-credentials: false}}\n") == [True])
     check("checkout credential assertion requires the with block",
           checkout_persist_disabled(
               "      - uses: actions/checkout@v7\n"
