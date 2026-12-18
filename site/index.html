@@ -119,7 +119,9 @@ h2{margin:0 0 1.25rem;font-size:clamp(1.5rem,3vw,2rem);letter-spacing:-.025em;li
 .axis__ticks{display:flex;justify-content:space-between;border-top:1px solid var(--rule);padding-top:.25rem}
 .data-table{width:100%;table-layout:fixed;border-collapse:collapse;margin:1.25rem 0 .5rem;font-family:var(--mono);font-size:.875rem;font-variant-numeric:tabular-nums}
 .data-table caption{text-align:left;font-family:var(--sans);font-weight:700;padding-bottom:.5rem}
-.data-table th,.data-table td{overflow-wrap:anywhere;padding:.5rem;border-bottom:1px solid var(--rule);text-align:right}
+.data-table th,.data-table td{padding:.5rem;border-bottom:1px solid var(--rule);text-align:right}
+.data-table td{white-space:nowrap}
+.data-table th:first-child{overflow-wrap:anywhere}
 .data-table th:first-child,.data-table td:first-child{text-align:left}
 .data-table thead th{border-bottom:2px solid var(--ink);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 
@@ -145,8 +147,9 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
   .rows .side{grid-column:1}
   .bar-row,.axis{grid-template-columns:5.75rem minmax(0,1fr) 3.875rem}
   .bar__label,.bar__value{font-size:.8125rem}
-  .data-table{font-size:.75rem}
-  .data-table th,.data-table td{padding:.5rem .25rem}
+  .data-table{font-size:.6875rem}
+  .data-table th,.data-table td{padding:.5rem .1875rem}
+  .data-table thead th{font-size:.625rem;letter-spacing:.02em}
 }
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 @media (forced-colors:active){

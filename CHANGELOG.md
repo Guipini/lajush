@@ -7,15 +7,17 @@ published version.
 ## Unreleased
 
 ### Added
+- 
 
-- The Windows comparison benchmark now also measures a 20-command
-  batch and a 100,000-line output for lajush, pinned fastsh v1.5.0,
-  native Git Bash and PowerShell 7, recording versions, date, method
-  and returned-output size in its artifact. Pull requests touching
-  the benchmark harness, workflow or landing page run it at n=100 in
-  CI (warm/cold n=100, batch n=50, output n=10); manual dispatch
-  keeps warm/cold n=1000, batch n=50 and output n=20. The landing
-  page presents that full labelled comparison and product advantages.
+- The Linux benchmark gate now also measures a cold `awk` sum against
+  native `awk`, runs fault-injection checks in CI (timeout and
+  background containment, bad configuration, broken pipe, mixed
+  `run_batch` statuses and a `--after` dependency), and reports
+  median startup-trace stage offsets for cold `true`. The GNU
+  differential test now compares the built-in `awk` against native
+  `awk` as well as `grep`, `jq` and `rg`. Harness and documentation
+  change only; no program behaviour change, and no parity or speed
+  claim beyond the measured lanes.
 
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
@@ -73,8 +75,9 @@ published version.
 - Static landing page under `site/` (plain HTML and CSS, no build step
   and no JavaScript) presenting the current version, supported
   platforms, the two MCP tools and measured comparisons, with a
-  `Deploy site to GitHub Pages` workflow for manual dispatch and
-  site pushes to `dev`. The installer end-to-end test asserts the workflow's exact
+  `Deploy site to GitHub Pages` workflow that runs on manual dispatch
+  only, never on push or merge; the page is not deployed by this
+  change. The installer end-to-end test asserts the workflow's exact
   permissions, job bounds and pinned action commits. Documentation
   and workflow change only; no program behaviour change.
 

@@ -87,12 +87,20 @@ and summary.
 The `bench-linux` workflow runs on every push and pull request to
 `dev` and on demand. It builds the release binary on an Ubuntu runner,
 runs the GNU differential test (`tools/differential_gnu.py`: the
-built-in `grep`, `jq` and `rg` against the native tools where
+built-in `grep`, `jq`, `rg` and `awk` against the native tools where
 installed, comparing status, stdout and stderr), then measures with
 `tools/bench_linux.py`:
 
-- cold CLI: `lajush run true` and `lajush run echo hello`, each a new
-  process, against `bash -c` with the same command;
+- cold CLI: `lajush run true`, `lajush run echo hello` and an `awk`
+  sum over 2,000 lines, each a new process, against `bash -c` with
+  the same command (native `awk` for the awk lane);
+- fault injection: timeout and background containment (no late
+  marker file), a bad configuration value, a broken output pipe,
+  mixed `run_batch` statuses, a `--after` dependency that must not
+  run, and the awk sum matching native output;
+- startup trace: median stage offsets from `main` over traced cold
+  `true` runs (`LAJUSH_STARTUP_TRACE=1`), reported as evidence for
+  where cold time goes; only missing stages fail the gate;
 - MCP warm: `true` and `echo hello` through one resident MCP server;
 - `run_batch` with 20 `echo x` commands over MCP and over the CLI,
   against 20 sequential `bash -c` processes;
@@ -111,7 +119,9 @@ bash is about 1 ms on the runner and a ratio flips on denominator
 noise: the first measured gate run was 3.595 ms against 1.127 ms
 native, a 3.19x ratio for 2.47 ms of overhead. MCP warm `true` and
 `echo hello` are gated at 2 ms and warm `true` must beat a cold
-native bash; `run_batch` CLI is gated at 3 ms per command; idle MCP
+native bash; `run_batch` CLI is gated at 3 ms per command; the awk lane is
+gated at native plus 6 ms and at most 20 ms; every fault check
+must pass; idle MCP
 RSS at 32 MiB; the `seq 1 100000` MCP reply at 8192 bytes. p95 is
 reported, not gated. A passing gate therefore means "no material
 regression on this runner", not a precise speed claim; the raw samples summary
