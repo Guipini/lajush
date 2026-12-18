@@ -309,7 +309,7 @@ impl Session {
         let core = Arc::new(Core::cold(config));
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
-        // @param line: buffer the next message is appended to.
+        /* @param line: buffer the next message is appended to. */
         let read = move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
             Ok(message) => {
                 line.extend_from_slice(&message);
