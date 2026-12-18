@@ -17,7 +17,7 @@ A fast, native command runner for AI agents on Windows (and, newer, Linux). One 
 
 ## Install
 
-Windows x64 and Linux x86_64 only. **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing. macOS support is outside the product scope, not a known limitation or release gate.
+Windows x64/arm64 and Linux x86_64/aarch64 from the next release; the one-liners below are still pinned to v0.0.10, which carries Windows x64 and Linux x86_64 only, so do not use them on arm64/aarch64 until the pin moves to a release with the arm64 assets (the v0.0.10 Linux installer refuses aarch64, and its Windows installer would fetch the x64 program). **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing. macOS support is outside the product scope, not a known limitation or release gate. The Linux programs need glibc 2.35 or newer on both architectures (built on the oldest supported Ubuntu runners; the release workflow asserts no newer `GLIBC_` symbol). The installer picks the asset for the native architecture and refuses any other architecture instead of guessing; the built-in updater likewise only ever downloads its own architecture's asset.
 
 One line, Linux:
 
@@ -37,7 +37,7 @@ The installer verifies the downloaded program against the release `SHA256SUMS` b
 
 Trust note: verification proves the installer script matches the `SHA256SUMS` published in the same pinned release, so a tampered or corrupted script asset, or a mismatched pair, fails closed. It does not prove the release itself: `SHA256SUMS` is unsigned and comes from the same origin, so the remaining trust is in the copied one-liner, TLS, the hosting service and the release publisher. A fully compromised release whose script and `SHA256SUMS` were replaced consistently would still verify. For a stronger check, compare the script checksum against a value obtained through an independent trusted channel before running it.
 
-Build provenance: releases published after this change carry a GitHub artifact attestation (SLSA build provenance) for every asset — both programs, both installer scripts and `SHA256SUMS` — created by the release workflow before the release is published; a release whose attestation fails after retries is not published. Verify a downloaded file manually with the GitHub CLI before running it:
+Build provenance: releases published after this change carry a GitHub artifact attestation (SLSA build provenance) for every asset — all four programs (Windows x64/arm64, Linux x86_64/aarch64), both installer scripts and `SHA256SUMS` — created by the release workflow before the release is published; a release whose attestation fails after retries is not published. Verify a downloaded file manually with the GitHub CLI before running it:
 
 ```sh
 gh attestation verify <file> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml
@@ -76,12 +76,14 @@ Install lajush (https://github.com/UntaDotMy/lajush) on this Windows PC:
    ```
 5. Start the clients again. In Codex, trust the lajush hook in `/hooks`.
 
-On Linux, manual installation follows the same pattern: download
-`lajush-linux-x86_64` and `SHA256SUMS` from the release, verify the binary
-with `sha256sum -c --ignore-missing SHA256SUMS` and confirm the
-`lajush-linux-x86_64: OK` line, place it in a stable directory on `PATH` as
+On Linux, manual installation follows the same pattern: download the
+program for the machine's architecture (`lajush-linux-x86_64` or
+`lajush-linux-aarch64`; glibc 2.35 or newer) and `SHA256SUMS` from the
+release, verify the binary with `sha256sum -c --ignore-missing SHA256SUMS`
+and confirm its `OK` line, place it in a stable directory on `PATH` as
 `lajush`, make it executable, then run `lajush install --dry-run` before
-`lajush install`.
+`lajush install`. On Windows arm64 the manual program is
+`lajush-windows-arm64.exe`, kept in its folder as `lajush.exe`.
 
 Install adds lajush as an MCP server to every agent client it finds, with a rule telling agents to use it and, where the client takes one, a hook that turns the client's own shell off, in every project. `lajush.exe uninstall` gives each file back as it was. [Agent clients](docs/clients.md) has the details, ZCode's hook switch included.
 

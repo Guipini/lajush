@@ -8,6 +8,21 @@ published version.
 
 ### Added
 
+- Linux aarch64 and Windows arm64 release assets
+  (`lajush-linux-aarch64`, `lajush-windows-arm64.exe`) alongside the
+  existing x86_64/x64 programs, built and tested on native arm64
+  runners in CI (test, shim and installer legs) and in the release
+  workflow, which asserts the runner architecture matches each asset.
+  `SHA256SUMS` and the SLSA build-provenance attestation now cover all
+  six files. Both Linux programs keep a glibc 2.35 floor (oldest
+  supported Ubuntu runners, asserted in the release workflow). The
+  installers select the native architecture's asset, verify the
+  downloaded program really is that architecture, and refuse any other
+  architecture; the built-in updater's asset is chosen by the build's
+  own architecture, so no update ever crosses architectures. The
+  pinned v0.0.10 one-liners remain x64/x86_64 only until the pin moves
+  after the first release carrying the arm64 assets.
+
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
   (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
