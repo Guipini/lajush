@@ -616,7 +616,7 @@ def check_line_comments(path, lines, changed):
                     probe += 1
             following = lines[probe] if probe < len(lines) else ""
             allowed = not re.match(r"\s*(if|while|for|switch|catch|match)\b", following) and bool(re.search(
-                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
+                r"\b(func|def|fn|function)\b|^\s*[\w.-]+\s*\(\s*\)|^\s*(?:abstract\s+)?\w+\s*\([^)]*\)\s*(?:\{|:[^;{]+;|[\w*\[\].,() ]+$)|=\s*(?:async\s*)?(?:move\s+)?(?:func|function|fn|\(|\|)|=>|lambda\b|\btype\s+\w+\s*(?:=|\[)|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]+)?=\s*(?:async\s*)?(?:function|func|\(|\w+\s*=>)",
                 following,
             ))
         if allowed and content.startswith("spdx-license-identifier:"):
