@@ -198,6 +198,32 @@ published version.
   `docs/configuration.md` already listed both. Documentation
   only; no behaviour change.
 
+### Changed
+
+- `lajush run_batch` on the command line now runs its commands in a
+  pool of warm workers, one per concurrent place, reused for every
+  command that place runs, instead of starting a fresh worker
+  process for every command. Each command still gets a fresh shell
+  copy in its worker, so `cd`, variables and functions do not carry
+  over, and a command that ends its shell, times out or leaves work
+  behind ends or retires only its worker, which the place replaces
+  for the next command. Work left in the background now runs on
+  while the batch continues instead of ending with its command
+  (past sixteen retired workers in one place, the oldest background
+  work ends first); its later
+  output is still dropped, and it is stopped and waited for before
+  the batch returns. Order, per-command exit status, the output cap
+  share, `--after`, `--fail-fast` and the batch exit status are
+  unchanged. A batch part's exit status no longer carries that
+  command's own elapsed time (`[exit 0]`, not `[exit 0 · 7 ms]`),
+  and parts are separated by one newline instead of a blank line;
+  the `[batch: ...]` summary still carries the batch elapsed time,
+  and timeout, cancellation and shell-death statuses keep theirs.
+  This applies to the MCP `run_batch` reply as well, which already
+  pooled its shell engines. An ignored timing test in
+  `tests/soak.rs` prints p50, p95 and output bytes for twenty small
+  commands, so the CI soak step measures both sides of the change.
+
 ### Fixed
 
 - The soak test's warm-up plateau is now the thread-count maximum

@@ -979,6 +979,7 @@ impl Server {
         if name == "run" { self.run(id, arguments, flag) } else { self.batch(id, arguments, flag) }
     }
 
+    /// @param id: request id. @param arguments: tool arguments. @param flag: cancellation flag.
     fn run(&self, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut run = match RunArgs::parse(arguments) {
             Ok(run) => run,
@@ -999,7 +1000,7 @@ impl Server {
         // A cancelled request gets no reply.
         if outcome.status != Status::Cancelled && !cancelled {
             let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
-            let (text, is_error) = render(&outcome, note.as_ref());
+            let (text, is_error) = render(&outcome, note.as_ref(), false);
             self.core.stats.count(Some(&outcome), note.as_ref(), text.len());
             self.send(&reply(&id, tool_result(&text, is_error)));
         }
@@ -1399,10 +1400,9 @@ fn timeout(arguments: &Map<String, Value>) -> Result<Option<CallTimeout>, String
     }
 }
 
-/// The text a call returns, and whether it is a tool error. A command that
-/// exits non-zero is not an error: its status is in the text. A `note`
-/// stands in place of output sent before.
-pub(crate) fn render(outcome: &Outcome, note: Option<&Note>) -> (String, bool) {
+/// @param outcome: the call's outcome; @param note: a same-output note.
+/// @param batch: batch parts omit exit elapsed time; returns (text, error).
+pub(crate) fn render(outcome: &Outcome, note: Option<&Note>, batch: bool) -> (String, bool) {
     // A prepend note (#54) stands above the cut output; any other note
     // stands in its place.
     let mut text = match note {
@@ -1418,7 +1418,9 @@ pub(crate) fn render(outcome: &Outcome, note: Option<&Note>) -> (String, bool) {
     end_line(&mut text);
     let ms = outcome.elapsed.as_millis();
     let (status, error) = match &outcome.status {
+        Status::Done { exit } if batch => (format!("[exit {exit}{}]", if outcome.cached { " · cached" } else { "" }), false),
         Status::Done { exit } => (format!("[exit {exit} · {ms} ms{}]", if outcome.cached { " · cached" } else { "" }), false),
+        Status::Background { exit } if batch => (format!("[exit {exit} · background work still running]"), false),
         Status::Background { exit } => (format!("[exit {exit} · {ms} ms · background work still running]"), false),
         Status::Timeout => (format!("[timed out after {ms} ms]"), true),
         Status::Cancelled => (format!("[cancelled after {ms} ms]"), true),
@@ -1497,10 +1499,8 @@ pub(crate) fn next_slot(slots: &Mutex<Vec<Slot>>, changed: &Condvar, batch: &Bat
     }
 }
 
-/// The text a batch returns, and whether it is a tool error: each command's
-/// part in the order given (each already cut to its share of twice the cap,
-/// at least [`MIN_BATCH_SHARE`]), then a summary. It is an error when no
-/// command exited 0.
+/// @param commands: batch commands. @param outcomes: per-command outcomes. @param slots: per-command slots.
+/// @param notes: per-command notes. @param ms: batch elapsed milliseconds.
 pub(crate) fn render_batch(
     commands: &[String],
     outcomes: &[Option<Outcome>],
@@ -1515,12 +1515,12 @@ pub(crate) fn render_batch(
         match (outcome, slots.get(i)) {
             (Some(outcome), _) => {
                 zero += usize::from(exited_zero(&outcome.status));
-                text.push_str(&render(outcome, note.as_ref()).0);
+                text.push_str(&render(outcome, note.as_ref(), true).0);
             }
             (None, Some(Slot::NotRun(Some(d)))) => text.push_str(&format!("[not run: command {} did not exit 0]", d + 1)),
             (None, _) => text.push_str("[not run: an earlier command failed]"),
         }
-        text.push_str("\n\n");
+        text.push('\n');
     }
     text.push_str(&format!("[batch: {} commands, {zero} exited 0 · {ms} ms]", commands.len()));
     (text, zero == 0)
@@ -1572,7 +1572,7 @@ mod tests {
             (outcome("", "", Status::WorkerDied), ("[the shell process died after 7 ms]", true)),
             (outcome("", "", Status::Error("no".into())), ("[error: no]", true)),
         ] {
-            let (text, error) = render(&o, None);
+            let (text, error) = render(&o, None, false);
             assert_eq!((text.as_str(), error), expected, "{o:?}");
         }
     }
@@ -1583,7 +1583,7 @@ mod tests {
         let notes = [None, None];
         let (text, error) = render_batch(&["a".into(), "b".into()], &outcomes, &[Slot::Ok, Slot::Ok], &notes, 9);
         assert!(!error);
-        let want = "[1] a\nx\n[exit 0 · 7 ms]\n\n[2] b\n[not run: an earlier command failed]\n\n\
+        let want = "[1] a\nx\n[exit 0]\n[2] b\n[not run: an earlier command failed]\n\
                     [batch: 2 commands, 1 exited 0 · 9 ms]";
         assert_eq!(text, want);
     }

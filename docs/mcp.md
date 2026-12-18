@@ -47,7 +47,7 @@ is not run, and only the order changes. At most `LAJUSH_MAX_CALLS` commands
 run at once (one per logical processor by default); the rest wait their
 turn. Results retain input order, each part headed `[n] command` with its
 output and status, and end with a `[batch: ...]` summary. The call is an
-error only when no command exited 0.
+error only when no command exited 0. The summary carries the batch elapsed time; a part's exit status omits that command's own elapsed time.
 
 ## Linux: the warm MCP path is the fast path
 
