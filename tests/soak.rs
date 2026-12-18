@@ -30,7 +30,10 @@ impl Server {
     fn start() -> Self {
         // `LAJUSH_SOAK_BIN` runs the soak against a downloaded CI artifact
         // instead of the binary cargo built for this test.
-        let program = std::env::var("LAJUSH_SOAK_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_lajush").to_owned());
+        let program = match std::env::var("LAJUSH_SOAK_BIN") {
+            Ok(program) => program,
+            Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+        };
         let mut child = Command::new(program)
             .arg("mcp")
             .env("LAJUSH_RELAY", "off")
@@ -329,4 +332,42 @@ fn mixed_operations_do_not_leak() {
     }
     drop(server.stdin);
     let _ = server.child.wait();
+}
+
+/// Twenty small `run_batch` commands timed (p50, p95, bytes) for the
+/// worker-pool comparison; ignored with the soak, no threshold asserted.
+#[ignore = "timing: run with --ignored --nocapture"]
+#[test]
+fn run_batch_twenty_small_commands_timing() {
+    let program = match std::env::var("LAJUSH_SOAK_BIN") {
+        Ok(program) => program,
+        Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+    };
+    let mut samples = Vec::new();
+    let mut bytes = 0;
+    for round in 0..33 {
+        let start = Instant::now();
+        let out = Command::new(&program)
+            .arg("run_batch")
+            .args(["echo x"; 20])
+            .env("LAJUSH_MAX_CALLS", "4")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run lajush run_batch");
+        let elapsed = start.elapsed();
+        assert_eq!(out.status.code(), Some(0), "{}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("[batch: 20 commands, 20 exited 0"), "{text}");
+        bytes = out.stdout.len();
+        if round >= 3 {
+            samples.push(elapsed);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "run_batch timing: 20 echo, max_calls 4, n={}, p50 {:.2} ms, p95 {:.2} ms, bytes {bytes}",
+        samples.len(),
+        samples[(50 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0,
+        samples[(95 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0
+    );
 }

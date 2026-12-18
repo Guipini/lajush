@@ -8,6 +8,30 @@ published version.
 
 ### Added
 
+- GNU-style flags agents commonly write are now accepted by the
+  built-ins instead of failing with a usage error: `grep -I`, `-a`,
+  `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
+  `-U`/`--binary`, `-d`/`--directories=read|recurse|skip`, `-V`,
+  `--line-buffered` and `--label`; `jq`/`yq --version`/`-V`,
+  `--help`/`-h` and `-f`/`--from-file`; `rg --version`/`-V`,
+  `--help`/`-h`, `-a`/`--text`, `--no-text` and
+  `-d`/`--max-depth`. Binary handling
+  in `grep` follows GNU: a matching binary input reports `binary
+  file matches` on standard error instead of printing lines, `-I`
+  treats it as no match, and `-a` searches it as text. A
+  differential test (`tools/differential_gnu.py`) compares status,
+  stdout and stderr against the native tools in CI.
+- A Linux benchmark gate (`bench-linux` workflow,
+  `tools/bench_linux.py`) runs on pushes and pull requests to `dev`:
+  cold CLI, MCP warm, `run_batch`, resident memory and reply bytes
+  against native bash, as medians of per-round medians with
+  interleaved native samples and thresholds set for
+  order-of-magnitude regressions rather than runner noise. The table
+  and JSON summary are uploaded as an artifact. Documentation now
+  states that the warm MCP path is the default fast path for agents
+  on Linux and that the cold CLI costs roughly 3 ms more per small
+  command than a new native bash, with the measurement limits.
+
 - Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
   and app icon in light, dark and mono variants), wired into the
   landing page header and favicon links and shown at the top of the
@@ -174,6 +198,32 @@ published version.
   `docs/configuration.md` already listed both. Documentation
   only; no behaviour change.
 
+### Changed
+
+- `lajush run_batch` on the command line now runs its commands in a
+  pool of warm workers, one per concurrent place, reused for every
+  command that place runs, instead of starting a fresh worker
+  process for every command. Each command still gets a fresh shell
+  copy in its worker, so `cd`, variables and functions do not carry
+  over, and a command that ends its shell, times out or leaves work
+  behind ends or retires only its worker, which the place replaces
+  for the next command. Work left in the background now runs on
+  while the batch continues instead of ending with its command
+  (past sixteen retired workers in one place, the oldest background
+  work ends first); its later
+  output is still dropped, and it is stopped and waited for before
+  the batch returns. Order, per-command exit status, the output cap
+  share, `--after`, `--fail-fast` and the batch exit status are
+  unchanged. A batch part's exit status no longer carries that
+  command's own elapsed time (`[exit 0]`, not `[exit 0 · 7 ms]`),
+  and parts are separated by one newline instead of a blank line;
+  the `[batch: ...]` summary still carries the batch elapsed time,
+  and timeout, cancellation and shell-death statuses keep theirs.
+  This applies to the MCP `run_batch` reply as well, which already
+  pooled its shell engines. An ignored timing test in
+  `tests/soak.rs` prints p50, p95 and output bytes for twenty small
+  commands, so the CI soak step measures both sides of the change.
+
 ### Fixed
 
 - Continuous integration no longer runs the same commit twice for a
@@ -242,6 +292,13 @@ published version.
 
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
+
+- The Linux benchmark gate thresholds are now set from measured
+  runner figures: cold CLI is gated on absolute overhead (native
+  bash plus 4 ms, capped at 10 ms) instead of a ratio that flips on
+  denominator noise when native bash is about 1 ms, and the warm,
+  batch and RSS bounds are tightened to measured headroom. Test and
+  documentation change only; no program behaviour change.
 
 - The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
   and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching

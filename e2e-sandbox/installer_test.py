@@ -418,6 +418,7 @@ def check_pinned_route():
           curl_downloads_pinned(workflow_curls), str(workflow_curls))
     expected_timeouts = {
         "bench.yml": {"bench": 180},
+        "bench-linux.yml": {"linux": 20},
         "ci.yml": {"test": 45, "linux": 30, "shim": 15, "installer": 30},
         "code-comment-gate.yml": {"code-comments": 10},
         "f20-2.yml": {"windows-startup": 30},
@@ -447,6 +448,7 @@ def check_pinned_route():
     read_only = {"contents": "read"}
     expected_permissions = {
         "bench.yml": read_only,
+        "bench-linux.yml": read_only,
         "ci.yml": read_only,
         "code-comment-gate.yml": {"contents": "read",
                                   "pull-requests": "read"},
