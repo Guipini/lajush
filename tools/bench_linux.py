@@ -153,10 +153,6 @@ def evaluate(report):
         if not ok:
             failures.append(f"{name}: {detail}")
 
-    # Cold gate is an absolute overhead bound, not a ratio: native bash
-    # is about 1 ms on the runner, so a ratio gate flips on denominator
-    # noise (3.19x measured at 3.595 vs 1.127 ms). The bound still
-    # catches a real startup regression past 4 ms of overhead.
     for lane in ("cold_cli_true", "cold_cli_echo"):
         cold = report[lane]["lajush"]["p50_ms"]
         native = report[lane]["native_bash"]["p50_ms"]
