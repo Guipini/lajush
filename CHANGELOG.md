@@ -8,6 +8,16 @@ published version.
 
 ### Added
 
+- The Linux benchmark gate now also measures a cold `awk` sum against
+  native `awk`, runs fault-injection checks in CI (timeout and
+  background containment, bad configuration, broken pipe, mixed
+  `run_batch` statuses and a `--after` dependency), and reports
+  median startup-trace stage offsets for cold `true`. The GNU
+  differential test now compares the built-in `awk` against native
+  `awk` as well as `grep`, `jq` and `rg`. Harness and documentation
+  change only; no program behaviour change, and no parity or speed
+  claim beyond the measured lanes.
+
 - Binary size and memory budget gate in the Linux CI job
   (`tools/check_binary_budget.py` with tests): deterministic size
   and gzip ceilings plus a median-of-3 peak-RSS ceiling for

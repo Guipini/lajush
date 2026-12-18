@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 import resource
+import shutil
 import statistics
 import subprocess
 import sys
@@ -41,6 +42,11 @@ def timed(argv, cwd, env=None):
     start = time.perf_counter()
     done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=60)
     return (time.perf_counter() - start) * 1000, len(done.stdout), done.returncode
+
+
+AWK_COMMAND = "awk '{s += $1} END {print s}' awk-data.txt"
+TRACE_STAGES = ("main", "shim-done", "cli-session", "worker-ready",
+                "session-request-sent", "session-done-received", "session-release-done")
 
 
 def cold_lane(lajush, command, cwd, rounds, samples):
@@ -144,6 +150,82 @@ def batch_lanes(lajush, mcp, cwd, rounds, samples):
     return summarise(mcp_rounds), summarise(cli_rounds), summarise(native_rounds)
 
 
+def run_status(argv, cwd, env=None, timeout=15):
+    """@param argv: command. @param cwd: folder. @param env: environment or None. @param timeout: seconds. @returns (status, stdout, stderr, ms)."""
+    start = time.perf_counter()
+    try:
+        done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=timeout)
+        return done.returncode, done.stdout, done.stderr, (time.perf_counter() - start) * 1000
+    except subprocess.TimeoutExpired:
+        return None, b"", b"timed out in harness", (time.perf_counter() - start) * 1000
+
+
+def trace_lane(lajush, cwd, samples=20):
+    """@param lajush: binary. @param cwd: folder. @param samples: traced runs. @returns median stage offsets in ms from main."""
+    env = dict(os.environ, LAJUSH_STARTUP_TRACE="1")
+    offsets = {}
+    for _ in range(samples):
+        _, _, stderr, _ = run_status([lajush, "run", "true"], cwd, env=env)
+        marks = {}
+        for line in stderr.decode(errors="replace").splitlines():
+            fields = line.split()
+            if len(fields) == 5 and fields[0] == "lajush-trace" and fields[3].startswith("epoch_ms="):
+                marks.setdefault(fields[4], float(fields[3].split("=", 1)[1]))
+        if "main" in marks:
+            for stage, epoch in marks.items():
+                offsets.setdefault(stage, []).append(epoch - marks["main"])
+    return {stage: round(median(values), 3) for stage, values in sorted(offsets.items())}
+
+
+def fault_checks(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns fault-injection results by name."""
+    checks = {}
+
+    def record(name, ok, detail):
+        """@param name: check name. @param ok: passed. @param detail: evidence text."""
+        checks[name] = {"ok": bool(ok), "detail": detail}
+
+    code, _, _, ms = run_status(
+        [lajush, "run", "--timeout-ms", "300", "sleep 5; echo late > timeout-marker.txt"], cwd)
+    time.sleep(0.8)
+    record("timeout-containment", code == 124 and ms < 3000
+           and not Path(cwd, "timeout-marker.txt").exists(), f"status {code}, {ms:.0f} ms")
+    code, out, _, _ = run_status(
+        [lajush, "run", "(sleep 1; echo late > bg-marker.txt) & echo done"], cwd)
+    time.sleep(1.7)
+    record("background-containment", code == 0 and b"done" in out
+           and not Path(cwd, "bg-marker.txt").exists(), f"status {code}")
+    env = dict(os.environ, LAJUSH_OUTPUT_CAP="zzz")
+    code, _, err, _ = run_status([lajush, "run", "true"], cwd, env=env)
+    record("bad-config", code == 2 and b"LAJUSH_OUTPUT_CAP" in err, f"status {code}")
+    proc = subprocess.Popen([lajush, "run", "--cap=0", "seq 1 100000"], cwd=cwd,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    first = proc.stdout.readline()
+    proc.stdout.close()
+    try:
+        code = proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        code = None
+    record("broken-pipe", first == b"1\n" and code == 141, f"first {first!r}, status {code}")
+    code, out, _, _ = run_status([lajush, "run_batch", "echo ok", "false", "echo after"], cwd)
+    record("batch-mixed-status", code == 1 and b"ok" in out and b"after" in out
+           and b"[batch:" in out, f"status {code}")
+    code, _, _, _ = run_status(
+        [lajush, "run_batch", "--after=", "--after=1", "false", "echo ran > dep-marker.txt"], cwd)
+    record("batch-after-dependency", code == 1
+           and not Path(cwd, "dep-marker.txt").exists(), f"status {code}")
+    if shutil.which("awk") is None:
+        record("awk-matches-native", True, "native awk not installed; skipped, not compared")
+    else:
+        ours = run_status([lajush, "run", AWK_COMMAND], cwd)
+        native = run_status(["bash", "-c", AWK_COMMAND], cwd)
+        record("awk-matches-native", ours[0] == native[0] == 0 and ours[1] == native[1],
+               f"lajush {ours[1]!r} vs native {native[1]!r}")
+    return checks
+
+
+
 def evaluate(report):
     """@param report: measured lanes. @returns list of gate failures (empty is pass)."""
     failures = []
@@ -174,6 +256,16 @@ def evaluate(report):
           f"{report['rss']['mcp_idle_kib']} KiB")
     check("output-cap", report["output"]["mcp_seq_100000_bytes"] <= 8192,
           f"{report['output']['mcp_seq_100000_bytes']} bytes")
+    if "cold_cli_awk" in report:
+        cold = report["cold_cli_awk"]["lajush"]["p50_ms"]
+        native = report["cold_cli_awk"]["native_bash"]["p50_ms"]
+        check("cold-cli-awk", cold <= native + 6.0 and cold <= 20.0,
+              f"lajush {cold} ms vs bash+awk {native} ms")
+    for name, fault in report.get("faults", {}).items():
+        check(f"fault-{name}", fault["ok"], fault["detail"])
+    if "startup_trace_ms" in report:
+        missing = [stage for stage in TRACE_STAGES if stage not in report["startup_trace_ms"]]
+        check("startup-trace", not missing, f"missing stages {missing}")
     return failures
 
 
@@ -200,6 +292,9 @@ def render(report, failures):
         ("run_batch 20x `echo x` (CLI)", report["batch20"]["cli"]),
         ("20x `bash -c` sequential", report["batch20"]["native_sequential"]),
     ]
+    if "cold_cli_awk" in report:
+        rows += [("cold CLI awk sum (lajush run)", report["cold_cli_awk"]["lajush"]),
+                 ("cold CLI awk sum (bash -c, native awk)", report["cold_cli_awk"]["native_bash"])]
     for name, lane in rows:
         lines.append(f"| {name} | {lane['p50_ms']} | {lane['p95_ms']} | {lane['samples']} |")
     rss = report["rss"]
@@ -211,6 +306,13 @@ def render(report, failures):
         f"CLI {out['cli_seq_100000_bytes']}, native bash {out['native_seq_100000_bytes']} "
         f"(token proxy bytes/4: MCP {out['mcp_seq_100000_bytes'] // 4} vs native {out['native_seq_100000_bytes'] // 4})",
         f"- Binary size: {report['binary_bytes']} bytes",
+    ]
+    for name, fault in report.get("faults", {}).items():
+        lines.append(f"- Fault {name}: {'PASS' if fault['ok'] else 'FAIL'} ({fault['detail']})")
+    if report.get("startup_trace_ms"):
+        stages = ", ".join(f"{stage} {ms}" for stage, ms in report["startup_trace_ms"].items())
+        lines.append(f"- Startup trace median ms from main: {stages}")
+    lines += [
         "",
         "Gate: " + ("PASS" if not failures else "FAIL"),
     ]
@@ -230,11 +332,13 @@ def main(argv=None):
     args = parser.parse_args(argv)
     lajush = str(Path(args.lajush).resolve())
     with tempfile.TemporaryDirectory() as cwd:
+        Path(cwd, "awk-data.txt").write_text("".join(f"{i} x\n" for i in range(1, 2001)))
         for _ in range(3):
             timed([lajush, "run", "true"], cwd)
             timed(["bash", "-c", "true"], cwd)
         cold_true = cold_lane(lajush, "true", cwd, args.rounds, args.cold_samples)
         cold_echo = cold_lane(lajush, "echo hello", cwd, args.rounds, args.cold_samples)
+        cold_awk = cold_lane(lajush, AWK_COMMAND, cwd, args.rounds, args.cold_samples)
         mcp = Mcp(lajush, cwd)
         try:
             warm_true = mcp_lane(mcp, "true", args.rounds, args.warm_samples)
@@ -244,11 +348,16 @@ def main(argv=None):
             rss_idle = mcp.rss_kib()
         finally:
             mcp.close()
+        faults = fault_checks(lajush, cwd)
+        trace = trace_lane(lajush, cwd)
         _, cli_bytes, _ = timed([lajush, "run", "seq 1 100000"], cwd)
         _, native_bytes, _ = timed(["bash", "-c", "seq 1 100000"], cwd)
     report = {
         "cold_cli_true": {"lajush": cold_true[0], "native_bash": cold_true[1]},
         "cold_cli_echo": {"lajush": cold_echo[0], "native_bash": cold_echo[1]},
+        "cold_cli_awk": {"lajush": cold_awk[0], "native_bash": cold_awk[1]},
+        "faults": faults,
+        "startup_trace_ms": trace,
         "mcp_warm_true": warm_true,
         "mcp_warm_echo": warm_echo,
         "batch20": {"mcp": batch[0], "cli": batch[1], "native_sequential": batch[2]},
