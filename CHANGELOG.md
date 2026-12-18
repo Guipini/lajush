@@ -176,6 +176,15 @@ published version.
 
 ### Fixed
 
+- The soak test's warm-up plateau is now the thread-count maximum
+  stopping rising for ten samples, with that maximum as the baseline.
+  A stable low count could still be under-saturated (25 threads in
+  warm-up, then a bounded 33 for the whole measured run), and a
+  bounded pool oscillating between two levels never satisfied the
+  previous stability window. The end-of-run allowance, RSS slope and
+  zombie assertions are unchanged. Test change only; no program
+  behaviour change.
+
 - A panic inside an MCP call, request, message classification or one
   batch slot no longer kills the serving thread or leaks call places:
   the call is answered with an internal error, batch places are
