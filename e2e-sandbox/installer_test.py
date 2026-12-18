@@ -186,39 +186,6 @@ def job_permissions(text):
     return jobs
 
 
-def job_permissions(text):
-    """@param text - workflow YAML text."""
-    jobs = {}
-    job = None
-    in_jobs = False
-    in_permissions = False
-    for line in text.splitlines():
-        if line == "jobs:":
-            in_jobs = True
-            continue
-        if in_jobs and line and not line.startswith(" "):
-            break
-        if not in_jobs:
-            continue
-        match = re.match(r"  ([A-Za-z0-9_-]+):$", line)
-        if match:
-            job = match.group(1)
-            in_permissions = False
-            continue
-        match = re.match(r"    permissions:(?:\s+(\S+))?$", line)
-        if match and job is not None:
-            jobs[job] = {"*": match.group(1)} if match.group(1) else {}
-            in_permissions = not match.group(1)
-            continue
-        if in_permissions:
-            item = re.match(r"      ([A-Za-z-]+):\s*([a-z]+)$", line)
-            if item:
-                jobs[job][item.group(1).lower()] = item.group(2).lower()
-            elif line.strip():
-                in_permissions = False
-    return jobs
-
-
 def checkout_persist_disabled(text):
     """@param text - workflow YAML text."""
     lines = text.splitlines()
