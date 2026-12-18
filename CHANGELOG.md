@@ -314,6 +314,22 @@ published version.
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
 
+### Changed
+
+- MCP discovery is compact in two stages: `tools/list` carries short
+  tool and argument descriptions (the full reply drops from 2,838 to
+  about 2,112 bytes, roughly a quarter less context on every turn),
+  and the full semantics live in `docs/mcp.md`. Tool names, schemas,
+  required arguments and behaviour are unchanged; an end-to-end test
+  budgets the whole discovery reply so it cannot quietly bloat again.
+  The same change brings `src/mcp/http.rs` comments into code-comment
+  gate compliance (two-line blocks, `@param` on named parameters) with
+  behaviour-preserving rewrites of closure chains as explicit matches
+  and loops, and teaches the comment checker
+  (`scripts/check_code_comments.py`, with a unit test) to recognise a
+  Rust `move` closure as a parameter-bearing definition. No HTTP or
+  checker behaviour change is intended beyond that recognition.
+
 ### Added
 
 - Code comment gate: new or changed comment blocks are limited to two
