@@ -394,14 +394,7 @@ struct ProcStatLight {
     zombie: bool,
 }
 
-/// Reads those fields for `pid` without allocating: the path is built in a
-/// stack buffer and the line is read into one too, and only the fields up
-/// to the session are parsed. For a real `/proc` line the fields are
-/// [`proc_stat`]'s; the two can differ only on a line `/proc` does not
-/// produce (a name that is not UTF-8 parses here and fails the full read).
-/// A line that does not parse falls back to the full read; a file that
-/// cannot be opened does not — the process is gone or unreadable either
-/// way, and a second failed open would only cost the scan it serves.
+/// Light stat fields for `pid` without allocating, or `None` when gone or unreadable.
 /// @param pid: process whose stat is read.
 fn proc_stat_light(pid: u32) -> Option<ProcStatLight> {
     match proc_stat_checked(pid) {
@@ -733,7 +726,16 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         queue.extend(extras.iter().copied());
         let mut expanded: Vec<u32> = Vec::new();
         while let Some(pid) = queue.pop() {
-            if pid == me || pid == worker || baseline.contains(&pid) || expanded.contains(&pid) {
+            if pid == me {
+                continue;
+            }
+            if pid == worker {
+                continue;
+            }
+            if baseline.contains(&pid) {
+                continue;
+            }
+            if expanded.contains(&pid) {
                 continue;
             }
             expanded.push(pid);
