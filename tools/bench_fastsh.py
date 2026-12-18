@@ -62,6 +62,11 @@ Methodology (Brian gate, 15 Dec 2026):
   carry an "error" field (exit status / stderr / output snippet with
   escapes visible, truncated), and the first failure per cell plus
   any warm-up failure is printed to the log.
+- Extra warm lanes: 20 x `echo x` as one MCP `run_batch` call for
+  lajush/fastsh and 20 sequential warm-shell calls for Git Bash/pwsh,
+  plus `seq 1 100000` (pwsh `1..100000`) for returned-output size.
+  Interfaces differ by design and are labelled in the summary; the
+  batch/output sample counts are recorded beside every cell.
 - Output size: every raw row carries out_chars/out_bytes, the size of
   the text returned to the caller for that sample (MCP tool-result
   text for lajush/fastsh, shell stdout without the completion marker
@@ -92,6 +97,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 MARKER = "@@LAJUSH-BENCH-END@@"  # + "-<seq>:<exit-status>" per invocation
@@ -131,6 +137,27 @@ def check_sample(expected, text, failed, detail):
 def output_sizes(text):
     """(chars, utf-8 bytes) of the text returned to the caller."""
     return len(text), len(text.encode("utf-8", "surrogatepass"))
+
+
+def batch_argument(tools):
+    """@param tools: MCP tools/list entries. Return run_batch list argument."""
+    for tool in tools:
+        if tool.get("name") == "run_batch":
+            props = (tool.get("inputSchema") or {}).get("properties") or {}
+            for name in ("commands", "cmds"):
+                if name in props:
+                    return name
+    raise RuntimeError("run_batch commands/cmds argument not advertised")
+
+
+def version_probe(argv):
+    """@param argv: version command. Return its first output line."""
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=10)
+        lines = (out.stdout or out.stderr).strip().splitlines()
+        return lines[0] if lines else "unknown"
+    except Exception as exc:
+        return f"unknown ({type(exc).__name__})"
 
 
 LANES = ("lajush", "lajush-relayoff", "fastsh", "gitbash", "pwsh")
@@ -220,9 +247,10 @@ class Mcp:
             if reply.get("id") == rid:
                 return reply
 
-    def call(self, bash_cmd):
+    def call_tool(self, name, arguments):
+        """@param name: tool name. @param arguments: tool arguments."""
         reply = self.request("tools/call", {
-            "name": "run", "arguments": {self.arg: bash_cmd}})
+            "name": name, "arguments": arguments})
         result = reply.get("result") or {}
         text = "".join(c.get("text", "")
                        for c in result.get("content", []))
@@ -233,6 +261,17 @@ class Mcp:
                       f"[stderr]={'[stderr]' in text}; "
                       f"output={snippet(text)}")
         return text, failed, detail
+
+    def call(self, bash_cmd):
+        return self.call_tool("run", {self.arg: bash_cmd})
+
+    def batch(self, commands):
+        """@param commands: command lines for one run_batch call."""
+        if not hasattr(self, "_batch_arg"):
+            reply = self.request("tools/list", {})
+            tools = (reply.get("result") or {}).get("tools", [])
+            self._batch_arg = batch_argument(tools)
+        return self.call_tool("run_batch", {self._batch_arg: commands})
 
     def close(self):
         try:
@@ -372,19 +411,36 @@ def main():
     lajush_env = {"LAJUSH_CACHE": "off", "LAJUSH_SAME_MIN": "off"}
 
     def warm_runner(lane):
-        if lane in ("lajush", "lajush-relayoff"):
-            m = Mcp(args.lajush, "command", work, lane_env(lane, lajush_env))
-            return lambda c: m.call(c[0]), m.close
-        if lane == "fastsh":
-            m = Mcp(args.fastsh, "cmd", work, {})
-            return lambda c: m.call(c[0]), m.close
+        if lane in ("lajush", "lajush-relayoff", "fastsh"):
+            m = (Mcp(args.lajush, "command", work,
+                     lane_env(lane, lajush_env))
+                 if lane != "fastsh" else Mcp(args.fastsh, "cmd", work, {}))
+            return {"call": lambda c: m.call(c[0]), "close": m.close,
+                    "batch": lambda: m.batch(["echo x"] * 20),
+                    "output": lambda: m.call("seq 1 100000")}
         if lane == "gitbash":
             w = WarmShell([args.git_bash, "--noprofile", "--norc"], work,
                           "bash")
-            return lambda c: w.call(c[0]), w.close
-        w = WarmShell([args.pwsh, "-NoProfile", "-NonInteractive",
-                       "-Command", "-"], work, "pwsh")
-        return lambda c: w.call(c[1]), w.close
+            cmd = lambda c: c[0]
+            output_cmd = "seq 1 100000"
+        else:
+            w = WarmShell([args.pwsh, "-NoProfile", "-NonInteractive",
+                           "-Command", "-"], work, "pwsh")
+            cmd = lambda c: c[1]
+            output_cmd = "1..100000"
+
+        def batch():
+            texts, failed, detail = [], False, None
+            for _ in range(20):
+                text, one_failed, one_detail = w.call(
+                    "echo x" if lane == "gitbash" else "Write-Output x")
+                texts.append(text)
+                failed = failed or one_failed
+                detail = detail or one_detail
+            return "".join(texts), failed, detail
+
+        return {"call": lambda c: w.call(cmd(c)), "close": w.close,
+                "batch": batch, "output": lambda: w.call(output_cmd)}
 
     def cold_call(lane, cmd):
         if lane in ("lajush", "lajush-relayoff"):
@@ -441,7 +497,7 @@ def main():
                 # samples will fail too, so say so in the log at once
                 # instead of after n=1000 (run 49515896468).
                 try:
-                    text, failed, detail = runners[lane][0](cmd)
+                    text, failed, detail = runners[lane]["call"](cmd)
                     ok, error = check_sample(cmd[2], text, failed, detail)
                 except Exception as exc:
                     ok, error = False, f"{type(exc).__name__}: {exc}"[:500]
@@ -457,12 +513,24 @@ def main():
                     take = min(args.batch, args.n - done[lane])
                     for _ in range(take):
                         record(lane, "warm", cmd,
-                               lambda lane=lane, cmd=cmd: runners[lane][0](cmd))
+                               lambda lane=lane, cmd=cmd: runners[lane]["call"](cmd))
                     done[lane] += take
                 batch_no += 1
+        extra = (
+            ("batch", "20x echo x", "x", min(50, max(2, args.n // 2))),
+            ("output", "seq 1 100000", "100000",
+             min(20, max(2, args.n // 10))),
+        )
+        for temperature, label, expected, count in extra:
+            cmd = (label, label, expected)
+            for _ in range(count):
+                for lane in lanes:
+                    record(lane, temperature, cmd,
+                           lambda lane=lane, temperature=temperature:
+                           runners[lane][temperature]())
     finally:
-        for _, close in runners.values():
-            close()
+        for runner in runners.values():
+            runner["close"]()
 
     # Process-cold: fresh process per sample, same batching.
     for cmd in COMMANDS:
@@ -479,9 +547,12 @@ def main():
             batch_no += 1
 
     summary = {}
+    cells = [(temperature, cmd) for temperature in ("warm", "cold")
+             for cmd in COMMANDS]
+    cells += [("batch", ("20x echo x",) * 2),
+              ("output", ("seq 1 100000",) * 2)]
     for lane in lanes:
-        for temperature in ("warm", "cold"):
-            for cmd in COMMANDS:
+        for temperature, cmd in cells:
                 ok_rows = [r for r in raw
                            if r["lane"] == lane
                            and r["temperature"] == temperature
@@ -496,13 +567,30 @@ def main():
                          else {"n": 0, "failures": fails,
                                "out_chars_p50": None,
                                "out_chars_max": None})
-                entry.update(scheduled=args.n, attempted=attempted,
+                scheduled = (args.n if temperature in ("warm", "cold")
+                             else attempted)
+                entry.update(scheduled=scheduled, attempted=attempted,
                              successful=len(samples),
-                             unattempted=args.n - attempted)
+                             unattempted=scheduled - attempted)
                 summary[key] = entry
 
     env_info = {
+        "measured_at_utc": datetime.now(timezone.utc).isoformat(),
         "lajush_source_sha": args.lajush_sha,
+        "versions": {
+            "lajush": version_probe([args.lajush, "--version"]),
+            "fastsh": (version_probe([args.fastsh, "--version"])
+                       if args.fastsh else "not measured"),
+            "git_bash": version_probe([args.git_bash, "--version"]),
+            "pwsh": version_probe(
+                [args.pwsh, "-NoProfile", "-NonInteractive", "-Command",
+                 "$PSVersionTable.PSVersion.ToString()"]),
+        },
+        "extra_lanes": "batch: 20x echo x, one MCP run_batch call for "
+                       "lajush/fastsh, 20 sequential warm-shell calls "
+                       "for gitbash/pwsh; output: seq 1 100000 "
+                       "(pwsh 1..100000), returned text sized after "
+                       "timing; token proxy is bytes/4, not a tokenizer",
         "fastsh_pin": "v1.5.0",
         "fastsh_sha256": "046610d0efe44779a141b7a0841a88f02cd82d963743ce61c731a7d918d3d89d",
         "platform": platform.platform(),

@@ -481,7 +481,8 @@ def check_pinned_route():
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
     expected_triggers = {
-        "bench.yml": {"workflow_dispatch": None},
+        "bench.yml": {"workflow_dispatch": None,
+                      "pull_request": ("dev",)},
         "bench-linux.yml": {"push": ("dev",),
                             "pull_request": ("dev",),
                             "workflow_dispatch": None},

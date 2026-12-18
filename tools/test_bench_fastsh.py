@@ -142,6 +142,17 @@ class ColdTeardown(unittest.TestCase):
         self.assertIn("lajush-relayoff", bench.LANES)
 
 
+class BatchArgument(unittest.TestCase):
+    def test_discovers_advertised_list_argument(self):
+        tools = [{"name": "run_batch", "inputSchema": {
+            "properties": {"cmds": {"type": "array"}}}}]
+        self.assertEqual(bench.batch_argument(tools), "cmds")
+        tools[0]["inputSchema"]["properties"] = {"commands": {}}
+        self.assertEqual(bench.batch_argument(tools), "commands")
+        with self.assertRaises(RuntimeError):
+            bench.batch_argument([])
+
+
 class FreshNative(unittest.TestCase):
     def test_failure_detail_carries_exit_and_stderr(self):
         with tempfile.TemporaryDirectory() as work:
@@ -253,7 +264,7 @@ class EndToEnd(unittest.TestCase):
         proc, raw, summary = self.run_harness(
             "gitbash", ["--git-bash", bash_path()])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(len(raw), 2 * 4 * 2)  # n x commands x temps
+        self.assertEqual(len(raw), 2 * 4 * 2 + 4)  # cells + batch/output
         for row in raw:
             self.assertTrue(row["ok"], row)
             self.assertIn("out_chars", row)

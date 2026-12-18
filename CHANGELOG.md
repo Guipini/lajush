@@ -8,6 +8,14 @@ published version.
 
 ### Added
 
+- The Windows comparison benchmark now also measures a 20-command
+  batch and a 100,000-line output for lajush, pinned fastsh v1.5.0,
+  native Git Bash and PowerShell 7, recording versions, date, method
+  and returned-output size in its artifact. Pull requests touching
+  the benchmark harness, workflow or landing page run it at n=100 in
+  CI; manual dispatch keeps n=1000. The landing page presents the
+  full measured comparison and product advantages.
+
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
   (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
@@ -64,9 +72,8 @@ published version.
 - Static landing page under `site/` (plain HTML and CSS, no build step
   and no JavaScript) presenting the current version, supported
   platforms, the two MCP tools and measured comparisons, with a
-  `Deploy site to GitHub Pages` workflow that runs on manual dispatch
-  only, never on push or merge; the page is not deployed by this
-  change. The installer end-to-end test asserts the workflow's exact
+  `Deploy site to GitHub Pages` workflow for manual dispatch and
+  site pushes to `dev`. The installer end-to-end test asserts the workflow's exact
   permissions, job bounds and pinned action commits. Documentation
   and workflow change only; no program behaviour change.
 
