@@ -164,8 +164,10 @@ published version.
   instead of panicking under the state lock. Regression tests cover a
   panicking call, panicking batch slots, a panicking request followed
   by a normal one, and a failed spawn. The soak test now saturates all
-  four call places before its warm-up plateau, so the thread baseline
-  is taken at steady state; its leak assertions are unchanged.
+  four call places before its warm-up plateau, and the thread baseline
+  is the plateau window maximum, so a one-thread dip in the last
+  warm-up sample does not read as growth; its leak assertions are
+  unchanged.
 
 - The awk pipe-flush test cases no longer race the pipe command's
   exit. Both cases printed to a `cat <file>` command that never
