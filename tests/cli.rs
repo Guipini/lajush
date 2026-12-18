@@ -556,10 +556,7 @@ fn run_ends_orphaned_and_daemonized_work_left_by_a_clean_call() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A daemonized spawner churning short-lived children while the release
-/// proof runs is not alone: the spawner and its churn end with the run,
-/// and no late file appears. The churn leaves zombie orphans reparented
-/// to the CLI alongside running ones, as a fork/exit race would.
+/// A daemonized spawner churning short-lived children is not alone and ends with the run, late file and all.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_ends_a_daemonized_spawner_churning_children() {

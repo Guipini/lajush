@@ -402,6 +402,7 @@ struct ProcStatLight {
 /// A line that does not parse falls back to the full read; a file that
 /// cannot be opened does not — the process is gone or unreadable either
 /// way, and a second failed open would only cost the scan it serves.
+/// @param pid: process whose stat is read.
 fn proc_stat_light(pid: u32) -> Option<ProcStatLight> {
     match proc_stat_checked(pid) {
         StatRead::Parsed(stat) => Some(stat),
@@ -449,6 +450,7 @@ enum LightStat {
 }
 
 /// The allocation-free read [`proc_stat_light`] tries first.
+/// @param pid: process whose stat is read.
 fn light_stat(pid: u32) -> LightStat {
     use std::io::Read as _;
     use std::os::unix::ffi::OsStrExt;
@@ -570,18 +572,14 @@ fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
     Some(children)
 }
 
-/// Marks this process a subreaper for a bounded release proof, if childless.
-/// The caller must arm this before the worker starts and exit soon after.
-/// A failed arm leaves no mark behind: the caller then scans as before,
-/// and orphans must not reparent to a process that thinks the guard is off.
+/// Marks this process a subreaper for a bounded release proof, if childless; a failed arm removes the mark again.
 #[cfg(target_os = "linux")]
 pub fn arm_orphan_guard() -> bool {
     let me = std::process::id();
-    let childless = || matches!(child_pids_checked(me), Some(children) if children.is_empty());
-    if !childless() || !set_child_subreaper() {
+    if !matches!(child_pids_checked(me), Some(children) if children.is_empty()) || !set_child_subreaper() {
         return false;
     }
-    if child_subreaper() && childless() {
+    if child_subreaper() && matches!(child_pids_checked(me), Some(children) if children.is_empty()) {
         return true;
     }
     clear_child_subreaper();
@@ -594,14 +592,8 @@ pub fn arm_orphan_guard() -> bool {
     false
 }
 
-/// Extras below `worker` or orphaned to this process, already ended and
-/// confirmed gone; empty only when the worker is proven alone. `None` is
-/// doubt — cap reached, a stat or task list unreadable, the worker not
-/// this process's running child, an extra not confirmed gone — and the
-/// caller must fail closed as not-alone, never fall back to a session
-/// scan that orphaned extras have already left. The worker is left
-/// stopped either way; the caller resumes it only on an empty proof.
-/// @param worker: worker pid. @param baseline: own children to ignore.
+/// Extras already ended and confirmed gone; empty proves alone, `None` is doubt the caller fails closed on.
+/// @param worker: worker pid, left stopped. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
     let me = std::process::id();
@@ -614,9 +606,6 @@ pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
     if complete && extras.is_empty() {
         return Some(extras);
     }
-    // Not alone or in doubt: end what was named, confirm it gone, then
-    // sweep again for children reparented by those deaths. Fresh extras
-    // each round is churn; the round cap ends it still not-alone.
     for round in 0..4 {
         kill_processes(&extras);
         if !confirm_extras_gone(me, worker, &extras) {
@@ -625,13 +614,16 @@ pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
         }
         let (more, sweep_complete) = bounded_passes(me, worker, baseline);
         complete &= sweep_complete;
-        let fresh: Vec<u32> = more.into_iter().filter(|pid| !extras.contains(pid)).collect();
+        let mut fresh: Vec<u32> = Vec::new();
+        for pid in more {
+            if !extras.contains(&pid) {
+                fresh.push(pid);
+            }
+        }
         if fresh.is_empty() {
             if sweep_complete || round == 3 {
                 break;
             }
-            // A transient unreadable list may clear; sweep again before
-            // settling for not-alone with orphans possibly unnamed.
             std::thread::sleep(FIRST_LOOK);
             continue;
         }
@@ -654,19 +646,15 @@ pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
     None
 }
 
-/// Whether a pass settles the proof: a later pass, no new extra, and no
-/// death first seen in it whose children may only now reparent here.
-/// @param pass: pass index. @param grew: a new extra was named. @param transient: a death was first seen.
+/// Whether a pass settles the proof: later, no new extra, no death first seen in it.
+/// @param pass: pass index. @param grew: new extra named. @param transient: death first seen.
 #[cfg(target_os = "linux")]
 fn proof_settled(pass: usize, grew: bool, transient: bool) -> bool {
     pass > 0 && !grew && !transient
 }
 
-/// Whether `pid` may be reaped here: only a zombie orphan of this
-/// process, by its exact pid, and never the worker, whose own wait
-/// belongs to its owner. A blanket wait could reap the worker instead.
-/// @param me: this pid. @param worker: worker pid. @param pid: candidate pid.
-/// @param parent: candidate parent. @param zombie: candidate ended.
+/// Whether `pid` may be reaped here: only this process's zombie orphan, never the worker.
+/// @param me: this pid. @param worker: worker pid. @param pid: candidate. @param parent: its parent. @param zombie: it ended.
 #[cfg(target_os = "linux")]
 fn reapable(me: u32, worker: u32, pid: u32, parent: u32, zombie: bool) -> bool {
     zombie && parent == me && pid != worker && pid != me
@@ -682,15 +670,11 @@ fn reap_zombie_orphan(me: u32, worker: u32, pid: u32) -> bool {
     }
     let Ok(id) = i32::try_from(pid) else { return false };
     let mut status = 0;
-    // SAFETY: plain arguments; the status is written by waitpid. The
-    // zombie pins its pid until reaped, so the exact pid cannot name a
-    // different process here, and this process forks nothing meanwhile.
+    // SAFETY: plain arguments; the zombie pins its exact pid until reaped.
     unsafe { libc::waitpid(id, &mut status, libc::WNOHANG) == id }
 }
 
-/// Confirms every extra gone: no stat, or a zombie (reaped here when it
-/// is this process's orphan). An unreadable stat or a still-running
-/// extra is not gone; running extras are ended again until the bound.
+/// Confirms every extra gone, reaping this process's zombie orphans; unreadable or running is not gone.
 /// @param me: this pid. @param worker: worker pid. @param extras: extra pids.
 #[cfg(target_os = "linux")]
 fn confirm_extras_gone(me: u32, worker: u32, extras: &[u32]) -> bool {
@@ -723,10 +707,7 @@ fn confirm_extras_gone(me: u32, worker: u32, extras: &[u32]) -> bool {
     }
 }
 
-/// Bounded passes over the worker tree and orphans reparented to `me`.
-/// Complete only on a settled pass within the cap; growth or a death
-/// still arriving at the cap, an unreadable stat or task list, or more
-/// extras than the cap allows is incomplete, however much was named.
+/// Bounded passes over the worker tree and orphans; complete only on a settled pass within the cap.
 /// @param me: subreaper pid. @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
@@ -738,9 +719,6 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         let Some(own_children) = child_pids_checked(me) else {
             return (extras, false);
         };
-        // A gone or zombie worker has no tree left to walk, but its
-        // orphans are still this process's children and must be swept;
-        // the caller already fails closed on the worker itself.
         let worker_children = match child_pids_checked(worker) {
             Some(children) => children,
             None if matches!(proc_stat_checked(worker), StatRead::Gone | StatRead::Parsed(stat) if stat.zombie) => Vec::new(),
@@ -1081,8 +1059,7 @@ pub fn set_child_subreaper() -> bool {
 #[cfg(target_os = "linux")]
 fn child_subreaper() -> bool {
     let mut value = 0;
-    // SAFETY: plain arguments; PR_GET_CHILD_SUBREAPER writes the mark
-    // through the pointer in the second argument.
+    // SAFETY: plain arguments; the mark is written through the pointer.
     unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut value, 0, 0, 0) == 0 && value == 1 }
 }
 
