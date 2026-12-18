@@ -452,7 +452,7 @@ fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
     }
     w.send(5, None, "for i in 1 2 3 4 5 6 7 8 9 10; do echo tick; sleep 0.1; done");
     let start = Instant::now();
-    let (mut ticks, mut last, mut worst) = (0, None, Duration::ZERO);
+    let (mut ticks, mut last, mut worst) = (0, None::<Instant>, Duration::ZERO);
     loop {
         let Some(left) = Duration::from_secs(15).checked_sub(start.elapsed()) else {
             panic!("heartbeat unfinished after 15 s with {ticks} ticks");
