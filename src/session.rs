@@ -155,7 +155,7 @@ impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     /// @param config: session settings. @param program: worker program.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
-        let current = Self::spawn_first(&program, config.frame_limit, false);
+        let current = Self::spawn_first(&program, config.frame_limit, false, false);
         Self {
             config,
             program,
@@ -169,12 +169,10 @@ impl Session {
         }
     }
 
-    /// Starts a worker, or reports when it never starts instead of failing
-    /// at once: the first call then starts one instead, as [`Session::cold`]
-    /// does. A worker that never starts used to vanish in `.ok()`: the
-    /// first call then silently paid for a cold start, and nothing said why.
-    fn spawn_first(program: &WorkerProgram, frame_limit: u32, fork: bool) -> Option<Worker> {
-        match Worker::spawn(program, frame_limit, fork) {
+    /// The first worker, or `None` reported instead of vanishing silently.
+    /// @param program: worker program. @param frame_limit: frame limit. @param fork: fork start. @param single: one call expected.
+    fn spawn_first(program: &WorkerProgram, frame_limit: u32, fork: bool, single: bool) -> Option<Worker> {
+        match Worker::spawn(program, frame_limit, fork, single) {
             Ok(worker) => Some(worker),
             Err(e) => {
                 crate::mcp::trace(&format!("lajush: the first worker did not start: {e}"));
@@ -206,7 +204,7 @@ impl Session {
 
     /// @param config: session settings. @param program: worker program, forked at once before output locks; caller must be single-threaded.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
-        let current = Self::spawn_first(&program, config.frame_limit, true);
+        let current = Self::spawn_first(&program, config.frame_limit, true, true);
         Self {
             config,
             program,
@@ -223,7 +221,7 @@ impl Session {
     /// Forks the worker before the config loads; attach it with [`Session::set_config`] before any call.
     /// @param frame_limit: frame limit. @param program: worker program. @param orphan_guard: caller armed it before this call.
     pub fn single_forked_early(frame_limit: u32, program: WorkerProgram, orphan_guard: bool) -> Self {
-        let current = Self::spawn_first(&program, frame_limit, true);
+        let current = Self::spawn_first(&program, frame_limit, true, true);
         let config = Config { frame_limit, ..Config::default() };
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: false, orphan_guard }
     }
@@ -344,7 +342,7 @@ impl Session {
         }
         let mut worker = match self.current.take() {
             Some(w) => w,
-            None => match Worker::spawn(&self.program, limit, self.fork) {
+            None => match Worker::spawn(&self.program, limit, self.fork, !self.spare) {
                 Ok(w) => w,
                 Err(e) => return (Status::Error(e), start),
             },
@@ -428,7 +426,7 @@ impl Session {
     /// Starts a new current worker if there is none.
     fn replace(&mut self) {
         if self.spare && self.current.is_none() {
-            match Worker::spawn(&self.program, self.config.frame_limit, self.fork) {
+            match Worker::spawn(&self.program, self.config.frame_limit, self.fork, false) {
                 Ok(worker) => self.current = Some(worker),
                 // A spare worker that never starts used to vanish in
                 // `.ok()`, like the first worker did before 94567878
@@ -581,15 +579,16 @@ struct Worker {
 }
 
 impl Worker {
-    /// Starts a worker and puts it in its job before it is sent anything.
-    /// `fork` asks for a fork start (Unix, single-threaded callers only):
-    /// the child runs the worker in this process's image, skipping the
-    /// second dynamic load. Anything that rules forking out — another
-    /// platform, another thread, a fork that fails — falls back to
-    /// executing the program again, so the caller never sees the choice.
-    fn spawn(program: &WorkerProgram, frame_limit: u32, fork: bool) -> Result<Self, String> {
+    /// Starts a worker in its job; a fork start falls back to executing.
+    /// @param program: worker program. @param frame_limit: frame limit. @param fork: fork start. @param single: one call expected.
+    fn spawn(program: &WorkerProgram, frame_limit: u32, fork: bool, single: bool) -> Result<Self, String> {
         crate::startup_trace::mark("session-spawn-begin");
-        let (child, requests, mut frames) = Self::start(program, fork)?;
+        // The one-request hint is set either way, so a value inherited
+        // from the caller's environment never decides it.
+        let mut program = program.clone();
+        program.envs.retain(|(name, _)| name != crate::worker::SINGLE_VAR);
+        program.envs.push((crate::worker::SINGLE_VAR.into(), if single { "1".into() } else { "0".into() }));
+        let (child, requests, mut frames) = Self::start(&program, fork)?;
         crate::startup_trace::mark("session-spawned");
         let job = match Job::new().and_then(|job| Self::assign(&job, &child).map(|()| job)) {
             Ok(job) => job,

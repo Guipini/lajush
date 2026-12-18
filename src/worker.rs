@@ -21,7 +21,11 @@
 //! Speed: the next request's shell copy, pipes and input file are made while
 //! the worker waits ([`Prepared`]), and the pipes are read by long-lived
 //! threads ([`Readers`]); starting two threads per request cost more than
-//! the rest of a short request.
+//! the rest of a short request. A worker the session expects to serve one
+//! request ([`SINGLE_VAR`]) spends its template shell on that request
+//! instead of cloning it, and makes no copy for a next request; the hint
+//! is never trusted for correctness, so a further request rebuilds the
+//! template and the worker then serves requests as usual.
 
 use std::fs::File;
 use std::sync::{Arc, Mutex};
@@ -62,6 +66,7 @@ pub fn main() -> u8 {
     let stdin = passed_stdin();
     // SAFETY: no other thread runs yet, so none reads the environment.
     unsafe { std::env::remove_var(STDIN_VAR) };
+    let mut single = single_request_hint();
     let config = match Config::from_env() {
         Ok(c) => c,
         Err(e) => {
@@ -132,7 +137,8 @@ pub fn main() -> u8 {
         sink_replies.send(reply);
     });
     let readers = Readers::new(sink, chunk_capacity(limit).min(64 * 1024), "worker-readers-ready");
-    let mut next = Prepared::from_template(&template, stdin.as_ref()).ok();
+    let mut template = Some(template);
+    let mut next = prepare_next(&mut template, stdin.as_ref(), single);
     crate::startup_trace::mark("worker-prepared");
     // The processes of this worker's job before any command ran. The worker
     // is a fresh session leader and has started nothing yet, so the only
@@ -163,7 +169,24 @@ pub fn main() -> u8 {
             return 1;
         };
         crate::startup_trace::mark("worker-request-received");
-        let prepared = next.take().map_or_else(|| Prepared::from_template(&template, stdin.as_ref()), Ok);
+        if next.is_none() && template.is_none() {
+            // The hint was wrong, or preparing spent the template and
+            // failed: rebuild it and serve further requests as usual.
+            single = false;
+            template = match runtime.block_on(crate::engine::new_shell_with_spawner(spawner.clone())) {
+                Ok(shell) => Some(shell),
+                Err(e) => {
+                    eprintln!("lajush worker: cannot create shell: {e}");
+                    crate::spawner::shutdown_runtime(runtime);
+                    return 2;
+                }
+            };
+            crate::startup_trace::mark("worker-template-rebuilt");
+        }
+        let prepared = match next.take() {
+            Some(prepared) => Ok(prepared),
+            None => Prepared::from_template(template.as_ref().expect("template rebuilt above"), stdin.as_ref()),
+        };
         let call = Call { id, cwd: cwd.as_deref(), command: &command, others: Others::OwnJob(Some(baseline.as_slice())) };
         let outcome = runtime.block_on(crate::exec_core::run_one(prepared, &config, &readers, &spawner, call));
         if let Some(note) = outcome.note {
@@ -175,7 +198,7 @@ pub fn main() -> u8 {
             crate::startup_trace::mark("worker-first-done");
             first = false;
         }
-        next = Prepared::from_template(&template, stdin.as_ref()).ok();
+        next = prepare_next(&mut template, stdin.as_ref(), single);
     }
 }
 
@@ -200,6 +223,35 @@ fn wait_until_idle(runtime: &tokio::runtime::Runtime, readers: &Readers, spawner
 /// or handle (Windows), by number. `lajush run` passes its own stdin so
 /// when it runs the command in a worker.
 pub const STDIN_VAR: &str = "LAJUSH_WORKER_STDIN";
+
+/// Set by the session to `1` for one expected request, else `0`; the
+/// worker removes it before any command can see it, as with [`STDIN_VAR`].
+pub const SINGLE_VAR: &str = "LAJUSH_WORKER_SINGLE";
+
+/// Whether the session expects one request; removes [`SINGLE_VAR`].
+fn single_request_hint() -> bool {
+    let hint = std::env::var(SINGLE_VAR).is_ok_and(|value| value == "1");
+    // SAFETY: called before any other thread starts, as for STDIN_VAR.
+    unsafe { std::env::remove_var(SINGLE_VAR) };
+    hint
+}
+
+/// The next prepared shell; `None` when it cannot be made or is spent.
+/// @param template: shell template, taken when spent. @param stdin: passed input. @param single: one request expected.
+fn prepare_next(template: &mut Option<crate::engine::Shell>, stdin: Option<&File>, single: bool) -> Option<Prepared> {
+    if !single {
+        return Prepared::from_template(template.as_ref()?, stdin).ok();
+    }
+    let shell = template.take()?;
+    let input = match stdin {
+        Some(file) => match file.try_clone() {
+            Ok(clone) => Some(clone),
+            Err(_) => return None,
+        },
+        None => None,
+    };
+    Prepared::with_shell(shell, input).ok()
+}
 
 /// The input [`STDIN_VAR`] names, kept from programs the commands start
 /// later (they get it as their stdin when they read it).
