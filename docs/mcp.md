@@ -47,7 +47,28 @@ is not run, and only the order changes. At most `LAJUSH_MAX_CALLS` commands
 run at once (one per logical processor by default); the rest wait their
 turn. Results retain input order, each part headed `[n] command` with its
 output and status, and end with a `[batch: ...]` summary. The call is an
-error only when no command exited 0.
+error only when no command exited 0. The summary carries the batch elapsed time; a part's exit status omits that command's own elapsed time.
+
+## Linux: the warm MCP path is the fast path
+
+On Linux, agents should run commands through the MCP `run` and
+`run_batch` tools, not by starting `lajush run` for each command. The
+MCP server stays resident, so a call pays no process start; each
+`lajush run` CLI call starts a fresh process and worker.
+
+Measured on one Linux virtual machine with lajush 0.0.10 (n=50 per
+case, interleaved with native bash, machine under load, so treat the
+absolute values as indicative, not a guarantee): MCP warm `true`
+median 0.15 ms and `echo hello` median 0.10 ms, against `lajush run`
+cold medians of about 6.3 ms and 6.0 ms and `bash -c` medians of about
+3.1 ms. The cold CLI therefore costs roughly 3 ms more per command
+than a new native bash, while the warm MCP path is roughly an order
+of magnitude faster than either cold path for small commands. Large
+commands are dominated by their own work and the difference matters
+less. The Linux benchmark gate in CI (`bench-linux.yml`, see
+[Benchmark](benchmark.md)) re-measures cold CLI, MCP warm, `run_batch`,
+resident memory and reply bytes against native bash on every change
+to `dev`, so these numbers are checked rather than assumed.
 
 ## Concurrency and output
 

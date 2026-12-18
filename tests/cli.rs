@@ -207,7 +207,6 @@ fn run_cap_zero_survives_its_shell_and_leaves_nothing_running() {
     }
 }
 
-/// A command line longer than one argument may be is read from a file.
 #[test]
 fn run_reads_a_long_command_from_a_file() {
     let dir = std::env::temp_dir().join(format!("lajush_cli_file_{}", std::process::id()));
@@ -234,6 +233,53 @@ fn run_batch_runs_its_commands_and_reports_each() {
     let help = run_with(&["run_batch", "--help"], None);
     assert_eq!(help.status.code(), Some(0));
     assert!(text(&help.stdout).contains("run_batch"));
+}
+
+#[test]
+fn run_batch_reuses_a_worker_but_not_its_shell() {
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .args(["run_batch", "export LAJUSH_POOL_MARK=seen; echo first", "echo ${LAJUSH_POOL_MARK:-unset}"])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("first\n[exit 0]\n[2]"), "{said}");
+    assert!(said.contains("unset\n[exit 0]\n[batch: 2 commands, 2 exited 0"), "{said}");
+}
+
+#[test]
+fn run_batch_recovers_in_one_place_after_death_and_timeout() {
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .args(["run_batch", "--timeout-ms", "2000", "kill -9 $$", "sleep 30", "echo after"])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("[the shell process died after"), "{said}");
+    assert!(said.contains("[timed out after"), "{said}");
+    assert!(said.contains("[3] echo after\nafter\n[exit 0]"), "{said}");
+    assert!(said.contains("[batch: 3 commands, 1 exited 0"), "{said}");
+}
+
+#[test]
+fn run_batch_background_work_ends_with_the_batch() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_batch_bg_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = lajush()
+        .env("LAJUSH_MAX_CALLS", "1")
+        .env("LAJUSH_DRAIN_MS", "50")
+        .args(["run_batch", "--cwd", dir.to_str().unwrap(), "(sleep 0.5; echo late > late.txt) & echo started", "sleep 1.2; cat late.txt"])
+        .output()
+        .expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("started\n[exit 0 · background work still running]"), "{said}");
+    assert!(said.contains("\nlate\n[exit 0]"), "{said}");
+    assert!(said.contains("[batch: 2 commands, 2 exited 0"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `run_batch` summarises a cut output that names a single file, on

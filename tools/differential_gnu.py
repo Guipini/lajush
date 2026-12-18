@@ -1,0 +1,280 @@
+"""@param argv: command-line arguments; see --help. Differential test vs native tools."""
+
+import argparse
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+GREP_CASES = [
+    ["grep", "hello", "bin.dat"],
+    ["grep", "-I", "hello", "bin.dat"],
+    ["grep", "-a", "hello", "bin.dat"],
+    ["grep", "--binary-files=without-match", "hello", "bin.dat"],
+    ["grep", "--binary-files=text", "hello", "bin.dat"],
+    ["grep", "--binary-files=binary", "hello", "bin.dat"],
+    ["grep", "--binary-files=zzz", "hello", "bin.dat"],
+    ["grep", "-I", "-c", "hello", "bin.dat"],
+    ["grep", "-c", "hello", "bin.dat"],
+    ["grep", "-l", "hello", "bin.dat"],
+    ["grep", "-I", "-l", "hello", "bin.dat"],
+    ["grep", "-L", "hello", "bin.dat"],
+    ["grep", "-I", "-L", "hello", "bin.dat"],
+    ["grep", "-q", "hello", "bin.dat"],
+    ["grep", "-I", "-q", "hello", "bin.dat"],
+    ["grep", "-v", "hello", "bin.dat"],
+    ["grep", "-I", "-v", "hello", "bin.dat"],
+    ["grep", "-I", "hello", "txt.txt"],
+    ["grep", "-b", "hello", "txt.txt"],
+    ["grep", "-bn", "hello", "txt.txt"],
+    ["grep", "-bo", "hello", "txt.txt"],
+    ["grep", "-b", "-B1", "hello x", "txt.txt"],
+    ["grep", "--label=LBL", "-H", "hello", "-"],
+    ["grep", "-I", "-H", "hello", "bin.dat", "txt.txt"],
+    ["grep", "-U", "hello", "txt.txt"],
+    ["grep", "--binary", "hello", "txt.txt"],
+    ["grep", "-d", "skip", "hello", "tree"],
+    ["grep", "-d", "read", "hello", "tree"],
+    ["grep", "-d", "recurse", "hello", "tree/sub"],
+    ["grep", "--directories=skip", "hello", "tree", "txt.txt"],
+    ["grep", "-d", "foo", "hello", "txt.txt"],
+    ["grep", "-d", "r", "hello", "tree"],
+    ["grep", "--line-buffered", "hello", "txt.txt"],
+    ["grep", "-V", "--bogus"],
+    ["grep", "-V", "-d", "foo", "x", "txt.txt"],
+    ["grep", "hello", "big.dat"],
+    ["grep", "-I", "hello", "big.dat"],
+    ["grep", "-c", "--devices=skip", "hello", "/dev/null"],
+    ["grep", "--devices=skip", "hello", "txt.txt"],
+    ["grep", "-D", "skip", "hello", "/dev/null"],
+    ["grep", "-Dskip", "hello", "txt.txt"],
+    ["grep", "-D", "foo", "hello", "txt.txt"],
+    ["grep", "--extended", "hello", "txt.txt"],
+    ["grep", "--fixed", "hello", "txt.txt"],
+    ["grep", "--colo", "hello", "txt.txt"],
+    ["grep", "-m", "-1", "hello", "txt.txt"],
+    ["grep", "-m", "1 ", "hello", "txt.txt"],
+    ["grep", "--exclude-", "hello", "txt.txt"],
+    ["grep", "-T", "hello", "txt.txt"],
+    ["grep", "-Z", "-l", "hello", "txt.txt"],
+    ["grep", "-m0", "-c", "hello", "txt.txt"],
+    ["grep", "-v", "hello", "bin.dat"],
+    ["grep", "-T", "-H", "hello", "txt.txt"],
+    ["grep", "-v", "-c", "hello", "bin.dat"],
+    ["grep", "--exclude-f=missing", "--help"],
+    ["grep", "-z", "hello", "txt.txt"],
+    ["grep", "-T", "-n", "hello", "txt.txt"],
+    ["grep", "--exclude-from=missing", "--bogus"],
+]
+JQ_CASES = [
+    ["jq", "-r", ".a", "in.json"],
+    ["jq", "-f", "f.jq", "in.json"],
+    ["jq", "--from-file", "f.jq", "in.json"],
+    ["jq", "-f", "missing.jq", "in.json"],
+    ["jq", ".", "-f", "f.jq", "in.json"],
+    ["jq", "-f", "f.jq", "-f", "in.json", "in.json"],
+    ["jq", "--bogus", "--version"],
+    ["jq", "-ff", "f.jq", "in.json"],
+    ["jq", "-f", "-", "in.json"],
+    ["jq", "--indent", "-1", ".", "in.json"],
+    ["jq", "--indent", "8", ".", "in.json"],
+    ["jq", "--indent", " 3", ".", "in.json"],
+    ["jq", ".", "missing"],
+    ["jq", ".", "tree"],
+    ["jq", ".", "in.json", "missing"],
+    ["jq", ".", "missing", "in.json"],
+    ["jq", ".", "tree", "in.json"],
+    ["jq", "-n", ".", "missing"],
+    ["jq", "-s", ".", "missing", "in.json"],
+    ["jq", "--indent", "99999999999999999999999999", ".", "in.json"],
+    ["jq", "--indent", "-9223372036854775809", ".", "in.json"],
+    ["jq", "--indent", "0", ".", "in.json"],
+    ["jq", "-c", "--indent", "3", ".", "in.json"],
+    ["jq", ".", "in.json", "tree"],
+    ["jq", "-s", ".", "tree"],
+    ["jq", ".", "missing", "bad.json"],
+    ["jq", ".", "bad.json", "missing"],
+    ["jq", "-s", ".", "in.json", "bad.json"],
+    ["jq", "-c", "--tab", ".", "in.json"],
+    ["jq", ".", "tree", "tree"],
+    ["jq", ".", "missing", "tree"],
+    ["jq", "-R", "-s", ".", "tree"],
+    ["jq", "-s", ".", "tree"],
+    ["jq", ".", "tree", "tree"],
+    ["jq", "-R", "-s", ".", "in.json", "in.json"],
+]
+RG_CASES = [
+    ["rg", "--max-depth", "1", "hello", "tree"],
+    ["rg", "--max-depth=2", "hello", "tree"],
+    ["rg", "--max-depth", "0", "hello", "tree"],
+    ["rg", "--files", "--max-depth", "0", "tree"],
+    ["rg", "-d", "1", "hello", "tree"],
+    ["rg", "-d0", "hello", "tree"],
+    ["rg", "-n", "hello", "tree"],
+    ["rg", "-a", "hello", "bin.dat"],
+    ["rg", "--text", "hello", "bin.dat"],
+    ["rg", "--text=false", "hello", "bin.dat"],
+    ["rg", "--no-text", "hello", "bin.dat"],
+    ["rg", "hello", "bin.dat"],
+    ["rg", "-c", "hello", "bin.dat"],
+    ["rg", "-l", "hello", "bin.dat"],
+    ["rg", "--files-without-match", "hello", "bin.dat"],
+    ["rg", "--version=x"],
+    ["rg", "--max-depth", "abc", "hello", "tree"],
+    ["rg", "-q", "hello", "bin.dat"],
+    ["rg", "-d=1", "hello", "tree"],
+    ["rg", "hello", "-"],
+    ["rg", "hello", "big.dat"],
+    ["rg", "hello", "treebin"],
+    ["rg", "-e=", "txt.txt"],
+    ["rg", "-d=", "hello", "tree"],
+    ["rg", "-m0", "--files-without-match", "hello", "txt.txt"],
+    ["rg", "--bogus=x", "hello"],
+    ["rg", "-t", "bogus", "hello", "txt.txt"],
+    ["rg", "-j=", "hello", "txt.txt"],
+    ["rg", "-g=", "hello", "tree"],
+    ["rg", "-m=", "hello", "txt.txt"],
+    ["rg", "-m0", "--files-without-match", "hello", "treebin"],
+    ["rg", "hello", "treebin2"],
+    ["rg", "-v", "hello", "treebin2"],
+    ["rg", "--iglob=", "hello", "tree"],
+    ["rg", "--type-list", "-c"],
+    ["rg", "--no-hidden", "--no-invert-match", "hello", "txt.txt"],
+    ["rg", "--color", "bogus", "hello", "txt.txt"],
+    ["rg", "--sort", "bogus", "hello", "tree"],
+    ["rg", "--files", "-q", "tree"],
+    ["rg", "-q", "--files", "tree"],
+    ["rg", "-l", "hello", "treebin"],
+    ["rg", "-m1", "hello", "treebin"],
+    ["rg", "-c", "-q", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:boguscolor", "hello", "txt.txt"],
+    ["rg", "--c", "hello", "txt.txt"],
+    ["rg", "-q", "-c", "hello", "missing"],
+]
+VERSION_CASES = [
+    ["grep", "-V"],
+    ["grep", "--version"],
+    ["jq", "--version"],
+    ["jq", "-V"],
+    ["rg", "--version"],
+    ["rg", "-V"],
+]
+ORDER_CASES = [
+    (["grep", "--help", "--version"], "grep (lajush)"),
+    (["jq", "--version", "--bogus"], "jq (lajush)"),
+    (["jq", "-hV"], "Usage"),
+    (["rg", "-hV"], "rg (lajush)"),
+    (["rg", "-Vh"], "Usage"),
+    (["grep", "--color=zzz", "hello", "txt.txt"], "Usage"),
+    (["rg", "--type-list", "--version"], "rg (lajush)"),
+    (["rg", "--help", "--type-list"], "Usage"),
+    (["rg", "--version", "--type-list"], "rg (lajush)"),
+]
+HELP_CASES = [
+    ["grep", "--help"],
+    ["jq", "--help"],
+    ["jq", "-h"],
+    ["rg", "--help"],
+    ["rg", "-h"],
+]
+
+
+def fixtures(folder):
+    """@param folder: fixture folder to fill."""
+    Path(folder, "bin.dat").write_bytes(b"hello\x00world\nhello again\nbye\n")
+    Path(folder, "txt.txt").write_bytes(b"bye\nhello x\nhello y\n")
+    Path(folder, "in.json").write_text('{"a": 1}\n')
+    Path(folder, "f.jq").write_text(".a\n")
+    Path(folder, "tree").mkdir()
+    Path(folder, "tree", "top.txt").write_text("hello top\n")
+    Path(folder, "tree", "sub").mkdir()
+    Path(folder, "tree", "sub", "deep.txt").write_text("hello deep\n")
+    big = b"hello first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n"
+    Path(folder, "big.dat").write_bytes(big)
+    Path(folder, "treebin").mkdir()
+    Path(folder, "treebin", "big.dat").write_bytes(big)
+    Path(folder, "treebin2").mkdir()
+    Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
+    Path(folder, "bad.json").write_text("x\n")
+
+
+def run(argv, cwd, stdin=b""):
+    """@param argv: command. @param cwd: folder. @param stdin: input bytes. @returns (status, stdout, stderr)."""
+    done = subprocess.run(argv, cwd=cwd, input=stdin, capture_output=True, timeout=60)
+    return done.returncode, done.stdout, done.stderr
+
+
+def normalised(data):
+    """@param data: output bytes. @returns bytes with locale quotes folded."""
+    return data.replace("‘".encode(), b"'").replace("’".encode(), b"'")
+
+
+def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
+    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @returns failure text or None."""
+    native = run(argv, cwd, stdin)
+    command = " ".join(shlex.quote(word) for word in argv)
+    ours = run([lajush, "run", command], cwd, stdin)
+    if native[0] != ours[0]:
+        return f"{command}: status native {native[0]} vs lajush {ours[0]}"
+    native_out = b"\n".join(sorted(normalised(native[1]).splitlines())) if sort_lines else normalised(native[1])
+    ours_out = b"\n".join(sorted(normalised(ours[1]).splitlines())) if sort_lines else normalised(ours[1])
+    if native_out != ours_out:
+        return f"{command}: stdout native {native[1]!r} vs lajush {ours[1]!r}"
+    if normalised(native[2]) != normalised(ours[2]):
+        return f"{command}: stderr native {native[2]!r} vs lajush {ours[2]!r}"
+    return None
+
+
+def check_shape(lajush, argv, cwd, needle):
+    """@param lajush: binary. @param argv: command. @param cwd: folder. @param needle: expected word. @returns failure text or None."""
+    command = " ".join(shlex.quote(word) for word in argv)
+    status, stdout, stderr = run([lajush, "run", command], cwd)
+    if status != 0 or needle.encode() not in stdout:
+        return f"{command}: status {status}, stdout {stdout!r}, stderr {stderr!r}"
+    return None
+
+
+def main(argv=None):
+    """@param argv: arguments or None for sys.argv. @returns exit status."""
+    parser = argparse.ArgumentParser(description="Differential test against native grep/jq/rg")
+    parser.add_argument("--lajush", required=True)
+    args = parser.parse_args(argv)
+    lajush = str(Path(args.lajush).resolve())
+    failures = []
+    skipped = []
+    with tempfile.TemporaryDirectory() as cwd:
+        fixtures(cwd)
+        groups = [("grep", GREP_CASES), ("jq", JQ_CASES), ("rg", RG_CASES)]
+        for tool, cases in groups:
+            if shutil.which(tool) is None:
+                skipped.append(tool)
+                continue
+            for case in cases:
+                stdin = b"hello x\n" if case[-1] == "-" else b""
+                failure = compare(lajush, case, cwd, stdin, sort_lines=(tool == "rg"))
+                if failure:
+                    failures.append(failure)
+        for case in VERSION_CASES:
+            failure = check_shape(lajush, case, cwd, case[0])
+            if failure:
+                failures.append(failure)
+        for case in HELP_CASES:
+            failure = check_shape(lajush, case, cwd, "Usage")
+            if failure:
+                failures.append(failure)
+        for case, needle in ORDER_CASES:
+            failure = check_shape(lajush, case, cwd, needle)
+            if failure:
+                failures.append(failure)
+    for tool in skipped:
+        print(f"SKIP native {tool} not installed; its cases were not compared")
+    for failure in failures:
+        print(f"FAIL {failure}")
+    print(f"differential: {len(failures)} failures, skipped tools: {skipped or 'none'}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
