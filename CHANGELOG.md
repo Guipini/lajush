@@ -72,6 +72,28 @@ published version.
 
 ### Security
 
+- Build-provenance attestation is now enforced, fail closed, at every
+  download-and-run step: the bootstrap one-liners verify the installer
+  script's attestation before running it, `install.sh`/`install.ps1`
+  verify the downloaded program's attestation before running it even
+  for `--version`, and the built-in updater verifies a downloaded
+  update's attestation before staging it (an unverified download is
+  removed, never staged). Each check runs `gh attestation verify`
+  pinned to this repository, its release workflow
+  (`--signer-workflow UntaDotMy/lajush/.github/workflows/release.yml`)
+  and the SLSA provenance predicate type; without the GitHub CLI
+  (`gh`), or on any verification failure (no attestation, wrong
+  signer, not signed in), nothing is run, installed or staged and an
+  existing install is left untouched. The bootstrap pin stays on the
+  published v0.0.10 release, which predates attestation and has none,
+  so the one-liners in this repository fail closed against it until
+  the pin is bumped to the first attested release after it is
+  published; the pin must never point at an unpublished tag. The
+  installer end-to-end test now stubs a verifying `gh` for fixture
+  releases and proves a failing or missing `gh` installs nothing and
+  leaves an existing install untouched, and the updater's unit tests
+  prove the same refusal without a working `gh`.
+
 - The release workflow now attests SLSA build provenance for every
   release asset (both programs, both installer scripts and
   `SHA256SUMS`) before publishing, using the SHA-pinned
@@ -83,10 +105,8 @@ published version.
   download manually with `gh attestation verify <file> -R
   UntaDotMy/lajush --signer-workflow
   UntaDotMy/lajush/.github/workflows/release.yml`. The published
-  v0.0.10 release predates attestation and has none, and the
-  installer and updater do not yet verify attestations themselves;
-  they still check `SHA256SUMS` only. The installer end-to-end test
-  now asserts the exact per-job permissions, the pinned attestation
+  v0.0.10 release predates attestation and has none. The installer
+  end-to-end test now asserts the exact per-job permissions, the pinned attestation
   action, its retry shape and asset coverage, and the documented
   verification command. Workflow, test and documentation change
   only; no program behaviour change.

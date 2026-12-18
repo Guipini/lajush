@@ -57,6 +57,22 @@ def make_release(directory, binary, asset, corrupt=False,
     return directory.as_uri()
 
 
+def make_fake_gh(directory, windows, code=0):
+    """@param directory - stub dir; @param windows - write gh.cmd when true; @param code - exit code."""
+    directory.mkdir(parents=True, exist_ok=True)
+    if windows:
+        (directory / "gh.cmd").write_text(
+            '@echo %*>>"%LAJUSH_FAKE_GH_LOG%"\r\n'
+            f"@exit /b {code}\r\n")
+    else:
+        gh = directory / "gh"
+        gh.write_text("#!/bin/sh\n"
+                      "printf '%s\\n' \"$*\" >> \"$LAJUSH_FAKE_GH_LOG\"\n"
+                      f"exit {code}\n")
+        gh.chmod(0o755)
+    return directory
+
+
 def bootstrap_line(windows):
     """@param windows - select the PowerShell one-liner when true."""
     script = "install.ps1" if windows else "install.sh"
@@ -557,6 +573,28 @@ def check_pinned_route():
           verify in texts["README.md"] and signer in texts["README.md"]
           and verify in texts["docs/releases.md"]
           and signer in texts["docs/releases.md"])
+    signer = ("--signer-workflow "
+              "UntaDotMy/lajush/.github/workflows/release.yml")
+    for name, probe in (("install.sh", '"$tmp_dir/$ASSET" --version'),
+                        ("install.ps1", "& $downloaded --version")):
+        text = texts[name]
+        check(f"{name} verifies provenance before running the program",
+              "attestation verify" in text and signer in text
+              and "GitHub CLI (gh) is required" in text
+              and text.index("attestation verify") < text.index(probe))
+    for windows, script in ((False, "install.sh"), (True, "install.ps1")):
+        line = bootstrap_line(windows)
+        check(f"{script} bootstrap verifies provenance before running it",
+              "attestation verify" in line and signer in line
+              and "GitHub CLI (gh) is required" in line
+              and line.index("attestation verify") < line.rindex(script)
+              and f"releases/download/{PINNED_RELEASE}" in line)
+    updater = (ROOT / "src" / "update.rs").read_text()
+    check("updater verifies provenance before staging a download",
+          "verify_attestation(part, tag)" in updater
+          and "UntaDotMy/lajush/.github/workflows/release.yml" in updater
+          and updater.index("verify_attestation(part, tag)")
+          < updater.index("fn staged_good"))
     checkout_pin = pinned_actions["actions/checkout"]
     check("action pin assertion catches mutable and unknown refs",
           action_refs_pinned(
@@ -851,6 +889,11 @@ def main():
         env["PATH"] = os.pathsep.join(
             p for p in env.get("PATH", "").split(os.pathsep) if str(prefix) not in p
         )
+        gh_log = td / "gh-args.log"
+        gh_log.write_text("")
+        env["LAJUSH_FAKE_GH_LOG"] = str(gh_log)
+        fake_gh = make_fake_gh(td / "fake-gh", windows)
+        env["PATH"] = str(fake_gh) + os.pathsep + env["PATH"]
 
         def run_installer(mode, extra_env=None):
             """@param mode - installer mode; @param extra_env - env overrides."""
@@ -958,6 +1001,58 @@ def main():
         check("corrupt checksum refused", result.returncode != 0,
               result.stdout + result.stderr)
         check("existing install untouched", program.read_bytes() == before)
+
+        # Provenance fails closed: a gh that refuses (missing
+        # attestation, wrong signer, not signed in) installs nothing
+        # and leaves the existing install untouched, and the bootstrap
+        # does not run the installer script at all.
+        failing_gh = make_fake_gh(td / "failing-gh", windows, code=1)
+        failing_path = str(failing_gh) + os.pathsep + env["PATH"]
+        result = run_installer("install", {
+            "LAJUSH_RELEASE_BASE_URL": good, "PATH": failing_path})
+        check("attestation failure refused",
+              result.returncode != 0
+              and "attestation verification failed"
+              in (result.stdout + result.stderr),
+              result.stdout + result.stderr)
+        check("attestation failure leaves install untouched",
+              program.read_bytes() == before)
+        result = run_bootstrap("install", good, {"PATH": failing_path})
+        check("bootstrap attestation failure refused",
+              result.returncode != 0
+              and "attestation verification failed"
+              in (result.stdout + result.stderr),
+              result.stdout + result.stderr)
+        check("bootstrap attestation failure leaves install untouched",
+              program.read_bytes() == before)
+        if not windows:
+            # No gh at all: a PATH holding only the tools the installer
+            # needs before the provenance check, and no gh among them.
+            bare = td / "bare-bin"
+            bare.mkdir()
+            for tool in ("sh", "uname", "curl", "mktemp", "awk", "grep",
+                         "sha256sum", "shasum", "tr", "date", "wc", "sleep",
+                         "chmod", "cp", "mv", "mkdir", "rm", "cat", "ls",
+                         "basename", "readlink", "cmp", "rmdir"):
+                found = shutil.which(tool)
+                if found:
+                    (bare / tool).symlink_to(found)
+            result = run_installer("install", {
+                "LAJUSH_RELEASE_BASE_URL": good, "PATH": str(bare)})
+            check("missing gh refused",
+                  result.returncode != 0
+                  and "GitHub CLI (gh) is required"
+                  in (result.stdout + result.stderr),
+                  result.stdout + result.stderr)
+            check("missing gh leaves install untouched",
+                  program.read_bytes() == before)
+        seen_gh = gh_log.read_text()
+        check("provenance check pins repo and signer workflow",
+              "attestation verify" in seen_gh
+              and "-R UntaDotMy/lajush" in seen_gh
+              and "--signer-workflow "
+                  "UntaDotMy/lajush/.github/workflows/release.yml" in seen_gh,
+              seen_gh)
 
         script_name = "install.ps1" if windows else "install.sh"
         tampered = make_release(td / "release-tampered-script", binary,

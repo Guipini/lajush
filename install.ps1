@@ -150,7 +150,25 @@ function Invoke-InstallFromRelease {
         }
         Say "SHA-256 verified."
 
+        # Provenance, fail closed: SHA256SUMS is unsigned and same-origin,
+        # so the downloaded program is not run (not even --version) or
+        # installed unless its GitHub build-provenance attestation
+        # verifies against this repository's release workflow. No gh, or
+        # any gh failure (missing attestation, wrong signer, not signed
+        # in), installs nothing and leaves an existing install untouched.
         $downloaded = Join-Path $tmpDir $Asset
+        $gh = Get-Command gh -ErrorAction SilentlyContinue
+        if (-not $gh) {
+            Die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
+        }
+        & $gh.Source attestation verify $downloaded -R UntaDotMy/lajush `
+            --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml `
+            --predicate-type https://slsa.dev/provenance/v1
+        if ($LASTEXITCODE -ne 0) {
+            Die "build provenance attestation verification failed for $Asset; nothing installed"
+        }
+        Say "Build provenance attestation verified."
+
         $versionLine = & $downloaded --version
         if ($LASTEXITCODE -ne 0 -or $versionLine -notlike "lajush *") {
             Die "downloaded program is not a working lajush (--version said: $versionLine); nothing installed"

@@ -9,7 +9,8 @@
 //! again each hour it keeps running
 //! ([`CHECK_EVERY`], or `LAJUSH_UPDATE_CHECK_SECS`), downloads it with curl (Windows' own `curl.exe`; on
 //! Unix the system's), and checks it
-//! against the release's `SHA256SUMS`.
+//! against the release's `SHA256SUMS` and its GitHub build-provenance
+//! attestation (see [`verify_attestation`]).
 //!
 //! A release install is versioned (see [`crate::layout`]): one directory
 //! per version under `<prefix>/lib/lajush`, with a plain-text pointer file
@@ -40,7 +41,11 @@
 //! that runs goes on.
 //!
 //! The checksums come from the same release as the program, so they catch a
-//! damaged download, not a forged release: the release itself is trusted.
+//! damaged download, not a forged release. Provenance is therefore checked
+//! separately and fails closed: a downloaded program is staged only when
+//! `gh attestation verify` proves it was built by this repository's
+//! release workflow. No `gh`, or any verification failure, stages nothing
+//! and leaves the running version untouched.
 
 use std::ffi::OsString;
 use std::io::Write as _;
@@ -291,16 +296,113 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The repository whose release workflow must have built an update.
+const ATTESTATION_REPO: &str = "UntaDotMy/lajush";
+/// The signer workflow an update's provenance attestation must name.
+const ATTESTATION_SIGNER: &str = "UntaDotMy/lajush/.github/workflows/release.yml";
+/// The SLSA provenance predicate type an update's attestation must carry.
+const ATTESTATION_PREDICATE: &str = "https://slsa.dev/provenance/v1";
+/// Most a provenance check may take before it fails closed.
+const ATTESTATION_LIMIT: Duration = Duration::from_secs(120);
+
+/// @param file downloaded program to verify.
+fn attestation_args(file: &Path) -> Vec<OsString> {
+    [
+        "attestation".into(),
+        "verify".into(),
+        file.into(),
+        "-R".into(),
+        ATTESTATION_REPO.into(),
+        "--signer-workflow".into(),
+        ATTESTATION_SIGNER.into(),
+        "--predicate-type".into(),
+        ATTESTATION_PREDICATE.into(),
+    ]
+    .into()
+}
+
+/// Verifies `file`'s build-provenance attestation with `gh`, failing
+/// closed: `gh` missing, a nonzero exit (no attestation, wrong signer,
+/// not signed in) or the time bound all refuse the update.
+/// @param gh GitHub CLI program; @param file downloaded program.
+/// @param tag release the program claims to be.
+fn verify_attestation_with(gh: &Path, file: &Path, tag: &str) -> Result<(), String> {
+    let mut cmd = Command::new(gh);
+    cmd.args(attestation_args(file))
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| {
+        format!(
+            "cannot verify the build provenance of {tag}: GitHub CLI (gh) is required; \
+             install gh and sign in (gh auth login), then retry ({e})"
+        )
+    })?;
+    let mut out_pipe = child.stdout.take().expect("stdout is piped");
+    let mut err_pipe = child.stderr.take().expect("stderr is piped");
+    fn drain(pipe: &mut dyn std::io::Read) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let _ = pipe.read_to_end(&mut buf);
+        buf
+    }
+    let out_thread = std::thread::spawn(move || drain(&mut out_pipe));
+    let err_thread = std::thread::spawn(move || drain(&mut err_pipe));
+    let deadline = Instant::now() + ATTESTATION_LIMIT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(e) => return Err(format!("cannot verify the build provenance of {tag}: {e}")),
+        }
+    };
+    let _ = out_thread.join();
+    let stderr = err_thread.join().unwrap_or_default();
+    let Some(status) = status else {
+        return Err(format!(
+            "cannot verify the build provenance of {tag}: gh attestation verify did not finish within {} seconds",
+            ATTESTATION_LIMIT.as_secs()
+        ));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let why = String::from_utf8_lossy(&stderr);
+    let why = why.trim();
+    Err(if why.is_empty() {
+        format!("the build provenance attestation of {tag} does not verify; the update is refused")
+    } else {
+        format!("the build provenance attestation of {tag} does not verify; the update is refused: {why}")
+    })
+}
+
+/// [`verify_attestation_with`] with the system's `gh`.
+/// @param file downloaded program; @param tag its release.
+fn verify_attestation(file: &Path, tag: &str) -> Result<(), String> {
+    verify_attestation_with(Path::new("gh"), file, tag)
+}
+
 /// Downloads `url` into `part`, and checks it against `want` (the
-/// checksum the release's `SHA256SUMS` gives for it). A download that does
-/// not match is taken away. A part left by an earlier run is resumed only
-/// when it is of this download: the caller removes a stale one first.
+/// checksum the release's `SHA256SUMS` gives for it) and against its
+/// build-provenance attestation. A download that fails either check is
+/// taken away, so an unverified program is never staged or run. A part
+/// left by an earlier run is resumed only when it is of this download:
+/// the caller removes a stale one first.
 fn download_checked(url: &str, part: &Path, want: &str, tag: &str) -> Result<(), String> {
     fetch(url, Some(part))?;
     let got = std::fs::read(part).map(|bytes| sha256_hex(&bytes));
     if got.as_deref().ok() != Some(want) {
         let _ = std::fs::remove_file(part);
         return Err(format!("the download of {tag} does not match its checksum"));
+    }
+    if let Err(e) = verify_attestation(part, tag) {
+        let _ = std::fs::remove_file(part);
+        return Err(e);
     }
     // A download is not executable until it is told so.
     #[cfg(unix)]
@@ -1081,6 +1183,66 @@ mod tests {
         assert_eq!(sum_for(&sums, "missing.exe"), None);
         assert_eq!(sum_for("abc  lajush.exe\n", "lajush.exe"), None);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    /// A stand-in `gh` that records its arguments and exits with `code`.
+    /// @param dir fixture directory; @param code exit code to return.
+    fn fake_gh(dir: &Path, code: i32) -> (PathBuf, PathBuf) {
+        let log = dir.join("gh-args.txt");
+        #[cfg(windows)]
+        let gh = {
+            let gh = dir.join("gh.cmd");
+            std::fs::write(&gh, format!("@echo %*>\"{}\"\r\n@exit /b {code}\r\n", log.display())).unwrap();
+            gh
+        };
+        #[cfg(not(windows))]
+        let gh = {
+            use std::os::unix::fs::PermissionsExt;
+            let gh = dir.join("gh");
+            std::fs::write(&gh, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nexit {code}\n", log.display())).unwrap();
+            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+            gh
+        };
+        (gh, log)
+    }
+
+    #[test]
+    fn provenance_verification_pins_repo_signer_and_predicate() {
+        let args: Vec<String> = attestation_args(Path::new("part")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(
+            args,
+            [
+                "attestation",
+                "verify",
+                "part",
+                "-R",
+                "UntaDotMy/lajush",
+                "--signer-workflow",
+                "UntaDotMy/lajush/.github/workflows/release.yml",
+                "--predicate-type",
+                "https://slsa.dev/provenance/v1",
+            ]
+        );
+    }
+
+    #[test]
+    fn provenance_verification_fails_closed_without_a_working_gh() {
+        let (dir, _root) = layout_prefix("attestation_gate");
+        let part = dir.join("v0.0.11.part-1");
+        std::fs::write(&part, b"new").unwrap();
+        let missing = verify_attestation_with(&dir.join("no-such-gh"), &part, "v0.0.11");
+        assert!(missing.is_err(), "no gh refuses the update: {missing:?}");
+        assert!(missing.unwrap_err().contains("GitHub CLI (gh) is required"));
+        let (gh, log) = fake_gh(&dir, 1);
+        let refused = verify_attestation_with(&gh, &part, "v0.0.11");
+        assert!(refused.is_err(), "a failing gh refuses the update: {refused:?}");
+        assert!(refused.unwrap_err().contains("does not verify"));
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(seen.contains("attestation verify"), "{seen}");
+        assert!(seen.contains("--signer-workflow UntaDotMy/lajush/.github/workflows/release.yml"), "{seen}");
+        let (gh, _log) = fake_gh(&dir, 0);
+        assert_eq!(verify_attestation_with(&gh, &part, "v0.0.11"), Ok(()), "a verifying gh lets the update stage");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
