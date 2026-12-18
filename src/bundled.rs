@@ -46,8 +46,9 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::OnceLock;
 
-/// Bundled names that stay with the Windows program of the same name: their
-/// output is compatible enough, and agents rarely need the GNU form.
+/// Names that stay with the native program of the same name: their output
+/// is compatible enough, agents rarely need the GNU form, and they are not
+/// bundled at all, so the binary carries no copy of them.
 pub const NATIVE_NAMES: &[&str] = &["hostname", "whoami", "more"];
 
 type BundledFn = fn(Vec<OsString>) -> i32;
@@ -352,10 +353,11 @@ mod tests {
     }
 
     #[test]
-    fn native_names_are_bundled_but_not_shimmed() {
+    fn native_names_are_not_bundled_or_shimmed() {
         for n in NATIVE_NAMES {
-            assert!(registry().contains_key(*n), "{n} is not bundled; drop it from NATIVE_NAMES");
+            assert!(!registry().contains_key(*n), "{n} is bundled again; the native program owns it");
             assert!(!shim_names().any(|s| s == n));
+            assert!(!is_bundled(n));
         }
     }
 }

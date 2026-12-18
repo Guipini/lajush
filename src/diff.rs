@@ -353,7 +353,7 @@ fn compare_files(io: &mut Io, o: &Options, left: &str, right: &str, inner: bool)
 /// @param time: instant to format.
 fn time_text(time: Option<SystemTime>) -> String {
     let Some(ts) = time.and_then(|t| jiff::Timestamp::try_from(t).ok()) else { return String::new() };
-    ts.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M:%S.%N %z").to_string()
+    ts.to_zoned(jiff::tz::TimeZone::system()).strftime("%Y-%m-%d %H:%M:%S.%N %z").to_string()
 }
 
 /// A line as compared under the options.

@@ -1889,7 +1889,7 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
     /// @param t: instant to format.
     fn format_time(&self, t: SystemTime) -> Option<String> {
         let ts = jiff::Timestamp::try_from(t).ok()?;
-        let zoned = ts.to_zoned_datetime(self.tz.clone());
+        let zoned = ts.to_zoned(self.tz.clone());
         // A file from the future: the clock may have moved since it was read.
         if self.now.get() < t {
             self.now.set(SystemTime::now());
@@ -1902,14 +1902,14 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
     }
 
     fn long_time_expected_width(&self) -> usize {
-        let epoch = jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(self.tz.clone());
+        let epoch = jiff::Timestamp::UNIX_EPOCH.to_zoned(self.tz.clone());
         strftime(&epoch, &self.o.time_formats[0]).map_or(0, |s| text_width(s.as_bytes()))
     }
 }
 
 /// `nstrftime` for one time, with `%N` filled in first.
 /// @param zoned: zoned date and time. @param format: strftime format.
-pub(crate) fn strftime(zoned: &jiff::ZonedDateTime, format: &str) -> Option<String> {
+pub(crate) fn strftime(zoned: &jiff::Zoned, format: &str) -> Option<String> {
     let mut spec = String::with_capacity(format.len() + 8);
     let mut chars = format.chars();
     while let Some(c) = chars.next() {

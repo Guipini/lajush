@@ -200,6 +200,18 @@ published version.
 
 ### Changed
 
+- The binary no longer carries two datetime stacks: the direct `jiff`
+  and `parse_datetime` dependencies now match the versions already in
+  the tree through brush-core, jaq-std and uucore (`jiff` 0.2.46,
+  `parse_datetime` 0.16.0), instead of shipping a second jiff major
+  with its own time-zone database copy beside them. The bundled
+  `hostname`, `whoami` and `more` coreutils copies are also dropped:
+  those names already stayed with the native program of the same
+  name, so the bundled copies were unreachable from the shell. Date
+  and time formatting call sites use the jiff 0.2 names for the same
+  types; no program behaviour change is intended, and the cold CLI
+  and binary-size effect is measured by the Linux benchmark gate.
+
 - Startup work no longer carries a fixed 5 ms target: cold worker,
   cold single-process and warm MCP timing is measured in CI and the
   Unix process scans on those paths are cheaper (the single-process
