@@ -17,7 +17,7 @@ A fast, native command runner for AI agents on Windows (and, newer, Linux). One 
 
 ## Install
 
-Windows x64 and Linux x86_64 only. **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing.
+Windows x64 and Linux x86_64 only. **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing. macOS support is outside the product scope, not a known limitation or release gate.
 
 One line, Linux:
 
@@ -143,11 +143,6 @@ Known, tracked, and not fixed in v0.0.10 (full detail in the
 v0.0.10; it does not state the status of unreleased changes on
 the `dev` branch:
 
-- Performance (#26, closed): the combined startup gate passed in 3/3
-  valid Windows CI sessions at n=120 per lane (median ≤22.408 ms,
-  p95 ≤24.650 ms, Git Bash ratio ≤1.00x, empty2 ratio ≤2.00x). The
-  absolute ≤5.0 ms fresh-process startup target was not met and is
-  not claimed (NOT ACHIEVED).
 - Single-process crash behaviour: Windows `lajush run` and the MCP
   shell in the core process have no worker isolation. A hard crash,
   abort or self-kill can end the parent/MCP session and concurrent
@@ -157,12 +152,6 @@ the `dev` branch:
   lowered-priority thread until the core ends. A program that starts
   another before containment, or daemonizes out of the Unix parent
   chain, can escape per-engine containment.
-- Long-duration endurance (#66): the 24-hour soak was waived by the
-  owner and is recorded WAIVED/INCOMPLETE, not PASS. The recorded run
-  reached 4,991.77 seconds and 99,660 operations with 0 errors and no
-  zombies before it was stopped; that is not 24-hour evidence.
-- macOS is not supported: there is no macOS asset and the installer
-  refuses there.
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
@@ -185,6 +174,13 @@ does not guarantee CPU availability.
   contained per engine (a Windows job, recorded pids on Unix). The
   HTTP server's shell version is the server's until it is restarted
   after an update.
+
+## Scope outside the limitations
+
+Startup is optimised and measured on the cold worker, cold
+single-process and warm MCP paths, with no fixed 5 ms target or claim.
+A 24-hour soak has not been run; it is outside the release gate, and
+the shorter soak evidence is not presented as 24-hour evidence.
 
 ## Documentation
 

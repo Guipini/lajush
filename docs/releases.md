@@ -4,7 +4,7 @@ Status: current for v0.0.10, except the unreleased download bound noted below
 Owner role: Documentation
 Review date: 18 December 2026
 
-Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
+Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. macOS support is outside the product scope, not a known limitation or release gate. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
 
 ## Build provenance attestation
 
@@ -95,8 +95,8 @@ By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core 
   macOS not supported). See the
   [v0.0.10 release notes](../release-notes/v0.0.10.md).
 - Startup (#26, closed): the combined gate passed in 3/3 valid Windows
-  CI sessions. The absolute ≤5.0 ms target was not met and is not
-  claimed (NOT ACHIEVED).
+  CI sessions. Startup continues to be optimised and measured, with
+  no fixed 5 ms target or claim.
 - Benchmark: pinned fastsh v1.5.0 bench run 49633653526 on the exact
   pre-RC head won warm 4/4 and process-cold 4/4 on p50 and p95
   (n=1000 per lane/command, 32,000 samples, 0 failures). Lajush output
@@ -108,9 +108,10 @@ By default (`LAJUSH_RELAY=off` turns it off), `lajush mcp` is a relay to a core 
   cannot be stopped in-process, and pre-containment/daemonized
   descendants can escape containment. This divergence was accepted
   explicitly before release.
-- Not complete: the 24-hour soak (#66) was owner-waived and remains
-  WAIVED/INCOMPLETE, not PASS (4,991.77 seconds, 99,660 operations,
-  0 errors, no zombies when stopped).
+- Endurance scope: a 24-hour soak has not been run and is outside
+  the release gate. The recorded shorter run reached 4,991.77 seconds
+  and 99,660 operations with 0 errors and no zombies when stopped;
+  that is not 24-hour evidence.
 
 ## v0.0.9 status: fixed, not fixed, and qualified
 

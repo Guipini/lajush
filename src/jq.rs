@@ -1,9 +1,5 @@
-//! `jq`: filters JSON as jq does, with the jaq crates (jq's language, its
-//! standard library, JSON in and out). Options: `-n`, `-s`, `-r`, `-j`,
-//! `-c`, `-S`, `-e`, `--tab`, `--indent N`, `--arg NAME VALUE`, `--argjson
-//! NAME JSON`, `--raw-input`/`-R`. A filter's `halt` ends this command, not
-//! lajush. Exit status: 0; 1 with `-e` when the last output was `false` or
-//! `null`; 2 bad input or file; 3 bad program; 5 a run-time error.
+//! `jq`: filters JSON as jq does, with the jaq crates (see
+//! `docs/commands.md` for the options and exit statuses).
 
 use std::io::Write;
 
@@ -28,6 +24,12 @@ struct Options {
     null_input: bool,
     slurp: bool,
     raw_output: bool,
+    /// `--raw-output0`: raw output ended by a NUL byte, not a newline.
+    raw_output0: bool,
+    /// `-a`: non-ASCII output escaped as `\uXXXX`, strings quoted.
+    ascii_output: bool,
+    /// `--unbuffered`: flush after every output.
+    unbuffered: bool,
     join: bool,
     compact: bool,
     sort_keys: bool,
@@ -74,6 +76,50 @@ fn indent_text(text: &str) -> Result<String, String> {
     }
 }
 
+/// @param json: written JSON, whose non-ASCII bytes sit inside strings.
+/// @returns the same JSON with each non-ASCII character `\uXXXX`-escaped.
+fn ascii_escaped(json: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len());
+    let mut at = 0;
+    while at < json.len() {
+        let first = json[at];
+        if first.is_ascii() {
+            out.push(first);
+            at += 1;
+            continue;
+        }
+        let width = if first >= 0xf0 {
+            4
+        } else if first >= 0xe0 {
+            3
+        } else if first >= 0xc0 {
+            2
+        } else {
+            1
+        };
+        let mut ch = None;
+        if let Some(bytes) = json.get(at..at + width)
+            && let Ok(text) = std::str::from_utf8(bytes)
+        {
+            ch = text.chars().next();
+        }
+        match ch {
+            Some(ch) if ch.len_utf8() == width => {
+                let mut units = [0u16; 2];
+                for unit in ch.encode_utf16(&mut units) {
+                    out.extend_from_slice(format!("\\u{unit:04x}").as_bytes());
+                }
+                at += width;
+            }
+            _ => {
+                out.push(first);
+                at += 1;
+            }
+        }
+    }
+    out
+}
+
 /// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
@@ -104,6 +150,9 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
+            "--raw-output0" => (o.raw_output, o.raw_output0) = (true, true),
+            "--ascii-output" => o.ascii_output = true,
+            "--unbuffered" => o.unbuffered = true,
             "--join-output" => (o.raw_output, o.join) = (true, true),
             "--compact-output" => (o.compact, o.indent) = (true, None),
             "--sort-keys" => o.sort_keys = true,
@@ -111,7 +160,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             "--raw-input" => o.raw_input = true,
             "--yaml-output" if yaml => o.yaml_output = true,
             "--tab" => (o.indent, o.compact) = (Some("\t".to_owned()), false),
-            "--color-output" | "--monochrome-output" | "--ascii-output" | "--seq" | "--stream-errors" => {}
+            "--color-output" | "--monochrome-output" | "--seq" | "--stream-errors" => {}
             "--indent" => {
                 let text = args.get(i).ok_or("--indent takes one parameter")?;
                 i += 1;
@@ -158,7 +207,8 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'e' => o.exit_status = true,
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
-                        'M' | 'C' | 'a' => {}
+                        'a' => o.ascii_output = true,
+                        'M' | 'C' => {}
                         'f' => o.from_file = true,
                         _ => return Err(format!("Unknown option {a}")),
                     }
@@ -293,7 +343,10 @@ Options:\n\
   -s, --slurp               read all inputs into an array\n\
   -c, --compact-output      compact instead of pretty-printed output\n\
   -r, --raw-output          output strings without escapes and quotes\n\
+      --raw-output0         implies -r and output NUL after each output\n\
   -j, --join-output         implies -r and output without newline\n\
+  -a, --ascii-output        output strings by only ASCII characters\n\
+      --unbuffered          flush output stream after each output\n\
   -S, --sort-keys           sort keys of objects on output\n\
   -e, --exit-status         set the exit status from the last output\n\
   -f, --from-file FILE      read the filter from FILE\n\
@@ -437,15 +490,29 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 },
             };
             last = Some(!matches!(v, Val::Null | Val::Bool(false)));
-            let written = match (&v, o.raw_output) {
-                (Val::TStr(s), true) => io.out.write_all(s).and_then(|()| if o.join { Ok(()) } else { io.out.write_all(b"\n") }),
+            let ending: &[u8] = if o.raw_output0 {
+                b"\0"
+            } else if o.join {
+                b""
+            } else {
+                b"\n"
+            };
+            let written = match (&v, o.raw_output && !o.ascii_output) {
+                (Val::TStr(s), true) => io.out.write_all(s).and_then(|()| io.out.write_all(ending)),
                 _ if o.yaml_output => {
                     documents += 1;
                     let start = if documents > 1 { "---\n" } else { "" };
                     io.out.write_all(format!("{start}{}", crate::yaml::write(&v)).as_bytes())
                 }
-                _ => jaq_json::write::write(&mut io.out, &pp, 0, &v).and_then(|()| if o.join { Ok(()) } else { io.out.write_all(b"\n") }),
+                _ if o.ascii_output => {
+                    let mut json = Vec::new();
+                    jaq_json::write::write(&mut json, &pp, 0, &v)
+                        .and_then(|()| io.out.write_all(&ascii_escaped(&json)))
+                        .and_then(|()| io.out.write_all(ending))
+                }
+                _ => jaq_json::write::write(&mut io.out, &pp, 0, &v).and_then(|()| io.out.write_all(ending)),
             };
+            let written = written.and_then(|()| if o.unbuffered { io.out.flush() } else { Ok(()) });
             if let Err(e) = written {
                 return if broken_pipe(&e) { crate::builtin_io::BROKEN_PIPE_STATUS } else { 2 };
             }
@@ -497,6 +564,17 @@ mod tests {
         assert!(super::parse(&["-fa.jq", "in.json"], false).is_err());
         assert!(super::parse(&["-ff", "f.jq", "in.json"], false).unwrap().from_file);
         assert!(super::parse(&["-f", "-f", "f.jq", "in.json"], false).unwrap().from_file);
+    }
+
+    #[test]
+    fn output_modes_parse_and_escape() {
+        let o = super::parse(&["--raw-output0", ".a"], false).unwrap();
+        assert!(o.raw_output && o.raw_output0 && !o.join);
+        let o = super::parse(&["-aj", ".a"], false).unwrap();
+        assert!(o.ascii_output && o.raw_output && o.join && !o.raw_output0);
+        assert!(super::parse(&["--unbuffered", "."], false).unwrap().unbuffered);
+        assert_eq!(super::ascii_escaped("{\"hé\":\"😀\"}".as_bytes()), b"{\"h\\u00e9\":\"\\ud83d\\ude00\"}");
+        assert_eq!(super::ascii_escaped(b"plain"), b"plain");
     }
 
     #[test]

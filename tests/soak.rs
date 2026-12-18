@@ -334,8 +334,6 @@ fn mixed_operations_do_not_leak() {
     let _ = server.child.wait();
 }
 
-/// Twenty small `run_batch` commands timed (p50, p95, bytes) for the
-/// worker-pool comparison; ignored with the soak, no threshold asserted.
 #[ignore = "timing: run with --ignored --nocapture"]
 #[test]
 fn run_batch_twenty_small_commands_timing() {
@@ -370,4 +368,67 @@ fn run_batch_twenty_small_commands_timing() {
         samples[(50 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0,
         samples[(95 * samples.len()).div_ceil(100) - 1].as_secs_f64() * 1000.0
     );
+}
+
+/// One cold `run true` in milliseconds.
+/// @param program: binary to run; @param force_single: single-process lane when true.
+fn cold_run_ms(program: &str, force_single: bool) -> f64 {
+    let mut command = Command::new(program);
+    command.args(["run", "true"]).stdout(Stdio::null()).stderr(Stdio::null());
+    if force_single {
+        command.env("LAJUSH_FORCE_SINGLE_PROCESS", "1");
+    } else {
+        command.env("LAJUSH_FORCE_WORKER", "1");
+    }
+    let start = Instant::now();
+    let status = command.status().unwrap();
+    assert!(status.success(), "cold startup run failed: {status}");
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[test]
+#[ignore = "startup timing: run with --ignored --nocapture"]
+fn startup_timing() {
+    let program = match std::env::var("LAJUSH_SOAK_BIN") {
+        Ok(program) => program,
+        Err(_) => env!("CARGO_BIN_EXE_lajush").to_owned(),
+    };
+    let traced = Command::new(&program)
+        .args(["run", "true"])
+        .env("LAJUSH_FORCE_SINGLE_PROCESS", "1")
+        .env("LAJUSH_STARTUP_TRACE", "1")
+        .output()
+        .unwrap();
+    assert!(traced.status.success(), "traced single-process run failed: {}", traced.status);
+    assert!(
+        String::from_utf8_lossy(&traced.stderr).contains("c2-ready"),
+        "single-process lane did not engage: {}",
+        String::from_utf8_lossy(&traced.stderr)
+    );
+    for (label, force_single, samples) in [("cold-worker", false, 100), ("cold-single", true, 30)] {
+        for _ in 0..5 {
+            cold_run_ms(&program, force_single);
+        }
+        let mut times = Vec::new();
+        for _ in 0..samples {
+            times.push(cold_run_ms(&program, force_single));
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "startup {label}: n={samples} p50={:.3}ms p95={:.3}ms min={:.3}ms",
+            times[samples / 2],
+            times[(samples * 95).div_ceil(100) - 1],
+            times[0]
+        );
+    }
+    let mut server = Server::start();
+    let mut times = Vec::new();
+    for _ in 0..200 {
+        let start = Instant::now();
+        let reply = server.request("tools/call", json!({"name": "run", "arguments": {"command": "true"}}));
+        assert!(reply.get("error").is_none(), "warm MCP run failed: {reply}");
+        times.push(start.elapsed().as_secs_f64() * 1000.0);
+    }
+    times.sort_by(f64::total_cmp);
+    println!("startup warm-mcp: n=200 p50={:.3}ms p95={:.3}ms min={:.3}ms", times[100], times[189], times[0]);
 }

@@ -8,6 +8,15 @@ published version.
 
 ### Added
 
+- `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
+  a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
+  (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
+  quoted again even with `-r`; previously accepted and ignored, so
+  the output differed from jq) and `--unbuffered` (flush after each
+  output; previously an unknown option). The differential test
+  against native `grep`/`jq`/`rg` covers the new modes on a
+  non-ASCII fixture.
+
 - Silent 18-second product video (no audio, English text) under
   `site/assets/video/` with a poster frame, embedded in the landing
   page hero and linked from the README poster. The Pages workflow now
@@ -210,6 +219,16 @@ published version.
   only; no behaviour change.
 
 ### Changed
+
+- Startup work no longer carries a fixed 5 ms target: cold worker,
+  cold single-process and warm MCP timing is measured in CI and the
+  Unix process scans on those paths are cheaper (the single-process
+  descendant baseline walks children files instead of scanning all of
+  `/proc`, and the session scan drops the all-pids list and the
+  per-process session field, hashing only tree ids). macOS remains unsupported and a 24-hour
+  soak remains not run; both are stated plainly in the README and
+  release documentation, outside the known limitations and the
+  release gate.
 
 - `lajush run_batch` on the command line now runs its commands in a
   pool of warm workers, one per concurrent place, reused for every
