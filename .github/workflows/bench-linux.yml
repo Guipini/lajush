@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: bench-linux-${{ github.ref }}
-  cancel-in-progress: true
+  group: bench-linux-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   linux:

@@ -482,6 +482,9 @@ def check_pinned_route():
               bool(disabled) and all(disabled), str(disabled))
     expected_triggers = {
         "bench.yml": {"workflow_dispatch": None},
+        "bench-linux.yml": {"push": ("dev",),
+                            "pull_request": ("dev",),
+                            "workflow_dispatch": None},
         "ci.yml": {"push": ("dev",), "pull_request": ("dev",)},
         "code-comment-gate.yml": {"pull_request": ("dev",),
                                   "pull_request_review": None},

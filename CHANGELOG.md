@@ -231,10 +231,11 @@ published version.
   are scoped to `dev`, pull-request triggers are scoped to the `dev`
   base, and superseded pull-request runs are cancelled while `dev`
   push runs are never cancelled, so exact-head evidence for the
-  latest head is kept. The installer end-to-end test asserts the
-  trigger of every workflow, with a fixture proving an unscoped push
-  trigger is caught. Workflow and test change only; no program
-  behaviour change.
+  latest head is kept. The `bench-linux` workflow follows the same
+  cancellation rule. The installer end-to-end test asserts the
+  trigger of every workflow, `bench-linux` included, with a fixture
+  proving an unscoped push trigger is caught. Workflow and test
+  change only; no program behaviour change.
 
 - The worker heartbeat test no longer reports a slow runner as a
   dead worker. Its five-second total budget expired under load
