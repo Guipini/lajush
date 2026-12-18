@@ -1392,8 +1392,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Copies of the old program beside it, named as bash runs it, are
-    /// updated with it; another file of that name is left alone.
     #[test]
     fn copies_run_as_bash_are_updated_too() {
         let dir = std::env::temp_dir().join(format!("lajush_update_copies_{}", std::process::id()));

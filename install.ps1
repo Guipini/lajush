@@ -118,7 +118,8 @@ function Get-Download($Url, $Destination) {
 }
 
 # @param File - downloaded program, verified fail-closed within 120 seconds.
-function Invoke-AttestationVerify($File) {
+function Invoke-AttestationVerify {
+    param($File)
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $gh) {
         Die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
