@@ -814,9 +814,20 @@ impl Worker {
                     crate::job::resume_process(self.child.id());
                     true
                 } else {
-                    crate::job::kill_processes(&extras);
+                    // Extras are already ended and confirmed gone by
+                    // the proof; ending them again could name a pid
+                    // since reused by another process.
                     false
                 }
+            }
+            None if orphan_guard => {
+                // Doubt after the guard armed fails closed as
+                // not-alone: orphaned extras have left the session a
+                // fallback scan would list, so it could call this
+                // alone while they still run.
+                bounded = true;
+                crate::startup_trace::mark("session-release-bounded-doubt");
+                false
             }
             None => {
                 let listed = self.job.process_ids();

@@ -12,8 +12,14 @@ published version.
   bounded children tree instead of scanning every process in `/proc`:
   the one-shot CLI marks itself a child subreaper before the worker
   starts, so orphaned and daemonized leftovers reparent to it and are
-  named and ended by the release proof. Any doubt falls back to the
-  full session scan. Cold-path containment change only; no parity or
+  named, ended and confirmed gone by the release proof, with a
+  further sweep for children reparented by those deaths. Doubt after
+  the guard is armed — the pass cap reached under fork/exit churn, an
+  unreadable stat or task list, or a leftover not confirmed gone —
+  fails closed as not-alone instead of falling back to a session scan
+  orphaned leftovers have left; the scan is used only when the guard
+  could not be armed, and a failed arm removes the subreaper mark.
+  Cold-path containment change only; no parity or
   speed claim beyond the measured CI lanes.
 
 - The Linux benchmark gate now also measures a cold `awk` sum against

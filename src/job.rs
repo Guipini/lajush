@@ -446,7 +446,8 @@ pub fn arm_orphan_guard() -> bool {
     false
 }
 
-/// Windows has no bounded children proof; the caller lists the job instead.
+/// Windows has no bounded children proof; the guard is never armed, so
+/// the caller lists the job instead of failing closed on this `None`.
 /// @param _worker: worker pid. @param _baseline: own children to ignore.
 pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
     None

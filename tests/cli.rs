@@ -556,6 +556,30 @@ fn run_ends_orphaned_and_daemonized_work_left_by_a_clean_call() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A daemonized spawner churning short-lived children while the release
+/// proof runs is not alone: the spawner and its churn end with the run,
+/// and no late file appears. The churn leaves zombie orphans reparented
+/// to the CLI alongside running ones, as a fork/exit race would.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_ends_a_daemonized_spawner_churning_children() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_churn_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let command = format!(
+        "sh -c 'setsid sh -c \"i=0; while [ \\$i -lt 60 ]; do sleep 0.05 & i=\\$((i+1)); done; sleep 2; echo late > \\\"{}/churn.txt\\\"\" >/dev/null 2>&1 & echo started'",
+        dir.display()
+    );
+    let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", &command]).output().expect("run lajush");
+    assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "started\n".to_owned()), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.contains("session-release-bounded"), "release did not use the bounded proof: {err}");
+    assert!(err.contains("session-release-not-alone"), "churning spawner was called alone: {err}");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!dir.join("churn.txt").exists(), "churning daemonized work outlived lajush");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Startup trace v2 (#26 P0): every line carries pid and epoch_ms with
 /// the stage last, and the parent and worker marks share one epoch
 /// timeline, so a Windows trace (executed worker, own monotonic zero)

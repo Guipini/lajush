@@ -403,17 +403,46 @@ struct ProcStatLight {
 /// cannot be opened does not — the process is gone or unreadable either
 /// way, and a second failed open would only cost the scan it serves.
 fn proc_stat_light(pid: u32) -> Option<ProcStatLight> {
+    match proc_stat_checked(pid) {
+        StatRead::Parsed(stat) => Some(stat),
+        StatRead::Gone | StatRead::Unreadable => None,
+    }
+}
+
+/// A stat read that tells a gone process from an unreadable one, so the
+/// bounded proof can fail closed on the second instead of skipping it.
+enum StatRead {
+    Parsed(ProcStatLight),
+    /// No such process: the stat file is not there.
+    Gone,
+    /// The stat file exists but cannot be read or parsed.
+    Unreadable,
+}
+
+/// Reads `pid`'s stat, keeping gone apart from unreadable.
+/// @param pid: process whose stat is read.
+fn proc_stat_checked(pid: u32) -> StatRead {
     match light_stat(pid) {
-        LightStat::Parsed(stat) => Some(stat),
-        LightStat::Unreadable => None,
-        LightStat::Unparsed => proc_stat(pid).map(|s| ProcStatLight { parent: s.parent, session: s.session, zombie: s.zombie }),
+        LightStat::Parsed(stat) => StatRead::Parsed(stat),
+        LightStat::Gone => StatRead::Gone,
+        LightStat::Unreadable => StatRead::Unreadable,
+        LightStat::Unparsed => match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(text) => match parse_stat_light(text.as_bytes()) {
+                Some(stat) => StatRead::Parsed(stat),
+                None => StatRead::Unreadable,
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => StatRead::Gone,
+            Err(_) => StatRead::Unreadable,
+        },
     }
 }
 
 /// How the allocation-free read [`proc_stat_light`] tries first ended.
 enum LightStat {
     Parsed(ProcStatLight),
-    /// The stat file could not be opened: gone or unreadable, no fallback.
+    /// The stat file is not there: no such process, no fallback.
+    Gone,
+    /// The stat file could not be opened for another reason.
     Unreadable,
     /// The line was read but did not parse: the full read decides.
     Unparsed,
@@ -450,8 +479,10 @@ fn light_stat(pid: u32) -> LightStat {
         path[len] = b;
         len += 1;
     }
-    let Ok(mut file) = std::fs::File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(&path[..len]))) else {
-        return LightStat::Unreadable;
+    let mut file = match std::fs::File::open(std::path::Path::new(std::ffi::OsStr::from_bytes(&path[..len]))) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return LightStat::Gone,
+        Err(_) => return LightStat::Unreadable,
     };
     let mut buf = [0u8; 256];
     let Ok(read) = file.read(&mut buf) else { return LightStat::Unparsed };
@@ -541,12 +572,20 @@ fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
 
 /// Marks this process a subreaper for a bounded release proof, if childless.
 /// The caller must arm this before the worker starts and exit soon after.
+/// A failed arm leaves no mark behind: the caller then scans as before,
+/// and orphans must not reparent to a process that thinks the guard is off.
 #[cfg(target_os = "linux")]
 pub fn arm_orphan_guard() -> bool {
     let me = std::process::id();
-    matches!(child_pids_checked(me), Some(children) if children.is_empty())
-        && set_child_subreaper()
-        && matches!(child_pids_checked(me), Some(children) if children.is_empty())
+    let childless = || matches!(child_pids_checked(me), Some(children) if children.is_empty());
+    if !childless() || !set_child_subreaper() {
+        return false;
+    }
+    if child_subreaper() && childless() {
+        return true;
+    }
+    clear_child_subreaper();
+    false
 }
 
 /// Off Linux there is no subreaper mark, so the full scan stays in use.
@@ -555,24 +594,57 @@ pub fn arm_orphan_guard() -> bool {
     false
 }
 
-/// Running extras below `worker` or orphaned to this process; `None` falls back.
-/// @param worker: worker pid, left stopped on `Some`. @param baseline: own children to ignore.
+/// Extras below `worker` or orphaned to this process, already ended and
+/// confirmed gone; empty only when the worker is proven alone. `None` is
+/// doubt — cap reached, a stat or task list unreadable, the worker not
+/// this process's running child, an extra not confirmed gone — and the
+/// caller must fail closed as not-alone, never fall back to a session
+/// scan that orphaned extras have already left. The worker is left
+/// stopped either way; the caller resumes it only on an empty proof.
+/// @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
     let me = std::process::id();
-    let stat = proc_stat_light(worker)?;
-    if stat.parent != me || stat.zombie {
-        return None;
+    let worker_ok = matches!(proc_stat_checked(worker), StatRead::Parsed(stat) if stat.parent == me && !stat.zombie);
+    if worker_ok {
+        stop_process(worker);
     }
-    stop_process(worker);
-    let (extras, complete) = bounded_passes(me, worker, baseline);
-    if complete {
-        Some(extras)
-    } else {
+    let (mut extras, mut complete) = bounded_passes(me, worker, baseline);
+    complete &= worker_ok;
+    if complete && extras.is_empty() {
+        return Some(extras);
+    }
+    // Not alone or in doubt: end what was named, confirm it gone, then
+    // sweep again for children reparented by those deaths. Fresh extras
+    // each round is churn; the round cap ends it still not-alone.
+    for round in 0..4 {
         kill_processes(&extras);
-        resume_process(worker);
-        None
+        if !confirm_extras_gone(me, worker, &extras) {
+            complete = false;
+            break;
+        }
+        let (more, sweep_complete) = bounded_passes(me, worker, baseline);
+        complete &= sweep_complete;
+        let fresh: Vec<u32> = more.into_iter().filter(|pid| !extras.contains(pid)).collect();
+        if fresh.is_empty() {
+            if sweep_complete || round == 3 {
+                break;
+            }
+            // A transient unreadable list may clear; sweep again before
+            // settling for not-alone with orphans possibly unnamed.
+            std::thread::sleep(FIRST_LOOK);
+            continue;
+        }
+        extras.extend(fresh);
+        if round == 3 {
+            kill_processes(&extras);
+            if !confirm_extras_gone(me, worker, &extras) {
+                complete = false;
+            }
+            complete = false;
+        }
     }
+    complete.then_some(extras)
 }
 
 /// Off Linux the bounded proof is unavailable and the caller scans instead.
@@ -582,15 +654,97 @@ pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
     None
 }
 
+/// Whether a pass settles the proof: a later pass, no new extra, and no
+/// death first seen in it whose children may only now reparent here.
+/// @param pass: pass index. @param grew: a new extra was named. @param transient: a death was first seen.
+#[cfg(target_os = "linux")]
+fn proof_settled(pass: usize, grew: bool, transient: bool) -> bool {
+    pass > 0 && !grew && !transient
+}
+
+/// Whether `pid` may be reaped here: only a zombie orphan of this
+/// process, by its exact pid, and never the worker, whose own wait
+/// belongs to its owner. A blanket wait could reap the worker instead.
+/// @param me: this pid. @param worker: worker pid. @param pid: candidate pid.
+/// @param parent: candidate parent. @param zombie: candidate ended.
+#[cfg(target_os = "linux")]
+fn reapable(me: u32, worker: u32, pid: u32, parent: u32, zombie: bool) -> bool {
+    zombie && parent == me && pid != worker && pid != me
+}
+
+/// Reaps zombie orphan `pid` if it is still one; true when reaped.
+/// @param me: this pid. @param worker: worker pid. @param pid: zombie orphan pid.
+#[cfg(target_os = "linux")]
+fn reap_zombie_orphan(me: u32, worker: u32, pid: u32) -> bool {
+    let StatRead::Parsed(stat) = proc_stat_checked(pid) else { return false };
+    if !reapable(me, worker, pid, stat.parent, stat.zombie) {
+        return false;
+    }
+    let Ok(id) = i32::try_from(pid) else { return false };
+    let mut status = 0;
+    // SAFETY: plain arguments; the status is written by waitpid. The
+    // zombie pins its pid until reaped, so the exact pid cannot name a
+    // different process here, and this process forks nothing meanwhile.
+    unsafe { libc::waitpid(id, &mut status, libc::WNOHANG) == id }
+}
+
+/// Confirms every extra gone: no stat, or a zombie (reaped here when it
+/// is this process's orphan). An unreadable stat or a still-running
+/// extra is not gone; running extras are ended again until the bound.
+/// @param me: this pid. @param worker: worker pid. @param extras: extra pids.
+#[cfg(target_os = "linux")]
+fn confirm_extras_gone(me: u32, worker: u32, extras: &[u32]) -> bool {
+    let until = Instant::now() + TERMINATE_FOR;
+    let mut wait = FIRST_LOOK;
+    loop {
+        let mut gone = true;
+        for &pid in extras {
+            match proc_stat_checked(pid) {
+                StatRead::Gone => {}
+                StatRead::Parsed(stat) if stat.zombie => {
+                    if reapable(me, worker, pid, stat.parent, stat.zombie) && !reap_zombie_orphan(me, worker, pid) {
+                        gone = false;
+                    }
+                }
+                StatRead::Parsed(_) => {
+                    kill_process(pid);
+                    gone = false;
+                }
+                StatRead::Unreadable => gone = false,
+            }
+        }
+        if gone {
+            return true;
+        }
+        if Instant::now() >= until {
+            return false;
+        }
+        pause(&mut wait);
+    }
+}
+
 /// Bounded passes over the worker tree and orphans reparented to `me`.
+/// Complete only on a settled pass within the cap; growth or a death
+/// still arriving at the cap, an unreadable stat or task list, or more
+/// extras than the cap allows is incomplete, however much was named.
 /// @param me: subreaper pid. @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
     let mut extras: Vec<u32> = Vec::new();
+    let mut seen_dead: Vec<u32> = Vec::new();
     for pass in 0..4 {
         let before = extras.len();
-        let (Some(worker_children), Some(own_children)) = (child_pids_checked(worker), child_pids_checked(me)) else {
+        let mut transient = false;
+        let Some(own_children) = child_pids_checked(me) else {
             return (extras, false);
+        };
+        // A gone or zombie worker has no tree left to walk, but its
+        // orphans are still this process's children and must be swept;
+        // the caller already fails closed on the worker itself.
+        let worker_children = match child_pids_checked(worker) {
+            Some(children) => children,
+            None if matches!(proc_stat_checked(worker), StatRead::Gone | StatRead::Parsed(stat) if stat.zombie) => Vec::new(),
+            None => return (extras, false),
         };
         let mut queue: Vec<u32> = worker_children;
         for pid in own_children {
@@ -601,38 +755,65 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         queue.extend(extras.iter().copied());
         let mut expanded: Vec<u32> = Vec::new();
         while let Some(pid) = queue.pop() {
-            if pid == me {
-                continue;
-            }
-            if pid == worker {
-                continue;
-            }
-            if baseline.contains(&pid) {
-                continue;
-            }
-            if expanded.contains(&pid) {
+            if pid == me || pid == worker || baseline.contains(&pid) || expanded.contains(&pid) {
                 continue;
             }
             expanded.push(pid);
             if !extras.contains(&pid) {
-                let Some(stat) = proc_stat_light(pid) else { continue };
-                if stat.zombie {
-                    continue;
+                match proc_stat_checked(pid) {
+                    StatRead::Gone => {
+                        if !seen_dead.contains(&pid) {
+                            seen_dead.push(pid);
+                            transient = true;
+                        }
+                        continue;
+                    }
+                    StatRead::Unreadable => return (extras, false),
+                    StatRead::Parsed(stat) if stat.zombie => {
+                        if reapable(me, worker, pid, stat.parent, stat.zombie) {
+                            reap_zombie_orphan(me, worker, pid);
+                        }
+                        if !seen_dead.contains(&pid) {
+                            seen_dead.push(pid);
+                            transient = true;
+                        }
+                        continue;
+                    }
+                    StatRead::Parsed(_) => {}
+                }
+                if extras.len() >= 8192 {
+                    return (extras, false);
                 }
                 extras.push(pid);
                 stop_process(pid);
             }
             match child_pids_checked(pid) {
                 Some(children) => queue.extend(children),
-                None if pid_gone(pid) => {}
-                None => return (extras, false),
+                None => match proc_stat_checked(pid) {
+                    StatRead::Gone => {
+                        if !seen_dead.contains(&pid) {
+                            seen_dead.push(pid);
+                            transient = true;
+                        }
+                    }
+                    StatRead::Parsed(stat) if stat.zombie => {
+                        if reapable(me, worker, pid, stat.parent, stat.zombie) {
+                            reap_zombie_orphan(me, worker, pid);
+                        }
+                        if !seen_dead.contains(&pid) {
+                            seen_dead.push(pid);
+                            transient = true;
+                        }
+                    }
+                    _ => return (extras, false),
+                },
             }
         }
-        if pass > 0 && extras.len() == before {
+        if proof_settled(pass, extras.len() != before, transient) {
             return (extras, true);
         }
     }
-    (extras, true)
+    (extras, false)
 }
 
 /// Resumes process `pid` stopped by [`bounded_extras`].
@@ -894,6 +1075,23 @@ pub fn set_child_subreaper() -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn set_child_subreaper() -> bool {
     false
+}
+
+/// Whether this process is marked a child subreaper now.
+#[cfg(target_os = "linux")]
+fn child_subreaper() -> bool {
+    let mut value = 0;
+    // SAFETY: plain arguments; PR_GET_CHILD_SUBREAPER writes the mark
+    // through the pointer in the second argument.
+    unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut value, 0, 0, 0) == 0 && value == 1 }
+}
+
+/// Removes this process's child subreaper mark, for a failed arm: a
+/// process that believes the guard is off must not collect orphans.
+#[cfg(target_os = "linux")]
+fn clear_child_subreaper() {
+    // SAFETY: plain arguments, as [`set_child_subreaper`].
+    unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0) };
 }
 
 /// This thread's id, for naming the thread a freeze must spare.
@@ -1169,5 +1367,38 @@ mod tests {
             assert_eq!((light.parent, light.session, light.zombie), (full.parent, full.session, full.zombie));
         }
         assert!(proc_stat_light(u32::MAX).is_none(), "no such process");
+    }
+
+    /// The proof settles only on a later pass with nothing new and no
+    /// death first seen in it; growth or a death at the cap is doubt.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_bounded_proof_settles_only_on_a_quiet_later_pass() {
+        assert!(!proof_settled(0, false, false), "one pass can miss a hidden sibling");
+        assert!(proof_settled(1, false, false), "a quiet later pass settles");
+        assert!(!proof_settled(3, true, false), "growth at the cap does not settle");
+        assert!(!proof_settled(3, false, true), "a death at the cap does not settle");
+    }
+
+    /// Only this process's zombie orphans are reapable here, by exact
+    /// pid; the worker and other processes' zombies never are.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_zombie_orphans_of_this_process_are_reapable() {
+        let (me, worker, orphan) = (100, 200, 300);
+        assert!(reapable(me, worker, orphan, me, true), "zombie orphan of this process");
+        assert!(!reapable(me, worker, worker, me, true), "never the worker");
+        assert!(!reapable(me, worker, orphan, worker, true), "not another process's zombie");
+        assert!(!reapable(me, worker, orphan, me, false), "not a running orphan");
+        assert!(!reapable(me, worker, me, me, true), "never this process");
+    }
+
+    /// A gone process reads as gone, not unreadable, so the proof can
+    /// tell a race it may pass from a stat it must fail closed on.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_gone_stat_reads_as_gone_not_unreadable() {
+        assert!(matches!(proc_stat_checked(u32::MAX), StatRead::Gone), "no such process");
+        assert!(matches!(proc_stat_checked(std::process::id()), StatRead::Parsed(_)), "this process");
     }
 }
