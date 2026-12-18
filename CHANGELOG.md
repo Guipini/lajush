@@ -32,7 +32,44 @@ published version.
   on Linux and that the cold CLI costs roughly 3 ms more per small
   command than a new native bash, with the measurement limits.
 
+- Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
+  and app icon in light, dark and mono variants), wired into the
+  landing page header and favicon links and shown at the top of the
+  README with a light/dark variant; the dark lockup used there and in
+  the page header is transparent, so it sits on the reader's own
+  background instead of a plate, and a 180x180 PNG apple-touch icon
+  is linked from the landing page. Asset and documentation change
+  only; no program behaviour change.
+
+- Static landing page under `site/` (plain HTML and CSS, no build step
+  and no JavaScript) presenting the current version, supported
+  platforms, the two MCP tools and measured comparisons, with a
+  `Deploy site to GitHub Pages` workflow that runs on manual dispatch
+  only, never on push or merge; the page is not deployed by this
+  change. The installer end-to-end test asserts the workflow's exact
+  permissions, job bounds and pinned action commits. Documentation
+  and workflow change only; no program behaviour change.
+
 ### Security
+
+- The release workflow now attests SLSA build provenance for every
+  release asset (both programs, both installer scripts and
+  `SHA256SUMS`) before publishing, using the SHA-pinned
+  `actions/attest-build-provenance` with three tries; a release
+  whose attestation still fails is not published. Only the publish
+  job holds `contents: write`, `id-token: write` and
+  `attestations: write`; the workflow's other jobs are read-only
+  (previously the whole workflow held `contents: write`). Verify a
+  download manually with `gh attestation verify <file> -R
+  UntaDotMy/lajush --signer-workflow
+  UntaDotMy/lajush/.github/workflows/release.yml`. The published
+  v0.0.10 release predates attestation and has none, and the
+  installer and updater do not yet verify attestations themselves;
+  they still check `SHA256SUMS` only. The installer end-to-end test
+  now asserts the exact per-job permissions, the pinned attestation
+  action, its retry shape and asset coverage, and the documented
+  verification command. Workflow, test and documentation change
+  only; no program behaviour change.
 
 - Dependabot now proposes weekly updates, capped at three open pull
   requests per ecosystem, for the SHA-pinned GitHub Actions and the
@@ -124,6 +161,20 @@ published version.
 
 ### Documentation
 
+- README benchmark labels corrected: the "With and without lajush"
+  table is now labelled before the table as lajush v0.0.1 measured
+  on 10 Dec 2026 (median of 7 rounds), the pinned v0.0.10 fastsh
+  comparison carries its 15 Dec 2026 UTC run date, the Linux
+  paragraph and its gaps paragraph are labelled as the v0.0.8
+  measurement of 12 Dec 2026 without the stale replacement
+  wording, an unlabelled bundled-process timing figure is replaced
+  by a sentence without a number, and the known-limitations opener
+  now states that it describes v0.0.10 rather than the status of
+  unreleased `dev` changes. Historical figures are stated not to
+  describe unreleased changes. No existing benchmark number was
+  changed and no new performance claim was added. Documentation
+  only; no behaviour change.
+
 - Documentation completeness audit corrections: `docs/releases.md`
   now states the current download bound (100 attempts with resume
   while progress continues, replacing the stale 20-attempt figure)
@@ -148,6 +199,51 @@ published version.
   only; no behaviour change.
 
 ### Fixed
+
+- The soak test's warm-up plateau is now the thread-count maximum
+  stopping rising for ten samples, with that maximum as the baseline.
+  A stable low count could still be under-saturated (25 threads in
+  warm-up, then a bounded 33 for the whole measured run), and a
+  bounded pool oscillating between two levels never satisfied the
+  previous stability window. The end-of-run allowance, RSS slope and
+  zombie assertions are unchanged. Test change only; no program
+  behaviour change.
+
+- A panic inside an MCP call, request, message classification or one
+  batch slot no longer kills the serving thread or leaks call places:
+  the call is answered with an internal error, batch places are
+  returned on every path, a panicking batch slot fails as a command
+  error, and a failed serving-thread spawn is logged and uncounted
+  instead of panicking under the state lock. Regression tests cover a
+  panicking call, panicking batch slots, a panicking request followed
+  by a normal one, and a failed spawn. The soak test now saturates all
+  four call places before its warm-up plateau, and the thread baseline
+  is the plateau window maximum, so a one-thread dip in the last
+  warm-up sample does not read as growth; its leak assertions are
+  unchanged.
+
+- The awk pipe-flush test cases no longer race the pipe command's
+  exit. Both cases printed to a `cat <file>` command that never
+  reads its standard input, so whether the buffered print reached
+  the pipe before `cat` exited decided between success and a fatal
+  broken pipe (the same head passed one CI run and failed its
+  duplicate). The pipe commands now drain standard input after
+  reading the file, which keeps the flush-order assertion exact
+  and removes the scheduling race. Test change only; no program
+  behaviour change.
+
+- A forced single-process run on Linux no longer waits a full second
+  in teardown. Teardown freezes the process's other threads twice —
+  once when the outcome is reported and once at the end of the tree —
+  and the parking signal handler blocked its own signal while it ran,
+  so already-parked threads could never acknowledge the second
+  freeze, which then waited out its one-second bound on every run
+  (`true` measured at about 1,016 ms). The handler is now installed
+  with `SA_NODEFER`, so a parked thread re-enters it, acknowledges
+  again and parks again; containment, statuses and output are
+  unchanged, and single-process remains opt-in on Linux
+  (`LAJUSH_FORCE_SINGLE_PROCESS=1`), with the worker still the
+  default there.
 
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
@@ -277,6 +373,22 @@ published version.
   diffs statefully so embedded headers cannot spoof files or documentation
   credit, requires substantive qualified documentation, and recursively
   scans include, path, module and symlink targets.
+
+### Changed
+
+- MCP discovery is compact in two stages: `tools/list` carries short
+  tool and argument descriptions (the full reply drops from 2,838 to
+  about 2,112 bytes, roughly a quarter less context on every turn),
+  and the full semantics live in `docs/mcp.md`. Tool names, schemas,
+  required arguments and behaviour are unchanged; an end-to-end test
+  budgets the whole discovery reply so it cannot quietly bloat again.
+  The same change brings `src/mcp/http.rs` comments into code-comment
+  gate compliance (two-line blocks, `@param` on named parameters) with
+  behaviour-preserving rewrites of closure chains as explicit matches
+  and loops, and teaches the comment checker
+  (`scripts/check_code_comments.py`, with a unit test) to recognise a
+  Rust `move` closure as a parameter-bearing definition. No HTTP or
+  checker behaviour change is intended beyond that recognition.
 
 ### Added
 
