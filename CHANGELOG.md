@@ -209,8 +209,10 @@ published version.
   those names already stayed with the native program of the same
   name, so the bundled copies were unreachable from the shell. Date
   and time formatting call sites use the jiff 0.2 names for the same
-  types; no program behaviour change is intended, and the cold CLI
-  and binary-size effect is measured by the Linux benchmark gate.
+  types; no program behaviour change is intended. On Windows the
+  dropped `more` copy also removes the binary's only `user32.dll`
+  import (through crossterm), so `user32` leaves the delay-load list
+  and the PE delay-import gate expectations with it.
 
 - Startup work no longer carries a fixed 5 ms target: cold worker,
   cold single-process and warm MCP timing is measured in CI and the

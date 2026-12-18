@@ -2,11 +2,11 @@
 //!
 //! Delay-load the system DLLs that a plain `lajush run "true"` never
 //! calls, so the loader does not map them (or what they pull in, such
-//! as gdi32 behind user32) into either the parent or the worker
+//! as gdi32 behind a GUI DLL) into either the parent or the worker
 //! process at startup. Microsoft: `/DELAYLOAD:dllname` loads the DLL
 //! only on the first call to a function in it, and `delayimp.lib`
 //! must be linked for the delay-load helper. The same pattern is used
-//! by rustup's build.rs for user32/ws2_32 startup delay-loads.
+//! by rustup's build.rs for ws2_32 startup delay-loads.
 //!
 //! Deliberately not delay-loaded: kernel32/ntdll (the delay-load
 //! helper itself needs kernel32; ntdll is always present),
@@ -28,10 +28,10 @@ fn main() {
         return;
     }
     // winhttp: `fetch` on Windows only. ws2_32: std net / MCP HTTP.
-    // user32: keyboard layout / foreground window. version: file
+    // version: file
     // version info (update/install). mpr: WNetGetConnectionW (UNC).
     // userenv: profile directory (install).
-    for dll in ["winhttp.dll", "ws2_32.dll", "user32.dll", "version.dll", "mpr.dll", "userenv.dll"] {
+    for dll in ["winhttp.dll", "ws2_32.dll", "version.dll", "mpr.dll", "userenv.dll"] {
         println!("cargo::rustc-link-arg-bin=lajush=/DELAYLOAD:{dll}");
     }
     println!("cargo::rustc-link-arg-bin=lajush=delayimp.lib");
