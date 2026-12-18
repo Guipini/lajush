@@ -98,6 +98,20 @@ published version.
 
 ### Documentation
 
+- README benchmark labels corrected: the "With and without lajush"
+  table is now labelled before the table as lajush v0.0.1 measured
+  on 10 Dec 2026 (median of 7 rounds), the pinned v0.0.10 fastsh
+  comparison carries its 15 Dec 2026 UTC run date, the Linux
+  paragraph and its gaps paragraph are labelled as the v0.0.8
+  measurement of 12 Dec 2026 without the stale replacement
+  wording, an unlabelled bundled-process timing figure is replaced
+  by a sentence without a number, and the known-limitations opener
+  now states that it describes v0.0.10 rather than the status of
+  unreleased `dev` changes. Historical figures are stated not to
+  describe unreleased changes. No existing benchmark number was
+  changed and no new performance claim was added. Documentation
+  only; no behaviour change.
+
 - Documentation completeness audit corrections: `docs/releases.md`
   now states the current download bound (100 attempts with resume
   while progress continues, replacing the stale 20-attempt figure)
