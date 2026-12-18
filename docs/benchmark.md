@@ -55,6 +55,33 @@ Review date: 16 December 2026
 
 **No row is lost in this run:** lajush wins all 28. `true` measures the cost of a call itself: 0.246 ms here, against fastsh v1.4.2's 0.301 ms, 36.8 ms for a new Git Bash process and 275 ms for a new `pwsh` process.
 
+## Windows four-shell comparison method
+
+The `bench` workflow builds lajush from the checked-out source, downloads
+pinned fastsh v1.5.0 and verifies its SHA-256, and measures native Git
+Bash and PowerShell 7 on the same GitHub Windows runner. Pull requests
+touching the harness, workflow, landing page or product source run
+warm/process-cold at n=100 per lane and command, batch at n=50 and
+output at n=10. Manual dispatch runs warm/process-cold at n=1000, batch
+at n=50 and output at n=20.
+
+Warm means one persistent MCP server or shell per lane after an
+unmeasured warm-up. Process-cold means a fresh process per sample; MCP
+timing ends at the complete first response and excludes teardown, while
+native timing ends at process exit. Lanes rotate in counterbalanced
+batches. Failures are counted and never replaced; percentiles are
+nearest-rank over successful samples, with scheduled, attempted and
+failure counts beside them.
+
+Batch sends 20 unique echo results: one MCP `run_batch` call for lajush
+and fastsh, and 20 sequential warm-shell calls for Git Bash and
+PowerShell. Output runs `seq 1 100000` (`1..100000` in PowerShell) and
+measures returned text after timing. MCP servers may cap returned text;
+native shells return full stdout. Returned bytes divided by four is a
+token-size proxy, not a provider tokenizer count. The artifact records
+source SHA, start/finish UTC, versions, platform, method, raw samples
+and summary.
+
 ## Linux benchmark gate
 
 The `bench-linux` workflow runs on every push and pull request to

@@ -13,8 +13,8 @@ published version.
   native Git Bash and PowerShell 7, recording versions, date, method
   and returned-output size in its artifact. Pull requests touching
   the benchmark harness, workflow or landing page run it at n=100 in
-  CI; manual dispatch keeps n=1000. The landing page presents the
-  full measured comparison and product advantages.
+  CI (warm/cold n=100, batch n=50, output n=10); manual dispatch
+  keeps warm/cold n=1000, batch n=50 and output n=20.
 
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`

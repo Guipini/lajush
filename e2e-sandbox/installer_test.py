@@ -508,6 +508,12 @@ def check_pinned_route():
         got = workflow_triggers(text)
         check(f"{name} triggers do not duplicate push and pull request",
               got == want, str(got))
+    bench_text = (ROOT / ".github" / "workflows" / "bench.yml").read_text()
+    for needle in ('"tools/bench_fastsh.py"', '"site/index.html"',
+                   '"src/**"', "'100'", "'1000'", "--batch 25",
+                   "cancel-in-progress: ${{ github.event_name == "
+                   "'pull_request' }}"):
+        check(f"bench workflow pins {needle}", needle in bench_text)
     check("workflow trigger assertion catches unscoped push",
           workflow_triggers("on:\n  push:\n  pull_request:\n")
           == {"push": None, "pull_request": None}

@@ -153,6 +153,21 @@ class BatchArgument(unittest.TestCase):
             bench.batch_argument([])
 
 
+class ExtraValidators(unittest.TestCase):
+    def test_batch_requires_every_unique_result(self):
+        full = "\n".join(str(1000 + i) for i in range(1, 21))
+        self.assertTrue(bench.check_batch(full, False, None)[0])
+        self.assertFalse(bench.check_batch(full.rsplit("\n", 1)[0],
+                                           False, None)[0])
+
+    def test_output_native_complete_and_mcp_capped(self):
+        native = "\n".join(str(i) for i in range(1, 100001))
+        self.assertTrue(bench.check_output(native, False, None, True)[0])
+        self.assertFalse(bench.check_output("1\n2", False, None, True)[0])
+        self.assertTrue(bench.check_output(
+            "1\n[summary: cut]", False, None, False)[0])
+
+
 class FreshNative(unittest.TestCase):
     def test_failure_detail_carries_exit_and_stderr(self):
         with tempfile.TemporaryDirectory() as work:
@@ -264,7 +279,7 @@ class EndToEnd(unittest.TestCase):
         proc, raw, summary = self.run_harness(
             "gitbash", ["--git-bash", bash_path()])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertEqual(len(raw), 2 * 4 * 2 + 4)  # cells + batch/output
+        self.assertEqual(len(raw), 2 * 4 * 2 + 4)
         for row in raw:
             self.assertTrue(row["ok"], row)
             self.assertIn("out_chars", row)
@@ -274,6 +289,9 @@ class EndToEnd(unittest.TestCase):
         self.assertTrue(all(r["out_chars"] > 0 for r in grep_rows))
         cell = summary["summary"][f"gitbash|warm|{GREP[0]}"]
         self.assertGreater(cell["out_chars_p50"], 0)
+        batch = summary["summary"]["gitbash|batch|20x echo result"]
+        self.assertEqual((batch["scheduled"], batch["attempted"]), (2, 2))
+        self.assertGreater(batch["token_proxy_p50"], 0)
 
     @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"),
                          "pwsh lane tests are Windows-only")
