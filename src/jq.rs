@@ -136,8 +136,10 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 o.filter = Some(a.to_owned());
             } else if let Some(json) = positional_json {
                 let value = if json {
-                    jaq_json::read::parse_single(a.as_bytes())
-                        .map_err(|_| "invalid JSON text passed to --jsonargs".to_owned())?
+                    match jaq_json::read::parse_single(a.as_bytes()) {
+                        Ok(parsed) => parsed,
+                        Err(_) => return Err("invalid JSON text passed to --jsonargs".to_owned()),
+                    }
                 } else {
                     Val::from(a.to_owned())
                 };
@@ -476,7 +478,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let mut names: Vec<&str> = o.vars.iter().map(|(n, _)| n.as_str()).filter(|n| *n != "$ARGS").collect();
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in &o.vars {
+        if name != "$ARGS" {
+            names.push(name);
+        }
+    }
     names.push("$ARGS");
     let filter = match Compiler::default().with_funs(funs).with_global_vars(names).compile(modules) {
         Ok(f) => f,
@@ -500,7 +507,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         styles: jaq_json::write::Styles::default(),
         sep_space: !flat,
     };
-    let mut vars: Vec<Val> = o.vars.iter().filter(|(n, _)| n != "$ARGS").map(|(_, v)| v.clone()).collect();
+    let mut vars: Vec<Val> = Vec::new();
+    for (name, value) in &o.vars {
+        if name != "$ARGS" {
+            vars.push(value.clone());
+        }
+    }
     vars.push(args_value(&o));
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
