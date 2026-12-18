@@ -21,7 +21,12 @@ published version.
   architecture; the built-in updater's asset is chosen by the build's
   own architecture, so no update ever crosses architectures. The
   pinned v0.0.10 one-liners remain x64/x86_64 only until the pin moves
-  after the first release carrying the arm64 assets.
+  after the first release carrying the arm64 assets. The oracle golden
+  replay now pins `TZ=UTC`, the zone the goldens were recorded in, so it
+  no longer depends on the runner's local time zone (the Windows arm64
+  runner is not on UTC); the seamless-update end-to-end tests use the
+  binary under test as the old install on aarch64, where no earlier
+  release binary exists.
 
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
