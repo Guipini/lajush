@@ -605,8 +605,7 @@ struct InputState {
 }
 
 impl InputState {
-    /// The number of the line starting at `pos` (no earlier than the last
-    /// one asked for).
+    /// @param block: buffer. @param pos: line start offset.
     fn line_no(&mut self, block: &[u8], pos: usize) -> u64 {
         self.lines += memchr::memchr_iter(self.delim, &block[self.counted..pos]).count() as u64;
         self.counted = pos;
@@ -887,11 +886,16 @@ impl<'a, W: Write> Search<'a, W> {
     /// @param block: buffer. @param from: first whole line offset.
     /// @param name: shown name. @param st: input state.
     fn block(&mut self, block: &[u8], from: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
-        let swapped: Vec<u8> = if self.o.null_data {
-            block.iter().map(|b| match b { 0 => b'\n', b'\n' => 0, _ => *b }).collect()
-        } else {
-            Vec::new()
-        };
+        let mut swapped: Vec<u8> = Vec::new();
+        if self.o.null_data {
+            for byte in block {
+                swapped.push(match byte {
+                    0 => b'\n',
+                    b'\n' => 0,
+                    _ => *byte,
+                });
+            }
+        }
         let hay: &[u8] = if self.o.null_data { &swapped } else { block };
         let max = self.o.max_count;
         let maxed = |st: &InputState| max == Some(st.selected);
@@ -1329,8 +1333,10 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
             if arg.contains('m') {
                 let at = arg.find('m').unwrap_or(0);
                 let value = if at + 1 < arg.len() { Some(&arg[at + 1..]) } else { args.get(i).copied() };
-                if value.is_some_and(|v| parse_max_count(v).is_err()) {
-                    break;
+                if let Some(v) = value {
+                    if parse_max_count(v).is_err() {
+                        break;
+                    }
                 }
             }
         }
@@ -1339,19 +1345,31 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
                 break;
             }
         }
-        if arg == "--binary-files" && args.get(i).is_some_and(|k| !matches!(*k, "binary" | "text" | "without-match")) {
-            break;
+        if arg == "--binary-files" {
+            if let Some(kind) = args.get(i) {
+                if !matches!(*kind, "binary" | "text" | "without-match") {
+                    break;
+                }
+            }
         }
         if let Some(value) = arg.strip_prefix("--max-count=") {
             if parse_max_count(value).is_err() {
                 break;
             }
         }
-        if matches!(arg, "-d" | "--directories") && args.get(i).is_some_and(|v| !matches!(*v, "read" | "recurse" | "skip" | "r" | "s")) {
-            break;
+        if matches!(arg, "-d" | "--directories") {
+            if let Some(action) = args.get(i) {
+                if !matches!(*action, "read" | "recurse" | "skip" | "r" | "s") {
+                    break;
+                }
+            }
         }
-        if matches!(arg, "-A" | "-B" | "-C") && args.get(i).is_some_and(|v| context_length(v).is_err()) {
-            break;
+        if matches!(arg, "-A" | "-B" | "-C") {
+            if let Some(value) = args.get(i) {
+                if context_length(value).is_err() {
+                    break;
+                }
+            }
         }
         if arg.starts_with("--file=") {
             let file = &arg["--file=".len()..];
@@ -1367,7 +1385,13 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
                     count += 1;
                 }
             }
-            if count != 1 && !SPEC.long.iter().any(|(n, _)| *n == wanted) {
+            let mut exact = false;
+            for entry in SPEC.long {
+                if entry.0 == wanted {
+                    exact = true;
+                }
+            }
+            if count != 1 && !exact {
                 break;
             }
         }

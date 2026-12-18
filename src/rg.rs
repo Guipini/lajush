@@ -493,18 +493,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
                         None => false,
                     }
                 }
-                let rgb = |v: &str| {
+                /// @param v: red,green,blue values.
+                fn rgb(v: &str) -> bool {
                     let mut n = 0;
                     for part in v.split(',') {
                         n += 1;
-                        if !(part.parse::<u8>().is_ok()
-                            || part.strip_prefix("0x").is_some_and(|h| u8::from_str_radix(h, 16).is_ok()))
-                        {
+                        let hex_ok = match part.strip_prefix("0x") {
+                            Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
+                            None => false,
+                        };
+                        if !(part.parse::<u8>().is_ok() || hex_ok) {
                             return false;
                         }
                     }
                     n == 3
-                };
+                }
                 let valid = (parts.len() >= 2 && parts[1].eq_ignore_ascii_case("none") || parts.len() == 3)
                     && matches!(parts[0].to_ascii_lowercase().as_str(), "path" | "line" | "column" | "match")
                     && (parts[1].eq_ignore_ascii_case("none")
