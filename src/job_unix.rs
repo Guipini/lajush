@@ -623,9 +623,7 @@ pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
         extras.extend(fresh);
         if round == 3 {
             kill_processes(&extras);
-            if !confirm_extras_gone(me, worker, &extras) {
-                complete = false;
-            }
+            confirm_extras_gone(me, worker, &extras);
             complete = false;
         }
     }
@@ -714,8 +712,11 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         };
         let worker_children = match child_pids_checked(worker) {
             Some(children) => children,
-            None if matches!(proc_stat_checked(worker), StatRead::Gone | StatRead::Parsed(stat) if stat.zombie) => Vec::new(),
-            None => return (extras, false),
+            None => match proc_stat_checked(worker) {
+                StatRead::Gone => Vec::new(),
+                StatRead::Parsed(stat) if stat.zombie => Vec::new(),
+                _ => return (extras, false),
+            },
         };
         let mut queue: Vec<u32> = worker_children;
         for pid in own_children {
