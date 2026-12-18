@@ -8,6 +8,15 @@ published version.
 
 ### Added
 
+- `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
+  a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
+  (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
+  quoted again even with `-r`; previously accepted and ignored, so
+  the output differed from jq) and `--unbuffered` (flush after each
+  output; previously an unknown option). The differential test
+  against native `grep`/`jq`/`rg` covers the new modes on a
+  non-ASCII fixture.
+
 - GNU-style flags agents commonly write are now accepted by the
   built-ins instead of failing with a usage error: `grep -I`, `-a`,
   `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
