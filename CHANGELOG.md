@@ -8,6 +8,14 @@ published version.
 
 ### Added
 
+- Silent 18-second product video (no audio, English text) under
+  `site/assets/video/` with a poster frame, embedded in the landing
+  page hero and linked from the README poster. The Pages workflow now
+  also deploys on pushes to `dev` that touch `site/**` or the workflow
+  itself, alongside manual dispatch, so a merged site change deploys
+  once GitHub Pages is enabled. Documentation, site and workflow
+  change only; no program behaviour change.
+
 - GNU-style flags agents commonly write are now accepted by the
   built-ins instead of failing with a usage error: `grep -I`, `-a`,
   `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
