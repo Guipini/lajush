@@ -8,6 +8,11 @@
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
 
+[![Watch the silent 18-second lajush demo: warm MCP speed and capped output](site/assets/video/lajush-poster.png)](https://untadotmy.github.io/lajush/assets/video/lajush.mp4)
+
+Silent 18-second demo (no audio): warm MCP `true` p50 0.073 ms, capped
+output 588,895 B → 4,218 B. Select the poster to open the MP4.
+
 A fast, native command runner for AI agents on Windows (and, newer, Linux). One Rust executable runs bash command lines in a bash-compatible shell kept warm in the MCP core process itself (no worker process), with built-ins that start no new process per command, and serves them over MCP as two tools, `run` and `run_batch`.
 
 ## Install

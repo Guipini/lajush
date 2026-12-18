@@ -287,7 +287,7 @@ class CodeCommentGateTests(unittest.TestCase):
     def test_suffix_and_special_name_coverage(self):
         for name in ("x.inc", "x.vue", "x.zig", "x.psm1", "x.bat", "x.svelte", "x.astro", "x.sql", "x.css", "x.html", "x.jsonc", "x.dart", "x.scala", "x.lua", "x.foobar", "Makefile", "Dockerfile", ".rs", "x.rs.md", "x.rs "):
             self.assertTrue(CHECKER.is_source(Path(name)), name)
-        for name in ("x.json", "x.csv", "x.lock", "x.probes", "LICENSE"):
+        for name in ("x.json", "x.csv", "x.lock", "x.probes", "LICENSE", "x.mp4", "x.mov", "x.webm", "x.mp3", "x.wav", "x.ogg"):
             self.assertFalse(CHECKER.is_source(Path(name)), name)
         self.assertIn("C002", self.codes(self.scan("x.sql", "-- Summary explains logic.\nselect 1;\n")))
         self.assertIn("C002", self.codes(self.scan("x.bat", "REM Summary explains logic.\necho ok\n")))

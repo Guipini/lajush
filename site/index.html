@@ -67,6 +67,10 @@ h1 .warm{color:var(--term-ember)}
 .dl{display:inline-flex;align-items:center;min-height:2.75rem;color:var(--term-ink);
   font-family:var(--mono);font-size:.9375rem;font-weight:700}
 .dl:hover{color:var(--term-ember)}
+.demo{margin:2rem 0 0;max-width:56rem}
+.demo video{display:block;width:100%;aspect-ratio:16/9;height:auto;border:1px solid rgb(246 241 231/.25);border-radius:0;background:#000}
+.demo figcaption{margin-top:.75rem;font-family:var(--mono);font-size:.875rem;color:var(--term-muted)}
+.demo figcaption a{color:var(--term-ink);font-weight:700}
 .ledger{display:grid;grid-template-columns:1.5fr .7fr 1.5fr .55fr;margin:2.5rem 0 0;
   border-top:2px solid var(--term-ink);font-family:var(--mono)}
 .ledger div{padding:.75rem 1rem .25rem 0}
@@ -191,6 +195,13 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
         <a class="btn" href="https://github.com/UntaDotMy/lajush#install">Install lajush</a>
         <a class="dl" href="https://github.com/UntaDotMy/lajush/releases">Download v0.0.10 ↓</a>
       </div>
+      <figure class="demo">
+        <video autoplay muted loop playsinline controls preload="metadata" poster="assets/video/lajush-poster.png" aria-label="Silent 18-second lajush demo: warm MCP speed and capped output">
+          <source src="assets/video/lajush.mp4" type="video/mp4">
+          <a href="assets/video/lajush.mp4">Watch the silent lajush demo (MP4, 18 seconds, no audio)</a>
+        </video>
+        <figcaption>Warm MCP <code>true</code> p50 0.073 ms · capped output 588,895 B → 4,218 B · silent 18-second demo, no audio. <a href="assets/video/lajush.mp4">Open the MP4</a></figcaption>
+      </figure>
       <dl class="ledger">
         <div><dt>Warm shell</dt><dd>Built-ins spawn no process</dd></div>
         <div><dt>Version</dt><dd>v0.0.10</dd></div>
