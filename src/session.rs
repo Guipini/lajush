@@ -147,13 +147,25 @@ pub struct Session {
     /// [`Session::single_forked_early`] session still running on its
     /// placeholder, until [`Session::set_config`] attaches the real one.
     config_attached: bool,
+    /// Whether the caller armed the orphan guard before the worker started.
+    orphan_guard: bool,
 }
 
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, false);
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: true, fork: false, config_attached: true }
+        Self {
+            config,
+            program,
+            current,
+            retired: Vec::new(),
+            next_id: 1,
+            spare: true,
+            fork: false,
+            config_attached: true,
+            orphan_guard: false,
+        }
     }
 
     /// Starts a worker, or reports when it never starts instead of failing
@@ -172,7 +184,17 @@ impl Session {
 
     /// A session with no worker yet: one starts with the first call.
     pub fn cold(config: Config, program: WorkerProgram) -> Self {
-        Self { config, program, current: None, retired: Vec::new(), next_id: 1, spare: true, fork: false, config_attached: true }
+        Self {
+            config,
+            program,
+            current: None,
+            retired: Vec::new(),
+            next_id: 1,
+            spare: true,
+            fork: false,
+            config_attached: true,
+            orphan_guard: false,
+        }
     }
 
     /// @param config: session settings. @param program: worker program; caller stops and waits first.
@@ -183,7 +205,17 @@ impl Session {
     /// @param config: session settings. @param program: worker program, forked at once before output locks; caller must be single-threaded.
     pub fn single_forked(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, true);
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: true }
+        Self {
+            config,
+            program,
+            current,
+            retired: Vec::new(),
+            next_id: 1,
+            spare: false,
+            fork: true,
+            config_attached: true,
+            orphan_guard: false,
+        }
     }
 
     /// Like [`Session::single_forked`], but the worker starts before the
@@ -194,13 +226,14 @@ impl Session {
     /// before the config is attached. The placeholder's frame limit is the
     /// real one (see [`Config::frame_limit_from_env`]), so the frames the
     /// worker is sent are sized right from the start.
-    pub fn single_forked_early(frame_limit: u32, program: WorkerProgram) -> Self {
+    /// @param frame_limit: frame limit. @param program: worker program. @param orphan_guard: caller armed it before this call.
+    pub fn single_forked_early(frame_limit: u32, program: WorkerProgram, orphan_guard: bool) -> Self {
         // Spawn first: building the placeholder (`Config::default()` reads
         // the processor count and the temp folder) then overlaps the
         // worker's start instead of preceding the fork.
         let current = Self::spawn_first(&program, frame_limit, true);
         let config = Config { frame_limit, ..Config::default() };
-        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: false }
+        Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: false, orphan_guard }
     }
 
     /// Attaches the config a [`Session::single_forked_early`] session runs
@@ -260,9 +293,9 @@ impl Session {
     /// each worker (current and retired alike) before the session is
     /// dropped. Never use from a long-lived server.
     pub fn release_clean(self) {
-        let Self { current, retired, .. } = self;
+        let Self { current, retired, orphan_guard, .. } = self;
         if let Some(worker) = current {
-            worker.release();
+            worker.release(orphan_guard);
         }
         drop(retired);
     }
@@ -786,7 +819,8 @@ impl Worker {
     /// exits right after, so no zombie is left behind in a long-lived
     /// process. Only use where the caller exits at once (see
     /// [`Session::release_clean`]).
-    fn release(mut self) {
+    /// @param orphan_guard: caller armed the subreaper guard before the worker started.
+    fn release(mut self, orphan_guard: bool) {
         crate::startup_trace::mark("session-release-begin");
         // Alone means the job holds only the worker itself (and, on
         // Windows, the console host of its hidden console: the worker is
@@ -796,14 +830,37 @@ impl Worker {
         // stop+wait, the 1.4-2.0 ms teardown segment of #26). An
         // unreadable list, or an extra process that is not conhost,
         // counts as not alone: stopping a worker needlessly is cheaper
-        // than letting work it started outlive the call.
-        let ids = self.job.process_ids();
-        let alone = ids.as_ref().is_ok_and(|ids| releasable(ids, self.child.id(), crate::job::is_console_host));
+        // than letting work it started outlive the call. On Linux with
+        // the orphan guard armed, the bounded children proof answers
+        // instead of the full `/proc` session scan, and extras it names
+        // (orphaned or daemonized leftovers included) are ended before
+        // the worker stops; any doubt falls back to the scan.
+        let mut ids = None;
+        let mut bounded = false;
+        let alone = match if orphan_guard { crate::job::bounded_extras(self.child.id(), &[]) } else { None } {
+            Some(extras) => {
+                bounded = true;
+                if extras.is_empty() {
+                    crate::job::resume_process(self.child.id());
+                    true
+                } else {
+                    crate::job::kill_processes(&extras);
+                    false
+                }
+            }
+            None => {
+                let listed = self.job.process_ids();
+                let alone = listed.as_ref().is_ok_and(|ids| releasable(ids, self.child.id(), crate::job::is_console_host));
+                ids = Some(listed);
+                alone
+            }
+        };
         crate::startup_trace::mark("session-release-alone-checked");
+        crate::startup_trace::mark(if bounded { "session-release-bounded" } else { "session-release-scan" });
         if !alone {
             crate::startup_trace::mark("session-release-not-alone");
             if crate::startup_trace::is_enabled()
-                && let Ok(ids) = &ids
+                && let Some(Ok(ids)) = &ids
             {
                 for &id in ids.iter().filter(|&&id| id != self.child.id()) {
                     let name = crate::job::image_basename(id).unwrap_or_else(|| "unknown".to_string());

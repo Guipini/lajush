@@ -1,8 +1,8 @@
 # Command-line reference
 
-Status: current for v0.0.10
+Status: current for v0.0.10, except the unreleased Linux bounded release proof noted under `run`
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 19 December 2026
 
 ## Commands
 
@@ -22,6 +22,8 @@ Review date: 16 December 2026
 ## `run`
 
 Options: `--cwd <dir>`, `--cap <bytes>`, `--timeout-ms <ms>` and `--file <path>`. Use `--` before a command that begins with an option-like word. `--file -` reads the command line from standard input. The default timeout is one day. A cap of `0` disables output cutting; otherwise the first and last parts of each stream remain and a named file holds the complete stream. Without `--file -`, the command receives standard input. Exit status is the command status, `124` for timeout, `125` when the command cannot run, `137` when the shell is killed, `141` for a closed output pipe and `2` for another output-write failure.
+
+On Linux, a clean `run` releases its worker only after proving nothing the command started is still running. Before the worker starts, the one-shot CLI process marks itself a child subreaper when it has no children yet, so work orphaned by an intermediate parent — including a daemon that starts its own session — is reparented to the CLI instead of init. The proof then walks only the worker's children tree and the CLI's own children, twice, with the worker stopped, instead of scanning every process in `/proc`; leftovers it names are ended before the worker stops. Any doubt — the guard could not be armed, a task list cannot be read, or the worker is no longer the CLI's child — falls back to the full session scan. This is containment of leftovers, not a sandbox: a command runs with the user's authority and can ask another service manager to start work outside the tree, as the security model states. Limit: this bounded proof is unreleased and absent from the published v0.0.10 program until a later release.
 
 ## `run_batch`
 

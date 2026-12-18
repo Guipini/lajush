@@ -8,7 +8,10 @@
 //! in a Windows job does. Ending the job sends `SIGKILL` to every such
 //! process, found in `/proc`, and to the session's process group. A daemon
 //! (whose parent has ended, so it moved to init) leaves the job, as a process
-//! that breaks away from a Windows job does.
+//! that breaks away from a Windows job does. The one-shot CLI release is the
+//! exception: [`arm_orphan_guard`] makes it a subreaper before the worker
+//! starts, so orphans and daemons reparent to it and [`bounded_extras`] can
+//! prove the worker alone from the children tree instead of scanning `/proc`.
 //!
 //! The kill-on-close half of a Windows job is [`watch_parent`]: a process
 //! whose parent ends (the server that owned its job) ends its own session.
@@ -498,19 +501,145 @@ fn all_pids() -> io::Result<Vec<u32>> {
 /// Children of `pid` from every thread's children file.
 /// @param pid: process whose children are listed.
 pub(crate) fn child_pids(pid: u32) -> Vec<u32> {
+    collect_children(pid, false).unwrap_or_default()
+}
+
+/// Children of `pid`, or `None` when any task list cannot be read.
+/// @param pid: process whose children are listed.
+#[cfg(target_os = "linux")]
+fn child_pids_checked(pid: u32) -> Option<Vec<u32>> {
+    collect_children(pid, true)
+}
+
+/// Children of `pid`; `strict` fails closed on any unreadable task list.
+/// @param pid: process whose children are listed. @param strict: fail on unreadable lists.
+fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
     let mut children = Vec::new();
-    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-        for task in tasks.flatten() {
-            if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
-                for field in text.split_whitespace() {
-                    if let Ok(child) = field.parse::<u32>() {
-                        children.push(child);
-                    }
-                }
+    let tasks = match std::fs::read_dir(format!("/proc/{pid}/task")) {
+        Ok(tasks) => tasks,
+        Err(_) if strict => return None,
+        Err(_) => return Some(children),
+    };
+    for task in tasks {
+        let task = match task {
+            Ok(task) => task,
+            Err(_) if strict => return None,
+            Err(_) => continue,
+        };
+        let text = match std::fs::read_to_string(task.path().join("children")) {
+            Ok(text) => text,
+            Err(_) if strict => return None,
+            Err(_) => continue,
+        };
+        for field in text.split_whitespace() {
+            match field.parse::<u32>() {
+                Ok(child) => children.push(child),
+                Err(_) if strict => return None,
+                Err(_) => {}
             }
         }
     }
-    children
+    Some(children)
+}
+
+/// Marks this process a subreaper for a bounded release proof, if childless.
+/// The caller must arm this before the worker starts and exit soon after.
+#[cfg(target_os = "linux")]
+pub fn arm_orphan_guard() -> bool {
+    let me = std::process::id();
+    child_pids_checked(me).is_some_and(|children| children.is_empty())
+        && set_child_subreaper()
+        && child_pids_checked(me).is_some_and(|children| children.is_empty())
+}
+
+/// Off Linux there is no subreaper mark, so the full scan stays in use.
+#[cfg(not(target_os = "linux"))]
+pub fn arm_orphan_guard() -> bool {
+    false
+}
+
+/// Running extras below `worker` or orphaned to this process; `None` falls back.
+/// @param worker: worker pid, left stopped on `Some`. @param baseline: own children to ignore.
+#[cfg(target_os = "linux")]
+pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
+    let me = std::process::id();
+    let stat = proc_stat_light(worker)?;
+    if stat.parent != me || stat.zombie {
+        return None;
+    }
+    stop_process(worker);
+    let (extras, complete) = bounded_passes(me, worker, baseline);
+    if complete {
+        Some(extras)
+    } else {
+        kill_processes(&extras);
+        resume_process(worker);
+        None
+    }
+}
+
+/// Off Linux the bounded proof is unavailable and the caller scans instead.
+/// @param worker: worker pid. @param baseline: own children to ignore.
+#[cfg(not(target_os = "linux"))]
+pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
+    None
+}
+
+/// Bounded passes over the worker tree and orphans reparented to `me`.
+/// @param me: subreaper pid. @param worker: worker pid. @param baseline: own children to ignore.
+#[cfg(target_os = "linux")]
+fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
+    let mut extras: Vec<u32> = Vec::new();
+    for pass in 0..4 {
+        let before = extras.len();
+        let (Some(worker_children), Some(own_children)) = (child_pids_checked(worker), child_pids_checked(me)) else {
+            return (extras, false);
+        };
+        let mut queue: Vec<u32> = worker_children;
+        queue.extend(own_children.into_iter().filter(|pid| *pid != worker && !baseline.contains(pid)));
+        queue.extend(extras.iter().copied());
+        let mut expanded: Vec<u32> = Vec::new();
+        while let Some(pid) = queue.pop() {
+            if pid == me || pid == worker || baseline.contains(&pid) || expanded.contains(&pid) {
+                continue;
+            }
+            expanded.push(pid);
+            if !extras.contains(&pid) {
+                let Some(stat) = proc_stat_light(pid) else { continue };
+                if stat.zombie {
+                    continue;
+                }
+                extras.push(pid);
+                stop_process(pid);
+            }
+            match child_pids_checked(pid) {
+                Some(children) => queue.extend(children),
+                None if pid_gone(pid) => {}
+                None => return (extras, false),
+            }
+        }
+        if pass > 0 && extras.len() == before {
+            return (extras, true);
+        }
+    }
+    (extras, true)
+}
+
+/// Resumes process `pid` stopped by [`bounded_extras`].
+/// @param pid: process to resume.
+pub fn resume_process(pid: u32) {
+    if let Ok(id) = i32::try_from(pid) {
+        // SAFETY: plain arguments.
+        unsafe { libc::kill(id, libc::SIGCONT) };
+    }
+}
+
+/// Ends every process in `pids`.
+/// @param pids: processes to end.
+pub fn kill_processes(pids: &[u32]) {
+    for &pid in pids {
+        kill_process(pid);
+    }
 }
 
 /// Running processes in `session` and their nested-session descendants.
@@ -1020,6 +1149,29 @@ mod tests {
         assert!(parse_stat_light(b"1234 (sh) S one 2 3").is_none(), "not a number");
         assert!(parse_stat_light(b"1234 (sh) S 1 group 3").is_none(), "the group is not a number");
         assert!(parse_stat_light(b"1234 sh) S 1 2 3").is_none(), "no opening parenthesis");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bounded_extras_cover_the_session_scan() {
+        let baseline = child_pids(std::process::id());
+        let job = Job::new().unwrap();
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30 & setsid sleep 30 & wait"]).stdout(Stdio::null());
+        prepare(&mut command);
+        let mut child = command.spawn().unwrap();
+        job.assign(&child).unwrap();
+        assert!(wait_for(|| job.active_processes().unwrap() == 3), "sh and both sleeps: {:?}", job.process_ids());
+        let bounded = bounded_extras(child.id(), &baseline).expect("bounded proof");
+        let scanned: Vec<u32> = in_session(child.id() as i32).unwrap().into_iter().filter(|pid| *pid != child.id()).collect();
+        assert_eq!(scanned.len(), 2, "both sleeps in the session scan: {scanned:?}");
+        assert!(scanned.iter().all(|pid| bounded.contains(pid)), "bounded {bounded:?} misses scanned {scanned:?}");
+        assert!(!bounded.contains(&child.id()), "the worker is not an extra: {bounded:?}");
+        resume_process(child.id());
+        job.terminate(1).unwrap();
+        child.wait().unwrap();
+        assert!(bounded_extras(u32::MAX, &[]).is_none(), "no such worker falls back");
+        assert!(bounded_extras(std::process::id(), &[]).is_none(), "a non-child worker falls back");
     }
 
     #[test]

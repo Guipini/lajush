@@ -534,6 +534,36 @@ fn run_starts_its_worker_by_forking() {
     let err = text(&out.stderr);
     assert!(err.contains("session-forked"), "no fork mark in trace: {err}");
     assert!(err.contains("worker-ready"), "no worker-ready mark in trace: {err}");
+    assert!(err.contains("session-release-bounded"), "clean release did not use the bounded proof: {err}");
+}
+
+/// Work a clean call leaves behind through an external `sh` ends with the
+/// run, whether it stays in the worker's session as an orphan or daemonizes
+/// into a session of its own: the orphan guard reparents both to the CLI,
+/// whose bounded release proof names and ends them.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_ends_orphaned_and_daemonized_work_left_by_a_clean_call() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_daemon_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, command) in [
+        ("orphan", format!("sh -c '(sleep 2; echo late > \"{}/orphan.txt\") >/dev/null 2>&1 & echo started'", dir.display())),
+        (
+            "daemon",
+            format!(
+                "sh -c 'setsid sh -c \"(sleep 2; echo late > \\\"{}/daemon.txt\\\") >/dev/null 2>&1 &\" >/dev/null 2>&1; echo started'",
+                dir.display()
+            ),
+        ),
+    ] {
+        let out = run_with(&["run", &command], None);
+        assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "started\n".to_owned()), "{name}: {}", text(&out.stderr));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!dir.join("orphan.txt").exists(), "orphaned work outlived lajush");
+    assert!(!dir.join("daemon.txt").exists(), "daemonized work outlived lajush");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Startup trace v2 (#26 P0): every line carries pid and epoch_ms with

@@ -246,13 +246,15 @@ pub fn run(args: &[&str]) -> u8 {
         Some((file, raw)) => (Some(file), Some(raw)),
         None => (None, None),
     };
+    let orphan_guard = crate::job::arm_orphan_guard();
+    crate::startup_trace::mark(if orphan_guard { "cli-orphan-guard" } else { "cli-orphan-guard-none" });
     let (mut backend, stdin) = match crate::single_process::try_start(&command, args.cwd.as_deref(), stdin_file, frame_limit) {
         crate::single_process::Start::Single(single) => (RunBackend::Single(single), None),
         crate::single_process::Start::Worker(stdin_file) => {
             if let Some(raw) = stdin_raw {
                 program.envs.push((crate::worker::STDIN_VAR.into(), raw.to_string().into()));
             }
-            (RunBackend::Worker(Box::new(Session::single_forked_early(frame_limit, program))), stdin_file)
+            (RunBackend::Worker(Box::new(Session::single_forked_early(frame_limit, program, orphan_guard))), stdin_file)
         }
     };
     crate::startup_trace::mark("cli-session");

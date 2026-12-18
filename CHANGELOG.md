@@ -8,6 +8,14 @@ published version.
 
 ### Added
 
+- On Linux, a clean `lajush run` now proves its worker alone from the
+  bounded children tree instead of scanning every process in `/proc`:
+  the one-shot CLI marks itself a child subreaper before the worker
+  starts, so orphaned and daemonized leftovers reparent to it and are
+  named and ended by the release proof. Any doubt falls back to the
+  full session scan. Cold-path containment change only; no parity or
+  speed claim beyond the measured CI lanes.
+
 - The Linux benchmark gate now also measures a cold `awk` sum against
   native `awk`, runs fault-injection checks in CI (timeout and
   background containment, bad configuration, broken pipe, mixed

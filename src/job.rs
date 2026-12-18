@@ -441,6 +441,29 @@ pub fn image_basename(pid: u32) -> Option<String> {
     Some(image.rsplit(['\\', '/']).next().unwrap_or(&image).to_string())
 }
 
+/// Windows jobs list their processes directly; no orphan guard is armed.
+pub fn arm_orphan_guard() -> bool {
+    false
+}
+
+/// Windows has no bounded children proof; the caller lists the job instead.
+/// @param worker: worker pid. @param baseline: own children to ignore.
+pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
+    None
+}
+
+/// Nothing is stopped by a bounded proof on Windows, so nothing resumes.
+/// @param pid: process to resume.
+pub fn resume_process(_pid: u32) {}
+
+/// Ends every process in `pids`.
+/// @param pids: processes to end.
+pub fn kill_processes(pids: &[u32]) {
+    for &pid in pids {
+        let _ = terminate_process(pid, 1);
+    }
+}
+
 /// Whether process `pid` is the Windows console host itself: its image
 /// is `%SystemRoot%\System32\conhost.exe`, not merely a program with
 /// that name. A console worker started `CREATE_NO_WINDOW` has this
