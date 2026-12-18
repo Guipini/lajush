@@ -290,10 +290,8 @@ impl Service {
                 }
                 None => false,
             };
-            if gone {
-                if let Some(session) = sessions.remove(&id) {
-                    expired.push(session);
-                }
+            if gone && let Some(session) = sessions.remove(&id) {
+                expired.push(session);
             }
         }
         expired
@@ -312,14 +310,14 @@ impl Session {
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
         // @param line: buffer the next message is appended to.
-        let read = (move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
+        let read = move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
             Ok(message) => {
                 line.extend_from_slice(&message);
                 line.push(b'\n');
                 Ok(message.len() + 1)
             }
             Err(_) => Ok(0),
-        });
+        };
         let input: ReadLine = Box::new(read);
         let waiting: Arc<Mutex<HashMap<String, Sender<Vec<u8>>>>> = Arc::default();
         let output = Box::new(Answers { waiting: waiting.clone(), line: Vec::new() });
