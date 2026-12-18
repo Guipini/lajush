@@ -319,8 +319,6 @@ def main():
         env["APPDATA"] = os.path.join(home, "AppData", "Roaming")
     else:
         env["HOME"] = home
-    # Fixture builds carry no attestation: stub a verifying gh, as
-    # apply re-verifies a staged update before swapping to it.
     fake_gh_dir = os.path.join(work, "fake-gh")
     os.makedirs(fake_gh_dir, exist_ok=True)
     if os.name == "nt":

@@ -117,8 +117,7 @@ function Get-Download($Url, $Destination) {
     }
 }
 
-# Fails closed, bounded at 120 seconds like the built-in updater,
-# so a hung gh installs nothing instead of hanging the installer.
+# @param $File - downloaded program, verified fail-closed within 120 seconds.
 function Invoke-AttestationVerify($File) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $gh) {

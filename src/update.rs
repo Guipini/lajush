@@ -1263,8 +1263,6 @@ mod tests {
         assert!(!fetch_may_retry(false, 1, Duration::from_secs(1), true), "a body fetch is one invocation");
     }
 
-    /// Two stagers of one release download once (#25): the second finds it staged.
-    /// The staged copy is accepted only when its attestation verifies.
     #[test]
     fn staging_the_same_release_twice_downloads_once() {
         let (_dir, root) = layout_prefix("stage_lock");
@@ -1345,8 +1343,6 @@ mod tests {
         assert_eq!(next_check_in(Some(Ok(five_minutes)), five_minutes), Duration::ZERO);
     }
 
-    /// Hourly by default; `LAJUSH_UPDATE_CHECK_SECS` sets 5 minutes to a week.
-    /// A bad value names the variable instead of falling back silently.
     #[test]
     fn the_update_check_runs_once_an_hour_by_default_and_is_configurable() {
         assert_eq!(CHECK_EVERY, Duration::from_secs(60 * 60));
@@ -1579,8 +1575,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&_dir);
     }
 
-    /// Launcher bash/sh copies are made sure to exist as launcher copies.
-    /// A foreign file of that name is left alone.
     #[test]
     fn copies_beside_the_launcher_are_made_sure_to_exist() {
         let (dir, root) = layout_prefix("copies_layout");
