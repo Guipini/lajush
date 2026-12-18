@@ -46,9 +46,8 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::sync::OnceLock;
 
-/// Names that stay with the native program of the same name: their output
-/// is compatible enough, agents rarely need the GNU form, and they are not
-/// bundled at all, so the binary carries no copy of them.
+/// Names that stay with the native program of the same name, unbundled:
+/// their output is compatible enough, and agents rarely need the GNU form.
 pub const NATIVE_NAMES: &[&str] = &["hostname", "whoami", "more"];
 
 type BundledFn = fn(Vec<OsString>) -> i32;

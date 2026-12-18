@@ -14,9 +14,7 @@ readme = "README.md"
 brush-builtins = "0.3"
 brush-core = "0.6"
 brush-coreutils-builtins = { version = "0.2", features = [
-    # Every bundled command except those built in natively (wc, tail, uniq)
-    # and hostname/whoami/more, which stay with the native program of the
-    # same name (bundled::NATIVE_NAMES), so bundling them only added size.
+    # Every bundled command except those now built in natively (wc, tail, uniq).
     "coreutils.arch",
     "coreutils.base32",
     "coreutils.base64",
@@ -98,13 +96,9 @@ flate2 = "1.1.11"
 jaq-core = "3.1.2"
 jaq-json = "2.0.3"
 jaq-std = "3.0.4"
-# Pinned to the jiff already in the tree through brush-core, jaq-std and
-# uucore: a second jiff major would ship two datetime stacks (and two
-# tzdb copies) in one binary. Move when those crates move.
 jiff = "0.2.46"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 memchr = "2"
-# As jiff above: the version uu_date/uu_touch already bring in.
 parse_datetime = "0.16.0"
 regex-automata = "0.4"
 regex-syntax = "0.8"
