@@ -142,7 +142,10 @@ fn scan_into(
                     if *g == *l
                         || matches!(
                             (*g, *l),
-                            ("color", "colour") | ("colour", "color") | ("fixed-regexp", "fixed-strings") | ("fixed-strings", "fixed-regexp")
+                            ("color", "colour")
+                                | ("colour", "color")
+                                | ("fixed-regexp", "fixed-strings")
+                                | ("fixed-strings", "fixed-regexp")
                         )
                     {
                         alias = true;

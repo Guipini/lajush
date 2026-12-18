@@ -76,7 +76,10 @@ const TYPES: &[(&str, &[&str])] = &[
     ("coffeescript", &["*.coffee"]),
     ("config", &["*.cfg", "*.conf", "*.config", "*.ini"]),
     ("coq", &["*.v"]),
-    ("cpp", &["*.[ChH]", "*.[ChH].in", "*.[ch]pp", "*.[ch]pp.in", "*.[ch]xx", "*.[ch]xx.in", "*.cc", "*.cc.in", "*.hh", "*.hh.in", "*.inl"]),
+    (
+        "cpp",
+        &["*.[ChH]", "*.[ChH].in", "*.[ch]pp", "*.[ch]pp.in", "*.[ch]xx", "*.[ch]xx.in", "*.cc", "*.cc.in", "*.hh", "*.hh.in", "*.inl"],
+    ),
     ("creole", &["*.creole"]),
     ("crystal", &["*.cr", "*.ecr", "Projectfile", "shard.yml"]),
     ("cs", &["*.cs"]),
@@ -141,7 +144,42 @@ const TYPES: &[(&str, &[&str])] = &[
     ("kotlin", &["*.kt", "*.kts"]),
     ("lean", &["*.lean"]),
     ("less", &["*.less"]),
-    ("license", &["*[.-]LICEN[CS]E*", "AGPL-*[0-9]*", "APACHE-*[0-9]*", "BSD-*[0-9]*", "CC-BY-*", "COPYING", "COPYING[.-]*", "COPYRIGHT", "COPYRIGHT[.-]*", "EULA", "EULA[.-]*", "GFDL-*[0-9]*", "GNU-*[0-9]*", "GPL-*[0-9]*", "LGPL-*[0-9]*", "LICEN[CS]E", "LICEN[CS]E[.-]*", "MIT-*[0-9]*", "MPL-*[0-9]*", "NOTICE", "NOTICE[.-]*", "OFL-*[0-9]*", "PATENTS", "PATENTS[.-]*", "UNLICEN[CS]E", "UNLICEN[CS]E[.-]*", "agpl[.-]*", "gpl[.-]*", "lgpl[.-]*", "licen[cs]e", "licen[cs]e.*"]),
+    (
+        "license",
+        &[
+            "*[.-]LICEN[CS]E*",
+            "AGPL-*[0-9]*",
+            "APACHE-*[0-9]*",
+            "BSD-*[0-9]*",
+            "CC-BY-*",
+            "COPYING",
+            "COPYING[.-]*",
+            "COPYRIGHT",
+            "COPYRIGHT[.-]*",
+            "EULA",
+            "EULA[.-]*",
+            "GFDL-*[0-9]*",
+            "GNU-*[0-9]*",
+            "GPL-*[0-9]*",
+            "LGPL-*[0-9]*",
+            "LICEN[CS]E",
+            "LICEN[CS]E[.-]*",
+            "MIT-*[0-9]*",
+            "MPL-*[0-9]*",
+            "NOTICE",
+            "NOTICE[.-]*",
+            "OFL-*[0-9]*",
+            "PATENTS",
+            "PATENTS[.-]*",
+            "UNLICEN[CS]E",
+            "UNLICEN[CS]E[.-]*",
+            "agpl[.-]*",
+            "gpl[.-]*",
+            "lgpl[.-]*",
+            "licen[cs]e",
+            "licen[cs]e.*",
+        ],
+    ),
     ("lilypond", &["*.ily", "*.ly"]),
     ("lisp", &["*.el", "*.jl", "*.lisp", "*.lsp", "*.sc", "*.scm"]),
     ("lock", &["*.lock", "package-lock.json"]),
@@ -150,7 +188,19 @@ const TYPES: &[(&str, &[&str])] = &[
     ("lz4", &["*.lz4"]),
     ("lzma", &["*.lzma"]),
     ("m4", &["*.ac", "*.m4"]),
-    ("make", &["*.mak", "*.mk", "[Gg][Nn][Uu]makefile", "[Gg][Nn][Uu]makefile.am", "[Gg][Nn][Uu]makefile.in", "[Mm]akefile", "[Mm]akefile.am", "[Mm]akefile.in"]),
+    (
+        "make",
+        &[
+            "*.mak",
+            "*.mk",
+            "[Gg][Nn][Uu]makefile",
+            "[Gg][Nn][Uu]makefile.am",
+            "[Gg][Nn][Uu]makefile.in",
+            "[Mm]akefile",
+            "[Mm]akefile.am",
+            "[Mm]akefile.in",
+        ],
+    ),
     ("mako", &["*.mako", "*.mao"]),
     ("man", &["*.[0-9][cEFMmpSx]", "*.[0-9lnpx]"]),
     ("markdown", &["*.markdown", "*.md", "*.mdown", "*.mdwn", "*.mdx", "*.mkd", "*.mkdn"]),
@@ -200,7 +250,45 @@ const TYPES: &[(&str, &[&str])] = &[
     ("rust", &["*.rs"]),
     ("sass", &["*.sass", "*.scss"]),
     ("scala", &["*.sbt", "*.scala"]),
-    ("sh", &["*.bash", "*.bashrc", "*.csh", "*.cshrc", "*.ksh", "*.kshrc", "*.sh", "*.tcsh", "*.zsh", ".bash_login", ".bash_logout", ".bash_profile", ".bashrc", ".cshrc", ".kshrc", ".login", ".logout", ".profile", ".tcshrc", ".zlogin", ".zlogout", ".zprofile", ".zshenv", ".zshrc", "bash_login", "bash_logout", "bash_profile", "bashrc", "profile", "zlogin", "zlogout", "zprofile", "zshenv", "zshrc"]),
+    (
+        "sh",
+        &[
+            "*.bash",
+            "*.bashrc",
+            "*.csh",
+            "*.cshrc",
+            "*.ksh",
+            "*.kshrc",
+            "*.sh",
+            "*.tcsh",
+            "*.zsh",
+            ".bash_login",
+            ".bash_logout",
+            ".bash_profile",
+            ".bashrc",
+            ".cshrc",
+            ".kshrc",
+            ".login",
+            ".logout",
+            ".profile",
+            ".tcshrc",
+            ".zlogin",
+            ".zlogout",
+            ".zprofile",
+            ".zshenv",
+            ".zshrc",
+            "bash_login",
+            "bash_logout",
+            "bash_profile",
+            "bashrc",
+            "profile",
+            "zlogin",
+            "zlogout",
+            "zprofile",
+            "zshenv",
+            "zshrc",
+        ],
+    ),
     ("slim", &["*.skim", "*.slim", "*.slime"]),
     ("smarty", &["*.tpl"]),
     ("sml", &["*.sig", "*.sml"]),
@@ -214,13 +302,44 @@ const TYPES: &[(&str, &[&str])] = &[
     ("svg", &["*.svg"]),
     ("swift", &["*.swift"]),
     ("swig", &["*.def", "*.i"]),
-    ("systemd", &["*.automount", "*.conf", "*.device", "*.link", "*.mount", "*.path", "*.scope", "*.service", "*.slice", "*.socket", "*.swap", "*.target", "*.timer"]),
+    (
+        "systemd",
+        &[
+            "*.automount",
+            "*.conf",
+            "*.device",
+            "*.link",
+            "*.mount",
+            "*.path",
+            "*.scope",
+            "*.service",
+            "*.slice",
+            "*.socket",
+            "*.swap",
+            "*.target",
+            "*.timer",
+        ],
+    ),
     ("taskpaper", &["*.taskpaper"]),
     ("tcl", &["*.tcl"]),
     ("tex", &["*.bib", "*.cls", "*.dtx", "*.ins", "*.ltx", "*.sty", "*.tex"]),
     ("texinfo", &["*.texi"]),
     ("textile", &["*.textile"]),
-    ("tf", &["*.auto.tfvars", "*.auto.tfvars.json", "*.terraform.lock.hcl", "*.terraformrc", "*.tf", "*.tf.json", "*.tfrc", "terraform.rc", "terraform.tfvars", "terraform.tfvars.json"]),
+    (
+        "tf",
+        &[
+            "*.auto.tfvars",
+            "*.auto.tfvars.json",
+            "*.terraform.lock.hcl",
+            "*.terraformrc",
+            "*.tf",
+            "*.tf.json",
+            "*.tfrc",
+            "terraform.rc",
+            "terraform.tfvars",
+            "terraform.tfvars.json",
+        ],
+    ),
     ("thrift", &["*.thrift"]),
     ("toml", &["*.toml", "Cargo.lock"]),
     ("ts", &["*.cts", "*.mts", "*.ts", "*.tsx"]),
@@ -379,11 +498,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 None => continue,
             }
         };
-        if name.starts_with("--")
-            && inline.is_some()
-            && name.len() == 3
-            && !"eftTgmABCjd".contains(&name[2..])
-        {
+        if name.starts_with("--") && inline.is_some() && name.len() == 3 && !"eftTgmABCjd".contains(&name[2..]) {
             return Err(format!(
                 "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
                 inline.as_deref().unwrap_or_default()
@@ -394,13 +509,57 @@ fn parse(args: &[String]) -> Result<Options, String> {
             && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
             && !matches!(
                 name.as_str(),
-                "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
-                    | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
-                    | "--ignore-case" | "--case-sensitive" | "--smart-case" | "--fixed-strings" | "--word-regexp" | "--line-regexp"
-                    | "--invert-match" | "--count" | "--files-with-matches" | "--files-without-match" | "--quiet" | "--files"
-                    | "--only-matching" | "--line-number" | "--no-line-number" | "--with-filename" | "--no-filename" | "--hidden"
-                    | "--text" | "--no-text" | "--no-ignore" | "--version" | "--help" | "--type-list" | "--follow" | "--heading"
-                    | "--no-heading" | "--no-messages" | "--no-config" | "--trim" | "--no-hidden" | "--no-follow" | "--no-trim" | "--no-invert-match" | "--no-fixed-strings"
+                "--regexp"
+                    | "--file"
+                    | "--type"
+                    | "--type-not"
+                    | "--glob"
+                    | "--iglob"
+                    | "--max-count"
+                    | "--after-context"
+                    | "--before-context"
+                    | "--context"
+                    | "--threads"
+                    | "--color"
+                    | "--colors"
+                    | "--sort"
+                    | "--sortr"
+                    | "--max-depth"
+                    | "--ignore-case"
+                    | "--case-sensitive"
+                    | "--smart-case"
+                    | "--fixed-strings"
+                    | "--word-regexp"
+                    | "--line-regexp"
+                    | "--invert-match"
+                    | "--count"
+                    | "--files-with-matches"
+                    | "--files-without-match"
+                    | "--quiet"
+                    | "--files"
+                    | "--only-matching"
+                    | "--line-number"
+                    | "--no-line-number"
+                    | "--with-filename"
+                    | "--no-filename"
+                    | "--hidden"
+                    | "--text"
+                    | "--no-text"
+                    | "--no-ignore"
+                    | "--version"
+                    | "--help"
+                    | "--type-list"
+                    | "--follow"
+                    | "--heading"
+                    | "--no-heading"
+                    | "--no-messages"
+                    | "--no-config"
+                    | "--trim"
+                    | "--no-hidden"
+                    | "--no-follow"
+                    | "--no-trim"
+                    | "--no-invert-match"
+                    | "--no-fixed-strings"
             )
         {
             return Err(format!("unrecognized flag {name}"));
@@ -410,8 +569,22 @@ fn parse(args: &[String]) -> Result<Options, String> {
             && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
             && !matches!(
                 name.as_str(),
-                "--regexp" | "--file" | "--type" | "--type-not" | "--glob" | "--iglob" | "--max-count" | "--after-context"
-                    | "--before-context" | "--context" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" | "--max-depth"
+                "--regexp"
+                    | "--file"
+                    | "--type"
+                    | "--type-not"
+                    | "--glob"
+                    | "--iglob"
+                    | "--max-count"
+                    | "--after-context"
+                    | "--before-context"
+                    | "--context"
+                    | "--threads"
+                    | "--color"
+                    | "--colors"
+                    | "--sort"
+                    | "--sortr"
+                    | "--max-depth"
             )
         {
             return Err(format!(
@@ -513,7 +686,10 @@ fn parse(args: &[String]) -> Result<Options, String> {
                     && (parts[1].eq_ignore_ascii_case("none")
                         || match parts[1].to_ascii_lowercase().as_str() {
                             "fg" | "bg" => colour(parts[2]) || rgb(parts[2]),
-                            "style" => matches!(parts[2].to_ascii_lowercase().as_str(), "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"),
+                            "style" => matches!(
+                                parts[2].to_ascii_lowercase().as_str(),
+                                "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"
+                            ),
                             _ => false,
                         });
                 if !valid {
@@ -533,10 +709,30 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--word-regexp" => o.word = true,
             "--line-regexp" => o.line = true,
             "--invert-match" => o.invert = true,
-            "--count" => { o.mode = Mode::Count; if o.action == Some(Action::TypeList) { o.action = None; } },
-            "--files-with-matches" => { o.mode = Mode::FilesWith; if o.action == Some(Action::TypeList) { o.action = None; } },
-            "--files-without-match" => { o.mode = Mode::FilesWithout; if o.action == Some(Action::TypeList) { o.action = None; } },
-            "--quiet" => { o.quiet = true; if o.mode == Mode::Lines { o.mode = Mode::Quiet; } }
+            "--count" => {
+                o.mode = Mode::Count;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--files-with-matches" => {
+                o.mode = Mode::FilesWith;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--files-without-match" => {
+                o.mode = Mode::FilesWithout;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--quiet" => {
+                o.quiet = true;
+                if o.mode == Mode::Lines {
+                    o.mode = Mode::Quiet;
+                }
+            }
             "--files" => {
                 o.mode = Mode::ListFiles;
                 if o.action == Some(Action::TypeList) {
@@ -602,9 +798,24 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         'w' => o.word = true,
         'x' => o.line = true,
         'v' => o.invert = true,
-        'c' => { o.mode = Mode::Count; if o.action == Some(Action::TypeList) { o.action = None; } },
-        'l' => { o.mode = Mode::FilesWith; if o.action == Some(Action::TypeList) { o.action = None; } },
-        'q' => { o.quiet = true; if o.mode == Mode::Lines { o.mode = Mode::Quiet; } }
+        'c' => {
+            o.mode = Mode::Count;
+            if o.action == Some(Action::TypeList) {
+                o.action = None;
+            }
+        }
+        'l' => {
+            o.mode = Mode::FilesWith;
+            if o.action == Some(Action::TypeList) {
+                o.action = None;
+            }
+        }
+        'q' => {
+            o.quiet = true;
+            if o.mode == Mode::Lines {
+                o.mode = Mode::Quiet;
+            }
+        }
         'o' => o.only_matching = true,
         'n' => o.line_number = Some(true),
         'N' => o.line_number = Some(false),
@@ -787,7 +998,7 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
             if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
                 walk(o, &path, &child_shown, &child_rel, stack, git, out);
             }
-        } else if selected(o, &child_rel, &name) && depth + 1 <= o.max_depth.unwrap_or(usize::MAX) {
+        } else if selected(o, &child_rel, &name) && depth < o.max_depth.unwrap_or(usize::MAX) {
             out.push((path, child_shown, false));
         }
     }
@@ -900,9 +1111,8 @@ impl<W: Write> Printer<'_, W> {
                             return Ok(false);
                         }
                         if matched && (selected.len() as u64) < o.max_count.unwrap_or(u64::MAX) {
-                            binary_note = Some(format!(
-                                "WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"
-                            ));
+                            binary_note =
+                                Some(format!("WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"));
                         }
                     }
                     _ => {}
@@ -1208,7 +1418,13 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         return failed(&e);
     }
     if o.quiet && o.mode != Mode::ListFiles {
-        return if matched { 0 } else if errored { 2 } else { 1 };
+        return if matched {
+            0
+        } else if errored {
+            2
+        } else {
+            1
+        };
     }
     if errored {
         2

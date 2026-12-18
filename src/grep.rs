@@ -581,7 +581,6 @@ struct Search<'a, W: Write> {
 /// What one input gave.
 struct InputResult {
     selected: u64,
-    binary: bool,
     binary_selected: bool,
 }
 
@@ -772,12 +771,11 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param path: file path. @param name: shown name.
     fn file(&mut self, path: &Path, name: &str) -> io::Result<()> {
-        if self.o.devices_skip {
-            if let Ok(meta) = std::fs::metadata(path) {
-                if !meta.is_file() {
-                    return Ok(());
-                }
-            }
+        if self.o.devices_skip
+            && let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_file()
+        {
+            return Ok(());
         }
         self.line_width = match std::fs::metadata(path) {
             Ok(meta) if meta.is_file() && meta.len() > 0 => meta.len().to_string().len(),
@@ -817,9 +815,20 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param input: bytes to search. @param name: name shown in output.
     fn input(&mut self, input: &mut impl Read, name: &str) -> Result<InputResult, Failure> {
-        let mut st = InputState { delim: self.delim(), selected: 0, binary: false, binary_selected: false, matched_any: false, base: 0, lastout: None, pending: 0, lines: 0, counted: 0 };
+        let mut st = InputState {
+            delim: self.delim(),
+            selected: 0,
+            binary: false,
+            binary_selected: false,
+            matched_any: false,
+            base: 0,
+            lastout: None,
+            pending: 0,
+            lines: 0,
+            counted: 0,
+        };
         if self.o.max_count == Some(0) {
-            return Ok(InputResult { selected: 0, binary: false, binary_selected: false });
+            return Ok(InputResult { selected: 0, binary_selected: false });
         }
         let lines_out = self.o.mode == Mode::Lines;
         let mut buf = vec![0u8; CHUNK];
@@ -852,8 +861,14 @@ impl<'a, W: Write> Search<'a, W> {
             if stop || eof || maxed && st.pending == 0 {
                 let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
                 let invert_binary = self.o.invert && st.binary;
-                let selected = if zeroed { 0 } else if invert_binary { st.selected + 1 } else { st.selected };
-                return Ok(InputResult { selected, binary: st.binary, binary_selected: st.binary_selected || invert_binary });
+                let selected = if zeroed {
+                    0
+                } else if invert_binary {
+                    st.selected + 1
+                } else {
+                    st.selected
+                };
+                return Ok(InputResult { selected, binary_selected: st.binary_selected || invert_binary });
             }
             // Pass on what this block found before waiting for more input.
             self.out.flush().map_err(Failure::Write)?;
@@ -1100,12 +1115,9 @@ impl<'a, W: Write> Search<'a, W> {
                 write!(self.out, "{offset}{sep}").map_err(Failure::Write)?;
             }
         }
-        if self.o.initial_tab {
-            if self.with_filename || self.o.line_number {
-                self.out.write_all(b"\t").map_err(Failure::Write)?;
-            } else if offset.is_some() {
-                self.out.write_all(b"\t").map_err(Failure::Write)?;
-            }
+        let prefix_shown = self.with_filename || self.o.line_number;
+        if self.o.initial_tab && (prefix_shown || offset.is_some()) {
+            self.out.write_all(b"\t").map_err(Failure::Write)?;
         }
         Ok(())
     }
@@ -1291,13 +1303,10 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
         if arg == "--" {
             break;
         }
-        if let Some(file) = arg.strip_prefix("--exclude-from=").or_else(|| {
-            if arg.starts_with("--exclude-f") && !arg.contains('=') {
-                args.get(i).copied()
-            } else {
-                None
-            }
-        }) {
+        if let Some(file) = arg
+            .strip_prefix("--exclude-from=")
+            .or_else(|| if arg.starts_with("--exclude-f") && !arg.contains('=') { args.get(i).copied() } else { None })
+        {
             if file != "-"
                 && let Err(e) = std::fs::read_to_string(context.shell.absolute_path(file))
             {
@@ -1333,52 +1342,49 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
             if arg.contains('m') {
                 let at = arg.find('m').unwrap_or(0);
                 let value = if at + 1 < arg.len() { Some(&arg[at + 1..]) } else { args.get(i).copied() };
-                if let Some(v) = value {
-                    if parse_max_count(v).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(kind) = arg.strip_prefix("--binary-files=") {
-            if !matches!(kind, "binary" | "text" | "without-match") {
-                break;
-            }
-        }
-        if arg == "--binary-files" {
-            if let Some(kind) = args.get(i) {
-                if !matches!(*kind, "binary" | "text" | "without-match") {
+                if let Some(v) = value
+                    && parse_max_count(v).is_err()
+                {
                     break;
                 }
             }
         }
-        if let Some(value) = arg.strip_prefix("--max-count=") {
-            if parse_max_count(value).is_err() {
-                break;
-            }
+        if let Some(kind) = arg.strip_prefix("--binary-files=")
+            && !matches!(kind, "binary" | "text" | "without-match")
+        {
+            break;
         }
-        if matches!(arg, "-d" | "--directories") {
-            if let Some(action) = args.get(i) {
-                if !matches!(*action, "read" | "recurse" | "skip" | "r" | "s") {
-                    break;
-                }
-            }
+        if arg == "--binary-files"
+            && let Some(kind) = args.get(i)
+            && !matches!(*kind, "binary" | "text" | "without-match")
+        {
+            break;
         }
-        if matches!(arg, "-A" | "-B" | "-C") {
-            if let Some(value) = args.get(i) {
-                if context_length(value).is_err() {
-                    break;
-                }
-            }
+        if let Some(value) = arg.strip_prefix("--max-count=")
+            && parse_max_count(value).is_err()
+        {
+            break;
         }
-        if arg.starts_with("--file=") {
-            let file = &arg["--file=".len()..];
-            if file != "-" && std::fs::read_to_string(context.shell.absolute_path(file)).is_err() {
-                break;
-            }
+        if matches!(arg, "-d" | "--directories")
+            && let Some(action) = args.get(i)
+            && !matches!(*action, "read" | "recurse" | "skip" | "r" | "s")
+        {
+            break;
         }
-        if arg.starts_with("--") {
-            let wanted = arg[2..].split('=').next().unwrap_or("");
+        if matches!(arg, "-A" | "-B" | "-C")
+            && let Some(value) = args.get(i)
+            && context_length(value).is_err()
+        {
+            break;
+        }
+        if let Some(file) = arg.strip_prefix("--file=")
+            && file != "-"
+            && std::fs::read_to_string(context.shell.absolute_path(file)).is_err()
+        {
+            break;
+        }
+        if let Some(rest) = arg.strip_prefix("--") {
+            let wanted = rest.split('=').next().unwrap_or("");
             let mut count = 0;
             for entry in SPEC.long {
                 if entry.0.starts_with(wanted) && entry.0 != "fixed-strings" {
@@ -1395,8 +1401,8 @@ fn exclude_before_error<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>,
                 break;
             }
         }
-        if arg.starts_with("--") {
-            let wanted = arg[2..].split('=').next().unwrap_or("");
+        if let Some(rest) = arg.strip_prefix("--") {
+            let wanted = rest.split('=').next().unwrap_or("");
             let mut known = false;
             for entry in SPEC.long {
                 if entry.0.starts_with(wanted) {
@@ -1774,15 +1780,15 @@ mod tests {
         let text = b"hello\nbye\n";
         assert_eq!(grep(&["-U", "hello"], text), "hello\n");
         assert_eq!(grep(&["--binary", "hello"], text), "hello\n");
-        assert_eq!(options(&["-d", "skip", "x"]).dir_skip, true);
-        assert_eq!(options(&["--directories=skip", "x"]).dir_skip, true);
-        assert_eq!(options(&["-dskip", "x"]).dir_skip, true);
-        assert_eq!(options(&["-d", "s", "x"]).dir_skip, true);
+        assert!(options(&["-d", "skip", "x"]).dir_skip);
+        assert!(options(&["--directories=skip", "x"]).dir_skip);
+        assert!(options(&["-dskip", "x"]).dir_skip);
+        assert!(options(&["-d", "s", "x"]).dir_skip);
         assert_eq!(options(&["-d", "recurse", "x"]).recursive, Some(false));
         assert_eq!(options(&["-d", "read", "x"]).recursive, None);
         assert_eq!(options(&["-r", "-d", "read", "x"]).recursive, None);
         assert_eq!(options(&["-d", "recurse", "-d", "read", "x"]).recursive, None);
-        assert_eq!(options(&["-d", "skip", "-r", "x"]).dir_skip, false);
+        assert!(!options(&["-d", "skip", "-r", "x"]).dir_skip);
         assert_eq!(options(&["-d", "skip", "-r", "x"]).recursive, Some(false));
         assert!(matches!(parse(&["-d", "foo", "x"]), Err(ParseError::Usage1(_))));
         assert!(matches!(parse(&["-d", "r", "x"]), Err(ParseError::Usage1(_))));

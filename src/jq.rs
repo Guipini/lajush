@@ -211,7 +211,6 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 if name == "-" && o.files.is_empty() {
                     failures.push((format!("<stdin>: {text}"), 2));
                 } else if text == "Is a directory" {
-
                     pending_directory = true;
                 } else {
                     failures.push((format!("error: Could not open file {name}: {text}"), 2));
@@ -286,12 +285,11 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
 /// @param error: jaq parse error. @param data: input bytes. @param lines_before: newlines in earlier files.
 fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
     let mut offset = 0usize;
-    if let Some(rest) = error.strip_prefix("byte offset ") {
-        if let Some(head) = rest.split(':').next() {
-            if let Ok(parsed) = head.parse() {
-                offset = parsed;
-            }
-        }
+    if let Some(rest) = error.strip_prefix("byte offset ")
+        && let Some(head) = rest.split(':').next()
+        && let Ok(parsed) = head.parse()
+    {
+        offset = parsed;
     }
     let upto = &data[..offset.min(data.len())];
     let mut line = 2 + lines_before;
@@ -360,7 +358,11 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         match io.read_all(file) {
             Ok(data) => String::from_utf8_lossy(&data).into_owned(),
             Err(e) => {
-                let why = if e.raw_os_error() == Some(21) || os_error_text(&e) == "Is a directory" { "It's a directory".to_owned() } else { os_error_text(&e) };
+                let why = if e.raw_os_error() == Some(21) || os_error_text(&e) == "Is a directory" {
+                    "It's a directory".to_owned()
+                } else {
+                    os_error_text(&e)
+                };
                 let _ = writeln!(io.err, "{name}: Could not open {file}: {why}");
                 return 2;
             }
