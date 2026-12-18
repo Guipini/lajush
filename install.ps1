@@ -117,7 +117,7 @@ function Get-Download($Url, $Destination) {
     }
 }
 
-# @param $File - downloaded program, verified fail-closed within 120 seconds.
+# @param File - downloaded program, verified fail-closed within 120 seconds.
 function Invoke-AttestationVerify($File) {
     $gh = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $gh) {

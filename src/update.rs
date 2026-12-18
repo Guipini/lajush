@@ -1356,10 +1356,6 @@ mod tests {
         }
     }
 
-    /// Whether a running server picks a staged update up at its next
-    /// request: the relay is on (the default) and the server is not shared,
-    /// since a shared core never looks for updates and the relay does not
-    /// run when shared comes first.
     #[test]
     fn a_relay_server_picks_a_staged_update_up_at_its_next_request() {
         let mode = |vars: &[(&str, &str)]| relay_mode(|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
@@ -1595,8 +1591,6 @@ mod tests {
     }
 
 
-    /// An unverified already-staged copy is never trusted on checksum alone.
-    /// Staging tries a checked download; only a verifying copy needs none.
     #[test]
     fn an_unverified_already_staged_copy_is_not_trusted() {
         let (_dir, root) = layout_prefix("staged_unverified");
@@ -1643,8 +1637,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Apply re-verifies: an unverified staged update is refused.
-    /// The running program is untouched and the staged file stays.
     #[test]
     fn apply_refuses_a_staged_update_that_does_not_verify() {
         let dir = std::env::temp_dir().join(format!("lajush_update_apply_unverified_{}", std::process::id()));
