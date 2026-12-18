@@ -19,6 +19,17 @@ In-process shell execution reduces cold latency and process overhead. The trade-
 
 Output handling is part of the architecture. Long output is bounded for agent context while complete output remains available through a named file when truncation occurs. Status, errors and required facts must remain visible.
 
+On Windows MSVC, `build.rs` delay-loads the in-box system DLLs a plain
+run never calls (`winhttp.dll` for `fetch`, `ws2_32.dll` for std net
+and MCP HTTP, `version.dll` for update/install version info,
+`mpr.dll` for UNC paths and `userenv.dll` for the profile directory),
+so the loader maps them only on first call; `delayimp.lib` provides
+the helper, and the link arguments are scoped to the `lajush` binary
+so test harnesses get no unused-delay-load warnings. `kernel32`,
+`ntdll`, `api-ms-win-core-synch` and the randomness/security DLLs are
+deliberately not delayed: the helper and early startup need them.
+The PE delay-import gate in CI checks the exact delay descriptor set.
+
 ## Platform boundary
 
 Supported release platforms are Windows x64 and Linux x86_64. macOS is not supported and no macOS release asset is published; macOS support is outside the product scope, not a known limitation or release gate.
