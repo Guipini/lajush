@@ -319,7 +319,19 @@ def main():
         env["APPDATA"] = os.path.join(home, "AppData", "Roaming")
     else:
         env["HOME"] = home
-    env["PATH"] = bindir + os.pathsep + env.get("PATH", "")
+    # Fixture builds carry no attestation: stub a verifying gh, as
+    # apply re-verifies a staged update before swapping to it.
+    fake_gh_dir = os.path.join(work, "fake-gh")
+    os.makedirs(fake_gh_dir, exist_ok=True)
+    if os.name == "nt":
+        with open(os.path.join(fake_gh_dir, "gh.cmd"), "w") as f:
+            f.write("@exit /b 0\r\n")
+    else:
+        fake_gh = os.path.join(fake_gh_dir, "gh")
+        with open(fake_gh, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.chmod(fake_gh, 0o755)
+    env["PATH"] = fake_gh_dir + os.pathsep + bindir + os.pathsep + env.get("PATH", "")
 
     def version():
         proc = run_cmd([launcher, "--version"], env)

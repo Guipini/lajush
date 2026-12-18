@@ -150,9 +150,8 @@ sha256_of() {
     fi
 }
 
-# @param $1 - downloaded program to verify; fails closed, bounded
-# at 120 seconds like the built-in updater, so a hung gh installs
-# nothing instead of hanging the installer.
+# @param $1 - downloaded program; fails closed, bounded at 120
+# seconds like the updater, so a hung gh installs nothing.
 verify_attestation() {
     command -v gh >/dev/null 2>&1 || \
         die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
