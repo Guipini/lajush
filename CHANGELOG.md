@@ -13,8 +13,11 @@ published version.
   page hero and linked from the README poster. The Pages workflow now
   also deploys on pushes to `dev` that touch `site/**` or the workflow
   itself, alongside manual dispatch, so a merged site change deploys
-  once GitHub Pages is enabled. Documentation, site and workflow
-  change only; no program behaviour change.
+  once GitHub Pages is enabled. The code-comment checker now treats
+  binary media suffixes (`.mp4`, `.mov`, `.webm`, `.mp3`, `.wav`,
+  `.ogg` and similar) as non-source instead of scanning them as text.
+  Documentation, site, workflow and checker change only; no program
+  behaviour change.
 
 - GNU-style flags agents commonly write are now accepted by the
   built-ins instead of failing with a usage error: `grep -I`, `-a`,

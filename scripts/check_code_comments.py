@@ -57,6 +57,8 @@ NON_SOURCE_SUFFIXES = {
     ".dylib", ".err", ".example", ".expected", ".gif", ".golden", ".gz",
     ".ico", ".jar", ".jpeg", ".jpg", ".json", ".jsonl", ".lock", ".log",
     ".map", ".o", ".obj", ".out", ".patch", ".pdf", ".png", ".probes",
+    ".aac", ".avi", ".flac", ".m4a", ".mkv", ".mov", ".mp3", ".mp4",
+    ".ogg", ".opus", ".wav", ".webm",
     ".pyc", ".pyo", ".sample", ".snap", ".snapshot", ".so", ".svg", ".tar",
     ".tsv", ".wasm", ".webp", ".xz", ".zip",
 }
