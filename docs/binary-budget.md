@@ -1,0 +1,75 @@
+# Binary size and memory budget
+
+Status: proposal, pending owner decision. The CI ceilings below are
+provisional regression ceilings derived from measurement, not an
+approved product budget.
+Owner role: Engineering with Testing
+Review date: 18 December 2026
+
+## Measured baseline (18 December 2026)
+
+Method: CI artifact from the exact `dev` head
+`c157e47aa9746f34a10e41f6d5e1be811cb20b72` (workflow `ci`, run
+50308232952), measured once for size (deterministic) and with
+Python `gzip` level 9 for compressed size.
+
+| Item | Bytes | MiB |
+| --- | ---: | ---: |
+| Linux binary (`lajush-linux` artifact) | 26,405,376 | 25.18 |
+| Linux artifact zip | 11,540,104 | 11.01 |
+| Linux binary, gzip level 9 | 11,263,876 | 10.74 |
+| Windows binary (`lajush-windows` artifact) | 25,532,928 | 24.35 |
+| Windows artifact zip | 10,394,554 | 9.91 |
+
+ELF section breakdown of the Linux binary: `.text` 18,237,232 bytes
+(69.0%), `.rodata` 4,223,592 (16.0%), `.eh_frame` 1,203,644 (4.6%),
+`.rela.dyn` 978,768 (3.7%), `.data.rel.ro` 944,872 (3.6%) and
+`.gcc_except_table` 636,596 (2.4%). The binary is stripped, built
+with `opt-level = 3`, fat LTO and one codegen unit, and links only
+`libgcc_s`, `libm` and `libc` dynamically. Size is therefore code,
+not symbols: the bundled shell, coreutils set, `jq` implementation
+and the HTTPS client are compiled in.
+
+Peer context, for scale only: a single-purpose Rust search tool
+(ripgrep 16.0.0) installs at about 4.2 MB, while a full Rust shell
+(nushell) installs between about 17 MB and 36 MB depending on
+build features. A shell with bundled coreutils at 25.18 MiB is
+inside the shell peer range and far above single-purpose tools;
+that gap is the cost of the bundled command set, not overhead
+that trimming alone removes.
+
+Known limitation found while measuring: the Linux CI artifact
+requires `GLIBC_2.43` (built on `ubuntu-latest`) and does not run
+on glibc 2.39 systems. Peak-RSS measurement of the smoke command
+therefore happens in CI, not on older developer machines.
+
+## Proposed budget (owner decision pending)
+
+| Tier | Linux binary | Meaning |
+| --- | ---: | --- |
+| Provisional CI ceiling | 28 MiB (29,360,128 bytes) | Measured size plus about 11% headroom; growth past this fails CI until the owner accepts it. |
+| Proposed target | 24 MiB | Below today's size; needs a deliberate reduction slice, for example revisiting `opt-level = "s"` (previously measured at 18,962,432 bytes, with no reproducible startup win) or pruning bundled commands. |
+| Proposed gzip ceiling | 12 MiB (12,582,912 bytes) | Download-size guard, about 12% above the measured gzip size. |
+| Proposed smoke peak RSS | 256 MiB | Wide regression ceiling for `lajush run true` (median of 3, Linux `ru_maxrss`); tighten once CI prints the first measured median. |
+
+No tier above is approved until the owner records a decision.
+Raising a ceiling in the same change that breaches it requires
+that decision to be stated in the pull request.
+
+## CI gate
+
+The Linux job in `.github/workflows/ci.yml` runs, after the release
+build and before the artifact upload:
+
+```sh
+python3 tools/test_check_binary_budget.py
+python3 tools/check_binary_budget.py target/release/lajush \
+  --max-bytes 29360128 --max-gzip-bytes 12582912 \
+  --max-rss-kib 262144 -- {bin} run true
+```
+
+Size and gzip checks are deterministic. The RSS check uses the
+median of three runs against a wide ceiling, so runner noise does
+not flake the gate; it catches order-of-magnitude regressions,
+not small drift. The script prints a JSON report with every
+measured value, so each run also records the current numbers.

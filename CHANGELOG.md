@@ -8,6 +8,14 @@ published version.
 
 ### Added
 
+- Binary size and memory budget gate in the Linux CI job
+  (`tools/check_binary_budget.py` with tests): deterministic size
+  and gzip ceilings plus a median-of-3 peak-RSS ceiling for
+  `lajush run true`. Ceilings are provisional regression ceilings
+  from the 18 December 2026 measured baseline (Linux binary
+  26,405,376 bytes); the proposed budget tiers in
+  `docs/binary-budget.md` are pending owner decision.
+
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
   (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
