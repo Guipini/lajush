@@ -151,8 +151,6 @@ jobs:
       - name: Build release binary
         if: ${{ !cancelled() }}
         run: cargo build --release --locked
-      # Provisional size/memory regression ceilings from measured
-      # baselines; budget proposal in docs/binary-budget.md.
       - name: Binary size and memory budget
         if: ${{ !cancelled() }}
         run: |

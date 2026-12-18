@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for check_binary_budget.py; run directly, exit 0 on success.
-@param argv - unused; @returns process exit code.
+"""@param argv - unused; @returns process exit code.
 """
 import importlib.util
 import os

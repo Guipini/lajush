@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Binary size and peak-RSS budget gate; see docs for the budget table.
-@param argv - command-line arguments; @returns process exit code.
+"""@param argv - command-line arguments; @returns process exit code.
 """
 import argparse
 import gzip
@@ -15,8 +14,7 @@ import time
 
 
 def measure_one(command, cwd):
-    """@param command - argv list to run; @param cwd - working directory.
-    @returns dict with exit code, wall seconds and peak child RSS in KiB.
+    """@param command - argv list to run; @param cwd - working directory. @returns dict with exit code, wall seconds and peak child RSS in KiB.
     """
     start = time.time()
     proc = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=900)
@@ -27,8 +25,7 @@ def measure_one(command, cwd):
 
 
 def measure_repeated(command, cwd, runs):
-    """@param command - argv list; @param cwd - working directory; @param runs - repetitions.
-    @returns list of per-run measurements, each from a fresh wrapper process.
+    """@param command - argv list; @param cwd - working directory; @param runs - repetitions. @returns list of per-run measurements, each from a fresh wrapper process.
     """
     results = []
     for _ in range(runs):
@@ -39,8 +36,7 @@ def measure_repeated(command, cwd, runs):
 
 
 def generate_fixture(root, files):
-    """@param root - fixture directory; @param files - number of source files.
-    @returns total bytes written across the deterministic corpus-v1 fixture.
+    """@param root - fixture directory; @param files - number of source files. @returns total bytes written across the deterministic corpus-v1 fixture.
     """
     langs = ["py", "ts", "rs", "go"]
     total = 0
@@ -72,8 +68,7 @@ def generate_fixture(root, files):
 
 
 def check(report, name, value, ceiling):
-    """@param report - report dict; @param name - check name; @param value - measured value.
-    @param ceiling - maximum allowed value; @returns True when within budget.
+    """@param report - report dict; @param name - check name; @param value - measured value; @param ceiling - maximum allowed value; @returns True when within budget.
     """
     ok = ceiling is None or value <= ceiling
     report["checks"][name] = {"value": value, "ceiling": ceiling, "ok": ok}
