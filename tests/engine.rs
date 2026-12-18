@@ -4108,9 +4108,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Replays every `tests/oracle/<tool>.json` (GNU's answers, recorded by the
-/// oracle workflow from `<tool>.probes`) through lajush, in a copy of
-/// `tests/oracle/fixtures` with stdin from the null device, byte for byte.
 #[test]
 fn oracle_goldens_match() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("oracle");
@@ -4138,7 +4135,7 @@ fn oracle_goldens_match() {
             let want_out = ascii_quotes(case["stdout"].as_str().unwrap());
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
-            let got = lajush_raw(&dir, &["run", cmd], &[], None);
+            let got = lajush_raw(&dir, &["run", cmd], &[("TZ", "UTC")], None);
             if (got.code, got.stdout.as_slice(), got.stderr.as_slice()) != (want_code, want_out.as_bytes(), want_err.as_bytes()) {
                 failures.push(format!(
                     "{tool}: {cmd}\n  gnu    {want_out:?} {want_err:?} [{want_code:?}]\n  lajush {:?} {:?} [{:?}]",

@@ -4,7 +4,7 @@ Status: current for v0.0.10, except the unreleased download bound noted below
 Owner role: Documentation
 Review date: 18 December 2026
 
-Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. macOS support is outside the product scope, not a known limitation or release gate. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
+Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows x64), `lajush-windows-arm64.exe` (Windows arm64), `lajush-linux-x86_64` and `lajush-linux-aarch64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all six files. The arm64/aarch64 assets arrive with the first release after this change; v0.0.10 carries the x64/x86_64 programs only. Every program is built and tested on a native runner of its own architecture (`windows-11-arm`, `ubuntu-24.04-arm` in CI; the release build asserts the runner architecture matches the asset), and the installer and updater each select only the native architecture's asset and refuse any other architecture. There is no macOS asset; macOS is not supported and `install.sh` refuses there. macOS support is outside the product scope, not a known limitation or release gate. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
 
 ## Build provenance attestation
 
@@ -14,7 +14,8 @@ published: the `publish` job of `release.yml` — the only job holding
 workflow's other jobs are read-only — creates a GitHub artifact
 attestation (SLSA build provenance, via
 `actions/attest-build-provenance` v4.2.2, SHA-pinned) for `lajush.exe`,
-`lajush-linux-x86_64`, `install.sh`, `install.ps1` and `SHA256SUMS`.
+`lajush-windows-arm64.exe`, `lajush-linux-x86_64`,
+`lajush-linux-aarch64`, `install.sh`, `install.ps1` and `SHA256SUMS`.
 Attestation is retried three times with pauses, because Sigstore's
 transparency log can fail an upload transiently; if the last try
 fails, the job fails and no release is published, so a published
@@ -38,6 +39,16 @@ is a separate, later step, and until it lands the manual command
 above is the provenance check. Do not describe checksum verification
 as provenance verification.
 
+## Linux glibc floor
+
+Both Linux programs are built on the oldest supported Ubuntu runners
+(`ubuntu-22.04` and `ubuntu-22.04-arm`), so they need glibc 2.35 or
+newer and no newer: the release workflow fails if either binary
+references a `GLIBC_` symbol newer than 2.35. That floor is the same on
+x86_64 and aarch64. When those runner images retire, moving to a newer
+Ubuntu raises the floor, and this section and the README must move with
+it in the same change.
+
 ## Pinned installer bootstrap
 
 The documented one-liners in the README are pinned to the published
@@ -57,8 +68,12 @@ the install prefix (default `~/.local` on Linux,
 for update and uninstall to address a non-default install.
 Rollback uses `lajush update --rollback`, and uninstall mode
 removes the launcher, version tree, PATH entry and temporary
-output as before. Windows x64 and Linux x86_64 remain the only supported
-platforms, and macOS refusal is preserved.
+output as before. The pinned v0.0.10 bootstrap remains Windows x64 and
+Linux x86_64 only: on arm64/aarch64 it must not be used (the v0.0.10
+Linux installer refuses aarch64; its Windows installer would fetch the
+x64 program under emulation). Arm64/aarch64 installs start when the pin
+moves to the first release carrying those assets, by the pin procedure
+below. macOS refusal is preserved.
 
 The trust boundary is exact: verification proves the script matches the
 `SHA256SUMS` published in the same pinned release. `SHA256SUMS` is

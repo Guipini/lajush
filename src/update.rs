@@ -54,14 +54,22 @@ use crate::stamp::{Lane, Release};
 
 /// Where the releases are listed.
 const RELEASES: &str = "https://api.github.com/repos/UntaDotMy/lajush/releases?per_page=100";
-/// The program's asset name in a release: one per system release built.
-#[cfg(windows)]
+/// The program's asset name in a release, chosen by this build's own
+/// architecture so an update is never another architecture's binary.
+#[cfg(all(windows, target_arch = "x86_64"))]
 const PROGRAM: &str = "lajush.exe";
+#[cfg(all(windows, target_arch = "aarch64"))]
+const PROGRAM: &str = "lajush-windows-arm64.exe";
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 const PROGRAM: &str = "lajush-linux-x86_64";
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+const PROGRAM: &str = "lajush-linux-aarch64";
 /// No release is built for this system: no release lists this name, so a
 /// build here finds no update.
-#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(not(any(
+    all(windows, any(target_arch = "x86_64", target_arch = "aarch64")),
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+)))]
 const PROGRAM: &str = "lajush-unreleased";
 /// The checksums' asset name in a release.
 const SUMS: &str = "SHA256SUMS";
