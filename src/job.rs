@@ -447,13 +447,13 @@ pub fn arm_orphan_guard() -> bool {
 }
 
 /// Windows has no bounded children proof; the caller lists the job instead.
-/// @param worker: worker pid. @param baseline: own children to ignore.
+/// @param _worker: worker pid. @param _baseline: own children to ignore.
 pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
     None
 }
 
 /// Nothing is stopped by a bounded proof on Windows, so nothing resumes.
-/// @param pid: process to resume.
+/// @param _pid: process to resume.
 pub fn resume_process(_pid: u32) {}
 
 /// Ends every process in `pids`.

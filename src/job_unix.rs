@@ -8,10 +8,7 @@
 //! in a Windows job does. Ending the job sends `SIGKILL` to every such
 //! process, found in `/proc`, and to the session's process group. A daemon
 //! (whose parent has ended, so it moved to init) leaves the job, as a process
-//! that breaks away from a Windows job does. The one-shot CLI release is the
-//! exception: [`arm_orphan_guard`] makes it a subreaper before the worker
-//! starts, so orphans and daemons reparent to it and [`bounded_extras`] can
-//! prove the worker alone from the children tree instead of scanning `/proc`.
+//! that breaks away from a Windows job does.
 //!
 //! The kill-on-close half of a Windows job is [`watch_parent`]: a process
 //! whose parent ends (the server that owned its job) ends its own session.
@@ -547,9 +544,9 @@ fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
 #[cfg(target_os = "linux")]
 pub fn arm_orphan_guard() -> bool {
     let me = std::process::id();
-    child_pids_checked(me).is_some_and(|children| children.is_empty())
+    matches!(child_pids_checked(me), Some(children) if children.is_empty())
         && set_child_subreaper()
-        && child_pids_checked(me).is_some_and(|children| children.is_empty())
+        && matches!(child_pids_checked(me), Some(children) if children.is_empty())
 }
 
 /// Off Linux there is no subreaper mark, so the full scan stays in use.
@@ -579,7 +576,7 @@ pub fn bounded_extras(worker: u32, baseline: &[u32]) -> Option<Vec<u32>> {
 }
 
 /// Off Linux the bounded proof is unavailable and the caller scans instead.
-/// @param worker: worker pid. @param baseline: own children to ignore.
+/// @param _worker: worker pid. @param _baseline: own children to ignore.
 #[cfg(not(target_os = "linux"))]
 pub fn bounded_extras(_worker: u32, _baseline: &[u32]) -> Option<Vec<u32>> {
     None
@@ -596,11 +593,24 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
             return (extras, false);
         };
         let mut queue: Vec<u32> = worker_children;
-        queue.extend(own_children.into_iter().filter(|pid| *pid != worker && !baseline.contains(pid)));
+        for pid in own_children {
+            if pid != worker && !baseline.contains(&pid) {
+                queue.push(pid);
+            }
+        }
         queue.extend(extras.iter().copied());
         let mut expanded: Vec<u32> = Vec::new();
         while let Some(pid) = queue.pop() {
-            if pid == me || pid == worker || baseline.contains(&pid) || expanded.contains(&pid) {
+            if pid == me {
+                continue;
+            }
+            if pid == worker {
+                continue;
+            }
+            if baseline.contains(&pid) {
+                continue;
+            }
+            if expanded.contains(&pid) {
                 continue;
             }
             expanded.push(pid);
@@ -1163,9 +1173,16 @@ mod tests {
         job.assign(&child).unwrap();
         assert!(wait_for(|| job.active_processes().unwrap() == 3), "sh and both sleeps: {:?}", job.process_ids());
         let bounded = bounded_extras(child.id(), &baseline).expect("bounded proof");
-        let scanned: Vec<u32> = in_session(child.id() as i32).unwrap().into_iter().filter(|pid| *pid != child.id()).collect();
+        let mut scanned: Vec<u32> = Vec::new();
+        for pid in in_session(child.id() as i32).unwrap() {
+            if pid != child.id() {
+                scanned.push(pid);
+            }
+        }
         assert_eq!(scanned.len(), 2, "both sleeps in the session scan: {scanned:?}");
-        assert!(scanned.iter().all(|pid| bounded.contains(pid)), "bounded {bounded:?} misses scanned {scanned:?}");
+        for pid in &scanned {
+            assert!(bounded.contains(pid), "bounded {bounded:?} misses scanned {scanned:?}");
+        }
         assert!(!bounded.contains(&child.id()), "the worker is not an extra: {bounded:?}");
         resume_process(child.id());
         job.terminate(1).unwrap();

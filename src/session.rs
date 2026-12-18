@@ -153,6 +153,7 @@ pub struct Session {
 
 impl Session {
     /// Starts the first worker right away, so it is warm by the first call.
+    /// @param config: session settings. @param program: worker program.
     pub fn new(config: Config, program: WorkerProgram) -> Self {
         let current = Self::spawn_first(&program, config.frame_limit, false);
         Self {
@@ -183,6 +184,7 @@ impl Session {
     }
 
     /// A session with no worker yet: one starts with the first call.
+    /// @param config: session settings. @param program: worker program.
     pub fn cold(config: Config, program: WorkerProgram) -> Self {
         Self {
             config,
@@ -218,19 +220,9 @@ impl Session {
         }
     }
 
-    /// Like [`Session::single_forked`], but the worker starts before the
-    /// caller has a config: it runs with a placeholder ([`Config::default`]
-    /// with the frame limit given) until [`Session::set_config`] attaches
-    /// the real one. `lajush run` forks first so the worker's start
-    /// overlaps the config load instead of waiting for it; no call may run
-    /// before the config is attached. The placeholder's frame limit is the
-    /// real one (see [`Config::frame_limit_from_env`]), so the frames the
-    /// worker is sent are sized right from the start.
+    /// Forks the worker before the config loads; attach it with [`Session::set_config`] before any call.
     /// @param frame_limit: frame limit. @param program: worker program. @param orphan_guard: caller armed it before this call.
     pub fn single_forked_early(frame_limit: u32, program: WorkerProgram, orphan_guard: bool) -> Self {
-        // Spawn first: building the placeholder (`Config::default()` reads
-        // the processor count and the temp folder) then overlaps the
-        // worker's start instead of preceding the fork.
         let current = Self::spawn_first(&program, frame_limit, true);
         let config = Config { frame_limit, ..Config::default() };
         Self { config, program, current, retired: Vec::new(), next_id: 1, spare: false, fork: true, config_attached: false, orphan_guard }
@@ -809,32 +801,10 @@ impl Worker {
         ids.iter().any(|id| baseline.binary_search(id).is_err())
     }
 
-    /// Lets this worker go without stopping it: only when it is alone in
-    /// its job, so nothing it started is left running. Closes the request
-    /// stream, so the worker leaves by itself once its requests end, and
-    /// disarms the job so dropping it does not end the worker. Otherwise
-    /// stops the worker and everything it started, as before.
-    ///
-    /// The child is not waited for: the caller is `lajush run`, which
-    /// exits right after, so no zombie is left behind in a long-lived
-    /// process. Only use where the caller exits at once (see
-    /// [`Session::release_clean`]).
+    /// Releases the worker only when alone; otherwise stops it and its leftovers. Caller exits at once.
     /// @param orphan_guard: caller armed the subreaper guard before the worker started.
     fn release(mut self, orphan_guard: bool) {
         crate::startup_trace::mark("session-release-begin");
-        // Alone means the job holds only the worker itself (and, on
-        // Windows, the console host of its hidden console: the worker is
-        // a console program started CREATE_NO_WINDOW, so conhost.exe
-        // sits in its job and leaves when the worker does — counting it
-        // as leftover work made every Windows release fall back to
-        // stop+wait, the 1.4-2.0 ms teardown segment of #26). An
-        // unreadable list, or an extra process that is not conhost,
-        // counts as not alone: stopping a worker needlessly is cheaper
-        // than letting work it started outlive the call. On Linux with
-        // the orphan guard armed, the bounded children proof answers
-        // instead of the full `/proc` session scan, and extras it names
-        // (orphaned or daemonized leftovers included) are ended before
-        // the worker stops; any doubt falls back to the scan.
         let mut ids = None;
         let mut bounded = false;
         let alone = match if orphan_guard { crate::job::bounded_extras(self.child.id(), &[]) } else { None } {
@@ -850,7 +820,10 @@ impl Worker {
             }
             None => {
                 let listed = self.job.process_ids();
-                let alone = listed.as_ref().is_ok_and(|ids| releasable(ids, self.child.id(), crate::job::is_console_host));
+                let alone = match &listed {
+                    Ok(ids) => releasable(ids, self.child.id(), crate::job::is_console_host),
+                    Err(_) => false,
+                };
                 ids = Some(listed);
                 alone
             }

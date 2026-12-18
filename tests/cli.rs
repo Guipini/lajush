@@ -500,8 +500,7 @@ fn bundled_commands_run_after_the_running_file_is_moved() {
     assert_eq!(code, Some(0));
 }
 
-/// A bundled command whose reader goes away ends as a GNU program ends by
-/// `SIGPIPE`: status 141, no message.
+/// A bundled command whose reader goes away ends with status 141, no message.
 #[test]
 fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("broken-pipe");
@@ -519,13 +518,7 @@ fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "141\n141\n");
 }
 
-/// `lajush run` on Linux starts its worker by forking this process: with
-/// startup tracing on, the trace names the fork. This asserts the backend
-/// that actually ran — spawning the binary only makes the fork likely, and
-/// a silent fallback to executing the worker would pass every other test
-/// here while losing the startup saving. It also shows tracing does not
-/// hang the run: the fork happens before any output lock is taken, so the
-/// child never prints its marks under a lock this process holds.
+/// The Linux cold run forks its worker and releases it by the bounded proof.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_starts_its_worker_by_forking() {
@@ -537,10 +530,7 @@ fn run_starts_its_worker_by_forking() {
     assert!(err.contains("session-release-bounded"), "clean release did not use the bounded proof: {err}");
 }
 
-/// Work a clean call leaves behind through an external `sh` ends with the
-/// run, whether it stays in the worker's session as an orphan or daemonizes
-/// into a session of its own: the orphan guard reparents both to the CLI,
-/// whose bounded release proof names and ends them.
+/// Orphaned and daemonized work left by a clean call ends with the run.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_ends_orphaned_and_daemonized_work_left_by_a_clean_call() {

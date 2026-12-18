@@ -190,6 +190,7 @@ fn usage(message: &str, help: &str) -> u8 {
 }
 
 /// `lajush run`; returns the exit status.
+/// @param args: command-line arguments after `run`.
 pub fn run(args: &[&str]) -> u8 {
     let args = match parse(args) {
         Ok(a) => a,
