@@ -41,19 +41,117 @@ GREP_CASES = [
     ["grep", "--directories=skip", "hello", "tree", "txt.txt"],
     ["grep", "-d", "foo", "hello", "txt.txt"],
     ["grep", "-d", "r", "hello", "tree"],
+    ["grep", "--line-buffered", "hello", "txt.txt"],
+    ["grep", "-V", "--bogus"],
+    ["grep", "-V", "-d", "foo", "x", "txt.txt"],
+    ["grep", "hello", "big.dat"],
+    ["grep", "-I", "hello", "big.dat"],
+    ["grep", "-c", "--devices=skip", "hello", "/dev/null"],
+    ["grep", "--devices=skip", "hello", "txt.txt"],
+    ["grep", "-D", "skip", "hello", "/dev/null"],
+    ["grep", "-Dskip", "hello", "txt.txt"],
+    ["grep", "-D", "foo", "hello", "txt.txt"],
+    ["grep", "--extended", "hello", "txt.txt"],
+    ["grep", "--fixed", "hello", "txt.txt"],
+    ["grep", "--colo", "hello", "txt.txt"],
+    ["grep", "-m", "-1", "hello", "txt.txt"],
+    ["grep", "-m", "1 ", "hello", "txt.txt"],
+    ["grep", "--exclude-", "hello", "txt.txt"],
+    ["grep", "-T", "hello", "txt.txt"],
+    ["grep", "-Z", "-l", "hello", "txt.txt"],
+    ["grep", "-m0", "-c", "hello", "txt.txt"],
+    ["grep", "-v", "hello", "bin.dat"],
+    ["grep", "-T", "-H", "hello", "txt.txt"],
+    ["grep", "-v", "-c", "hello", "bin.dat"],
+    ["grep", "--exclude-f=missing", "--help"],
+    ["grep", "-z", "hello", "txt.txt"],
+    ["grep", "-T", "-n", "hello", "txt.txt"],
+    ["grep", "--exclude-from=missing", "--bogus"],
 ]
 JQ_CASES = [
     ["jq", "-r", ".a", "in.json"],
     ["jq", "-f", "f.jq", "in.json"],
     ["jq", "--from-file", "f.jq", "in.json"],
+    ["jq", "-f", "missing.jq", "in.json"],
+    ["jq", ".", "-f", "f.jq", "in.json"],
+    ["jq", "-f", "f.jq", "-f", "in.json", "in.json"],
+    ["jq", "--bogus", "--version"],
+    ["jq", "-ff", "f.jq", "in.json"],
+    ["jq", "-f", "-", "in.json"],
+    ["jq", "--indent", "-1", ".", "in.json"],
+    ["jq", "--indent", "8", ".", "in.json"],
+    ["jq", "--indent", " 3", ".", "in.json"],
+    ["jq", ".", "missing"],
+    ["jq", ".", "tree"],
+    ["jq", ".", "in.json", "missing"],
+    ["jq", ".", "missing", "in.json"],
+    ["jq", ".", "tree", "in.json"],
+    ["jq", "-n", ".", "missing"],
+    ["jq", "-s", ".", "missing", "in.json"],
+    ["jq", "--indent", "99999999999999999999999999", ".", "in.json"],
+    ["jq", "--indent", "-9223372036854775809", ".", "in.json"],
+    ["jq", "--indent", "0", ".", "in.json"],
+    ["jq", "-c", "--indent", "3", ".", "in.json"],
+    ["jq", ".", "in.json", "tree"],
+    ["jq", "-s", ".", "tree"],
+    ["jq", ".", "missing", "bad.json"],
+    ["jq", ".", "bad.json", "missing"],
+    ["jq", "-s", ".", "in.json", "bad.json"],
+    ["jq", "-c", "--tab", ".", "in.json"],
+    ["jq", ".", "tree", "tree"],
+    ["jq", ".", "missing", "tree"],
+    ["jq", "-R", "-s", ".", "tree"],
+    ["jq", "-s", ".", "tree"],
+    ["jq", ".", "tree", "tree"],
+    ["jq", "-R", "-s", ".", "in.json", "in.json"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
     ["rg", "--max-depth=2", "hello", "tree"],
+    ["rg", "--max-depth", "0", "hello", "tree"],
+    ["rg", "--files", "--max-depth", "0", "tree"],
+    ["rg", "-d", "1", "hello", "tree"],
+    ["rg", "-d0", "hello", "tree"],
     ["rg", "-n", "hello", "tree"],
     ["rg", "-a", "hello", "bin.dat"],
     ["rg", "--text", "hello", "bin.dat"],
     ["rg", "--text=false", "hello", "bin.dat"],
+    ["rg", "--no-text", "hello", "bin.dat"],
+    ["rg", "hello", "bin.dat"],
+    ["rg", "-c", "hello", "bin.dat"],
+    ["rg", "-l", "hello", "bin.dat"],
+    ["rg", "--files-without-match", "hello", "bin.dat"],
+    ["rg", "--version=x"],
+    ["rg", "--max-depth", "abc", "hello", "tree"],
+    ["rg", "-q", "hello", "bin.dat"],
+    ["rg", "-d=1", "hello", "tree"],
+    ["rg", "hello", "-"],
+    ["rg", "hello", "big.dat"],
+    ["rg", "hello", "treebin"],
+    ["rg", "-e=", "txt.txt"],
+    ["rg", "-d=", "hello", "tree"],
+    ["rg", "-m0", "--files-without-match", "hello", "txt.txt"],
+    ["rg", "--bogus=x", "hello"],
+    ["rg", "-t", "bogus", "hello", "txt.txt"],
+    ["rg", "-j=", "hello", "txt.txt"],
+    ["rg", "-g=", "hello", "tree"],
+    ["rg", "-m=", "hello", "txt.txt"],
+    ["rg", "-m0", "--files-without-match", "hello", "treebin"],
+    ["rg", "hello", "treebin2"],
+    ["rg", "-v", "hello", "treebin2"],
+    ["rg", "--iglob=", "hello", "tree"],
+    ["rg", "--type-list", "-c"],
+    ["rg", "--no-hidden", "--no-invert-match", "hello", "txt.txt"],
+    ["rg", "--color", "bogus", "hello", "txt.txt"],
+    ["rg", "--sort", "bogus", "hello", "tree"],
+    ["rg", "--files", "-q", "tree"],
+    ["rg", "-q", "--files", "tree"],
+    ["rg", "-l", "hello", "treebin"],
+    ["rg", "-m1", "hello", "treebin"],
+    ["rg", "-c", "-q", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:boguscolor", "hello", "txt.txt"],
+    ["rg", "--c", "hello", "txt.txt"],
+    ["rg", "-q", "-c", "hello", "missing"],
 ]
 VERSION_CASES = [
     ["grep", "-V"],
@@ -62,6 +160,17 @@ VERSION_CASES = [
     ["jq", "-V"],
     ["rg", "--version"],
     ["rg", "-V"],
+]
+ORDER_CASES = [
+    (["grep", "--help", "--version"], "grep (lajush)"),
+    (["jq", "--version", "--bogus"], "jq (lajush)"),
+    (["jq", "-hV"], "Usage"),
+    (["rg", "-hV"], "rg (lajush)"),
+    (["rg", "-Vh"], "Usage"),
+    (["grep", "--color=zzz", "hello", "txt.txt"], "Usage"),
+    (["rg", "--type-list", "--version"], "rg (lajush)"),
+    (["rg", "--help", "--type-list"], "Usage"),
+    (["rg", "--version", "--type-list"], "rg (lajush)"),
 ]
 HELP_CASES = [
     ["grep", "--help"],
@@ -82,6 +191,13 @@ def fixtures(folder):
     Path(folder, "tree", "top.txt").write_text("hello top\n")
     Path(folder, "tree", "sub").mkdir()
     Path(folder, "tree", "sub", "deep.txt").write_text("hello deep\n")
+    big = b"hello first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n"
+    Path(folder, "big.dat").write_bytes(big)
+    Path(folder, "treebin").mkdir()
+    Path(folder, "treebin", "big.dat").write_bytes(big)
+    Path(folder, "treebin2").mkdir()
+    Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
+    Path(folder, "bad.json").write_text("x\n")
 
 
 def run(argv, cwd, stdin=b""):
@@ -91,8 +207,8 @@ def run(argv, cwd, stdin=b""):
 
 
 def normalised(data):
-    """@param data: output bytes. @returns bytes with NUL shown as newline."""
-    return data.replace(b"\x00", b"\n")
+    """@param data: output bytes. @returns bytes with locale quotes folded."""
+    return data.replace("‘".encode(), b"'").replace("’".encode(), b"'")
 
 
 def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
@@ -146,6 +262,10 @@ def main(argv=None):
                 failures.append(failure)
         for case in HELP_CASES:
             failure = check_shape(lajush, case, cwd, "Usage")
+            if failure:
+                failures.append(failure)
+        for case, needle in ORDER_CASES:
+            failure = check_shape(lajush, case, cwd, needle)
             if failure:
                 failures.append(failure)
     for tool in skipped:

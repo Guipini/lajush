@@ -45,27 +45,328 @@ impl ParseArgs for Rg {
 
 /// File types for `-t`/`-T`, as ripgrep names them.
 const TYPES: &[(&str, &[&str])] = &[
-    ("c", &["*.c", "*.h"]),
-    ("cpp", &["*.cpp", "*.cc", "*.cxx", "*.hpp", "*.hh", "*.hxx", "*.h"]),
+    ("ada", &["*.adb", "*.ads"]),
+    ("agda", &["*.agda", "*.lagda"]),
+    ("aidl", &["*.aidl"]),
+    ("alire", &["alire.toml"]),
+    ("amake", &["*.bp", "*.mk"]),
+    ("asciidoc", &["*.adoc", "*.asc", "*.asciidoc"]),
+    ("asm", &["*.S", "*.asm", "*.s"]),
+    ("asp", &["*.ascx", "*.ascx.cs", "*.ascx.vb", "*.asp", "*.aspx", "*.aspx.cs", "*.aspx.vb"]),
+    ("ats", &["*.ats", "*.dats", "*.hats", "*.sats"]),
+    ("avro", &["*.avdl", "*.avpr", "*.avsc"]),
+    ("awk", &["*.awk"]),
+    ("bat", &["*.bat"]),
+    ("batch", &["*.bat"]),
+    ("bazel", &["*.BUILD", "*.bazel", "*.bazelrc", "*.bzl", "BUILD", "MODULE.bazel", "WORKSPACE", "WORKSPACE.bazel"]),
+    ("bitbake", &["*.bb", "*.bbappend", "*.bbclass", "*.conf", "*.inc"]),
+    ("brotli", &["*.br"]),
+    ("buildstream", &["*.bst"]),
+    ("bzip2", &["*.bz2", "*.tbz2"]),
+    ("c", &["*.[chH]", "*.[chH].in", "*.cats"]),
+    ("cabal", &["*.cabal"]),
+    ("candid", &["*.did"]),
+    ("carp", &["*.carp"]),
+    ("cbor", &["*.cbor"]),
+    ("ceylon", &["*.ceylon"]),
+    ("clojure", &["*.clj", "*.cljc", "*.cljs", "*.cljx"]),
+    ("cmake", &["*.cmake", "CMakeLists.txt"]),
+    ("cmd", &["*.bat", "*.cmd"]),
+    ("cml", &["*.cml"]),
+    ("coffeescript", &["*.coffee"]),
+    ("config", &["*.cfg", "*.conf", "*.config", "*.ini"]),
+    ("coq", &["*.v"]),
+    (
+        "cpp",
+        &["*.[ChH]", "*.[ChH].in", "*.[ch]pp", "*.[ch]pp.in", "*.[ch]xx", "*.[ch]xx.in", "*.cc", "*.cc.in", "*.hh", "*.hh.in", "*.inl"],
+    ),
+    ("creole", &["*.creole"]),
+    ("crystal", &["*.cr", "*.ecr", "Projectfile", "shard.yml"]),
     ("cs", &["*.cs"]),
-    ("css", &["*.css"]),
+    ("csharp", &["*.cs"]),
+    ("cshtml", &["*.cshtml"]),
+    ("csproj", &["*.csproj"]),
+    ("css", &["*.css", "*.scss"]),
+    ("csv", &["*.csv"]),
+    ("cuda", &["*.cu", "*.cuh"]),
+    ("cython", &["*.pxd", "*.pxi", "*.pyx"]),
+    ("d", &["*.d"]),
+    ("dart", &["*.dart"]),
+    ("devicetree", &["*.dts", "*.dtsi"]),
+    ("dhall", &["*.dhall"]),
+    ("diff", &["*.diff", "*.patch"]),
+    ("dita", &["*.dita", "*.ditamap", "*.ditaval"]),
+    ("docker", &["*Dockerfile*"]),
+    ("dockercompose", &["docker-compose.*.yml", "docker-compose.yml"]),
+    ("dts", &["*.dts", "*.dtsi"]),
+    ("dvc", &["*.dvc", "Dvcfile"]),
+    ("ebuild", &["*.ebuild", "*.eclass"]),
+    ("edn", &["*.edn"]),
+    ("elisp", &["*.el"]),
+    ("elixir", &["*.eex", "*.ex", "*.exs", "*.heex", "*.leex", "*.livemd"]),
+    ("elm", &["*.elm"]),
+    ("erb", &["*.erb"]),
+    ("erlang", &["*.erl", "*.hrl"]),
+    ("fennel", &["*.fnl"]),
+    ("fidl", &["*.fidl"]),
+    ("fish", &["*.fish"]),
+    ("flatbuffers", &["*.fbs"]),
+    ("fortran", &["*.F", "*.F77", "*.F90", "*.F95", "*.f", "*.f77", "*.f90", "*.f95", "*.pfo"]),
+    ("fsharp", &["*.fs", "*.fsi", "*.fsx"]),
+    ("fut", &["*.fut"]),
+    ("gap", &["*.g", "*.gap", "*.gd", "*.gi", "*.tst"]),
+    ("gn", &["*.gn", "*.gni"]),
     ("go", &["*.go"]),
-    ("html", &["*.html", "*.htm"]),
-    ("java", &["*.java"]),
-    ("js", &["*.js", "*.mjs", "*.cjs", "*.jsx"]),
-    ("json", &["*.json"]),
+    ("gprbuild", &["*.gpr"]),
+    ("gradle", &["*.gradle", "*.gradle.kts", "gradle-wrapper.*", "gradle.properties", "gradlew", "gradlew.bat"]),
+    ("graphql", &["*.graphql", "*.graphqls"]),
+    ("groovy", &["*.gradle", "*.groovy"]),
+    ("gzip", &["*.gz", "*.tgz"]),
+    ("h", &["*.h", "*.hh", "*.hpp"]),
+    ("haml", &["*.haml"]),
+    ("hare", &["*.ha"]),
+    ("haskell", &["*.c2hs", "*.cpphs", "*.hs", "*.hsc", "*.lhs"]),
+    ("hbs", &["*.hbs"]),
+    ("hs", &["*.hs", "*.lhs"]),
+    ("html", &["*.ejs", "*.htm", "*.html"]),
+    ("hy", &["*.hy"]),
+    ("idris", &["*.idr", "*.lidr"]),
+    ("janet", &["*.janet"]),
+    ("java", &["*.java", "*.jsp", "*.jspx", "*.properties"]),
+    ("jinja", &["*.j2", "*.jinja", "*.jinja2"]),
+    ("jl", &["*.jl"]),
+    ("js", &["*.cjs", "*.js", "*.jsx", "*.mjs", "*.vue"]),
+    ("json", &["*.json", "*.sarif", "composer.lock"]),
+    ("jsonl", &["*.jsonl"]),
+    ("julia", &["*.jl"]),
+    ("jupyter", &["*.ipynb", "*.jpynb"]),
+    ("k", &["*.k"]),
+    ("kotlin", &["*.kt", "*.kts"]),
+    ("lean", &["*.lean"]),
+    ("less", &["*.less"]),
+    (
+        "license",
+        &[
+            "*[.-]LICEN[CS]E*",
+            "AGPL-*[0-9]*",
+            "APACHE-*[0-9]*",
+            "BSD-*[0-9]*",
+            "CC-BY-*",
+            "COPYING",
+            "COPYING[.-]*",
+            "COPYRIGHT",
+            "COPYRIGHT[.-]*",
+            "EULA",
+            "EULA[.-]*",
+            "GFDL-*[0-9]*",
+            "GNU-*[0-9]*",
+            "GPL-*[0-9]*",
+            "LGPL-*[0-9]*",
+            "LICEN[CS]E",
+            "LICEN[CS]E[.-]*",
+            "MIT-*[0-9]*",
+            "MPL-*[0-9]*",
+            "NOTICE",
+            "NOTICE[.-]*",
+            "OFL-*[0-9]*",
+            "PATENTS",
+            "PATENTS[.-]*",
+            "UNLICEN[CS]E",
+            "UNLICEN[CS]E[.-]*",
+            "agpl[.-]*",
+            "gpl[.-]*",
+            "lgpl[.-]*",
+            "licen[cs]e",
+            "licen[cs]e.*",
+        ],
+    ),
+    ("lilypond", &["*.ily", "*.ly"]),
+    ("lisp", &["*.el", "*.jl", "*.lisp", "*.lsp", "*.sc", "*.scm"]),
+    ("lock", &["*.lock", "package-lock.json"]),
+    ("log", &["*.log"]),
     ("lua", &["*.lua"]),
-    ("markdown", &["*.md", "*.markdown"]),
-    ("md", &["*.md", "*.markdown"]),
+    ("lz4", &["*.lz4"]),
+    ("lzma", &["*.lzma"]),
+    ("m4", &["*.ac", "*.m4"]),
+    (
+        "make",
+        &[
+            "*.mak",
+            "*.mk",
+            "[Gg][Nn][Uu]makefile",
+            "[Gg][Nn][Uu]makefile.am",
+            "[Gg][Nn][Uu]makefile.in",
+            "[Mm]akefile",
+            "[Mm]akefile.am",
+            "[Mm]akefile.in",
+        ],
+    ),
+    ("mako", &["*.mako", "*.mao"]),
+    ("man", &["*.[0-9][cEFMmpSx]", "*.[0-9lnpx]"]),
+    ("markdown", &["*.markdown", "*.md", "*.mdown", "*.mdwn", "*.mdx", "*.mkd", "*.mkdn"]),
+    ("matlab", &["*.m"]),
+    ("md", &["*.markdown", "*.md", "*.mdown", "*.mdwn", "*.mdx", "*.mkd", "*.mkdn"]),
+    ("meson", &["meson.build", "meson.options", "meson_options.txt"]),
+    ("minified", &["*.min.css", "*.min.html", "*.min.js"]),
+    ("mint", &["*.mint"]),
+    ("mk", &["mkfile"]),
+    ("ml", &["*.ml"]),
+    ("motoko", &["*.mo"]),
+    ("msbuild", &["*.csproj", "*.fsproj", "*.proj", "*.props", "*.sln", "*.targets", "*.vcxproj"]),
+    ("nim", &["*.nim", "*.nimble", "*.nimf", "*.nims"]),
+    ("nix", &["*.nix"]),
+    ("objc", &["*.h", "*.m"]),
+    ("objcpp", &["*.h", "*.mm"]),
+    ("ocaml", &["*.ml", "*.mli", "*.mll", "*.mly"]),
+    ("org", &["*.org", "*.org_archive"]),
+    ("pants", &["BUILD"]),
+    ("pascal", &["*.dpr", "*.inc", "*.lpr", "*.pas", "*.pp"]),
+    ("pdf", &["*.pdf"]),
+    ("perl", &["*.PL", "*.perl", "*.pl", "*.plh", "*.plx", "*.pm", "*.t"]),
+    ("php", &["*.php", "*.php3", "*.php4", "*.php5", "*.php7", "*.php8", "*.pht", "*.phtml"]),
+    ("po", &["*.po"]),
+    ("pod", &["*.pod"]),
+    ("postscript", &["*.eps", "*.ps"]),
+    ("prolog", &["*.P", "*.pl", "*.pro", "*.prolog"]),
+    ("protobuf", &["*.proto"]),
+    ("ps", &["*.cdxml", "*.ps1", "*.ps1xml", "*.psd1", "*.psm1"]),
+    ("puppet", &["*.epp", "*.erb", "*.pp", "*.rb"]),
+    ("purs", &["*.purs"]),
     ("py", &["*.py", "*.pyi"]),
+    ("python", &["*.py", "*.pyi"]),
+    ("qmake", &["*.prf", "*.pri", "*.pro"]),
+    ("qml", &["*.qml"]),
+    ("r", &["*.R", "*.Rmd", "*.Rnw", "*.r"]),
+    ("racket", &["*.rkt"]),
+    ("raku", &["*.p6", "*.pl6", "*.pm6", "*.raku", "*.rakudoc", "*.rakumod", "*.rakutest"]),
+    ("rdoc", &["*.rdoc"]),
+    ("readme", &["*README", "README*"]),
+    ("reasonml", &["*.re", "*.rei"]),
+    ("red", &["*.r", "*.red", "*.reds"]),
+    ("rescript", &["*.res", "*.resi"]),
+    ("robot", &["*.robot"]),
+    ("rst", &["*.rst"]),
+    ("ruby", &["*.gemspec", "*.rb", "*.rbw", ".irbrc", "Gemfile", "Rakefile", "config.ru"]),
     ("rust", &["*.rs"]),
-    ("sh", &["*.sh", "*.bash"]),
-    ("sql", &["*.sql"]),
+    ("sass", &["*.sass", "*.scss"]),
+    ("scala", &["*.sbt", "*.scala"]),
+    (
+        "sh",
+        &[
+            "*.bash",
+            "*.bashrc",
+            "*.csh",
+            "*.cshrc",
+            "*.ksh",
+            "*.kshrc",
+            "*.sh",
+            "*.tcsh",
+            "*.zsh",
+            ".bash_login",
+            ".bash_logout",
+            ".bash_profile",
+            ".bashrc",
+            ".cshrc",
+            ".kshrc",
+            ".login",
+            ".logout",
+            ".profile",
+            ".tcshrc",
+            ".zlogin",
+            ".zlogout",
+            ".zprofile",
+            ".zshenv",
+            ".zshrc",
+            "bash_login",
+            "bash_logout",
+            "bash_profile",
+            "bashrc",
+            "profile",
+            "zlogin",
+            "zlogout",
+            "zprofile",
+            "zshenv",
+            "zshrc",
+        ],
+    ),
+    ("slim", &["*.skim", "*.slim", "*.slime"]),
+    ("smarty", &["*.tpl"]),
+    ("sml", &["*.sig", "*.sml"]),
+    ("solidity", &["*.sol"]),
+    ("soy", &["*.soy"]),
+    ("spark", &["*.spark"]),
+    ("spec", &["*.spec"]),
+    ("sql", &["*.psql", "*.sql"]),
+    ("stylus", &["*.styl"]),
+    ("sv", &["*.h", "*.sv", "*.svh", "*.v", "*.vg"]),
+    ("svg", &["*.svg"]),
+    ("swift", &["*.swift"]),
+    ("swig", &["*.def", "*.i"]),
+    (
+        "systemd",
+        &[
+            "*.automount",
+            "*.conf",
+            "*.device",
+            "*.link",
+            "*.mount",
+            "*.path",
+            "*.scope",
+            "*.service",
+            "*.slice",
+            "*.socket",
+            "*.swap",
+            "*.target",
+            "*.timer",
+        ],
+    ),
+    ("taskpaper", &["*.taskpaper"]),
+    ("tcl", &["*.tcl"]),
+    ("tex", &["*.bib", "*.cls", "*.dtx", "*.ins", "*.ltx", "*.sty", "*.tex"]),
+    ("texinfo", &["*.texi"]),
+    ("textile", &["*.textile"]),
+    (
+        "tf",
+        &[
+            "*.auto.tfvars",
+            "*.auto.tfvars.json",
+            "*.terraform.lock.hcl",
+            "*.terraformrc",
+            "*.tf",
+            "*.tf.json",
+            "*.tfrc",
+            "terraform.rc",
+            "terraform.tfvars",
+            "terraform.tfvars.json",
+        ],
+    ),
+    ("thrift", &["*.thrift"]),
     ("toml", &["*.toml", "Cargo.lock"]),
-    ("ts", &["*.ts", "*.tsx", "*.mts", "*.cts"]),
+    ("ts", &["*.cts", "*.mts", "*.ts", "*.tsx"]),
+    ("twig", &["*.twig"]),
     ("txt", &["*.txt"]),
-    ("xml", &["*.xml"]),
+    ("typescript", &["*.cts", "*.mts", "*.ts", "*.tsx"]),
+    ("typoscript", &["*.ts", "*.typoscript"]),
+    ("usd", &["*.usd", "*.usda", "*.usdc"]),
+    ("v", &["*.v", "*.vsh"]),
+    ("vala", &["*.vala"]),
+    ("vb", &["*.vb"]),
+    ("vcl", &["*.vcl"]),
+    ("verilog", &["*.sv", "*.svh", "*.v", "*.vh"]),
+    ("vhdl", &["*.vhd", "*.vhdl"]),
+    ("vim", &["*.vim", ".gvimrc", ".vimrc", "_gvimrc", "_vimrc", "gvimrc", "vimrc"]),
+    ("vimscript", &["*.vim", ".gvimrc", ".vimrc", "_gvimrc", "_vimrc", "gvimrc", "vimrc"]),
+    ("webidl", &["*.idl", "*.webidl", "*.widl"]),
+    ("wiki", &["*.mediawiki", "*.wiki"]),
+    ("xml", &["*.dtd", "*.rng", "*.sch", "*.xhtml", "*.xjb", "*.xml", "*.xml.dist", "*.xsd", "*.xsl", "*.xslt"]),
+    ("xz", &["*.txz", "*.xz"]),
+    ("yacc", &["*.y"]),
     ("yaml", &["*.yaml", "*.yml"]),
+    ("yang", &["*.yang"]),
+    ("z", &["*.Z"]),
+    ("zig", &["*.zig"]),
+    ("zsh", &["*.zsh", ".zlogin", ".zlogout", ".zprofile", ".zshenv", ".zshrc", "zlogin", "zlogout", "zprofile", "zshenv", "zshrc"]),
+    ("zstd", &["*.zst", "*.zstd"]),
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -99,10 +400,17 @@ struct Options {
     hidden: bool,
     no_ignore: bool,
     text: bool,
-    version: bool,
-    help: bool,
+    quiet: bool,
+    action: Option<Action>,
     max_depth: Option<usize>,
     paths: Vec<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Version,
+    Help,
+    TypeList,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -134,15 +442,21 @@ fn parse(args: &[String]) -> Result<Options, String> {
         hidden: false,
         no_ignore: false,
         text: false,
-        version: false,
-        help: false,
+        quiet: false,
+        action: None,
         max_depth: None,
         paths: Vec::new(),
     };
     let mut positional = Vec::new();
     let mut i = 0;
     let mut options_end = false;
-    let number = |flag: &str, v: &str| v.parse::<u64>().map_err(|_| format!("invalid value '{v}' for '{flag}': not a number"));
+    /// @param flag: flag name. @param v: value text.
+    fn number(flag: &str, v: &str) -> Result<u64, String> {
+        match v.parse::<u64>() {
+            Ok(parsed) => Ok(parsed),
+            Err(e) => Err(format!("error parsing flag {flag}: value is not a valid number: {e}")),
+        }
+    }
     while i < args.len() {
         let a = args[i].as_str();
         i += 1;
@@ -168,9 +482,13 @@ fn parse(args: &[String]) -> Result<Options, String> {
             while k < chars.len() {
                 let c = chars[k];
                 k += 1;
-                if "eftTgmABCj".contains(c) {
+                if "eftTgmABCjd".contains(c) {
                     let rest: String = chars[k..].iter().collect();
-                    last = Some((format!("-{c}"), (!rest.is_empty()).then_some(rest)));
+                    let value = match rest.strip_prefix('=') {
+                        Some(v) => Some(v.to_owned()),
+                        None => (!rest.is_empty()).then_some(rest),
+                    };
+                    last = Some((format!("-{c}"), value));
                     break;
                 }
                 flag(&mut o, c)?;
@@ -180,21 +498,136 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 None => continue,
             }
         };
+        if name.starts_with("--") && inline.is_some() && name.len() == 3 && !"eftTgmABCjd".contains(&name[2..]) {
+            return Err(format!(
+                "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
+                inline.as_deref().unwrap_or_default()
+            ));
+        }
+        if name.starts_with("--")
+            && inline.is_some()
+            && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
+            && !matches!(
+                name.as_str(),
+                "--regexp"
+                    | "--file"
+                    | "--type"
+                    | "--type-not"
+                    | "--glob"
+                    | "--iglob"
+                    | "--max-count"
+                    | "--after-context"
+                    | "--before-context"
+                    | "--context"
+                    | "--threads"
+                    | "--color"
+                    | "--colors"
+                    | "--sort"
+                    | "--sortr"
+                    | "--max-depth"
+                    | "--ignore-case"
+                    | "--case-sensitive"
+                    | "--smart-case"
+                    | "--fixed-strings"
+                    | "--word-regexp"
+                    | "--line-regexp"
+                    | "--invert-match"
+                    | "--count"
+                    | "--files-with-matches"
+                    | "--files-without-match"
+                    | "--quiet"
+                    | "--files"
+                    | "--only-matching"
+                    | "--line-number"
+                    | "--no-line-number"
+                    | "--with-filename"
+                    | "--no-filename"
+                    | "--hidden"
+                    | "--text"
+                    | "--no-text"
+                    | "--no-ignore"
+                    | "--version"
+                    | "--help"
+                    | "--type-list"
+                    | "--follow"
+                    | "--heading"
+                    | "--no-heading"
+                    | "--no-messages"
+                    | "--no-config"
+                    | "--trim"
+                    | "--no-hidden"
+                    | "--no-follow"
+                    | "--no-trim"
+                    | "--no-invert-match"
+                    | "--no-fixed-strings"
+            )
+        {
+            return Err(format!("unrecognized flag {name}"));
+        }
+        if name.starts_with("--")
+            && inline.is_some()
+            && !(name.len() == 3 && "eftTgmABCjd".contains(&name[2..]))
+            && !matches!(
+                name.as_str(),
+                "--regexp"
+                    | "--file"
+                    | "--type"
+                    | "--type-not"
+                    | "--glob"
+                    | "--iglob"
+                    | "--max-count"
+                    | "--after-context"
+                    | "--before-context"
+                    | "--context"
+                    | "--threads"
+                    | "--color"
+                    | "--colors"
+                    | "--sort"
+                    | "--sortr"
+                    | "--max-depth"
+            )
+        {
+            return Err(format!(
+                "invalid CLI arguments: unexpected argument for option '{name}': \"{}\"",
+                inline.as_deref().unwrap_or_default()
+            ));
+        }
         let mut value = || -> Result<String, String> {
             if let Some(v) = inline.clone() {
                 return Ok(v);
             }
-            let v = args.get(i).cloned().ok_or_else(|| format!("flag '{name}' requires a value"))?;
+            let v = args.get(i).cloned().ok_or_else(|| {
+                if matches!(name.as_str(), "-d" | "--max-depth" | "--color" | "--sort" | "--sortr" | "--colors") {
+                    format!("missing value for flag {name}: missing argument for option '{name}'")
+                } else {
+                    format!("flag '{name}' requires a value")
+                }
+            })?;
             i += 1;
             Ok(v)
+        };
+        let name = if name.starts_with("--") && name.len() == 3 && !matches!(&name[2..], "V" | "h") {
+            format!("-{}", &name[2..])
+        } else {
+            name.clone()
         };
         match name.as_str() {
             "-e" | "--regexp" => o.patterns.push(value()?),
             "-f" | "--file" => o.pattern_files.push(value()?),
             "-t" | "--type" => o.types.push((value()?, true)),
             "-T" | "--type-not" => o.types.push((value()?, false)),
-            "-g" | "--glob" => o.globs.push((value()?, false)),
-            "--iglob" => o.globs.push((value()?, true)),
+            "-g" | "--glob" => {
+                let glob = value()?;
+                if !glob.is_empty() {
+                    o.globs.push((glob, false));
+                }
+            }
+            "--iglob" => {
+                let glob = value()?;
+                if !glob.is_empty() {
+                    o.globs.push((glob, true));
+                }
+            }
             "-m" | "--max-count" => o.max_count = Some(number(&name, &value()?)?),
             "-A" | "--after-context" => o.after = number(&name, &value()?)? as usize,
             "-B" | "--before-context" => o.before = number(&name, &value()?)? as usize,
@@ -202,9 +635,73 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 let n = number(&name, &value()?)? as usize;
                 (o.before, o.after) = (n, n);
             }
-            "-j" | "--threads" | "--color" | "--colors" | "--sort" | "--sortr" => {
-                let _ = value()?;
+            "-j" | "--threads" => {
+                let _ = number(&name, &value()?)?;
             }
+            "--color" => {
+                let choice = value()?;
+                if !matches!(choice.as_str(), "never" | "auto" | "always" | "ansi") {
+                    return Err(format!("error parsing flag --color: choice '{choice}' is unrecognized"));
+                }
+            }
+            "--sort" | "--sortr" => {
+                let choice = value()?;
+                if !matches!(choice.as_str(), "none" | "path" | "modified" | "accessed" | "created") {
+                    return Err(format!("error parsing flag {name}: choice '{choice}' is unrecognized"));
+                }
+            }
+            "--colors" => {
+                let spec = value()?;
+                let parts: Vec<&str> = spec.split(':').collect();
+                /// @param v: colour name or number.
+                fn colour(v: &str) -> bool {
+                    if matches!(v, "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white") {
+                        return true;
+                    }
+                    if v.parse::<u8>().is_ok() {
+                        return true;
+                    }
+                    match v.strip_prefix("0x") {
+                        Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
+                        None => false,
+                    }
+                }
+                /// @param v: red,green,blue values.
+                fn rgb(v: &str) -> bool {
+                    let mut n = 0;
+                    for part in v.split(',') {
+                        n += 1;
+                        let hex_ok = match part.strip_prefix("0x") {
+                            Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
+                            None => false,
+                        };
+                        if !(part.parse::<u8>().is_ok() || hex_ok) {
+                            return false;
+                        }
+                    }
+                    n == 3
+                }
+                let valid = (parts.len() >= 2 && parts[1].eq_ignore_ascii_case("none") || parts.len() == 3)
+                    && matches!(parts[0].to_ascii_lowercase().as_str(), "path" | "line" | "column" | "match")
+                    && (parts[1].eq_ignore_ascii_case("none")
+                        || match parts[1].to_ascii_lowercase().as_str() {
+                            "fg" | "bg" => colour(parts[2]) || rgb(parts[2]),
+                            "style" => matches!(
+                                parts[2].to_ascii_lowercase().as_str(),
+                                "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"
+                            ),
+                            _ => false,
+                        });
+                if !valid {
+                    return Err(format!(
+                        "error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."
+                    ));
+                }
+            }
+            "--no-hidden" => o.hidden = false,
+            "--no-follow" | "--no-trim" => {}
+            "--no-invert-match" => o.invert = false,
+            "--no-fixed-strings" => o.fixed = false,
             "--ignore-case" => o.case = Case::Insensitive,
             "--case-sensitive" => o.case = Case::Sensitive,
             "--smart-case" => o.case = Case::Smart,
@@ -212,11 +709,36 @@ fn parse(args: &[String]) -> Result<Options, String> {
             "--word-regexp" => o.word = true,
             "--line-regexp" => o.line = true,
             "--invert-match" => o.invert = true,
-            "--count" => o.mode = Mode::Count,
-            "--files-with-matches" => o.mode = Mode::FilesWith,
-            "--files-without-match" => o.mode = Mode::FilesWithout,
-            "--quiet" => o.mode = Mode::Quiet,
-            "--files" => o.mode = Mode::ListFiles,
+            "--count" => {
+                o.mode = Mode::Count;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--files-with-matches" => {
+                o.mode = Mode::FilesWith;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--files-without-match" => {
+                o.mode = Mode::FilesWithout;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
+            "--quiet" => {
+                o.quiet = true;
+                if o.mode == Mode::Lines {
+                    o.mode = Mode::Quiet;
+                }
+            }
+            "--files" => {
+                o.mode = Mode::ListFiles;
+                if o.action == Some(Action::TypeList) {
+                    o.action = None;
+                }
+            }
             "--only-matching" => o.only_matching = true,
             "--line-number" => o.line_number = Some(true),
             "--no-line-number" => o.line_number = Some(false),
@@ -236,14 +758,26 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 o.text = false;
             }
             "--no-ignore" => o.no_ignore = true,
-            "--version" => o.version = true,
-            "--help" => o.help = true,
-            "--max-depth" => o.max_depth = Some(number(&name, &value()?)? as usize),
+            "--version" => o.action = Some(Action::Version),
+            "--help" => o.action = Some(Action::Help),
+            "--type-list" => {
+                if !matches!(o.action, Some(Action::Version | Action::Help)) {
+                    o.action = Some(Action::TypeList);
+                }
+            }
+            "-d" | "--max-depth" => {
+                let v = value()?;
+                o.max_depth = Some(match v.parse::<usize>() {
+                    Ok(depth) => depth,
+                    Err(e) => return Err(format!("error parsing flag {name}: value is not a valid number: {e}")),
+                });
+            }
             "--follow" | "--heading" | "--no-heading" | "--no-messages" | "--no-config" | "--trim" => {}
+            _ if name.len() == 2 && name.starts_with('-') => flag(&mut o, name.chars().nth(1).unwrap_or(' '))?,
             _ => return Err(format!("unrecognized flag {name}")),
         }
     }
-    let searching = !matches!(o.mode, Mode::ListFiles) && !o.version && !o.help;
+    let searching = !matches!(o.mode, Mode::ListFiles) && o.action.is_none();
     if searching && o.patterns.is_empty() && o.pattern_files.is_empty() {
         if positional.is_empty() {
             return Err("ripgrep requires at least one pattern to execute a search".to_owned());
@@ -264,9 +798,24 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         'w' => o.word = true,
         'x' => o.line = true,
         'v' => o.invert = true,
-        'c' => o.mode = Mode::Count,
-        'l' => o.mode = Mode::FilesWith,
-        'q' => o.mode = Mode::Quiet,
+        'c' => {
+            o.mode = Mode::Count;
+            if o.action == Some(Action::TypeList) {
+                o.action = None;
+            }
+        }
+        'l' => {
+            o.mode = Mode::FilesWith;
+            if o.action == Some(Action::TypeList) {
+                o.action = None;
+            }
+        }
+        'q' => {
+            o.quiet = true;
+            if o.mode == Mode::Lines {
+                o.mode = Mode::Quiet;
+            }
+        }
         'o' => o.only_matching = true,
         'n' => o.line_number = Some(true),
         'N' => o.line_number = Some(false),
@@ -281,8 +830,8 @@ fn flag(o: &mut Options, c: char) -> Result<(), String> {
         }
         'L' | 'p' => {}
         'a' => o.text = true,
-        'V' => o.version = true,
-        'h' => o.help = true,
+        'V' => o.action = Some(Action::Version),
+        'h' => o.action = Some(Action::Help),
         _ => return Err(format!("unrecognized flag -{c}")),
     }
     Ok(())
@@ -415,7 +964,7 @@ pub(crate) fn in_git_tree(dir: &Path) -> bool {
 
 /// @param o: options. @param dir: folder. @param shown: shown name. @param rel: relative path.
 /// @param stack: ignore rules. @param git: in git tree. @param out: files found.
-fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String)>) {
+fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<(PathBuf, String, bool)>) {
     let depth = if rel.is_empty() { 0 } else { rel.matches('/').count() + 1 };
     let pushed = if o.no_ignore {
         false
@@ -449,8 +998,8 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
             if o.max_depth.is_none() || depth + 1 < o.max_depth.unwrap_or(usize::MAX) {
                 walk(o, &path, &child_shown, &child_rel, stack, git, out);
             }
-        } else if selected(o, &child_rel, &name) {
-            out.push((path, child_shown));
+        } else if selected(o, &child_rel, &name) && depth < o.max_depth.unwrap_or(usize::MAX) {
+            out.push((path, child_shown, false));
         }
     }
     if pushed {
@@ -483,7 +1032,8 @@ impl<W: Write> Printer<'_, W> {
         Ok(())
     }
 
-    fn search(&mut self, name: &str, data: &[u8]) -> io::Result<bool> {
+    /// @param name: shown name. @param data: input bytes. @param explicit: named on the command line or stdin.
+    fn search(&mut self, name: &str, data: &[u8], explicit: bool) -> io::Result<bool> {
         let o = self.o;
         let mut lines: Vec<(usize, usize)> = Vec::new();
         let mut start = 0;
@@ -497,7 +1047,9 @@ impl<W: Write> Printer<'_, W> {
             lines.push((start, data.len()));
         }
         let hit = |&(s, e): &(usize, usize)| self.re.is_match(Input::new(&data[s..e])) != o.invert;
-        let selected: Vec<usize> = {
+        let selected: Vec<usize> = if o.max_count == Some(0) {
+            Vec::new()
+        } else {
             let mut found = Vec::new();
             for (i, l) in lines.iter().enumerate() {
                 if hit(l) {
@@ -509,21 +1061,90 @@ impl<W: Write> Printer<'_, W> {
             }
             found
         };
-        let matched = !selected.is_empty();
+        let mut selected = selected;
+        let matched = !selected.is_empty() || (o.max_count == Some(0) && o.mode == Mode::FilesWithout);
+        let mut nul = None;
+        if !o.text {
+            for (index, byte) in data.iter().enumerate() {
+                if *byte == 0 {
+                    nul = Some(index);
+                    break;
+                }
+            }
+        }
+        let mut binary_note: Option<String> = None;
+        if let Some(at) = nul {
+            let mut cutoff = lines.len();
+            for (index, span) in lines.iter().enumerate() {
+                if at <= span.1 {
+                    cutoff = index;
+                    break;
+                }
+            }
+            if !explicit {
+                match o.mode {
+                    Mode::FilesWithout => return Ok(o.max_count == Some(0)),
+                    Mode::Count => return Ok(false),
+                    Mode::FilesWith | Mode::Quiet => {
+                        if at < 65536 {
+                            return Ok(false);
+                        }
+                        let mut early = false;
+                        for &i in &selected {
+                            if lines[i].1 < 65536 {
+                                early = true;
+                            }
+                        }
+                        if !early {
+                            return Ok(false);
+                        }
+                    }
+                    Mode::Lines if at < 65536 => return Ok(false),
+                    Mode::Lines => {
+                        while let Some(last) = selected.last() {
+                            if lines[*last].1 < 65536 {
+                                break;
+                            }
+                            selected.pop();
+                        }
+                        if selected.is_empty() {
+                            return Ok(false);
+                        }
+                        if matched && (selected.len() as u64) < o.max_count.unwrap_or(u64::MAX) {
+                            binary_note =
+                                Some(format!("WARNING: stopped searching binary file after match (found \"\\0\" byte around offset {at})"));
+                        }
+                    }
+                    _ => {}
+                }
+            } else if o.mode == Mode::Lines && matched && (at < 65536 || selected.contains(&cutoff)) {
+                if at < 65536 {
+                    selected.clear();
+                } else {
+                    while let Some(last) = selected.last() {
+                        if *last < cutoff {
+                            break;
+                        }
+                        selected.pop();
+                    }
+                }
+                binary_note = Some(format!("binary file matches (found \"\\0\" byte around offset {at})"));
+            }
+        }
         match o.mode {
             Mode::Quiet | Mode::ListFiles => {}
             Mode::FilesWith => {
-                if matched {
+                if matched && !o.quiet {
                     writeln!(self.out, "{name}")?;
                 }
             }
             Mode::FilesWithout => {
-                if !matched {
+                if !matched && !o.quiet {
                     writeln!(self.out, "{name}")?;
                 }
             }
             Mode::Count => {
-                if matched {
+                if matched && !o.quiet {
                     if self.with_filename {
                         write!(self.out, "{name}:")?;
                     }
@@ -569,6 +1190,12 @@ impl<W: Write> Printer<'_, W> {
                     if context {
                         self.printed_group = true;
                     }
+                }
+                if let Some(note) = binary_note {
+                    if self.with_filename {
+                        write!(self.out, "{name}: ")?;
+                    }
+                    writeln!(self.out, "{note}")?;
                 }
             }
         }
@@ -628,7 +1255,7 @@ Options:\n\
       --hidden              search hidden files and directories\n\
       --no-ignore           do not respect ignore files\n\
   -a, --text                search binary files as text\n\
-      --max-depth NUM       descend at most NUM levels\n\
+  -d, --max-depth NUM       descend at most NUM levels\n\
       --files               list files that would be searched\n\
       --type-list           list file types\n\
   -V, --version             display version information and exit\n\
@@ -639,13 +1266,6 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
     };
-    if args.iter().any(|a| a == "--type-list") {
-        let mut out = context.stdout();
-        for (name, globs) in TYPES {
-            let _ = writeln!(out, "{name}: {}", globs.join(", "));
-        }
-        return 0;
-    }
     let o = match parse(args) {
         Ok(o) => o,
         Err(message) => {
@@ -653,19 +1273,29 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
             return 2;
         }
     };
-    if o.version {
-        let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
-        return 0;
-    }
-    if o.help {
-        let _ = write!(context.stdout(), "{HELP}");
-        return 0;
+    match o.action {
+        Some(Action::Version) => {
+            let _ = writeln!(context.stdout(), "rg (lajush) {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Some(Action::Help) => {
+            let _ = write!(context.stdout(), "{HELP}");
+            return 0;
+        }
+        Some(Action::TypeList) | None => {}
     }
     for (t, _) in &o.types {
         if !TYPES.iter().any(|(n, _)| n == t) {
-            complain(&format!("error parsing flag -t: unrecognized file type: {t}"));
+            complain(&format!("unrecognized file type: {t}"));
             return 2;
         }
+    }
+    if o.action == Some(Action::TypeList) {
+        let mut out = context.stdout();
+        for (name, globs) in TYPES {
+            let _ = writeln!(out, "{name}: {}", globs.join(", "));
+        }
+        return 0;
     }
     let mut patterns = o.patterns.clone();
     for file in &o.pattern_files {
@@ -693,12 +1323,16 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
         || matches!(context.try_fd(OpenFiles::STDIN_FD), Some(OpenFile::File(f)) if f.metadata().is_ok_and(|m| m.is_file()));
     let use_stdin = o.paths.is_empty() && stdin_readable && o.mode != Mode::ListFiles;
     let mut errored = false;
-    let mut files: Vec<(PathBuf, String)> = Vec::new();
+    let mut files: Vec<(PathBuf, String, bool)> = Vec::new();
     let mut walked = false;
     if !use_stdin {
         let roots: Vec<String> = if o.paths.is_empty() { vec![String::new()] } else { o.paths.clone() };
         for root in &roots {
             let path = context.shell.absolute_path(if root.is_empty() { "." } else { root });
+            if root == "-" {
+                files.push((PathBuf::from("-"), "<stdin>".to_owned(), true));
+                continue;
+            }
             match std::fs::metadata(&path) {
                 Ok(m) if m.is_dir() => {
                     walked = true;
@@ -706,7 +1340,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
                     let mut stack = Vec::new();
                     walk(&o, &path, root, "", &mut stack, git, &mut files);
                 }
-                Ok(_) => files.push((path, root.clone())),
+                Ok(_) => files.push((path, root.clone(), true)),
                 Err(e) => {
                     complain(&format!("{root}: {}", error_text(&e)));
                     errored = true;
@@ -716,7 +1350,10 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     }
     let mut out = BufWriter::with_capacity(64 * 1024, context.stdout());
     if o.mode == Mode::ListFiles {
-        for (_, shown) in &files {
+        if o.quiet {
+            return if errored { 2 } else { u8::from(files.is_empty()) };
+        }
+        for (_, shown, _) in &files {
             if let Err(e) = writeln!(out, "{shown}") {
                 return failed(&e);
             }
@@ -730,32 +1367,47 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     let Some(re) = re else { return 2 };
     let with_filename = o.with_filename.unwrap_or(walked || files.len() > 1);
     let mut printer = Printer { o: &o, re: &re, out, with_filename, line_number: o.line_number.unwrap_or(false), printed_group: false };
-    let mut matched = false;
+    let (mut matched, mut succeeded) = (false, false);
     if use_stdin {
         let mut data = Vec::new();
         if let Err(e) = context.stdin().read_to_end(&mut data) {
             complain(&format!("<stdin>: {}", error_text(&e)));
             return 2;
         }
-        match printer.search("<stdin>", &data) {
-            Ok(m) => matched |= m,
+        match printer.search("<stdin>", &data, true) {
+            Ok(m) => {
+                matched |= m;
+                succeeded |= if o.mode == Mode::FilesWithout { !m } else { m };
+            }
             Err(e) => return failed(&e),
         }
     }
-    for (path, shown) in &files {
-        let data = match std::fs::read(path) {
-            Ok(d) => d,
-            Err(e) => {
-                complain(&format!("{shown}: {}", error_text(&e)));
-                errored = true;
-                continue;
+    for (path, shown, explicit) in &files {
+        let data = if shown == "<stdin>" && path.as_os_str() == "-" {
+            let mut data = Vec::new();
+            match context.stdin().read_to_end(&mut data) {
+                Ok(_) => data,
+                Err(e) => {
+                    complain(&format!("<stdin>: {}", error_text(&e)));
+                    errored = true;
+                    continue;
+                }
+            }
+        } else {
+            match std::fs::read(path) {
+                Ok(d) => d,
+                Err(e) => {
+                    complain(&format!("{shown}: {}", error_text(&e)));
+                    errored = true;
+                    continue;
+                }
             }
         };
-        if !o.text && data.contains(&0) {
-            continue;
-        }
-        match printer.search(shown, &data) {
-            Ok(m) => matched |= m,
+        match printer.search(shown, &data, *explicit) {
+            Ok(m) => {
+                matched |= m;
+                succeeded |= if o.mode == Mode::FilesWithout { !m } else { m };
+            }
             Err(e) => return failed(&e),
         }
         if matched && o.mode == Mode::Quiet {
@@ -765,12 +1417,18 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String])
     if let Err(e) = printer.out.flush() {
         return failed(&e);
     }
-    if o.mode == Mode::Quiet && matched {
-        return 0;
+    if o.quiet && o.mode != Mode::ListFiles {
+        return if matched {
+            0
+        } else if errored {
+            2
+        } else {
+            1
+        };
     }
     if errored {
         2
-    } else if matched {
+    } else if succeeded {
         0
     } else {
         1
@@ -795,15 +1453,29 @@ mod tests {
         let o = parse(&args(&["-e", "a", "-e", "b", "-g", "*.txt"])).unwrap();
         assert_eq!((o.patterns.len(), o.globs.len(), o.paths.len()), (2, 1, 0));
         assert!(parse(&args(&[])).is_err());
-        assert!(parse(&args(&["--version"])).unwrap().version);
-        assert!(parse(&args(&["-V"])).unwrap().version);
-        assert!(parse(&args(&["--help"])).unwrap().help);
-        assert!(parse(&args(&["-h"])).unwrap().help);
+        assert_eq!(parse(&args(&["--version"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-hV"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-Vh"])).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&args(&["--help", "--version"])).unwrap().action, Some(super::Action::Version));
+        assert!(parse(&args(&["--version=x"])).is_err());
+        assert!(parse(&args(&["--version", "--bogus"])).is_err());
         assert_eq!(parse(&args(&["--max-depth", "2", "x"])).unwrap().max_depth, Some(2));
         assert_eq!(parse(&args(&["--max-depth=1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["-d", "1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["-d0", "x"])).unwrap().max_depth, Some(0));
+        assert!(parse(&args(&["--max-depth", "abc", "x"])).is_err());
+        assert_eq!(parse(&args(&["-d=1", "x"])).unwrap().max_depth, Some(1));
+        assert_eq!(parse(&args(&["--type-list", "--version"])).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&args(&["-e", "--type-list", "f"])).unwrap().patterns, vec!["--type-list".to_owned()]);
+        assert!(parse(&args(&["--hidden=x", "-V"])).is_err());
         assert!(parse(&args(&["-a", "x"])).unwrap().text);
         assert!(parse(&args(&["--text", "x"])).unwrap().text);
         assert!(!parse(&args(&["-a", "--no-text", "x"])).unwrap().text);
+        assert_eq!(parse(&args(&["-e=", "f"])).unwrap().patterns, vec![String::new()]);
+        assert!(parse(&args(&["-d=", "hello", "tree"])).is_err());
+        assert_eq!(parse(&args(&["--help", "--type-list"])).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&args(&["--type-list", "--files"])).unwrap().action, None);
+        assert!(parse(&args(&["--bogus=x", "hello"])).is_err());
         assert!(parse(&args(&["--text=false", "x"])).is_err());
     }
 

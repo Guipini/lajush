@@ -17,6 +17,12 @@ use crate::tool::{Io, broken_pipe, tool};
 tool!(Jq, "jq", "filter JSON", run);
 tool!(Yq, "yq", "filter YAML with jq's language", run_yq);
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Action {
+    Version,
+    Help,
+}
+
 #[derive(Default)]
 struct Options {
     null_input: bool,
@@ -32,9 +38,8 @@ struct Options {
     /// `yq -y`: the outputs are YAML.
     yaml_output: bool,
     indent: Option<String>,
-    version: bool,
-    help: bool,
-    filter_file: Option<String>,
+    action: Option<Action>,
+    from_file: bool,
     /// `--arg` / `--argjson` values, with their `$` names.
     vars: Vec<(String, Val)>,
     filter: Option<String>,
@@ -56,6 +61,25 @@ def @tsv: if type != "array" then error("\(type) (\(tojson)) cannot be tsv-forma
       else error("\(type) (\(tojson)) is not valid in a tsv row") end) | join("\t") end;
 "#;
 
+/// @param text: `--indent` argument, read as C `strtol` then `int`.
+fn indent_text(text: &str) -> Result<String, String> {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let mut value: i128 = 0;
+    for byte in digits.bytes().take_while(u8::is_ascii_digit) {
+        value = value.saturating_mul(10).saturating_add(i128::from(byte - b'0'));
+    }
+    let clamped = (i128::from(sign) * value).clamp(i128::from(i64::MIN), i128::from(i64::MAX));
+    match clamped as i64 as i32 {
+        -1 => Ok("\t".to_owned()),
+        n @ 0..=7 => Ok(" ".repeat(n as usize)),
+        _ => Err("--indent takes a number between -1 and 7".to_owned()),
+    }
+}
+
 /// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
@@ -65,7 +89,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         let a = args[i];
         i += 1;
         if options_end || !a.starts_with('-') || a == "-" {
-            if o.filter.is_none() && o.filter_file.is_none() {
+            if o.filter.is_none() {
                 o.filter = Some(a.to_owned());
             } else {
                 o.files.push(a.to_owned());
@@ -74,30 +98,31 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         }
         match a {
             "--" => options_end = true,
-            "--version" => o.version = true,
-            "--help" => o.help = true,
-            "--from-file" => {
-                let Some(name) = args.get(i) else {
-                    return Err("--from-file takes one parameter".to_owned());
-                };
-                i += 1;
-                o.filter_file = Some((*name).to_owned());
+            "--version" => {
+                o.action = Some(Action::Version);
+                return Ok(o);
             }
+            "--help" => {
+                o.action = Some(Action::Help);
+                return Ok(o);
+            }
+            "--from-file" => o.from_file = true,
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
             "--join-output" => (o.raw_output, o.join) = (true, true),
-            "--compact-output" => o.compact = true,
+            "--compact-output" => (o.compact, o.indent) = (true, None),
             "--sort-keys" => o.sort_keys = true,
             "--exit-status" => o.exit_status = true,
             "--raw-input" => o.raw_input = true,
             "--yaml-output" if yaml => o.yaml_output = true,
-            "--tab" => o.indent = Some("\t".to_owned()),
+            "--tab" => (o.indent, o.compact) = (Some("\t".to_owned()), false),
             "--color-output" | "--monochrome-output" | "--ascii-output" | "--seq" | "--stream-errors" => {}
             "--indent" => {
-                let n: usize = args.get(i).and_then(|v| v.parse().ok()).ok_or("--indent takes one parameter")?;
+                let text = args.get(i).ok_or("--indent takes one parameter")?;
                 i += 1;
-                o.indent = Some(" ".repeat(n.min(7)));
+                o.indent = Some(indent_text(text)?);
+                o.compact = false;
             }
             "--arg" | "--argjson" => {
                 let (Some(name), Some(value)) = (args.get(i), args.get(i + 1)) else {
@@ -107,13 +132,25 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 let value = if a == "--arg" {
                     Val::from((*value).to_owned())
                 } else {
-                    jaq_json::read::parse_single(value.as_bytes()).map_err(|_| "Invalid JSON text passed to --argjson".to_owned())?
+                    match jaq_json::read::parse_single(value.as_bytes()) {
+                        Ok(parsed) => parsed,
+                        Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                    }
                 };
                 o.vars.push((format!("${name}"), value));
             }
-            _ if a.starts_with("--") => return Err(format!("Unknown arguments: {a}")),
+            _ if a.starts_with("--") => return Err(format!("Unknown option {a}")),
             _ => {
+                if a[1..].contains('h') {
+                    o.action = Some(Action::Help);
+                    return Ok(o);
+                }
+                if a[1..].contains('V') {
+                    o.action = Some(Action::Version);
+                    return Ok(o);
+                }
                 let chars: Vec<char> = a[1..].chars().collect();
+                let mut seen_f = false;
                 let mut k = 0;
                 while k < chars.len() {
                     let c = chars[k];
@@ -123,28 +160,18 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         's' => o.slurp = true,
                         'r' => o.raw_output = true,
                         'j' => (o.raw_output, o.join) = (true, true),
-                        'c' => o.compact = true,
+                        'c' => (o.compact, o.indent) = (true, None),
                         'S' => o.sort_keys = true,
                         'e' => o.exit_status = true,
                         'R' => o.raw_input = true,
-                        'V' => o.version = true,
-                        'h' => o.help = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
+                        'f' if seen_f => return Err(format!("Unknown option {a}")),
                         'f' => {
-                            let rest: String = chars[k..].iter().collect();
-                            if rest.is_empty() {
-                                let Some(name) = args.get(i) else {
-                                    return Err("-f takes one parameter".to_owned());
-                                };
-                                i += 1;
-                                o.filter_file = Some((*name).to_owned());
-                            } else {
-                                o.filter_file = Some(rest);
-                            }
-                            break;
+                            seen_f = true;
+                            o.from_file = true;
                         }
-                        _ => return Err(format!("Unknown arguments: {a}")),
+                        _ => return Err(format!("Unknown option {a}")),
                     }
                 }
             }
@@ -153,32 +180,48 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     Ok(o)
 }
 
+/// @param io: streams. @param message: error text.
 fn usage(io: &mut Io, message: &str) -> u8 {
-    let _ = writeln!(io.err, "jq: error: {message}");
+    let _ = writeln!(io.err, "jq: {message}");
     let _ = writeln!(io.err, "Use jq --help for help with command-line options,");
-    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.org");
+    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.github.io/jq");
     2
 }
 
-/// The values to run the filter on.
-fn inputs(io: &mut Io, o: &Options) -> Result<Vec<Val>, (String, u8)> {
-    let mut texts: Vec<(String, Vec<u8>)> = Vec::new();
-    if o.files.is_empty() {
-        if !o.null_input {
-            texts.push(("<stdin>".to_owned(), io.read_all("-").map_err(|e| (format!("<stdin>: {}", os_error_text(&e)), 2))?));
-        }
-    } else {
-        for name in &o.files {
-            let data = io.read_all(name).map_err(|e| (format!("Could not open {name}: {}", os_error_text(&e)), 2))?;
-            texts.push((name.clone(), data));
-        }
-    }
+/// @param io: streams and files. @param o: parsed options.
+fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
+    let mut failures: Vec<(String, u8)> = Vec::new();
     let mut values = Vec::new();
-    for (name, data) in texts {
+    if o.null_input {
+        return (vec![Val::Null], failures);
+    }
+    let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
+    let mut lines_before = 0usize;
+    let mut raw_slurp = String::new();
+    let mut pending_directory = false;
+    for name in &names {
+        if pending_directory {
+            failures.push(("error: Is a directory".to_owned(), 2));
+            pending_directory = false;
+        }
+        let data = match io.read_all(name) {
+            Ok(data) => data,
+            Err(e) => {
+                let text = os_error_text(&e);
+                if name == "-" && o.files.is_empty() {
+                    failures.push((format!("<stdin>: {text}"), 2));
+                } else if text == "Is a directory" {
+                    pending_directory = true;
+                } else {
+                    failures.push((format!("error: Could not open file {name}: {text}"), 2));
+                }
+                continue;
+            }
+        };
         if o.raw_input {
             let text = String::from_utf8_lossy(&data).into_owned();
             if o.slurp {
-                values.push(Val::from(text));
+                raw_slurp.push_str(&text);
             } else {
                 values.extend(text.lines().map(|l| Val::from(l.to_owned())));
             }
@@ -186,20 +229,79 @@ fn inputs(io: &mut Io, o: &Options) -> Result<Vec<Val>, (String, u8)> {
         }
         if o.yaml {
             let text = String::from_utf8_lossy(&data);
-            values.extend(crate::yaml::read(&text).map_err(|e| (format!("{e} (while parsing {name})"), 2))?);
+            match crate::yaml::read(&text) {
+                Ok(read) => values.extend(read),
+                Err(e) => {
+                    failures.push((format!("{e} (while parsing {name})"), 2));
+                    break;
+                }
+            }
             continue;
         }
+        let mut parse_failed = false;
         for v in jaq_json::read::parse_many(&data) {
-            values.push(v.map_err(|e| (format!("{e} (while parsing {name})"), 2))?);
+            match v {
+                Ok(v) => values.push(v),
+                Err(e) => {
+                    failures.push((parse_message(&e.to_string(), &data, lines_before), 5));
+                    parse_failed = true;
+                    break;
+                }
+            }
+        }
+        if parse_failed {
+            if o.slurp {
+                values.clear();
+            }
+            break;
+        }
+        for byte in data.iter() {
+            if *byte == 10 {
+                lines_before += 1;
+            }
         }
     }
-    if o.null_input {
-        return Ok(vec![Val::Null]);
+    if pending_directory {
+        failures.push((String::new(), 2));
+    }
+    if o.raw_input && o.slurp {
+        values.push(Val::from(raw_slurp));
     }
     if o.slurp && !o.raw_input {
-        return Ok(vec![values.into_iter().collect()]);
+        let mut parse_code = false;
+        for failure in &failures {
+            if failure.1 == 5 {
+                parse_code = true;
+            }
+        }
+        if parse_code {
+            return (Vec::new(), failures);
+        }
+        return (vec![values.into_iter().collect()], failures);
     }
-    Ok(values)
+    (values, failures)
+}
+
+/// @param error: jaq parse error. @param data: input bytes. @param lines_before: newlines in earlier files.
+fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
+    let mut offset = 0usize;
+    if let Some(rest) = error.strip_prefix("byte offset ")
+        && let Some(head) = rest.split(':').next()
+        && let Ok(parsed) = head.parse()
+    {
+        offset = parsed;
+    }
+    let upto = &data[..offset.min(data.len())];
+    let mut line = 2 + lines_before;
+    let mut column = offset;
+    for (index, byte) in upto.iter().enumerate() {
+        if *byte == 10 {
+            line += 1;
+            column = offset - index - 1;
+        }
+    }
+    let what = if error.contains("value expected") { "Invalid numeric literal" } else { error };
+    format!("parse error: {what} at line {line}, column {column}")
 }
 
 const HELP: &str = "Usage:\tjq [options] <jq filter> [file...]\n\
@@ -236,26 +338,42 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         Err(message) => return usage(io, &message),
     };
     let name = if yaml { "yq" } else { "jq" };
-    if o.version {
-        let _ = writeln!(io.out, "{name} (lajush) {}", env!("CARGO_PKG_VERSION"));
-        return 0;
+    match o.action {
+        Some(Action::Version) => {
+            let _ = writeln!(io.out, "{name} (lajush) {}", env!("CARGO_PKG_VERSION"));
+            return 0;
+        }
+        Some(Action::Help) => {
+            let _ = write!(io.out, "{}", HELP.replace("jq", name));
+            return 0;
+        }
+        None => {}
     }
-    if o.help {
-        let _ = write!(io.out, "{}", HELP.replace("jq", name));
-        return 0;
-    }
-    let code = match (&o.filter, &o.filter_file) {
-        (Some(code), _) => code.clone(),
-        (None, Some(file)) => match io.read_all(file) {
+    let code = if o.from_file {
+        let file = o.filter.as_deref().unwrap_or(".");
+        if file == "-" {
+            let _ = writeln!(io.err, "{name}: Could not open -: No such file or directory");
+            return 2;
+        }
+        match io.read_all(file) {
             Ok(data) => String::from_utf8_lossy(&data).into_owned(),
             Err(e) => {
-                let _ = writeln!(io.err, "{name}: error: Could not open {file}: {}", os_error_text(&e));
+                let why = if e.raw_os_error() == Some(21) || os_error_text(&e) == "Is a directory" {
+                    "It's a directory".to_owned()
+                } else {
+                    os_error_text(&e)
+                };
+                let _ = writeln!(io.err, "{name}: Could not open {file}: {why}");
                 return 2;
             }
-        },
-        (None, None) => {
-            let _ = writeln!(io.err, "Usage:\t{name} [OPTIONS] FILTER [FILES...]");
-            return 2;
+        }
+    } else {
+        match &o.filter {
+            Some(code) => code.clone(),
+            None => {
+                let _ = writeln!(io.err, "Usage:\t{name} [OPTIONS] FILTER [FILES...]");
+                return 2;
+            }
         }
     };
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
@@ -308,18 +426,13 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let values = match inputs(io, &o) {
-        Ok(v) => v,
-        Err((message, status)) => {
-            let _ = writeln!(io.err, "jq: error: {message}");
-            return status;
-        }
-    };
+    let (values, input_failures) = inputs(io, &o);
+    let flat = o.compact || o.indent.as_deref() == Some("");
     let pp = jaq_json::write::Pp {
-        indent: if o.compact { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
+        indent: if flat { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
         sort_keys: o.sort_keys,
         styles: jaq_json::write::Styles::default(),
-        sep_space: !o.compact,
+        sep_space: !flat,
     };
     let vars: Vec<Val> = o.vars.iter().map(|(_, v)| v.clone()).collect();
     let mut last: Option<bool> = None;
@@ -357,6 +470,15 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             }
         }
     }
+    if !input_failures.is_empty() {
+        let status = input_failures[0].1;
+        for (message, _) in &input_failures {
+            if !message.is_empty() {
+                let _ = writeln!(io.err, "jq: {message}");
+            }
+        }
+        return status;
+    }
     match (o.exit_status, last) {
         (true, Some(false)) => 1,
         (true, None) => 4,
@@ -373,16 +495,25 @@ fn shown(rest: &str) -> String {
 mod tests {
     #[test]
     fn version_help_and_filter_file_parse() {
-        assert!(super::parse(&["--version"], false).unwrap().version);
-        assert!(super::parse(&["-V"], false).unwrap().version);
-        assert!(super::parse(&["--help"], false).unwrap().help);
-        assert!(super::parse(&["-h"], false).unwrap().help);
+        assert_eq!(super::parse(&["--version"], false).unwrap().action, Some(super::Action::Version));
+        assert_eq!(super::parse(&["-V"], false).unwrap().action, Some(super::Action::Version));
+        assert_eq!(super::parse(&["--help"], false).unwrap().action, Some(super::Action::Help));
+        assert_eq!(super::parse(&["-hV"], false).unwrap().action, Some(super::Action::Help));
+        assert_eq!(super::parse(&["-xV"], false).unwrap().action, Some(super::Action::Version));
+        assert_eq!(super::parse(&["--version", "--bogus"], false).unwrap().action, Some(super::Action::Version));
+        assert!(super::parse(&["--bogus", "--version"], false).is_err());
         let o = super::parse(&["-f", "f.jq", "in.json"], false).unwrap();
-        assert_eq!((o.filter, o.filter_file.as_deref(), o.files), (None, Some("f.jq"), vec!["in.json".to_owned()]));
-        let o = super::parse(&["-rff.jq", "in.json"], false).unwrap();
-        assert!(o.raw_output && o.filter_file.as_deref() == Some("f.jq"));
-        let o = super::parse(&["--from-file", "f.jq"], false).unwrap();
-        assert_eq!(o.filter_file.as_deref(), Some("f.jq"));
+        assert_eq!((o.from_file, o.filter.as_deref(), o.files), (true, Some("f.jq"), vec!["in.json".to_owned()]));
+        let o = super::parse(&[".", "-f", "f.jq", "in.json"], false).unwrap();
+        assert_eq!((o.from_file, o.filter.as_deref(), o.files), (true, Some("."), vec!["f.jq".to_owned(), "in.json".to_owned()]));
+        assert_eq!(super::parse(&["--indent", "-1", "."], false).unwrap().indent.as_deref(), Some("\t"));
+        assert!(super::parse(&["--indent", "8", "."], false).is_err());
+        assert_eq!(super::parse(&["--indent", " 3", "."], false).unwrap().indent.as_deref(), Some("   "));
+        let o = super::parse(&["-rf", "f.jq", "in.json"], false).unwrap();
+        assert!(o.raw_output && o.from_file && o.filter.as_deref() == Some("f.jq"));
+        assert!(super::parse(&["-fa.jq", "in.json"], false).is_err());
+        assert!(super::parse(&["-ff", "f.jq", "in.json"], false).is_err());
+        assert!(super::parse(&["-f", "-f", "f.jq", "in.json"], false).unwrap().from_file);
     }
 
     #[test]
