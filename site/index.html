@@ -195,7 +195,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
           <source src="assets/video/lajush.mp4" type="video/mp4">
           <a href="assets/video/lajush.mp4">Watch the silent lajush demo (MP4, 18 seconds, no audio)</a>
         </video>
-        <figcaption>Warm MCP <code>true</code> p50 0.073 ms · capped output 588,895 B → 4,218 B · silent 18-second demo, no audio. <a href="assets/video/lajush.mp4">Open the MP4</a></figcaption>
+        <figcaption>Linux CI run 50308232930: warm MCP <code>true</code> p50 0.087 ms · capped output 588,895 B → 4,218 B · silent 18-second demo, no audio. <a href="assets/video/lajush.mp4">Open the MP4</a></figcaption>
       </figure>
       <dl class="ledger">
         <div><dt>Warm shell</dt><dd>Built-ins spawn no process</dd></div>
@@ -334,7 +334,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
 
       <div class="measure" style="margin-top:2rem">
         <h3>Linux CI — current dev</h3>
-        <p class="meta"><strong>lajush dev <code>c157e47</code> vs native bash</strong> · GitHub Linux CI run <code>50308232930</code> · 18 December 2026 · median of per-round medians. Warm MCP <code>true</code> 0.087 ms and <code>echo hello</code> 0.083 ms (n=250). Batch of 20 <code>echo x</code>: MCP 0.72 ms, CLI 12.72 ms, 20 sequential <code>bash -c</code> 16.238 ms (n=50). <code>seq 1 100000</code> returns 4,218 B over MCP against 588,895 B from native bash: token proxy 1,054 against 147,223.</p>
+        <p class="meta"><strong>lajush dev <code>c157e47</code> vs native bash</strong> · GitHub Linux CI run <code>50308232930</code> · 18 December 2026 · median of per-round medians. Warm MCP <code>true</code> 0.087 ms and <code>echo hello</code> 0.083 ms (n=250). Batch of 20 <code>echo x</code>: MCP 0.72 ms, CLI 12.72 ms, 20 sequential <code>bash -c</code> 16.238 ms (n=50). <code>seq 1 100000</code> returns 4,218 B over MCP against 588,895 B from native bash: token proxy 1,054.5 against 147,223.8.</p>
         <table class="data-table">
           <caption>Linux CI data — run 50308232930, p50 ms</caption>
           <thead><tr><th scope="col">Case</th><th scope="col">lajush</th><th scope="col">bash</th></tr></thead>
