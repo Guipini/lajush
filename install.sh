@@ -191,12 +191,6 @@ install_from_release() {
     fi
     say "SHA-256 verified."
 
-    # Provenance, fail closed: SHA256SUMS is unsigned and same-origin, so
-    # the downloaded program is not run (not even --version) or installed
-    # unless its GitHub build-provenance attestation verifies against
-    # this repository's release workflow. No gh, or any gh failure
-    # (missing attestation, wrong signer, not signed in), installs
-    # nothing and leaves an existing install untouched.
     command -v gh >/dev/null 2>&1 || \
         die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
     gh attestation verify "$tmp_dir/$ASSET" -R UntaDotMy/lajush \

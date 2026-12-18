@@ -150,12 +150,6 @@ function Invoke-InstallFromRelease {
         }
         Say "SHA-256 verified."
 
-        # Provenance, fail closed: SHA256SUMS is unsigned and same-origin,
-        # so the downloaded program is not run (not even --version) or
-        # installed unless its GitHub build-provenance attestation
-        # verifies against this repository's release workflow. No gh, or
-        # any gh failure (missing attestation, wrong signer, not signed
-        # in), installs nothing and leaves an existing install untouched.
         $downloaded = Join-Path $tmpDir $Asset
         $gh = Get-Command gh -ErrorAction SilentlyContinue
         if (-not $gh) {

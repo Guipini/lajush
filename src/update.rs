@@ -1,52 +1,5 @@
-//! Automatic updates within a release lane (see [`crate::stamp`]).
-//!
-//! Releases are the GitHub releases of `UntaDotMy/lajush`, each carrying
-//! `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux) and `SHA256SUMS`.
-//! A build updates only to a later release of its own lane; a `dev` build
-//! (one built from source, not by the release workflow) never updates.
-//!
-//! The MCP server checks for one in the background at most once an hour, and
-//! again each hour it keeps running
-//! ([`CHECK_EVERY`], or `LAJUSH_UPDATE_CHECK_SECS`), downloads it with curl (Windows' own `curl.exe`; on
-//! Unix the system's), and checks it
-//! against the release's `SHA256SUMS` and its GitHub build-provenance
-//! attestation (see [`verify_attestation`]).
-//!
-//! A release install is versioned (see [`crate::layout`]): one directory
-//! per version under `<prefix>/lib/lajush`, with a plain-text pointer file
-//! naming the current one, and the program on PATH is a launcher that
-//! starts the version the pointer names. A checked download is staged into
-//! its own version directory, and the pointer is swapped to it at once: the
-//! swap is atomic, running processes keep their old version, and every new
-//! process is the new one. The previous version stays on disk, so `lajush
-//! update --rollback` puts it back with the same swap. A running relay
-//! server picks a swapped-in version up at its next request. `lajush
-//! update` does the same at once. `LAJUSH_UPDATE=off` turns automatic
-//! updates off.
-//!
-//! A single-file install (no versioned layout yet) still updates the old
-//! way: the download waits beside the program as `lajush.exe.update`, the
-//! next server start puts it in the program's place (the old program is
-//! kept as `lajush.exe.old` until a later start removes it) and runs it in
-//! its own place, once no other process runs the same program file. `lajush
-//! update` and `lajush install` move a release build in a `bin` directory
-//! into the versioned layout first (see [`ensure_layout`]).
-//!
-//! The `bash.exe`/`sh.exe` copies beside the program are updated with it:
-//! in the versioned layout they are copies of the launcher, which
-//! dispatches through the pointer, so they are made sure to exist rather
-//! than replaced; beside a single-file install each copy of the old program
-//! becomes a copy of the new one (a copy elsewhere is not; a symbolic link
-//! follows by itself). A copy is moved aside to `<copy>.old` first, so one
-//! that runs goes on.
-//!
-//! The checksums come from the same release as the program, so they catch a
-//! damaged download, not a forged release. Provenance is therefore checked
-//! separately and fails closed: a downloaded program is staged only when
-//! `gh attestation verify` proves it was built by this repository's
-//! release workflow. No `gh`, or any verification failure, stages nothing
-//! and leaves the running version untouched.
-
+//! Automatic updates within a release lane (see `docs/releases.md`): a
+//! download is staged only after checksum and provenance checks pass.
 use std::ffi::OsString;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -321,11 +274,8 @@ fn attestation_args(file: &Path) -> Vec<OsString> {
     .into()
 }
 
-/// Verifies `file`'s build-provenance attestation with `gh`, failing
-/// closed: `gh` missing, a nonzero exit (no attestation, wrong signer,
-/// not signed in) or the time bound all refuse the update.
 /// @param gh GitHub CLI program; @param file downloaded program.
-/// @param tag release the program claims to be.
+/// @param tag release the program claims to be; refusal is fail-closed.
 fn verify_attestation_with(gh: &Path, file: &Path, tag: &str) -> Result<(), String> {
     let mut cmd = Command::new(gh);
     cmd.args(attestation_args(file))
@@ -333,14 +283,18 @@ fn verify_attestation_with(gh: &Path, file: &Path, tag: &str) -> Result<(), Stri
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| {
-        format!(
-            "cannot verify the build provenance of {tag}: GitHub CLI (gh) is required; \
-             install gh and sign in (gh auth login), then retry ({e})"
-        )
-    })?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            return Err(format!(
+                "cannot verify the build provenance of {tag}: GitHub CLI (gh) is required; \
+                 install gh and sign in (gh auth login), then retry ({e})"
+            ));
+        }
+    };
     let mut out_pipe = child.stdout.take().expect("stdout is piped");
     let mut err_pipe = child.stderr.take().expect("stderr is piped");
+    /// @param pipe child output pipe to read to its end.
     fn drain(pipe: &mut dyn std::io::Read) -> Vec<u8> {
         let mut buf = Vec::new();
         let _ = pipe.read_to_end(&mut buf);
@@ -387,12 +341,8 @@ fn verify_attestation(file: &Path, tag: &str) -> Result<(), String> {
     verify_attestation_with(Path::new("gh"), file, tag)
 }
 
-/// Downloads `url` into `part`, and checks it against `want` (the
-/// checksum the release's `SHA256SUMS` gives for it) and against its
-/// build-provenance attestation. A download that fails either check is
-/// taken away, so an unverified program is never staged or run. A part
-/// left by an earlier run is resumed only when it is of this download:
-/// the caller removes a stale one first.
+/// @param url program download; @param part destination file.
+/// @param want expected SHA-256; @param tag release; failures remove `part`.
 fn download_checked(url: &str, part: &Path, want: &str, tag: &str) -> Result<(), String> {
     fetch(url, Some(part))?;
     let got = std::fs::read(part).map(|bytes| sha256_hex(&bytes));
@@ -1208,7 +1158,10 @@ mod tests {
 
     #[test]
     fn provenance_verification_pins_repo_signer_and_predicate() {
-        let args: Vec<String> = attestation_args(Path::new("part")).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let mut args: Vec<String> = Vec::new();
+        for arg in attestation_args(Path::new("part")) {
+            args.push(arg.to_string_lossy().into_owned());
+        }
         assert_eq!(
             args,
             [

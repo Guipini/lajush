@@ -1002,10 +1002,6 @@ def main():
               result.stdout + result.stderr)
         check("existing install untouched", program.read_bytes() == before)
 
-        # Provenance fails closed: a gh that refuses (missing
-        # attestation, wrong signer, not signed in) installs nothing
-        # and leaves the existing install untouched, and the bootstrap
-        # does not run the installer script at all.
         failing_gh = make_fake_gh(td / "failing-gh", windows, code=1)
         failing_path = str(failing_gh) + os.pathsep + env["PATH"]
         result = run_installer("install", {
@@ -1026,8 +1022,6 @@ def main():
         check("bootstrap attestation failure leaves install untouched",
               program.read_bytes() == before)
         if not windows:
-            # No gh at all: a PATH holding only the tools the installer
-            # needs before the provenance check, and no gh among them.
             bare = td / "bare-bin"
             bare.mkdir()
             for tool in ("sh", "uname", "curl", "mktemp", "awk", "grep",
