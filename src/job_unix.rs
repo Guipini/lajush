@@ -420,13 +420,12 @@ fn proc_stat_checked(pid: u32) -> StatRead {
         LightStat::Parsed(stat) => StatRead::Parsed(stat),
         LightStat::Gone => StatRead::Gone,
         LightStat::Unreadable => StatRead::Unreadable,
-        LightStat::Unparsed => match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-            Ok(text) => match parse_stat_light(text.as_bytes()) {
-                Some(stat) => StatRead::Parsed(stat),
-                None => StatRead::Unreadable,
+        LightStat::Unparsed => match proc_stat(pid) {
+            Some(stat) => StatRead::Parsed(ProcStatLight { parent: stat.parent, session: stat.session, zombie: stat.zombie }),
+            None => match std::fs::File::open(format!("/proc/{pid}/stat")) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => StatRead::Gone,
+                _ => StatRead::Unreadable,
             },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => StatRead::Gone,
-            Err(_) => StatRead::Unreadable,
         },
     }
 }

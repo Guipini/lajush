@@ -564,7 +564,9 @@ fn run_ends_a_daemonized_spawner_churning_children() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let command = format!(
-        "sh -c 'setsid sh -c \"i=0; while [ \\$i -lt 60 ]; do sleep 0.05 & i=\\$((i+1)); done; sleep 2; echo late > \\\"{}/churn.txt\\\"\" >/dev/null 2>&1 & echo started'",
+        "sh -c 'setsid sh -c \"echo \\$\\$ > \\\"{}/spawner.pid\\\"; i=0; while [ \\$i -lt 60 ]; do sleep 0.05 & i=\\$((i+1)); done; sleep 2; echo late > \\\"{}/churn.txt\\\"\" >/dev/null 2>&1 & n=0; while [ ! -f {}/spawner.pid ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done; echo started'",
+        dir.display(),
+        dir.display(),
         dir.display()
     );
     let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", &command]).output().expect("run lajush");
@@ -572,6 +574,8 @@ fn run_ends_a_daemonized_spawner_churning_children() {
     let err = text(&out.stderr);
     assert!(err.contains("session-release-bounded"), "release did not use the bounded proof: {err}");
     assert!(err.contains("session-release-not-alone"), "churning spawner was called alone: {err}");
+    let spawner: u32 = std::fs::read_to_string(dir.join("spawner.pid")).expect("spawner pid file").trim().parse().expect("spawner pid");
+    assert!(!std::path::Path::new(&format!("/proc/{spawner}")).exists(), "spawner {spawner} not confirmed gone");
     std::thread::sleep(std::time::Duration::from_secs(4));
     assert!(!dir.join("churn.txt").exists(), "churning daemonized work outlived lajush");
     let _ = std::fs::remove_dir_all(dir);
