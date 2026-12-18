@@ -51,12 +51,10 @@ macro_rules! description {
         concat!(
             "Run a bash command line on ",
             $system,
-            "; returns stdout, then stderr after `[stderr]`, then a status line such as \
-`[exit 0 · 12 ms]`. Each call is a fresh shell: `cd`, variables and functions do not carry over; stdin is empty. \
-Long output keeps its first and last lines; its `[... cut: <command> ...]` line prints the rest from a file. \
-Output given before may come as a `[same output as ...]` note or as the lines that changed (`[stdout changed since ...]`), \
-each naming a file with all of it; `· cached` marks an answer from memory. Calls sent together run side by side. \
-Work left in the background (`cmd &`) keeps running until the server exits; its later output is dropped."
+            "; returns stdout, stderr after `[stderr]`, then a status line. Fresh shell each call: `cd`, variables and \
+functions do not carry over; stdin empty. Long or repeated output may be cut or noted by reference, naming a file \
+with the rest. Parallel calls run side by side. Background work keeps running until the server exits; later output \
+is dropped."
         )
     };
 }
@@ -67,10 +65,9 @@ const DESCRIPTION: &str = description!("Linux");
 #[cfg(all(unix, not(target_os = "linux")))]
 const DESCRIPTION: &str = description!("Unix");
 
-const BATCH_DESCRIPTION: &str = "Run several bash command lines side by side, each in its own fresh shell; returns each one's part \
-in the order given (`[n] command`, output, status), then a `[batch: ...]` summary. With `after`, a command waits for the \
-earlier ones it names and is skipped if one did not exit 0. At most LAJUSH_MAX_CALLS run at once (one per logical processor by \
-default); the rest wait their turn. An error only when no command exited 0.";
+const BATCH_DESCRIPTION: &str = "Run several bash command lines side by side, each in a fresh shell; returns each part \
+in the order given, then a `[batch: ...]` summary. With `after`, a command waits for the earlier ones it names and is \
+skipped if one did not exit 0. Concurrency is capped; the rest wait. An error only when no command exited 0.";
 
 /// `lajush mcp --help`.
 pub const MCP_HELP: &str = "usage: lajush mcp
@@ -608,6 +605,10 @@ struct State {
     gone: bool,
 }
 
+thread_local! {
+    static REPLIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a message asks for.
 enum Message {
     /// `tools/call`, with its id and params.
@@ -651,8 +652,9 @@ impl Server {
         });
     }
 
-    /// Sends one message, as a line of its own.
+    /// Sends one message, as a line of its own, marking this thread as having begun the reply before the write so a panic inside `send` is not answered again over a possibly partial line. @param message: the JSON-RPC message to write.
     fn send(&self, message: &Value) {
+        REPLIED.set(true);
         let mut line = message.to_string();
         line.push('\n');
         let mut out = self.output.lock().unwrap_or_else(PoisonError::into_inner);
@@ -665,11 +667,18 @@ impl Server {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts another thread that waits for the reader's turn.
+    /// Starts another thread that waits for the reader's turn; a failed
+    /// spawn is logged and uncounted, never a panic under the state lock. @param state: the locked server state the new thread is counted in.
     fn spawn_follower(self: &Arc<Self>, state: &mut State) {
         state.free_threads += 1;
         let server = self.clone();
-        self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+        match spawn_serve(move || server.serve()) {
+            Ok(thread) => self.track(thread),
+            Err(e) => {
+                state.free_threads -= 1;
+                trace(&format!("lajush: cannot start a serving thread: {e}"));
+            }
+        }
     }
 
     /// Keeps a thread's handle, pruning and joining the finished ones
@@ -768,7 +777,8 @@ impl Server {
                 return;
             }
             self.turn.notify_one();
-            match classify(&line) {
+            let message = classify_guarded(&line);
+            match message {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
                         if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
@@ -810,7 +820,11 @@ impl Server {
                 }
                 Message::Request(id, method, params) => {
                     drop(state);
-                    self.answer(id, &method, &params);
+                    REPLIED.set(false);
+                    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.answer(id.clone(), &method, &params)));
+                    if caught.is_err() && !REPLIED.get() {
+                        self.send(&error(&id, SERVER_ERROR, "internal error: answering the request panicked"));
+                    }
                 }
                 Message::Ignored => {}
                 Message::Invalid(code, message) => {
@@ -821,10 +835,17 @@ impl Server {
         }
     }
 
-    /// Runs a call, then calls queued meanwhile, in the place the first took.
+    /// Runs a call, then calls queued meanwhile, in the place the first took; a panicking call is answered unless cancelled or already replied to. @param id: the first call's request id. @param params: the first call's `tools/call` params. @param flag: the first call's cancel flag.
     fn run_calls(self: &Arc<Self>, mut id: Value, mut params: Value, mut flag: Arc<AtomicBool>) {
         loop {
-            self.call(id, &params, &flag);
+            REPLIED.set(false);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(id.clone(), &params, &flag)));
+            if caught.is_err() {
+                self.end_present(&flag);
+                if !REPLIED.get() && !flag.load(Ordering::Acquire) {
+                    self.send(&error(&id, SERVER_ERROR, "internal error: the call panicked; the session continues"));
+                }
+            }
             let mut state = self.state();
             match state.queue.pop_front() {
                 Some((next_id, next_params)) => {
@@ -894,11 +915,17 @@ impl Server {
     }
 
     /// Starts the threads [`Server::promote`] decided on; each serves, so
-    /// it takes waiting work first and then reads like any other thread.
+    /// it takes waiting work first and then reads like any other thread; a failed spawn is logged and uncounted, and waiting work is taken by a serving thread when its call ends. @param spawns: how many serving threads to start.
     fn start_work_threads(self: &Arc<Self>, spawns: usize) {
         for _ in 0..spawns {
             let server = self.clone();
-            self.track(std::thread::Builder::new().name("lajush-serve".into()).spawn(move || server.serve()).expect("serve thread"));
+            match spawn_serve(move || server.serve()) {
+                Ok(thread) => self.track(thread),
+                Err(e) => {
+                    self.state().free_threads -= 1;
+                    trace(&format!("lajush: cannot start a serving thread: {e}"));
+                }
+            }
         }
     }
 
@@ -911,9 +938,28 @@ impl Server {
         flag.load(Ordering::Acquire)
     }
 
-    /// Runs one `tools/call` and sends its reply, unless it was cancelled.
+    /// Like [`Server::end`], but `None` when the call is no longer registered (it already unregistered itself, whether or not its reply was then sent). @param flag: the call's cancel flag, identifying its running entry.
+    fn end_present(&self, flag: &Arc<AtomicBool>) -> Option<bool> {
+        let mut state = self.state();
+        let mut place = None;
+        for (i, (_, running)) in state.running.iter().enumerate() {
+            if Arc::ptr_eq(running, flag) {
+                place = Some(i);
+                break;
+            }
+        }
+        let place = place?;
+        state.running.remove(place);
+        Some(flag.load(Ordering::Acquire))
+    }
+
+    /// Runs one `tools/call` and sends its reply, unless it was cancelled. @param id: the request id the reply carries. @param params: the `tools/call` params naming the tool and its arguments. @param flag: the call's cancel flag.
     fn call(self: &Arc<Self>, id: Value, params: &Value, flag: &Arc<AtomicBool>) {
         let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+        #[cfg(test)]
+        if name == "__panic" {
+            panic!("test panic in a call");
+        }
         if name != "run" && name != "run_batch" {
             if !self.end(flag) {
                 self.send(&error(&id, INVALID_PARAMS, &format!("unknown tool: {name}")));
@@ -960,6 +1006,7 @@ impl Server {
         }
     }
 
+    /// Runs a `run_batch` call: its commands side by side in the places it can take, one reply for all. @param id: the request id the reply carries. @param arguments: the tool arguments naming the commands. @param flag: the call's cancel flag.
     fn batch(self: &Arc<Self>, id: Value, arguments: Map<String, Value>, flag: &Arc<AtomicBool>) {
         let mut batch = match BatchArgs::parse(arguments) {
             Ok(batch) => batch,
@@ -976,6 +1023,7 @@ impl Server {
         let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
         // This call's own place, and more while they are free.
         let extra = self.take_places(count.min(self.max_calls) - 1);
+        let _places = PlacesGuard { server: self.clone(), count: extra };
         let slots = Mutex::new(vec![Slot::Waiting; count]);
         let changed = Condvar::new();
         let outcomes: Mutex<Vec<Option<Outcome>>> = Mutex::new((0..count).map(|_| None).collect());
@@ -983,7 +1031,26 @@ impl Server {
             for _ in 0..=extra {
                 scope.spawn(|| {
                     while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
-                        let outcome = self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share);
+                        let started = Instant::now();
+                        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            #[cfg(test)]
+                            if batch.commands[i] == "__panic" {
+                                panic!("test panic in a batch slot");
+                            }
+                            self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
+                        })) {
+                            Ok(outcome) => outcome,
+                            Err(_) => Outcome {
+                                stdout: String::new(),
+                                stderr: String::new(),
+                                stdout_file: None,
+                                stderr_file: None,
+                                status: Status::Error("the command panicked; the session continues".into()),
+                                elapsed: started.elapsed(),
+                                cached: false,
+                                made: 0,
+                            },
+                        };
                         let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                         outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
                         slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
@@ -992,7 +1059,7 @@ impl Server {
                 });
             }
         });
-        self.give_places(extra);
+        drop(_places);
         let cancelled = self.end(flag);
         let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1012,8 +1079,12 @@ impl Server {
         self.send(&reply(&id, tool_result(&text, is_error)));
     }
 
-    /// Answers a request other than `tools/call`.
+    /// Answers a request other than `tools/call`. @param id: the request id the reply carries. @param method: the JSON-RPC method name. @param params: the request params.
     fn answer(&self, id: Value, method: &str, params: &Value) {
+        #[cfg(test)]
+        if method == "__panic" {
+            panic!("test panic in answer");
+        }
         let result = match method {
             "initialize" => {
                 trace(&format!("lajush: [{}ms] answering initialize", stamp_ms()));
@@ -1037,8 +1108,46 @@ impl Server {
     }
 }
 
-/// Reads one line as a JSON-RPC message.
+/// Starts a serving thread, reporting failure instead of panicking. @param run: the serving loop the new thread runs.
+fn spawn_serve(run: impl FnOnce() + Send + 'static) -> io::Result<JoinHandle<()>> {
+    spawn_serve_stack(run, None)
+}
+
+/// [`spawn_serve`] with a chosen stack size, so tests can force failure. @param run: the serving loop the new thread runs. @param stack: stack size in bytes, or `None` for the default.
+fn spawn_serve_stack(run: impl FnOnce() + Send + 'static, stack: Option<usize>) -> io::Result<JoinHandle<()>> {
+    let mut builder = std::thread::Builder::new().name("lajush-serve".into());
+    if let Some(stack) = stack {
+        builder = builder.stack_size(stack);
+    }
+    builder.spawn(run)
+}
+
+/// Extra batch places held until dropped, so a panic in the batch returns them on the unwind path as well as the normal one.
+struct PlacesGuard {
+    server: Arc<Server>,
+    count: usize,
+}
+
+impl Drop for PlacesGuard {
+    fn drop(&mut self) {
+        self.server.give_places(self.count);
+    }
+}
+
+/// Reads one line as a JSON-RPC message, a panic becoming an error message instead of a dead reader. @param line: the raw line read from the client.
+fn classify_guarded(line: &[u8]) -> Message {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| classify(line))) {
+        Ok(message) => message,
+        Err(_) => Message::Invalid(SERVER_ERROR, "internal error: reading the message panicked".into()),
+    }
+}
+
+/// Reads one line as a JSON-RPC message. @param line: the raw line read from the client.
 fn classify(line: &[u8]) -> Message {
+    #[cfg(test)]
+    if line.trim_ascii() == b"__panic" {
+        panic!("test panic in classify");
+    }
     let text = line.trim_ascii();
     if text.is_empty() {
         return Message::Ignored;
@@ -1100,8 +1209,8 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "command": {"type": "string", "description": "Bash command line to run."},
-            "cwd": {"type": "string", "description": "Working directory. Default: the server's working directory."},
+            "command": {"type": "string", "description": "Bash command line."},
+            "cwd": {"type": "string", "description": "Working directory (default: server's)."},
             "timeout_ms": timeout_schema("the command")
         },
         "required": ["command"],
@@ -1117,18 +1226,18 @@ fn batch_schema() -> Value {
                 "type": "array",
                 "items": {"type": "string"},
                 "minItems": 1,
-                "description": "Bash command lines to run side by side, each in its own fresh shell."
+                "description": "Bash command lines, run side by side in fresh shells."
             },
-            "cwd": {"type": "string", "description": "Working directory of every command. Default: the server's working directory."},
+            "cwd": {"type": "string", "description": "Working directory for every command (default: server's)."},
             "timeout_ms": timeout_schema("each command"),
             "fail_fast": {
                 "type": "boolean",
-                "description": "Once a command fails (exits non-zero, times out or cannot run), do not start the ones still waiting. Default: false."
+                "description": "Do not start waiting commands once one fails. Default: false."
             },
             "after": {
                 "type": "array",
                 "items": {"type": "array", "items": {"type": "integer", "minimum": 1}},
-                "description": "For each command in turn, the numbers (as in its `[n]` line) of earlier commands it waits for; when one of them did not exit 0, it is not run. Only the order changes: each command still runs in its own fresh shell."
+                "description": "For each command, numbers of earlier commands it waits for; skipped if one did not exit 0."
             }
         },
         "required": ["commands"],
@@ -1137,6 +1246,7 @@ fn batch_schema() -> Value {
 }
 
 /// The `timeout_ms` argument of a tool that stops `what`.
+/// @param what: the work the timeout stops.
 fn timeout_schema(what: &str) -> Value {
     let default_ms = Config::default().timeout.get().as_millis();
     json!({
@@ -1144,7 +1254,7 @@ fn timeout_schema(what: &str) -> Value {
         "minimum": 1,
         "maximum": MAX_TIMEOUT.as_millis() as u64,
         "description": format!(
-            "Stop {what} and everything it started after this many milliseconds. Default: the server's setting (LAJUSH_TIMEOUT_MS, else {default_ms})."
+            "Stop {what} and its children after this many ms (default: LAJUSH_TIMEOUT_MS, else {default_ms})."
         )
     })
 }
@@ -1527,10 +1637,8 @@ mod tests {
         assert!(check_after(vec![vec![], vec![0]], 2).unwrap_err().contains("not 0"));
     }
 
-    /// Idle sessions are capped: extras are shut down instead of pooled,
-    /// so the pool (and any retired engines it holds) cannot grow to peak
-    /// concurrency and stay there for the process's life.
     #[test]
+    /// Idle sessions are capped: extras are shut down instead of pooled, so the pool cannot grow to peak concurrency and stay there for the process's life.
     fn the_idle_session_pool_is_capped_at_four() {
         let core = Core::cold(Config::default());
         for _ in 0..7 {
@@ -1540,12 +1648,11 @@ mod tests {
         assert_eq!(core.idle.lock().unwrap().len(), 4);
     }
 
-    /// Finished thread handles are pruned (and joined) when a new thread is
-    /// tracked, instead of the list growing for the server's life.
+    /// Finished thread handles are pruned (and joined) when a new thread is tracked, instead of the list growing for the server's life.
     #[test]
     fn finished_thread_handles_are_pruned() {
         let core = Arc::new(Core::cold(Config::default()));
-        let input: ReadLine = Box::new(|_| Ok(0));
+        let input: ReadLine = Box::new(empty_input);
         let server = Server::new(core, input, Box::new(Vec::new()));
         for _ in 0..20 {
             let thread = std::thread::spawn(|| {});
@@ -1569,5 +1676,115 @@ mod tests {
         assert!(matches!(classify(b"  \r\n"), Message::Ignored));
         assert!(matches!(classify(b"{nope"), Message::Invalid(PARSE_ERROR, _)));
         assert!(matches!(classify(b"[1]"), Message::Invalid(INVALID_REQUEST, _)));
+    }
+
+    /// A writer the test can read back.
+    #[derive(Clone, Default)]
+    struct SharedOut(Arc<Mutex<Vec<u8>>>);
+    impl Write for SharedOut {
+        /// Appends to the shared buffer. @param buf: the bytes written.
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Input already at its end. @param _line: buffer left untouched.
+    fn empty_input(_line: &mut Vec<u8>) -> io::Result<usize> {
+        Ok(0)
+    }
+
+    /// Server over shared output. @param out: writer replies go to.
+    fn test_server(out: SharedOut) -> Arc<Server> {
+        let core = Arc::new(Core::cold(Config::default()));
+        Arc::new(Server::new(core, Box::new(empty_input), Box::new(out)))
+    }
+
+    #[test]
+    fn a_panicking_call_is_answered_and_capacity_returns() {
+        let out = SharedOut::default();
+        let server = test_server(out.clone());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = server.state();
+            state.places = 1;
+            state.free_threads = 0;
+            state.running.push((json!(7), flag.clone()));
+        }
+        server.run_calls(json!(7), json!({"name": "__panic", "arguments": {}}), flag);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("the call panicked"), "{text}");
+        let state = server.state();
+        assert_eq!((state.places, state.free_threads, state.running.len()), (0, 1, 0));
+    }
+
+    #[test]
+    fn a_panicking_batch_slot_fails_and_places_return() {
+        let out = SharedOut::default();
+        let server = test_server(out.clone());
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = server.state();
+            state.places = 1;
+            state.running.push((json!(8), flag.clone()));
+        }
+        let Value::Object(args) = json!({"commands": ["__panic", "__panic"]}) else { panic!("object") };
+        server.batch(json!(8), args, &flag);
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text.matches("the command panicked").count(), 2, "{text}");
+        assert_eq!(server.state().places, 1, "batch places leaked");
+    }
+
+    #[test]
+    fn a_failed_spawn_is_an_error_not_a_panic() {
+        assert!(spawn_serve_stack(|| {}, Some(usize::MAX / 2)).is_err(), "spawn unexpectedly succeeded");
+        assert!(spawn_serve(|| {}).is_ok());
+    }
+
+    #[test]
+    fn a_panicking_classify_becomes_an_error_message() {
+        assert!(matches!(classify_guarded(b"__panic"), Message::Invalid(SERVER_ERROR, _)));
+    }
+
+    #[test]
+    fn batch_places_return_when_the_guard_unwinds() {
+        let server = test_server(SharedOut::default());
+        server.state().places = 2;
+        let guard = PlacesGuard { server: server.clone(), count: 1 };
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = guard;
+            panic!("test panic holding batch places");
+        }));
+        assert!(caught.is_err());
+        assert_eq!(server.state().places, 1, "places leaked on unwind");
+    }
+
+    #[test]
+    fn a_panicking_request_does_not_stop_the_reader() {
+        let out = SharedOut::default();
+        let core = Arc::new(Core::cold(Config::default()));
+        let mut lines = VecDeque::from([
+            b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"__panic\"}\n".to_vec(),
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
+        ]);
+        /// Feeds the queued lines, then end of input. @param line: the buffer each line is appended to.
+        #[allow(unused_doc_comments)]
+        let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
+            Some(next) => {
+                line.extend_from_slice(&next);
+                Ok(next.len())
+            }
+            None => Ok(0),
+        });
+        let server = Arc::new(Server::new(core, input, Box::new(out.clone())));
+        server.spawn_follower(&mut server.state());
+        server.serve();
+        server.join_threads();
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("answering the request panicked"), "{text}");
+        assert!(text.contains("\"id\":2"), "{text}");
     }
 }

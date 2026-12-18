@@ -130,9 +130,8 @@ impl Service {
         while let Some(request) = read_request(&mut stream)? {
             let (status, headers, body) = self.answer(&request);
             write_response(stream.get_mut(), status, &headers, &body)?;
-            match request.headers.get("connection") {
-                Some(c) if c.eq_ignore_ascii_case("close") => break,
-                _ => {}
+            if matches!(request.headers.get("connection"), Some(c) if c.eq_ignore_ascii_case("close")) {
+                break;
             }
         }
         Ok(())
@@ -275,22 +274,17 @@ impl Service {
 
     /// @param sessions: sessions under the lock. @param now: instant; active sessions are kept, caller ends expired ones after unlocking.
     fn prune_locked(&self, sessions: &mut HashMap<String, Arc<Session>>, now: Instant) -> Vec<Arc<Session>> {
+        let mut expired_ids = Vec::new();
+        for (id, session) in sessions.iter() {
+            let active = session.active.load(Ordering::Acquire);
+            let idle_for = now.checked_duration_since(*session.last_seen.lock().unwrap_or_else(PoisonError::into_inner));
+            if active == 0 && matches!(idle_for, Some(idle) if idle > self.idle) {
+                expired_ids.push(id.clone());
+            }
+        }
         let mut expired = Vec::new();
-        let ids: Vec<String> = sessions.keys().cloned().collect();
-        for id in ids {
-            let gone = match sessions.get(&id) {
-                Some(session) => {
-                    let active = session.active.load(Ordering::Acquire);
-                    let idle_for = now.checked_duration_since(*session.last_seen.lock().unwrap_or_else(PoisonError::into_inner));
-                    active == 0
-                        && match idle_for {
-                            Some(idle) => idle > self.idle,
-                            None => false,
-                        }
-                }
-                None => false,
-            };
-            if gone && let Some(session) = sessions.remove(&id) {
+        for id in expired_ids {
+            if let Some(session) = sessions.remove(&id) {
                 expired.push(session);
             }
         }
@@ -309,7 +303,7 @@ impl Session {
         let core = Arc::new(Core::cold(config));
         let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = channel();
         let rx = Mutex::new(rx);
-        /* @param line: buffer the next message is appended to. */
+        // @param line: buffer the next message is appended to.
         let read = move |line: &mut Vec<u8>| match rx.lock().unwrap_or_else(PoisonError::into_inner).recv() {
             Ok(message) => {
                 line.extend_from_slice(&message);
@@ -334,7 +328,7 @@ impl Session {
     /// @param message: one JSON-RPC message, sent as one line.
     fn send(&self, message: &[u8]) {
         if let Some(input) = self.input.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
-            let mut one_line: Vec<u8> = Vec::new();
+            let mut one_line = Vec::with_capacity(message.len());
             for &b in message {
                 if b != b'\n' && b != b'\r' {
                     one_line.push(b);
@@ -375,8 +369,8 @@ impl Write for Answers {
         self.line.extend_from_slice(bytes);
         loop {
             let mut end = None;
-            for (i, &b) in self.line.iter().enumerate() {
-                if b == b'\n' {
+            for (i, b) in self.line.iter().enumerate() {
+                if *b == b'\n' {
                     end = Some(i);
                     break;
                 }
@@ -388,11 +382,9 @@ impl Write for Answers {
                 Ok(v) => v.get("id").map(Value::to_string),
                 Err(_) => None,
             };
-            let waiter = match id {
-                Some(id) => self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id),
-                None => None,
-            };
-            if let Some(waiter) = waiter {
+            if let Some(id) = id
+                && let Some(waiter) = self.waiting.lock().unwrap_or_else(PoisonError::into_inner).remove(&id)
+            {
                 let _ = waiter.send(text.to_vec());
             }
         }
@@ -410,18 +402,19 @@ fn local_origin(origin: &str) -> bool {
     let host = host.split('/').next().unwrap_or(host);
     let host = match host.strip_prefix('[') {
         Some(rest) => rest.split(']').next().unwrap_or(rest),
-        None => match host.rsplit_once(':') {
-            Some((h, port)) => {
+        None => {
+            let mut bare = host;
+            if let Some((h, port)) = host.rsplit_once(':') {
                 let mut digits = true;
                 for c in port.chars() {
-                    if !c.is_ascii_digit() {
-                        digits = false;
-                    }
+                    digits = digits && c.is_ascii_digit();
                 }
-                if digits { h } else { host }
+                if digits {
+                    bare = h;
+                }
             }
-            None => host,
-        },
+            bare
+        }
     };
     if host.eq_ignore_ascii_case("localhost") {
         return true;
@@ -432,7 +425,7 @@ fn local_origin(origin: &str) -> bool {
     }
 }
 
-/// A new random-looking id: a session's, or a token made at start.
+/// A new random-looking id: a session's, or a token made at start; RandomState keys come from the OS's random source.
 fn new_id() -> String {
     use sha2::{Digest, Sha256};
     use std::hash::BuildHasher;

@@ -5,7 +5,10 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 license = "MIT"
-description = "Fast native Windows command runner and MCP server for AI agents"
+description = "Fast native command runner and MCP server for AI agents on Windows and Linux"
+repository = "https://github.com/UntaDotMy/lajush"
+documentation = "https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md"
+readme = "README.md"
 
 [dependencies]
 brush-builtins = "0.3"

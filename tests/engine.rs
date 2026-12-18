@@ -1568,13 +1568,13 @@ fn awk_dev_full_flush_failures_are_fatal() {
     // waits and the buffered `a` cannot have been flushed yet.
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{print "y" | "while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt"; print "a" > "good-late.txt"; close("while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt"); print "after"}'; echo rc=$?; cat pipe-seen.txt; echo ---; cat good-late.txt"#,
+        r#"awk 'BEGIN{print "y" | "while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt; cat > /dev/null"; print "a" > "good-late.txt"; close("while [ ! -f good-late.txt ]; do sleep 0.01; done; cat good-late.txt > pipe-seen.txt; cat > /dev/null"); print "after"}'; echo rc=$?; cat pipe-seen.txt; echo ---; cat good-late.txt"#,
         "after\nrc=0\n---\na\n",
         "",
     );
     awk_case_exact(
         &d,
-        r#"awk 'BEGIN{print "a" > "good-early.txt"; print "y" | "cat good-early.txt > pipe-seen2.txt"; close("cat good-early.txt > pipe-seen2.txt"); print "after"}'; echo rc=$?; cat pipe-seen2.txt"#,
+        r#"awk 'BEGIN{print "a" > "good-early.txt"; print "y" | "cat good-early.txt > pipe-seen2.txt; cat > /dev/null"; close("cat good-early.txt > pipe-seen2.txt; cat > /dev/null"); print "after"}'; echo rc=$?; cat pipe-seen2.txt"#,
         "after\nrc=0\na\n",
         "",
     );
