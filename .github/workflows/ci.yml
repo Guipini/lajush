@@ -133,8 +133,6 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.built }}
           if-no-files-found: error
-  # Required `test` check: matrix legs report as `test (<os>)`, so this
-  # aggregator carries the exact name and fails unless every leg passed.
   test:
     name: test
     needs: test-matrix
