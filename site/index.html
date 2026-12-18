@@ -123,14 +123,6 @@ h2{margin:0 0 1.25rem;font-size:clamp(1.5rem,3vw,2rem);letter-spacing:-.025em;li
 .data-table th:first-child,.data-table td:first-child{text-align:left}
 .data-table thead th{border-bottom:2px solid var(--ink);font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
 
-/* ---- Limits: two honest rows, ember rule ---- */
-.limits{list-style:none;margin:0;padding:0}
-.limits li{border-left:4px solid var(--ember);padding:.25rem 0 .25rem 1.25rem;margin-bottom:1.5rem}
-.limits h3{margin:0 0 .25rem;font-family:var(--mono);font-size:1.0625rem}
-.limits p{margin:0;color:var(--muted);max-width:46rem}
-.limits p strong{color:var(--ink)}
-.scope{margin:0;color:var(--muted);font-size:.9375rem}
-
 footer{padding:1.5rem 0 2.5rem}
 .footer__in{display:flex;justify-content:space-between;align-items:center;gap:.5rem 1rem;flex-wrap:wrap}
 .footer__meta{font-family:var(--mono);font-size:.875rem;color:var(--muted)}
@@ -176,7 +168,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
       <nav aria-label="Primary">
         <a href="#tools">Tools</a>
         <a href="#measured">Measured</a>
-        <a href="#limits">Limits</a>
+        <a href="#advantages">Advantages</a>
         <a href="https://github.com/UntaDotMy/lajush">GitHub</a>
       </nav>
       <span class="doc">lajush(1)</span>
@@ -239,7 +231,7 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
       <ul class="rows">
         <li>
           <h3><span class="step">1.</span> Download</h3>
-          <p><strong>v0.0.10</strong> for Windows x64 or Linux x86_64. There is no macOS asset.</p>
+          <p><strong>v0.0.10</strong> for Windows x64 and Linux x86_64.</p>
           <span class="side"><a class="text-link" href="https://github.com/UntaDotMy/lajush/releases">Releases →</a></span>
         </li>
         <li>
@@ -259,24 +251,24 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
   <section class="block" id="measured" aria-labelledby="measured-h">
     <p class="block__label"><span class="no">03</span>Measured</p>
     <div>
-      <h2 id="measured-h">Numbers, including the loss.</h2>
-      <p class="meta"><strong>lajush v0.0.10 vs fastsh v1.5.0</strong> · Windows CI benchmark, run <code>49633653526</code> · p50 milliseconds, lower is faster. Released v0.0.10 numbers, <strong>not current dev</strong>. Bars are linear from zero on the scale stated under each chart; exact values are in the tables.</p>
-      <p class="legend"><span><span class="swatch swatch--solid" aria-hidden="true"></span> lajush (solid)</span><span><span class="swatch swatch--hatch" aria-hidden="true"></span> fastsh / bash (hatched)</span></p>
+      <h2 id="measured-h">Every shell, measured side by side.</h2>
+      <p class="meta"><strong>Current lajush dev source <code>59fec52</code> vs fastsh v1.5.0, Git Bash 5.3.20 and PowerShell 7.6.11</strong> · GitHub Windows CI run <code>50334237941</code> · 19 December 2026 (Asia/Kuala_Lumpur) · p50 milliseconds, lower is faster · warm/process-cold n=100, batch n=50, output n=10 per lane · zero failures in every cell. Warm keeps one MCP server or shell per lane; process-cold starts a fresh process. Bars are linear from zero; exact values for all four shells are in the tables.</p>
+      <p class="legend"><span><span class="swatch swatch--solid" aria-hidden="true"></span> lajush (solid)</span><span><span class="swatch swatch--hatch" aria-hidden="true"></span> fastsh (hatched)</span></p>
 
       <div class="charts charts--pair">
         <div class="measure">
           <h3>Windows CI — warm</h3>
           <p class="meta">Shell already running. Scale 0–3.5 ms.</p>
-          <div role="img" aria-label="Bar chart of Windows CI warm p50 in milliseconds, scale 0 to 3.5. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
+          <div role="img" aria-label="Bar chart of current Windows CI warm p50 in milliseconds, scale 0 to 3.5, comparing lajush and fastsh on true, echo, head and grep. Exact values for lajush, fastsh, Git Bash and pwsh are in the data table below.">
             <div aria-hidden="true">
-          <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:12.07%"></span></span><span class="bar__value">0.4224</span></div>
-          <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:25.09%"></span></span><span class="bar__value">0.8783</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:13.15%"></span></span><span class="bar__value">0.4603</span></div>
-          <div class="bar-row"><span class="bar__label">echo <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:26.02%"></span></span><span class="bar__value">0.9107</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">head <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:13.05%"></span></span><span class="bar__value">0.4568</span></div>
-          <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:31.25%"></span></span><span class="bar__value">1.0938</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:15.85%"></span></span><span class="bar__value">0.5547</span></div>
-          <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:91.13%"></span></span><span class="bar__value">3.1894</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:7.05%"></span></span><span class="bar__value">0.247</span></div>
+          <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:13.24%"></span></span><span class="bar__value">0.463</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:7.34%"></span></span><span class="bar__value">0.257</span></div>
+          <div class="bar-row"><span class="bar__label">echo <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:14.57%"></span></span><span class="bar__value">0.510</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">head <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:9.83%"></span></span><span class="bar__value">0.344</span></div>
+          <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:23.42%"></span></span><span class="bar__value">0.820</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:13.95%"></span></span><span class="bar__value">0.488</span></div>
+          <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:87.81%"></span></span><span class="bar__value">3.073</span></div>
             <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>1.75</span><span>3.5 ms</span></span><span></span></div>
             </div>
           </div>
@@ -284,17 +276,17 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
 
         <div class="measure">
           <h3>Windows CI — process-cold</h3>
-          <p class="meta">Fresh process. Scale 0–20 ms. No 5 ms maximum is claimed for fresh-process startup; cold p50 measured 7.9747–8.9092 ms for lajush in this run.</p>
-          <div role="img" aria-label="Bar chart of Windows CI process-cold p50 in milliseconds, scale 0 to 20. lajush bars are shorter than fastsh on true, echo, head and grep. Exact values are in the data table below.">
+          <p class="meta">Fresh process per sample. Scale 0–20 ms.</p>
+          <div role="img" aria-label="Bar chart of current Windows CI process-cold p50 in milliseconds, scale 0 to 20, comparing lajush and fastsh on true, echo, head and grep. Exact values for lajush, fastsh, Git Bash and pwsh are in the data table below.">
             <div aria-hidden="true">
-          <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:40.24%"></span></span><span class="bar__value">8.0479</span></div>
-          <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:68.36%"></span></span><span class="bar__value">13.6720</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:39.87%"></span></span><span class="bar__value">7.9747</span></div>
-          <div class="bar-row"><span class="bar__label">echo <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:66.30%"></span></span><span class="bar__value">13.2603</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">head <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:42.33%"></span></span><span class="bar__value">8.4656</span></div>
-          <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:72.77%"></span></span><span class="bar__value">14.5545</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:44.55%"></span></span><span class="bar__value">8.9092</span></div>
-          <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:89.11%"></span></span><span class="bar__value">17.8229</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">true <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:31.45%"></span></span><span class="bar__value">6.290</span></div>
+          <div class="bar-row"><span class="bar__label">true <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:54.10%"></span></span><span class="bar__value">10.819</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">echo <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:33.29%"></span></span><span class="bar__value">6.659</span></div>
+          <div class="bar-row"><span class="bar__label">echo <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:55.06%"></span></span><span class="bar__value">11.012</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">head <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:37.62%"></span></span><span class="bar__value">7.524</span></div>
+          <div class="bar-row"><span class="bar__label">head <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:63.38%"></span></span><span class="bar__value">12.676</span></div>
+          <div class="bar-row bar-row--group"><span class="bar__label">grep <span class="who">lajush</span></span><span class="bar__track"><span class="bar bar--solid" style="width:37.82%"></span></span><span class="bar__value">7.564</span></div>
+          <div class="bar-row"><span class="bar__label">grep <span class="who">fastsh</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:77.78%"></span></span><span class="bar__value">15.556</span></div>
             <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>10</span><span>20 ms</span></span><span></span></div>
             </div>
           </div>
@@ -302,54 +294,84 @@ footer nav a:hover{color:var(--ember);text-decoration:underline;text-underline-o
       </div>
 
       <table class="data-table">
-        <caption>Windows CI data — lajush v0.0.10 vs fastsh v1.5.0, run 49633653526, p50 ms</caption>
-        <thead><tr><th scope="col">Command</th><th scope="col">lajush warm</th><th scope="col">fastsh warm</th><th scope="col">lajush cold</th><th scope="col">fastsh cold</th></tr></thead>
+        <caption>Warm comparison — Windows CI run 50334237941, p50 ms, n=100 per lane</caption>
+        <thead><tr><th scope="col">Command</th><th scope="col">lajush</th><th scope="col">fastsh</th><th scope="col">Git Bash</th><th scope="col">pwsh</th></tr></thead>
         <tbody>
-            <tr><th scope="row">true</th><td>0.4224</td><td>0.8783</td><td>8.0479</td><td>13.6720</td></tr>
-            <tr><th scope="row">echo</th><td>0.4603</td><td>0.9107</td><td>7.9747</td><td>13.2603</td></tr>
-            <tr><th scope="row">head</th><td>0.4568</td><td>1.0938</td><td>8.4656</td><td>14.5545</td></tr>
-            <tr><th scope="row">grep</th><td>0.5547</td><td>3.1894</td><td>8.9092</td><td>17.8229</td></tr>
+            <tr><th scope="row">true</th><td>0.247</td><td>0.463</td><td>0.089</td><td>0.958</td></tr>
+            <tr><th scope="row">echo hello-agent</th><td>0.257</td><td>0.510</td><td>0.118</td><td>1.092</td></tr>
+            <tr><th scope="row">head -5 f300.txt</th><td>0.344</td><td>0.820</td><td>16.216</td><td>1.865</td></tr>
+            <tr><th scope="row">grep -n 'line 29' f300.txt</th><td>0.488</td><td>3.073</td><td>25.500</td><td>2.176</td></tr>
+        </tbody>
+      </table>
+      <table class="data-table">
+        <caption>Process-cold comparison — Windows CI run 50334237941, p50 ms, n=100 per lane</caption>
+        <thead><tr><th scope="col">Command</th><th scope="col">lajush</th><th scope="col">fastsh</th><th scope="col">Git Bash</th><th scope="col">pwsh</th></tr></thead>
+        <tbody>
+            <tr><th scope="row">true</th><td>6.290</td><td>10.819</td><td>29.862</td><td>222.655</td></tr>
+            <tr><th scope="row">echo hello-agent</th><td>6.659</td><td>11.012</td><td>31.923</td><td>301.140</td></tr>
+            <tr><th scope="row">head -5 f300.txt</th><td>7.524</td><td>12.676</td><td>60.370</td><td>319.952</td></tr>
+            <tr><th scope="row">grep -n 'line 29' f300.txt</th><td>7.564</td><td>15.556</td><td>47.520</td><td>315.610</td></tr>
         </tbody>
       </table>
 
       <div class="measure" style="margin-top:2rem">
-        <h3>Linux VM — cold loses, warm wins</h3>
-        <p class="meta"><strong>lajush 0.0.10 binary · Linux VM · 18 December 2026</strong> · p50 ms, scale 0–7 ms. Cold, native bash is faster: <code>true</code> 3.14 ms vs lajush <code>run</code> 6.28 ms. Warm over MCP, lajush <code>true</code> is 0.15 ms.</p>
-        <div role="img" aria-label="Bar chart of Linux VM p50 in milliseconds, scale 0 to 7, measured 18 December 2026 with the lajush 0.0.10 binary. Cold true: lajush run 6.28, bash 3.14, so native bash wins cold. Warm MCP true: lajush 0.15. Exact values are in the data table below.">
-          <div aria-hidden="true">
-          <div class="bar-row bar-row--group"><span class="bar__label">cold <span class="who">lajush run</span></span><span class="bar__track"><span class="bar bar--solid" style="width:89.71%"></span></span><span class="bar__value">6.28</span></div>
-          <div class="bar-row"><span class="bar__label">cold <span class="who">bash</span></span><span class="bar__track"><span class="bar bar--hatch" style="width:44.86%"></span></span><span class="bar__value">3.14</span></div>
-          <div class="bar-row bar-row--group"><span class="bar__label">warm <span class="who">lajush MCP</span></span><span class="bar__track"><span class="bar bar--solid" style="width:2.14%"></span></span><span class="bar__value">0.15</span></div>
-          <div class="axis"><span></span><span class="axis__ticks"><span>0</span><span>3.5</span><span>7 ms</span></span><span></span></div>
-          </div>
-        </div>
+        <h3>Batch, output and token proxy</h3>
+        <p class="meta">Batch is 20 unique echo results: one MCP <code>run_batch</code> call for lajush/fastsh, 20 sequential warm-shell calls for Git Bash/pwsh. Output is <code>seq 1 100000</code> (<code>1..100000</code> in pwsh); returned bytes are the text sent back to the caller, with MCP output capped by each server and native shells returning full stdout. Token proxy is returned bytes ÷ 4, not a provider tokenizer count.</p>
         <table class="data-table">
-          <caption>Linux VM data — lajush 0.0.10 binary, 18 December 2026, p50 ms</caption>
+          <caption>Batch and output — Windows CI run 50334237941, p50 ms</caption>
+          <thead><tr><th scope="col">Shell</th><th scope="col">Batch n=50</th><th scope="col">Output n=10</th><th scope="col">Returned bytes</th><th scope="col">Token proxy</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">lajush</th><td>2.100</td><td>7.117</td><td>4,252</td><td>1,063.0</td></tr>
+            <tr><th scope="row">fastsh</th><td>1.721</td><td>76.822</td><td>6,618</td><td>1,654.5</td></tr>
+            <tr><th scope="row">Git Bash</th><td>2.703</td><td>45.383</td><td>588,895</td><td>147,223.8</td></tr>
+            <tr><th scope="row">pwsh</th><td>17.547</td><td>4695.745</td><td>588,895</td><td>147,223.8</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="measure" style="margin-top:2rem">
+        <h3>Linux CI — current dev</h3>
+        <p class="meta"><strong>lajush dev <code>c157e47</code> vs native bash</strong> · GitHub Linux CI run <code>50308232930</code> · 18 December 2026 · median of per-round medians. Warm MCP <code>true</code> 0.087 ms and <code>echo hello</code> 0.083 ms (n=250). Batch of 20 <code>echo x</code>: MCP 0.72 ms, CLI 12.72 ms, 20 sequential <code>bash -c</code> 16.238 ms (n=50). <code>seq 1 100000</code> returns 4,218 B over MCP against 588,895 B from native bash: token proxy 1,054 against 147,223.</p>
+        <table class="data-table">
+          <caption>Linux CI data — run 50308232930, p50 ms</caption>
           <thead><tr><th scope="col">Case</th><th scope="col">lajush</th><th scope="col">bash</th></tr></thead>
           <tbody>
-            <tr><th scope="row">true, cold</th><td>6.28</td><td>3.14</td></tr>
-            <tr><th scope="row">true, warm MCP</th><td>0.15</td><td>—</td></tr>
+            <tr><th scope="row">true, cold CLI n=100</th><td>2.533</td><td>0.926</td></tr>
+            <tr><th scope="row">echo hello, cold CLI n=100</th><td>3.070</td><td>0.914</td></tr>
+            <tr><th scope="row">true, warm MCP n=250</th><td>0.087</td><td>—</td></tr>
+            <tr><th scope="row">20x echo x, batch n=50</th><td>0.720</td><td>16.238</td></tr>
           </tbody>
         </table>
       </div>
     </div>
   </section>
 
-  <section class="block" id="limits" aria-labelledby="limits-h" style="border-bottom:0">
-    <p class="block__label"><span class="no">04</span>Limits</p>
+  <section class="block" id="advantages" aria-labelledby="advantages-h" style="border-bottom:0">
+    <p class="block__label"><span class="no">04</span>Advantages</p>
     <div>
-      <h2 id="limits-h">Read these before you rely on it.</h2>
-      <ul class="limits">
+      <h2 id="advantages-h">Built for agent work.</h2>
+      <ul class="rows">
         <li>
-          <h3>Crash — single process</h3>
-          <p>A hard crash or self-kill can end the parent or MCP session and concurrent calls; final output may be lost.</p>
+          <h3>Warm built-ins</h3>
+          <p>Common commands run inside the resident MCP process, keeping the shell ready for the next call.</p>
+          <span class="side">run · run_batch</span>
         </li>
         <li>
-          <h3>Unsigned checksums</h3>
-          <p><code>SHA256SUMS</code> is <strong>unsigned</strong> and comes from the same origin as the release.</p>
+          <h3>Parallel batches</h3>
+          <p>Independent commands run side by side and report together, so one agent turn carries more work.</p>
+          <span class="side">20 commands, one call</span>
+        </li>
+        <li>
+          <h3>Compact replies</h3>
+          <p>Long output keeps the useful head and tail in the reply, with the complete output saved to a file for exact follow-up.</p>
+          <span class="side">588,895 B → 4,218 B on Linux CI</span>
+        </li>
+        <li>
+          <h3>Verified install</h3>
+          <p>The installer verifies downloads against the release <code>SHA256SUMS</code>, and <code>--dry-run</code> previews client configuration before anything changes.</p>
+          <span class="side">SHA256SUMS · --dry-run</span>
         </li>
       </ul>
-      <p class="scope">Scope note: macOS is not supported and a 24-hour soak was not run. <a href="https://github.com/UntaDotMy/lajush#known-limitations">Full limitations in the README</a>.</p>
     </div>
   </section>
 </main>

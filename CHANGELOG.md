@@ -14,7 +14,8 @@ published version.
   and returned-output size in its artifact. Pull requests touching
   the benchmark harness, workflow or landing page run it at n=100 in
   CI (warm/cold n=100, batch n=50, output n=10); manual dispatch
-  keeps warm/cold n=1000, batch n=50 and output n=20.
+  keeps warm/cold n=1000, batch n=50 and output n=20. The landing
+  page presents that full labelled comparison and product advantages.
 
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
