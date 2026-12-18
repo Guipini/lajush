@@ -17,7 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  test-matrix:
+    name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -132,6 +133,21 @@ jobs:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.built }}
           if-no-files-found: error
+  # Required `test` check: matrix legs report as `test (<os>)`, so this
+  # aggregator carries the exact name and fails unless every leg passed.
+  test:
+    name: test
+    needs: test-matrix
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check every test matrix leg passed
+        env:
+          RESULT: ${{ needs.test-matrix.result }}
+        run: |
+          echo "test matrix result: $RESULT"
+          test "$RESULT" = "success"
   # Phase 2 shim (seamless updates): two stamped builds of the same source,
   # then the end-to-end driver (install/migrate, pointer swap, relay
   # pickup, rollback, uninstall) on Windows and Linux, with no Developer

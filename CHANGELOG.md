@@ -102,7 +102,11 @@ published version.
   aarch64 release (the shim end-to-end leg covers relay pickup with
   stamped old and new builds on arm64 meanwhile).
 
-
+- CI now reports the required `test` status check through an
+  aggregator job that needs every native test matrix leg
+  (`test (<os>)`) and fails unless all of them succeed, so branch
+  protection sees the exact `test` name again. Workflow and
+  installer-fixture change only; no program behaviour change.
 
 ### Security
 
