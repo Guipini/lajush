@@ -233,7 +233,7 @@ impl Containment {
                     while tracking.load(Ordering::Acquire) {
                         let mut fresh = Vec::new();
                         for parent in &known {
-                            for pid in child_pids(*parent) {
+                            for pid in crate::job::child_pids(*parent) {
                                 if pid != me && !known.contains(&pid) && !fresh.contains(&pid) {
                                     fresh.push(pid);
                                 }
@@ -444,59 +444,21 @@ fn scan_extras(me: u32, baseline: &[u32], own_session: bool) -> Vec<u32> {
     descendants().into_iter().filter(|id| *id != me && !baseline.contains(id)).collect()
 }
 
-/// Process `pid`'s children right now, from every thread's children
-/// file: a child is listed under the thread that spawned it, and the
-/// command's children are spawned by the execution and background
-/// threads, not the main one — reading only the main thread's file
-/// recorded nothing at 5b7f86e (`c2-seen-0` with the extra child
-/// standing in the tree). Still one small read per thread of a known
-/// process, the tracker's walk.
-#[cfg(not(windows))]
-fn child_pids(pid: u32) -> Vec<u32> {
-    let mut children = Vec::new();
-    if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
-        for task in tasks.flatten() {
-            if let Ok(text) = std::fs::read_to_string(task.path().join("children")) {
-                children.extend(text.split_whitespace().filter_map(|n| n.parse::<u32>().ok()));
-            }
-        }
-    }
-    children
-}
-
-/// This process's descendants, by parent chain in `/proc` (off Windows;
+/// This process's descendants, by the children files (off Windows;
 /// the forced test path's containment scan).
 #[cfg(not(windows))]
 fn descendants() -> Vec<u32> {
     let me = std::process::id();
-    let mut parents: Vec<(u32, u32)> = Vec::new();
-    if let Ok(entries) = std::fs::read_dir("/proc") {
-        for entry in entries.flatten() {
-            let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { continue };
-            // The name in parentheses may hold spaces; the fields after it
-            // are state, then parent.
-            let Some(rest) = stat.rsplit_once(')').map(|(_, rest)| rest) else { continue };
-            let mut fields = rest.split_whitespace();
-            let _state = fields.next();
-            if let Some(parent) = fields.next().and_then(|p| p.parse::<u32>().ok()) {
-                parents.push((pid, parent));
+    let mut found = Vec::new();
+    let mut queue = vec![me];
+    while let Some(parent) = queue.pop() {
+        for pid in crate::job::child_pids(parent) {
+            if pid != me && !found.contains(&pid) {
+                found.push(pid);
+                queue.push(pid);
             }
         }
     }
-    let mut found = vec![me];
-    loop {
-        let before = found.len();
-        for (pid, parent) in &parents {
-            if found.contains(parent) && !found.contains(pid) {
-                found.push(*pid);
-            }
-        }
-        if found.len() == before {
-            break;
-        }
-    }
-    found.retain(|pid| *pid != me);
     found
 }
 

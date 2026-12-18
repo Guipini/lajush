@@ -21,4 +21,4 @@ Output handling is part of the architecture. Long output is bounded for agent co
 
 ## Platform boundary
 
-Supported release platforms are Windows x64 and Linux x86_64. macOS is not supported and no macOS release asset is published.
+Supported release platforms are Windows x64 and Linux x86_64. macOS is not supported and no macOS release asset is published; macOS support is outside the product scope, not a known limitation or release gate.
