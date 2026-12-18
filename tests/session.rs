@@ -342,7 +342,7 @@ fn a_single_forked_early_session_runs_once_its_config_is_attached() {
     // above, this runs the exec fallback under the multi-threaded
     // harness, not the fork backend; the fork backend is covered by the
     // CLI tests.
-    let mut s = Session::single_forked_early(config(&[]).frame_limit, program());
+    let mut s = Session::single_forked_early(config(&[]).frame_limit, program(), false);
     s.set_config(config(&[("LAJUSH_OUTPUT_CAP", "10")]));
     let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
     assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
