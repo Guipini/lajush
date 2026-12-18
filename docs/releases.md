@@ -6,6 +6,38 @@ Review date: 18 December 2026
 
 Releases come in three lanes, `alpha`, `beta` and `release`, built by [`release.yml`](../.github/workflows/release.yml) from a commit CI passed, each with `lajush.exe` (Windows), `lajush-linux-x86_64` (Linux), the one-line installers `install.sh` and `install.ps1`, and `SHA256SUMS` covering all four files. There is no macOS asset; macOS is not supported and `install.sh` refuses there. macOS support is outside the product scope, not a known limitation or release gate. `lajush --version` names the build: `lajush 0.0.1 (alpha 7, abc1234)`, `(release, …)`, or `(dev)` for a source build.
 
+## Build provenance attestation
+
+Releases published after this change are attested before they are
+published: the `publish` job of `release.yml` — the only job holding
+`contents: write`, `id-token: write` and `attestations: write`; the
+workflow's other jobs are read-only — creates a GitHub artifact
+attestation (SLSA build provenance, via
+`actions/attest-build-provenance` v4.2.2, SHA-pinned) for `lajush.exe`,
+`lajush-linux-x86_64`, `install.sh`, `install.ps1` and `SHA256SUMS`.
+Attestation is retried three times with pauses, because Sigstore's
+transparency log can fail an upload transiently; if the last try
+fails, the job fails and no release is published, so a published
+release from this workflow always carries its attestation.
+
+Verify a downloaded asset manually with the GitHub CLI, pinning both
+the repository and the signer workflow:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml
+```
+
+`SHA256SUMS` alone proves integrity, not origin: it is unsigned and
+comes from the same release as the assets. The attestation is the
+origin proof — it binds the asset digest to this repository's release
+workflow identity. The pinned v0.0.10 release predates attestation
+and has none; verification of its assets fails by design of history,
+not because they were tampered with. Neither the installer scripts
+nor the built-in updater verify attestations yet; enforcement there
+is a separate, later step, and until it lands the manual command
+above is the provenance check. Do not describe checksum verification
+as provenance verification.
+
 ## Pinned installer bootstrap
 
 The documented one-liners in the README are pinned to the published
