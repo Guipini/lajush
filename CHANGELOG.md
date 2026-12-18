@@ -130,7 +130,9 @@ published version.
   error, and a failed serving-thread spawn is logged and uncounted
   instead of panicking under the state lock. Regression tests cover a
   panicking call, panicking batch slots, a panicking request followed
-  by a normal one, and a failed spawn.
+  by a normal one, and a failed spawn. The soak test now saturates all
+  four call places before its warm-up plateau, so the thread baseline
+  is taken at steady state; its leak assertions are unchanged.
 
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
