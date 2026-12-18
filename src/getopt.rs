@@ -92,9 +92,8 @@ pub(crate) fn argmatch<T: Copy + PartialEq>(option: &str, value: &str, table: &[
     Err(format!("{problem} argument '{value}' for '{option}'\nValid arguments are:{valid}"))
 }
 
-/// Scans into `items`, and into `origins` the index of the argument each
-/// item starts in; returns the index of the first operand when `stop`
-/// (ending the scan there), else `args.len()`.
+/// @param args: arguments. @param spec: option spec. @param items: scanned items.
+/// @param origins: argument index per item. @param end: options end. @param stop: stop at operand.
 fn scan_into(
     args: &[&str],
     spec: &Spec,
@@ -123,15 +122,51 @@ fn scan_into(
                 Some((n, v)) => (n, Some(v)),
                 None => (long, None),
             };
-            let exact = spec.long.iter().find(|(l, _)| *l == name);
-            let matches: Vec<_> = spec.long.iter().filter(|(l, _)| l.starts_with(name)).collect();
-            let &(full, takes_value) = match (exact, matches.as_slice()) {
+            let mut exact = None;
+            for entry in spec.long {
+                if entry.0 == name {
+                    exact = Some(entry);
+                    break;
+                }
+            }
+            let mut matches: Vec<_> = Vec::new();
+            for entry in spec.long {
+                if entry.0.starts_with(name) {
+                    matches.push(entry);
+                }
+            }
+            let mut groups: Vec<&str> = Vec::new();
+            for (l, _) in &matches {
+                let mut alias = false;
+                for g in &groups {
+                    if *g == *l
+                        || matches!(
+                            (*g, *l),
+                            ("color", "colour")
+                                | ("colour", "color")
+                                | ("fixed-regexp", "fixed-strings")
+                                | ("fixed-strings", "fixed-regexp")
+                        )
+                    {
+                        alias = true;
+                    }
+                }
+                if !alias {
+                    groups.push(l);
+                }
+            }
+            let &(full, takes_value) = match (exact, groups.as_slice()) {
                 (Some(exact), _) => exact,
-                (None, [one]) => *one,
-                (None, []) => return Err(format!("unrecognized option '--{name}'")),
+                (None, [_]) => matches[0],
+                (None, []) => return Err(format!("unrecognized option '--{long}'")),
                 (None, _) => {
-                    let list: String = matches.iter().map(|(l, _)| format!(" '--{l}'")).collect();
-                    return Err(format!("option '--{name}' is ambiguous; possibilities:{list}"));
+                    let mut list = String::new();
+                    for (l, _) in &matches {
+                        if name.is_empty() || *l != "fixed-strings" {
+                            list.push_str(&format!(" '--{l}'"));
+                        }
+                    }
+                    return Err(format!("option '--{long}' is ambiguous; possibilities:{list}"));
                 }
             };
             let value = match (takes_value, inline) {
