@@ -61,21 +61,15 @@ def @tsv: if type != "array" then error("\(type) (\(tojson)) cannot be tsv-forma
       else error("\(type) (\(tojson)) is not valid in a tsv row") end) | join("\t") end;
 "#;
 
-/// @param text: `--indent` argument, read as C `strtol` then `int`.
+/// @param text: `--indent` argument, a plain integer from -1 to 7.
 fn indent_text(text: &str) -> Result<String, String> {
-    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
-    let (sign, digits) = match text.strip_prefix('-') {
-        Some(rest) => (-1i64, rest),
-        None => (1, text.strip_prefix('+').unwrap_or(text)),
-    };
-    let mut value: i128 = 0;
-    for byte in digits.bytes().take_while(u8::is_ascii_digit) {
-        value = value.saturating_mul(10).saturating_add(i128::from(byte - b'0'));
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("--indent takes a number between -1 and 7".to_owned());
     }
-    let clamped = (i128::from(sign) * value).clamp(i128::from(i64::MIN), i128::from(i64::MAX));
-    match clamped as i64 as i32 {
-        -1 => Ok("\t".to_owned()),
-        n @ 0..=7 => Ok(" ".repeat(n as usize)),
+    match text.parse::<i64>() {
+        Ok(-1) => Ok("\t".to_owned()),
+        Ok(n @ 0..=7) => Ok(" ".repeat(n as usize)),
         _ => Err("--indent takes a number between -1 and 7".to_owned()),
     }
 }
@@ -150,7 +144,6 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                     return Ok(o);
                 }
                 let chars: Vec<char> = a[1..].chars().collect();
-                let mut seen_f = false;
                 let mut k = 0;
                 while k < chars.len() {
                     let c = chars[k];
@@ -166,11 +159,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
                         'M' | 'C' | 'a' => {}
-                        'f' if seen_f => return Err(format!("Unknown option {a}")),
-                        'f' => {
-                            seen_f = true;
-                            o.from_file = true;
-                        }
+                        'f' => o.from_file = true,
                         _ => return Err(format!("Unknown option {a}")),
                     }
                 }
@@ -184,7 +173,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
 fn usage(io: &mut Io, message: &str) -> u8 {
     let _ = writeln!(io.err, "jq: {message}");
     let _ = writeln!(io.err, "Use jq --help for help with command-line options,");
-    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.github.io/jq");
+    let _ = writeln!(io.err, "or see the jq manpage, or online docs  at https://jqlang.org");
     2
 }
 
@@ -198,12 +187,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
     let mut lines_before = 0usize;
     let mut raw_slurp = String::new();
-    let mut pending_directory = false;
     for name in &names {
-        if pending_directory {
-            failures.push(("error: Is a directory".to_owned(), 2));
-            pending_directory = false;
-        }
         let data = match io.read_all(name) {
             Ok(data) => data,
             Err(e) => {
@@ -211,7 +195,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 if name == "-" && o.files.is_empty() {
                     failures.push((format!("<stdin>: {text}"), 2));
                 } else if text == "Is a directory" {
-                    pending_directory = true;
+                    failures.push(("error: Is a directory".to_owned(), 2));
                 } else {
                     failures.push((format!("error: Could not open file {name}: {text}"), 2));
                 }
@@ -260,9 +244,6 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 lines_before += 1;
             }
         }
-    }
-    if pending_directory {
-        failures.push((String::new(), 2));
     }
     if o.raw_input && o.slurp {
         values.push(Val::from(raw_slurp));
@@ -427,7 +408,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         }
     };
     let (values, input_failures) = inputs(io, &o);
-    let flat = o.compact || o.indent.as_deref() == Some("");
+    let flat = o.compact;
     let pp = jaq_json::write::Pp {
         indent: if flat { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
         sort_keys: o.sort_keys,
@@ -508,11 +489,13 @@ mod tests {
         assert_eq!((o.from_file, o.filter.as_deref(), o.files), (true, Some("."), vec!["f.jq".to_owned(), "in.json".to_owned()]));
         assert_eq!(super::parse(&["--indent", "-1", "."], false).unwrap().indent.as_deref(), Some("\t"));
         assert!(super::parse(&["--indent", "8", "."], false).is_err());
-        assert_eq!(super::parse(&["--indent", " 3", "."], false).unwrap().indent.as_deref(), Some("   "));
+        assert!(super::parse(&["--indent", " 3", "."], false).is_err());
+        assert!(super::parse(&["--indent", "99999999999999999999999999", "."], false).is_err());
+        assert_eq!(super::parse(&["--indent", "0", "."], false).unwrap().indent.as_deref(), Some(""));
         let o = super::parse(&["-rf", "f.jq", "in.json"], false).unwrap();
         assert!(o.raw_output && o.from_file && o.filter.as_deref() == Some("f.jq"));
         assert!(super::parse(&["-fa.jq", "in.json"], false).is_err());
-        assert!(super::parse(&["-ff", "f.jq", "in.json"], false).is_err());
+        assert!(super::parse(&["-ff", "f.jq", "in.json"], false).unwrap().from_file);
         assert!(super::parse(&["-f", "-f", "f.jq", "in.json"], false).unwrap().from_file);
     }
 
