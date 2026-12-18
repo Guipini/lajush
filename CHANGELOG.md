@@ -88,12 +88,18 @@ published version.
   verify the downloaded program's attestation before running it even
   for `--version`, and the built-in updater verifies a downloaded
   update's attestation before staging it (an unverified download is
-  removed, never staged). Each check runs `gh attestation verify`
+  removed, never staged) and verifies an already-staged update
+  again before applying it; an already-staged copy is never trusted
+  on its checksum alone, so a staged file replaced after staging,
+  or staged before this enforcement existed, is refused at apply.
+  Every check is bounded at 120 seconds, so a hung `gh` fails
+  closed instead of hanging the bootstrap, installer or updater. Each check runs `gh attestation verify`
   pinned to this repository, its release workflow
   (`--signer-workflow UntaDotMy/lajush/.github/workflows/release.yml`)
   and the SLSA provenance predicate type; without the GitHub CLI
   (`gh`), or on any verification failure (no attestation, wrong
-  signer, not signed in), nothing is run, installed or staged and an
+  signer, not signed in, or timed out), nothing is run, installed,
+  staged or applied and an
   existing install is left untouched. The bootstrap pin stays on the
   published v0.0.10 release, which predates attestation and has none,
   so the one-liners in this repository fail closed against it until
@@ -102,7 +108,8 @@ published version.
   installer end-to-end test now stubs a verifying `gh` for fixture
   releases and proves a failing or missing `gh` installs nothing and
   leaves an existing install untouched, and the updater's unit tests
-  prove the same refusal without a working `gh`.
+  prove the same refusal without a working `gh`, including for an
+  already-staged update at apply time.
 
 - The release workflow now attests SLSA build provenance for every
   release asset (both programs, both installer scripts and

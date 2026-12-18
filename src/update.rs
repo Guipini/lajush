@@ -339,14 +339,21 @@ fn verify_attestation(file: &Path, tag: &str) -> Result<(), String> {
 
 /// @param url program download; @param part destination file.
 /// @param want expected SHA-256; @param tag release; failures remove `part`.
-fn download_checked(url: &str, part: &Path, want: &str, tag: &str) -> Result<(), String> {
+/// @param verify provenance check for the downloaded file.
+fn download_checked_with(
+    url: &str,
+    part: &Path,
+    want: &str,
+    tag: &str,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     fetch(url, Some(part))?;
     let got = std::fs::read(part).map(|bytes| sha256_hex(&bytes));
     if got.as_deref().ok() != Some(want) {
         let _ = std::fs::remove_file(part);
         return Err(format!("the download of {tag} does not match its checksum"));
     }
-    if let Err(e) = verify_attestation(part, tag) {
+    if let Err(e) = verify(part, tag) {
         let _ = std::fs::remove_file(part);
         return Err(e);
     }
@@ -378,12 +385,28 @@ fn staged_good(root: &Path, release: &Release, want: &str) -> bool {
     })
 }
 
+/// Whether the already-staged `release` in `root` also passes the
+/// provenance check: a checksum match alone never counts as staged,
+/// because `SHA256SUMS` is unsigned and a staged file may predate
+/// attestation enforcement or have been replaced after staging.
+/// @param verify provenance check for the staged file.
+fn staged_verified(
+    root: &Path,
+    release: &Release,
+    want: &str,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> bool {
+    staged_good(root, release, want) && verify(&crate::layout::version_exe(root, &release.tag()), &release.tag()).is_ok()
+}
+
 /// Stages a checked download of `release` into its version directory in
 /// `root`: `<root>/<tag>/lajush[.exe]`, verified against `want` before it
 /// is put in place, with its `bash`/`sh` copies beside it (the version
 /// directory mirrors the single-file install, so a process invoked as a
 /// shell keeps its meaning). A directory already holding a binary with
-/// that checksum is left as it is (already staged).
+/// that checksum and a verified attestation is left as it is
+/// (already staged); an unverified staged copy is replaced by a
+/// checked download, never trusted on its checksum alone.
 fn stage_version(root: &Path, release: &Release, url: &str, want: &str) -> Result<(), String> {
     stage_version_wait(root, release, url, want, Duration::from_secs(35 * 60))
 }
@@ -397,18 +420,31 @@ fn stage_version(root: &Path, release: &Release, url: &str, want: &str) -> Resul
 /// dies releases the OS lock at once; a live holder is waited for up
 /// to the bound, never stolen from.
 fn stage_version_wait(root: &Path, release: &Release, url: &str, want: &str, wait: Duration) -> Result<(), String> {
+    stage_version_wait_with(root, release, url, want, wait, &verify_attestation)
+}
+
+/// [`stage_version_wait`] with the provenance check given, for tests.
+/// @param verify provenance check for staged and downloaded files.
+fn stage_version_wait_with(
+    root: &Path,
+    release: &Release,
+    url: &str,
+    want: &str,
+    wait: Duration,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let tag = release.tag();
     if crate::layout::read_pointer(root).as_deref() == Some(tag.as_str()) {
         return Err(format!("{tag} is already the current version"));
     }
-    if staged_good(root, release, want) {
+    if staged_verified(root, release, want, verify) {
         return Ok(());
     }
     let _stage = crate::layout::lock_file(&root.join(format!("{tag}.stage.lock")), wait, &format!("the staging of {tag}"))?;
     if crate::layout::read_pointer(root).as_deref() == Some(tag.as_str()) {
         return Err(format!("{tag} is already the current version"));
     }
-    if staged_good(root, release, want) {
+    if staged_verified(root, release, want, verify) {
         return Ok(());
     }
     // One part file per stager: two processes staging the same release
@@ -429,13 +465,13 @@ fn stage_version_wait(root: &Path, release: &Release, url: &str, want: &str, wai
     }
     let _ = std::fs::remove_file(root.join(format!("{tag}.part")));
     let part = root.join(format!("{part_prefix}{}", std::process::id()));
-    download_checked(url, &part, want, &tag)?;
+    download_checked_with(url, &part, want, &tag, verify)?;
     // The placement holds the swap lock: a concurrent prune (which runs
     // under the same lock) cannot delete the version directory while it
     // is being filled. Another stager may have placed this version
     // while this one downloaded: its bytes are checked, so take them.
     let _placement = crate::layout::lock_swap(root)?;
-    if staged_good(root, release, want) {
+    if staged_verified(root, release, want, verify) {
         let _ = std::fs::remove_file(&part);
         return Ok(());
     }
@@ -457,10 +493,24 @@ fn stage_version_wait(root: &Path, release: &Release, url: &str, want: &str, wai
 /// stage lock beside the program (#25): two processes staging the
 /// same release do not both download it, and each downloads into its
 /// own part file, never a shared one. A staged file already holding
-/// the wanted checksum is left as it is.
+/// the wanted checksum and a verified attestation is left as it is;
+/// an unverified staged copy is replaced by a checked download,
+/// never trusted on its checksum alone.
 fn stage_single(exe: &Path, url: &str, want: &str, tag: &str) -> Result<(), String> {
+    stage_single_with(exe, url, want, tag, &verify_attestation)
+}
+
+/// [`stage_single`] with the provenance check given, for tests.
+/// @param verify provenance check for staged and downloaded files.
+fn stage_single_with(
+    exe: &Path,
+    url: &str,
+    want: &str,
+    tag: &str,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let _stage = crate::layout::lock_file(&beside(exe, ".stage.lock"), Duration::from_secs(35 * 60), &format!("the staging of {tag}"))?;
-    if std::fs::read(staged(exe)).is_ok_and(|bytes| sha256_hex(&bytes) == want) {
+    if std::fs::read(staged(exe)).is_ok_and(|bytes| sha256_hex(&bytes) == want) && verify(&staged(exe), tag).is_ok() {
         return Ok(());
     }
     // Parts left by a crashed stager are taken away (a live stager
@@ -482,7 +532,7 @@ fn stage_single(exe: &Path, url: &str, want: &str, tag: &str) -> Result<(), Stri
     }
     let _ = std::fs::remove_file(beside(exe, ".part"));
     let part = beside(exe, &format!(".part-{}", std::process::id()));
-    download_checked(url, &part, want, tag)?;
+    download_checked_with(url, &part, want, tag, verify)?;
     std::fs::rename(&part, staged(exe)).map_err(|e| format!("cannot keep the update: {e}"))
 }
 
@@ -565,9 +615,29 @@ fn newest_staged_tag(root: &Path, exe: &Path) -> Option<String> {
 /// one — and a refused newest no longer wedges every later start on the
 /// same version. A failure that is not a refusal (a write that failed)
 /// is still an error. `Ok(false)` when no staged version applies.
+///
+/// Every candidate's attestation is verified again before it is
+/// swapped to or renamed into place, and before the swap probe runs
+/// it: a staged file may predate attestation enforcement or have
+/// been replaced after staging, so staging-time verification alone
+/// does not cover apply. A candidate that does not verify is
+/// refused, never applied; without `gh` nothing staged applies.
 fn apply_staged(exe: &Path) -> Result<bool, String> {
+    apply_staged_with(exe, &verify_attestation)
+}
+
+/// [`apply_staged`] with the provenance check given, for tests.
+/// @param verify provenance check for the staged candidate.
+fn apply_staged_with(
+    exe: &Path,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<bool, String> {
     if let Some(root) = crate::layout::root_for(exe) {
         for tag in staged_tags_newest_first(&root, exe) {
+            if let Err(message) = verify(&crate::layout::version_exe(&root, &tag), &tag) {
+                eprintln!("lajush: refusing staged {tag}: {message}");
+                continue;
+            }
             match crate::layout::swap_to(&root, &tag) {
                 Ok((changed, _)) => {
                     if changed {
@@ -604,6 +674,7 @@ fn apply_staged(exe: &Path) -> Result<bool, String> {
     if !staged.is_file() || crate::job::others_running(exe).unwrap_or(true) {
         return Ok(false);
     }
+    verify(&staged, "the staged update")?;
     let old = beside(exe, ".old");
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).map_err(|e| format!("cannot move the old program aside: {e}"))?;
@@ -626,7 +697,16 @@ fn apply_staged(exe: &Path) -> Result<bool, String> {
 /// pruned with the rest, since refusal is not an error — it is deleted
 /// at server start and re-staged on the next check.
 fn apply_then_prune(exe: &Path) -> Result<bool, String> {
-    let applied = apply_staged(exe)?;
+    apply_then_prune_with(exe, &verify_attestation)
+}
+
+/// [`apply_then_prune`] with the provenance check given, for tests.
+/// @param verify provenance check for the staged candidate.
+fn apply_then_prune_with(
+    exe: &Path,
+    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
+) -> Result<bool, String> {
+    let applied = apply_staged_with(exe, verify)?;
     if let Some(root) = crate::layout::root_for(exe) {
         // Under the swap lock: a concurrent swap cannot be mid-flight
         // while its version directory is pruned away (see Z1). When the
@@ -1225,7 +1305,14 @@ mod tests {
         let release = tag("v0.0.9");
         let want = sha256_hex(b"new");
         let held = crate::layout::lock_file(&root.join("v0.0.9.stage.lock"), Duration::from_secs(5), "the stage lock").unwrap();
-        let waited = stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_millis(300));
+        let waited = stage_version_wait_with(
+            &root,
+            &release,
+            "https://example.invalid/x",
+            &want,
+            Duration::from_millis(300),
+            &|_, _| Ok(()),
+        );
         assert!(waited.is_err(), "a second stager waits for the stage lock: {waited:?}");
         // The first stager places the version, then releases.
         let target = crate::layout::version_exe(&root, "v0.0.9");
@@ -1236,7 +1323,14 @@ mod tests {
         std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
         drop(held);
         assert_eq!(
-            stage_version_wait(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5)),
+            stage_version_wait_with(
+                &root,
+                &release,
+                "https://example.invalid/x",
+                &want,
+                Duration::from_secs(5),
+                &|_, _| Ok(()),
+            ),
             Ok(()),
             "staged by the first: no second download"
         );
@@ -1332,9 +1426,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("lajush.exe");
         std::fs::write(&exe, "old").unwrap();
-        assert_eq!(apply_staged(&exe), Ok(false), "nothing staged");
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(false), "nothing staged");
         std::fs::write(beside(&exe, ".update"), "new").unwrap();
-        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(true));
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(beside(&exe, ".old")).unwrap(), "old");
         assert!(!beside(&exe, ".update").exists());
@@ -1353,7 +1447,7 @@ mod tests {
         std::fs::write(dir.join(COPIES[0]), "old").unwrap();
         std::fs::write(dir.join(COPIES[1]), "someone else's").unwrap();
         std::fs::write(beside(&exe, ".update"), "new").unwrap();
-        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(true));
         assert_eq!(std::fs::read_to_string(dir.join(COPIES[0])).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(beside(&dir.join(COPIES[0]), ".old")).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(dir.join(COPIES[1])).unwrap(), "someone else's");
@@ -1429,7 +1523,7 @@ mod tests {
         std::fs::create_dir_all(crate::layout::version_dir(&root, "v0.0.7")).unwrap();
         std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
         let exe = crate::layout::version_exe(&root, "v0.0.8");
-        assert_eq!(apply_then_prune(&exe), Ok(true), "the staged version applies, not pruned first");
+        assert_eq!(apply_then_prune_with(&exe, &|_, _| Ok(())), Ok(true), "the staged version applies, not pruned first");
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         assert!(!crate::layout::version_dir(&root, "v0.0.7").exists(), "the stale version is pruned after the apply");
         assert!(crate::layout::version_dir(&root, "v0.0.8").exists(), "the previous version is kept");
@@ -1438,7 +1532,7 @@ mod tests {
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
-        assert_eq!(apply_then_prune(&exe), Ok(false), "the refused version applies nothing");
+        assert_eq!(apply_then_prune_with(&exe, &|_, _| Ok(())), Ok(false), "the refused version applies nothing");
         assert!(!bad.exists(), "the refused version is pruned");
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -1461,17 +1555,17 @@ mod tests {
         stand_in(&crate::layout::version_dir(&root, "notes"));
         assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.9".to_owned()));
         let exe = crate::layout::version_exe(&root, "v0.0.8");
-        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         assert_eq!(crate::layout::read_previous(&root), Some("v0.0.8".to_owned()));
-        assert_eq!(apply_staged(&exe), Ok(false), "nothing newer staged");
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(false), "nothing newer staged");
         // A staged version that does not run is refused, pointer untouched,
         // and no version applies, so nothing is swapped to.
         let bad = crate::layout::version_dir(&root, "v0.0.11");
         std::fs::create_dir_all(&bad).unwrap();
         std::fs::write(crate::layout::version_exe(&root, "v0.0.11"), b"not a program").unwrap();
         assert_eq!(newest_staged_tag(&root, &crate::layout::version_exe(&root, "v0.0.8")), Some("v0.0.11".to_owned()));
-        assert_eq!(apply_staged(&exe), Ok(false), "the refused version blocks nothing; it just does not apply");
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(false), "the refused version blocks nothing; it just does not apply");
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.9".to_owned()));
         let _ = std::fs::remove_dir_all(&_dir);
     }
@@ -1491,7 +1585,7 @@ mod tests {
         let exe8 = crate::layout::version_exe(&root, "v0.0.8");
         assert_eq!(staged_tags_newest_first(&root, &exe8), vec!["v0.0.11".to_owned(), "v0.0.10".to_owned()]);
         let exe = crate::layout::version_exe(&root, "v0.0.8");
-        assert_eq!(apply_staged(&exe), Ok(true));
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(true));
         assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.10".to_owned()));
         assert_eq!(crate::layout::read_previous(&root), Some("v0.0.8".to_owned()));
         let _ = std::fs::remove_dir_all(&_dir);
@@ -1514,7 +1608,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&candidate, std::fs::Permissions::from_mode(0o755)).unwrap();
         let exe = crate::layout::version_exe(&root, "v0.0.8");
-        assert_eq!(apply_staged(&exe), Ok(false), "the refused version does not apply");
+        assert_eq!(apply_staged_with(&exe, &|_, _| Ok(())), Ok(false), "the refused version does not apply");
         let probes = std::fs::read_to_string(&counter).unwrap_or_default().lines().count();
         assert_eq!(probes, 1, "the refused candidate is probed exactly once");
         let _ = std::fs::remove_dir_all(&_dir);
@@ -1540,6 +1634,88 @@ mod tests {
         assert_eq!(update_copies(&exe, &exe), Vec::<String>::new());
         assert_eq!(std::fs::read(dir.join("bin").join(COPIES[0])).unwrap(), b"someone else's");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    /// An already-staged copy whose attestation does not verify is
+    /// never trusted on its checksum alone: staging tries a checked
+    /// download instead (which fails here), and only a verifying
+    /// staged copy is left as it is without a download.
+    #[test]
+    fn an_unverified_already_staged_copy_is_not_trusted() {
+        let (_dir, root) = layout_prefix("staged_unverified");
+        let release = tag("v0.0.9");
+        let want = sha256_hex(b"new");
+        let target = crate::layout::version_exe(&root, "v0.0.9");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"new").unwrap();
+        let dir = crate::layout::version_dir(&root, "v0.0.9");
+        std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
+        std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
+        let refused = stage_version_wait_with(
+            &root,
+            &release,
+            "https://example.invalid/x",
+            &want,
+            Duration::from_secs(5),
+            &|_, _| Err("no attestation".into()),
+        );
+        assert!(refused.is_err(), "unverified staged copy is not accepted: {refused:?}");
+        assert_eq!(
+            stage_version_wait_with(
+                &root,
+                &release,
+                "https://example.invalid/x",
+                &want,
+                Duration::from_secs(5),
+                &|_, _| Ok(()),
+            ),
+            Ok(()),
+            "verified staged copy needs no download"
+        );
+        let _ = std::fs::remove_dir_all(&_dir);
+        let dir = std::env::temp_dir().join(format!("lajush_update_single_unverified_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("lajush.exe");
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::write(beside(&exe, ".update"), "new").unwrap();
+        let want = sha256_hex(b"new");
+        let refused = stage_single_with(&exe, "https://example.invalid/x", &want, "v0.0.9", &|_, _| Err("no attestation".into()));
+        assert!(refused.is_err(), "unverified staged file is not accepted: {refused:?}");
+        assert_eq!(stage_single_with(&exe, "https://example.invalid/x", &want, "v0.0.9", &|_, _| Ok(())), Ok(()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Apply re-verifies: a staged update whose attestation does not
+    /// verify is refused in both layouts and the running program and
+    /// pointer are untouched.
+    #[test]
+    fn apply_refuses_a_staged_update_that_does_not_verify() {
+        let dir = std::env::temp_dir().join(format!("lajush_update_apply_unverified_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("lajush.exe");
+        std::fs::write(&exe, "old").unwrap();
+        std::fs::write(beside(&exe, ".update"), "new").unwrap();
+        let refused = apply_staged_with(&exe, &|_, _| Err("no attestation".into()));
+        assert!(refused.is_err(), "unverified staged update is not applied: {refused:?}");
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "old");
+        assert!(beside(&exe, ".update").exists(), "the refused update stays for inspection");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn apply_refuses_an_unverified_staged_version() {
+        let (_dir, root) = layout_prefix("apply_unverified");
+        stand_in(&crate::layout::version_dir(&root, "v0.0.8"));
+        stand_in(&crate::layout::version_dir(&root, "v0.0.9"));
+        std::fs::write(crate::layout::pointer_path(&root), "v0.0.8").unwrap();
+        let exe = crate::layout::version_exe(&root, "v0.0.8");
+        assert_eq!(apply_staged_with(&exe, &|_, _| Err("no attestation".into())), Ok(false), "nothing unverified applies");
+        assert_eq!(crate::layout::read_pointer(&root), Some("v0.0.8".to_owned()));
+        let _ = std::fs::remove_dir_all(&_dir);
     }
 
     /// A dev build (no release stamp, as under `cargo test`) is left as a

@@ -150,6 +150,31 @@ sha256_of() {
     fi
 }
 
+# @param $1 - downloaded program to verify; fails closed, bounded
+# at 120 seconds like the built-in updater, so a hung gh installs
+# nothing instead of hanging the installer.
+verify_attestation() {
+    command -v gh >/dev/null 2>&1 || \
+        die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
+    gh attestation verify "$1" -R UntaDotMy/lajush \
+        --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml \
+        --predicate-type https://slsa.dev/provenance/v1 &
+    gh_pid=$!
+    gh_waited=0
+    while kill -0 "$gh_pid" 2>/dev/null; do
+        if [ "$gh_waited" -ge 120 ]; then
+            pkill -TERM -P "$gh_pid" 2>/dev/null || true
+            kill "$gh_pid" 2>/dev/null || true
+            wait "$gh_pid" 2>/dev/null || true
+            die "build provenance attestation verification for $ASSET did not finish within 120 seconds; nothing installed"
+        fi
+        sleep 1
+        gh_waited=$((gh_waited + 1))
+    done
+    wait "$gh_pid" || \
+        die "build provenance attestation verification failed for $ASSET; nothing installed"
+}
+
 install_from_release() {
     command -v curl >/dev/null 2>&1 || die "curl is required"
     if [ -n "${LAJUSH_RELEASE_BASE_URL:-}" ]; then
@@ -191,12 +216,7 @@ install_from_release() {
     fi
     say "SHA-256 verified."
 
-    command -v gh >/dev/null 2>&1 || \
-        die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
-    gh attestation verify "$tmp_dir/$ASSET" -R UntaDotMy/lajush \
-        --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml \
-        --predicate-type https://slsa.dev/provenance/v1 || \
-        die "build provenance attestation verification failed for $ASSET; nothing installed"
+    verify_attestation "$tmp_dir/$ASSET"
     say "Build provenance attestation verified."
 
     chmod +x "$tmp_dir/$ASSET"

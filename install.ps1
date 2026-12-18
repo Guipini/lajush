@@ -117,6 +117,32 @@ function Get-Download($Url, $Destination) {
     }
 }
 
+# Fails closed, bounded at 120 seconds like the built-in updater,
+# so a hung gh installs nothing instead of hanging the installer.
+function Invoke-AttestationVerify($File) {
+    $gh = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $gh) {
+        Die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
+    }
+    $job = Start-Job -ScriptBlock {
+        param($Gh, $Target)
+        & $Gh attestation verify $Target -R UntaDotMy/lajush `
+            --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml `
+            --predicate-type https://slsa.dev/provenance/v1
+        $LASTEXITCODE
+    } -ArgumentList $gh.Source, $File
+    if (-not (Wait-Job $job -Timeout 120)) {
+        Stop-Job $job
+        Remove-Job $job -Force
+        Die "build provenance attestation verification for $Asset did not finish within 120 seconds; nothing installed"
+    }
+    $code = @(Receive-Job $job) | Select-Object -Last 1
+    Remove-Job $job
+    if ($code -ne 0) {
+        Die "build provenance attestation verification failed for $Asset; nothing installed"
+    }
+}
+
 function Invoke-InstallFromRelease {
     if ($env:LAJUSH_RELEASE_BASE_URL) {
         $base = $env:LAJUSH_RELEASE_BASE_URL.TrimEnd("/")
@@ -151,16 +177,7 @@ function Invoke-InstallFromRelease {
         Say "SHA-256 verified."
 
         $downloaded = Join-Path $tmpDir $Asset
-        $gh = Get-Command gh -ErrorAction SilentlyContinue
-        if (-not $gh) {
-            Die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
-        }
-        & $gh.Source attestation verify $downloaded -R UntaDotMy/lajush `
-            --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml `
-            --predicate-type https://slsa.dev/provenance/v1
-        if ($LASTEXITCODE -ne 0) {
-            Die "build provenance attestation verification failed for $Asset; nothing installed"
-        }
+        Invoke-AttestationVerify $downloaded
         Say "Build provenance attestation verified."
 
         $versionLine = & $downloaded --version

@@ -581,20 +581,29 @@ def check_pinned_route():
         check(f"{name} verifies provenance before running the program",
               "attestation verify" in text and signer in text
               and "GitHub CLI (gh) is required" in text
+              and "120" in text
+              and "did not finish within 120 seconds" in text
               and text.index("attestation verify") < text.index(probe))
     for windows, script in ((False, "install.sh"), (True, "install.ps1")):
         line = bootstrap_line(windows)
         check(f"{script} bootstrap verifies provenance before running it",
               "attestation verify" in line and signer in line
               and "GitHub CLI (gh) is required" in line
+              and "did not finish within 120 seconds" in line
               and line.index("attestation verify") < line.rindex(script)
               and f"releases/download/{PINNED_RELEASE}" in line)
     updater = (ROOT / "src" / "update.rs").read_text()
     check("updater verifies provenance before staging a download",
-          "verify_attestation(part, tag)" in updater
+          "verify(part, tag)" in updater
           and "UntaDotMy/lajush/.github/workflows/release.yml" in updater
-          and updater.index("verify_attestation(part, tag)")
+          and updater.index("verify(part, tag)")
           < updater.index("fn staged_good"))
+    check("updater re-verifies an already-staged update before apply",
+          "staged_verified(root, release, want, verify)" in updater
+          and "verify(&staged, \"the staged update\")?;" in updater
+          and "verify(&crate::layout::version_exe(&root, &tag), &tag)" in updater
+          and updater.index("verify(&crate::layout::version_exe(&root, &tag), &tag)")
+          < updater.index("crate::layout::swap_to(&root, &tag)"))
     checkout_pin = pinned_actions["actions/checkout"]
     check("action pin assertion catches mutable and unknown refs",
           action_refs_pinned(
