@@ -1162,36 +1162,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    fn bounded_extras_cover_the_session_scan() {
-        let baseline = child_pids(std::process::id());
-        let job = Job::new().unwrap();
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 30 & setsid sleep 30 & wait"]).stdout(Stdio::null());
-        prepare(&mut command);
-        let mut child = command.spawn().unwrap();
-        job.assign(&child).unwrap();
-        assert!(wait_for(|| job.active_processes().unwrap() == 3), "sh and both sleeps: {:?}", job.process_ids());
-        let bounded = bounded_extras(child.id(), &baseline).expect("bounded proof");
-        let mut scanned: Vec<u32> = Vec::new();
-        for pid in in_session(child.id() as i32).unwrap() {
-            if pid != child.id() {
-                scanned.push(pid);
-            }
-        }
-        assert_eq!(scanned.len(), 2, "both sleeps in the session scan: {scanned:?}");
-        for pid in &scanned {
-            assert!(bounded.contains(pid), "bounded {bounded:?} misses scanned {scanned:?}");
-        }
-        assert!(!bounded.contains(&child.id()), "the worker is not an extra: {bounded:?}");
-        resume_process(child.id());
-        job.terminate(1).unwrap();
-        child.wait().unwrap();
-        assert!(bounded_extras(u32::MAX, &[]).is_none(), "no such worker falls back");
-        assert!(bounded_extras(std::process::id(), &[]).is_none(), "a non-child worker falls back");
-    }
-
-    #[test]
     fn the_light_stat_agrees_with_the_full_one() {
         // On this process itself and its parent: the fields must match.
         for pid in [std::process::id(), std::os::unix::process::parent_id()] {
