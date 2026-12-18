@@ -436,7 +436,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
         let name = if name.starts_with("--") && name.len() == 3 && !matches!(&name[2..], "V" | "h") {
             format!("-{}", &name[2..])
         } else {
-            name
+            name.clone()
         };
         match name.as_str() {
             "-e" | "--regexp" => o.patterns.push(value()?),
