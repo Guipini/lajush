@@ -16,7 +16,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
   actions: read
 
 jobs:
@@ -131,7 +131,11 @@ jobs:
   publish:
     needs: [check, build]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
     env:
       LANE: ${{ inputs.lane }}
       TAG: ${{ needs.check.outputs.tag }}
@@ -153,6 +157,45 @@ jobs:
           sha256sum lajush.exe lajush-linux-x86_64 install.sh install.ps1 > SHA256SUMS
           sha256sum -c SHA256SUMS
           cat SHA256SUMS
+      - name: Attest build provenance for release assets
+        id: attest1
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            dist/lajush.exe
+            dist/lajush-linux-x86_64
+            dist/install.sh
+            dist/install.ps1
+            dist/SHA256SUMS
+      - name: Wait before retrying the attestation
+        if: steps.attest1.outcome == 'failure'
+        run: sleep 120
+      - name: Attest build provenance (second try)
+        id: attest2
+        if: steps.attest1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            dist/lajush.exe
+            dist/lajush-linux-x86_64
+            dist/install.sh
+            dist/install.ps1
+            dist/SHA256SUMS
+      - name: Wait before the last attestation try
+        if: steps.attest2.outcome == 'failure'
+        run: sleep 300
+      - name: Attest build provenance (last try)
+        if: steps.attest2.outcome == 'failure'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: |
+            dist/lajush.exe
+            dist/lajush-linux-x86_64
+            dist/install.sh
+            dist/install.ps1
+            dist/SHA256SUMS
       - name: Publish
         run: |
           set -euo pipefail
