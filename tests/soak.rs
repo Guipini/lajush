@@ -218,6 +218,8 @@ fn mixed_operations_do_not_leak() {
     }
     let _ = server.batch(&saturation);
     let mut warm_counts: Vec<usize> = Vec::new();
+    let mut warm_max = 0usize;
+    let mut since_max = 0usize;
     let mut warmed = 0usize;
     let (warm_rss, warm_threads) = loop {
         let mut commands: Vec<(String, Option<u64>)> = Vec::new();
@@ -235,9 +237,14 @@ fn mixed_operations_do_not_leak() {
             let (rss, threads) = sample(pid);
             warm_counts.push(threads);
             println!("soak warm-up: {warmed} ops, {threads} threads{}", thread_names(pid));
-            let window = &warm_counts[warm_counts.len().saturating_sub(6)..];
-            if window.len() == 6 && window.iter().max().unwrap() - window.iter().min().unwrap() <= 1 {
-                break (rss, *window.iter().max().unwrap());
+            if threads > warm_max {
+                warm_max = threads;
+                since_max = 0;
+            } else {
+                since_max += 1;
+            }
+            if since_max >= 10 {
+                break (rss, warm_max);
             }
             assert!(warmed < 30_000, "threads never plateaued in warm-up: {warm_counts:?}");
         }

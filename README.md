@@ -1,4 +1,8 @@
-# lajush
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/assets/logo/lockup-dark-transparent.svg">
+  <source media="(prefers-color-scheme: light)" srcset="site/assets/logo/lockup-light.svg">
+  <img alt="lajush" src="site/assets/logo/lockup-light.svg" width="215" height="64">
+</picture>
 
 > **Work in progress (v0.0.10).** v0.0.10 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below, the [v0.0.10 release notes](release-notes/v0.0.10.md) and the [changelog](CHANGELOG.md). Interfaces, output and numbers below may change.
 

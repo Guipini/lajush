@@ -399,6 +399,7 @@ def check_pinned_route():
         "format.yml": {"format": 15},
         "macos-refusal.yml": {"refusal": 15},
         "oracle.yml": {"goldens": 30},
+        "pages.yml": {"build": 10, "deploy": 10},
         "profile.yml": {"linux": 60},
         "release.yml": {"check": 10, "build": 30, "publish": 30},
         "repeat.yml": {"windows": 120},
@@ -428,6 +429,7 @@ def check_pinned_route():
         "format.yml": read_only,
         "macos-refusal.yml": read_only,
         "oracle.yml": read_only,
+        "pages.yml": read_only,
         "profile.yml": read_only,
         "release.yml": {"contents": "read", "actions": "read"},
         "repeat.yml": read_only,
@@ -438,6 +440,9 @@ def check_pinned_route():
         "attestations": "write"}}
     check("every workflow declares its token permissions",
           found == set(expected_permissions), str(sorted(found)))
+    expected_job_permissions["pages.yml"] = {
+        "build": {"contents": "read"},
+        "deploy": {"pages": "write", "id-token": "write"}}
     for name, want in expected_permissions.items():
         text = (ROOT / ".github" / "workflows" / name).read_text()
         got = workflow_permissions(text)
@@ -457,6 +462,12 @@ def check_pinned_route():
             "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         "actions/download-artifact":
             "9000827ccba6bdab643e8b6fd33ac0654aef8333",
+        "actions/configure-pages":
+            "45bfe0192ca1faeb007ade9deae92b16b8254a0d",
+        "actions/upload-pages-artifact":
+            "184611a949513b20f61dfa428290541c8711cfdf",
+        "actions/deploy-pages":
+            "368f82528645a54fb793d4d04e342629a3f51346",
         "actions/attest-build-provenance":
             "4d101475d8b20a2381f78447822ac1eab6504dd8"}
     for name in expected_permissions:
@@ -520,6 +531,16 @@ def check_pinned_route():
           and action_refs_pinned(
               f"      - uses: !!str actions/checkout@{checkout_pin}\n",
               pinned_actions))
+    swapped_jobs = ("jobs:\n  build:\n    permissions:\n"
+                    "      pages: write\n  deploy:\n"
+                    "    permissions:\n      contents: read\n")
+    check("job permission assertion binds grants to job names",
+          job_permissions(swapped_jobs)
+          == {"build": {"pages": "write"},
+              "deploy": {"contents": "read"}}
+          and job_permissions(swapped_jobs)
+          != expected_job_permissions["pages.yml"],
+          str(job_permissions(swapped_jobs)))
     check("workflow permission assertion catches a missing block",
           workflow_permissions("jobs:\n") is None
           and workflow_permissions("permissions: write-all\n")

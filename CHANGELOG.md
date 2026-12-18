@@ -6,6 +6,26 @@ published version.
 
 ## Unreleased
 
+### Added
+
+- Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
+  and app icon in light, dark and mono variants), wired into the
+  landing page header and favicon links and shown at the top of the
+  README with a light/dark variant; the dark lockup used there and in
+  the page header is transparent, so it sits on the reader's own
+  background instead of a plate, and a 180x180 PNG apple-touch icon
+  is linked from the landing page. Asset and documentation change
+  only; no program behaviour change.
+
+- Static landing page under `site/` (plain HTML and CSS, no build step
+  and no JavaScript) presenting the current version, supported
+  platforms, the two MCP tools and measured comparisons, with a
+  `Deploy site to GitHub Pages` workflow that runs on manual dispatch
+  only, never on push or merge; the page is not deployed by this
+  change. The installer end-to-end test asserts the workflow's exact
+  permissions, job bounds and pinned action commits. Documentation
+  and workflow change only; no program behaviour change.
+
 ### Security
 
 - The release workflow now attests SLSA build provenance for every
@@ -155,6 +175,15 @@ published version.
   only; no behaviour change.
 
 ### Fixed
+
+- The soak test's warm-up plateau is now the thread-count maximum
+  stopping rising for ten samples, with that maximum as the baseline.
+  A stable low count could still be under-saturated (25 threads in
+  warm-up, then a bounded 33 for the whole measured run), and a
+  bounded pool oscillating between two levels never satisfied the
+  previous stability window. The end-of-run allowance, RSS slope and
+  zombie assertions are unchanged. Test change only; no program
+  behaviour change.
 
 - A panic inside an MCP call, request, message classification or one
   batch slot no longer kills the serving thread or leaks call places:
