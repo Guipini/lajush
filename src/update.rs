@@ -386,12 +386,7 @@ fn staged_good(root: &Path, release: &Release, want: &str) -> bool {
 
 /// Whether already-staged `release` passes provenance too: checksum alone never counts.
 /// @param root layout root; @param release staged release; @param want SHA-256; @param verify check.
-fn staged_verified(
-    root: &Path,
-    release: &Release,
-    want: &str,
-    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
-) -> bool {
+fn staged_verified(root: &Path, release: &Release, want: &str, verify: &dyn Fn(&Path, &str) -> Result<(), String>) -> bool {
     staged_good(root, release, want) && verify(&crate::layout::version_exe(root, &release.tag()), &release.tag()).is_ok()
 }
 
@@ -592,10 +587,7 @@ fn apply_staged(exe: &Path) -> Result<bool, String> {
 
 /// @param exe running program; @param verify provenance check for the staged candidate.
 /// A candidate that does not verify is refused before any probe, swap or rename.
-fn apply_staged_with(
-    exe: &Path,
-    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
-) -> Result<bool, String> {
+fn apply_staged_with(exe: &Path, verify: &dyn Fn(&Path, &str) -> Result<(), String>) -> Result<bool, String> {
     if let Some(root) = crate::layout::root_for(exe) {
         for tag in staged_tags_newest_first(&root, exe) {
             if let Err(message) = verify(&crate::layout::version_exe(&root, &tag), &tag) {
@@ -660,10 +652,7 @@ fn apply_then_prune(exe: &Path) -> Result<bool, String> {
 
 /// @param exe running program; @param verify provenance check for the staged candidate.
 /// Applies first, then prunes refused/stale versions.
-fn apply_then_prune_with(
-    exe: &Path,
-    verify: &dyn Fn(&Path, &str) -> Result<(), String>,
-) -> Result<bool, String> {
+fn apply_then_prune_with(exe: &Path, verify: &dyn Fn(&Path, &str) -> Result<(), String>) -> Result<bool, String> {
     let applied = apply_staged_with(exe, verify)?;
     if let Some(root) = crate::layout::root_for(exe) {
         // Under the swap lock: a concurrent swap cannot be mid-flight
@@ -1269,14 +1258,7 @@ mod tests {
         let release = tag("v0.0.9");
         let want = sha256_hex(b"new");
         let held = crate::layout::lock_file(&root.join("v0.0.9.stage.lock"), Duration::from_secs(5), "the stage lock").unwrap();
-        let waited = stage_version_wait_with(
-            &root,
-            &release,
-            "https://example.invalid/x",
-            &want,
-            Duration::from_millis(300),
-            &verify_ok,
-        );
+        let waited = stage_version_wait_with(&root, &release, "https://example.invalid/x", &want, Duration::from_millis(300), &verify_ok);
         assert!(waited.is_err(), "a second stager waits for the stage lock: {waited:?}");
         // The first stager places the version, then releases.
         let target = crate::layout::version_exe(&root, "v0.0.9");
@@ -1287,14 +1269,7 @@ mod tests {
         std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
         drop(held);
         assert_eq!(
-            stage_version_wait_with(
-                &root,
-                &release,
-                "https://example.invalid/x",
-                &want,
-                Duration::from_secs(5),
-                &verify_ok,
-            ),
+            stage_version_wait_with(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5), &verify_ok,),
             Ok(()),
             "staged by the first: no second download"
         );
@@ -1588,7 +1563,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-
     #[test]
     fn an_unverified_already_staged_copy_is_not_trusted() {
         let (_dir, root) = layout_prefix("staged_unverified");
@@ -1600,24 +1574,10 @@ mod tests {
         let dir = crate::layout::version_dir(&root, "v0.0.9");
         std::fs::write(dir.join(COPIES[0]), b"new").unwrap();
         std::fs::write(dir.join(COPIES[1]), b"new").unwrap();
-        let refused = stage_version_wait_with(
-            &root,
-            &release,
-            "https://example.invalid/x",
-            &want,
-            Duration::from_secs(5),
-            &verify_refused,
-        );
+        let refused = stage_version_wait_with(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5), &verify_refused);
         assert!(refused.is_err(), "unverified staged copy is not accepted: {refused:?}");
         assert_eq!(
-            stage_version_wait_with(
-                &root,
-                &release,
-                "https://example.invalid/x",
-                &want,
-                Duration::from_secs(5),
-                &verify_ok,
-            ),
+            stage_version_wait_with(&root, &release, "https://example.invalid/x", &want, Duration::from_secs(5), &verify_ok,),
             Ok(()),
             "verified staged copy needs no download"
         );
