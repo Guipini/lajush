@@ -153,21 +153,24 @@ def evaluate(report):
         if not ok:
             failures.append(f"{name}: {detail}")
 
-    cold = report["cold_cli_true"]["lajush"]["p50_ms"]
+    for lane in ("cold_cli_true", "cold_cli_echo"):
+        cold = report[lane]["lajush"]["p50_ms"]
+        native = report[lane]["native_bash"]["p50_ms"]
+        check(lane.replace("_", "-"), cold <= native + 4.0 and cold <= 10.0,
+              f"lajush {cold} ms vs bash {native} ms")
     native = report["cold_cli_true"]["native_bash"]["p50_ms"]
     warm = report["mcp_warm_true"]["p50_ms"]
-    check("cold-cli-true", cold <= max(25.0, 6 * native), f"lajush {cold} ms vs bash {native} ms")
-    check("mcp-warm-true", warm <= 5.0, f"{warm} ms")
+    check("mcp-warm-true", warm <= 2.0, f"{warm} ms")
     check("mcp-warm-beats-cold-native", warm <= native, f"warm {warm} ms vs bash {native} ms")
-    check("mcp-warm-echo", report["mcp_warm_echo"]["p50_ms"] <= 5.0,
+    check("mcp-warm-echo", report["mcp_warm_echo"]["p50_ms"] <= 2.0,
           f"{report['mcp_warm_echo']['p50_ms']} ms")
     batch_mcp = report["batch20"]["mcp"]["p50_ms"]
     batch_native = report["batch20"]["native_sequential"]["p50_ms"]
     check("batch20-mcp", batch_mcp <= batch_native,
           f"mcp {batch_mcp} ms vs sequential bash {batch_native} ms")
-    check("batch20-cli-per-command", report["batch20"]["cli"]["p50_ms"] / 20 <= 15.0,
+    check("batch20-cli-per-command", report["batch20"]["cli"]["p50_ms"] / 20 <= 3.0,
           f"{report['batch20']['cli']['p50_ms']} ms for 20")
-    check("mcp-rss", report["rss"]["mcp_idle_kib"] <= 64 * 1024,
+    check("mcp-rss", report["rss"]["mcp_idle_kib"] <= 32 * 1024,
           f"{report['rss']['mcp_idle_kib']} KiB")
     check("output-cap", report["output"]["mcp_seq_100000_bytes"] <= 8192,
           f"{report['output']['mcp_seq_100000_bytes']} bytes")
@@ -180,8 +183,8 @@ def render(report, failures):
         "## Linux benchmark gate",
         "",
         "Median of per-round medians; lajush and native samples interleave in",
-        "each round so both share runner load. Thresholds catch order-of-",
-        "magnitude regressions, not runner noise; p95 is reported, not gated.",
+        "each round so both share runner load. Thresholds are regression",
+        "tripwires from measured figures; p95 is reported, not gated.",
         "",
         "| Lane | p50 ms | p95 ms | samples |",
         "|---|---:|---:|---:|",

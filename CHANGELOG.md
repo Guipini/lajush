@@ -248,6 +248,13 @@ published version.
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
 
+- The Linux benchmark gate thresholds are now set from measured
+  runner figures: cold CLI is gated on absolute overhead (native
+  bash plus 4 ms, capped at 10 ms) instead of a ratio that flips on
+  denominator noise when native bash is about 1 ms, and the warm,
+  batch and RSS bounds are tightened to measured headroom. Test and
+  documentation change only; no program behaviour change.
+
 - The `parse_datetime` dependency is updated from 0.16.0 to 0.18.0
   and the direct `jiff` dependency from 0.2.46 to 1.1.1, matching
   the `ZonedDateTime` API used by `parse_datetime` 0.18. Date and
