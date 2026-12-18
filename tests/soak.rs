@@ -208,6 +208,15 @@ fn mixed_operations_do_not_leak() {
     // One batch fits the places plus the wait queue (4 + 4x4), so a refusal
     // means the queue cap itself misbehaved, not that the soak overfilled it.
     let batch_size = 20;
+    let mut saturation: Vec<(String, Option<u64>)> = Vec::new();
+    for i in 0..batch_size {
+        if i < 4 {
+            saturation.push(("sleep 2; echo warm-sat".to_owned(), None));
+        } else {
+            saturation.push((format!("echo warm-sat-{i}"), None));
+        }
+    }
+    let _ = server.batch(&saturation);
     let mut warm_counts: Vec<usize> = Vec::new();
     let mut warmed = 0usize;
     let (warm_rss, warm_threads) = loop {
@@ -228,7 +237,7 @@ fn mixed_operations_do_not_leak() {
             println!("soak warm-up: {warmed} ops, {threads} threads{}", thread_names(pid));
             let window = &warm_counts[warm_counts.len().saturating_sub(6)..];
             if window.len() == 6 && window.iter().max().unwrap() - window.iter().min().unwrap() <= 1 {
-                break (rss, threads);
+                break (rss, *window.iter().max().unwrap());
             }
             assert!(warmed < 30_000, "threads never plateaued in warm-up: {warm_counts:?}");
         }

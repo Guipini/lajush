@@ -32,6 +32,14 @@ The installer verifies the downloaded program against the release `SHA256SUMS` b
 
 Trust note: verification proves the installer script matches the `SHA256SUMS` published in the same pinned release, so a tampered or corrupted script asset, or a mismatched pair, fails closed. It does not prove the release itself: `SHA256SUMS` is unsigned and comes from the same origin, so the remaining trust is in the copied one-liner, TLS, the hosting service and the release publisher. A fully compromised release whose script and `SHA256SUMS` were replaced consistently would still verify. For a stronger check, compare the script checksum against a value obtained through an independent trusted channel before running it.
 
+Build provenance: releases published after this change carry a GitHub artifact attestation (SLSA build provenance) for every asset — both programs, both installer scripts and `SHA256SUMS` — created by the release workflow before the release is published; a release whose attestation fails after retries is not published. Verify a downloaded file manually with the GitHub CLI before running it:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml
+```
+
+The pinned v0.0.10 release predates attestation and has none, so the command above fails for its assets; that is expected, not a sign of tampering. The installer and the built-in updater do not yet verify attestations themselves — they still check `SHA256SUMS` only — so until that enforcement lands, the manual check is the provenance check.
+
 The manual steps below still work as a fallback. A program kept outside a `bin` directory (such as `C:\tools\lajush`) stays single-file and does not move into the `bin`/`lib` layout. On Linux `lajush install` finds the clients' folders from `HOME` (and `XDG_CONFIG_HOME`).
 
 ### Let your AI agent install it
@@ -98,7 +106,9 @@ Build from source with `cargo build --release` (Rust 1.99.0).
 
 ## With and without lajush
 
-Times from [one benchmark run](docs/benchmark.md) on a GitHub Windows runner, ms per command, tool time only. The two "without" columns start a new Git Bash or `pwsh` process for each command and time it to its exit.
+Historical benchmark figures in this section describe the versions and dates named with them; they do not describe unreleased changes.
+
+Times from [one benchmark run](docs/benchmark.md) of lajush v0.0.1 on 10 Dec 2026 (median of 7 rounds) on a GitHub Windows runner, ms per command, tool time only. The two "without" columns start a new Git Bash or `pwsh` process for each command and time it to its exit.
 
 | | Without: new Git Bash process | Without: new `pwsh` process | With lajush |
 |---|---|---|---|
@@ -110,21 +120,23 @@ lajush won all 28 rows of that run, against fastsh v1.4.2 and warm PowerShell to
 
 ### Against fastsh
 
-fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. In the pinned v0.0.10 benchmark (bench run 49633653526, Windows runner, n=1000 per lane/command, 32,000 samples, 0 failures), lajush beat fastsh v1.5.0 on p50 and p95 in all four warm and all four process-cold commands. Warm p50 lajush/fastsh was `true` 0.4224/0.8783 ms, `echo hello-agent` 0.4603/0.9107 ms, `head -5` 0.4568/1.0938 ms and `grep` 0.5547/3.1894 ms. Process-cold p50 was `true` 8.0479/13.6720 ms, `echo hello-agent` 7.9747/13.2603 ms, `head -5` 8.4656/14.5545 ms and `grep` 8.9092/17.8229 ms. Lajush output was one character shorter per command in that harness, so this is a timing result, not a claim of byte-identical output. fastsh has no Linux binary. The older head-to-head, with the Linux numbers measured here, is in [docs/fastsh-comparison.md](docs/fastsh-comparison.md).
+fastsh (QwinkleTee/fastsh) is a Windows-only command runner and MCP server. In the pinned v0.0.10 benchmark (bench run 49633653526, 15 Dec 2026 UTC, Windows runner, n=1000 per lane/command, 32,000 samples, 0 failures), lajush beat fastsh v1.5.0 on p50 and p95 in all four warm and all four process-cold commands. Warm p50 lajush/fastsh was `true` 0.4224/0.8783 ms, `echo hello-agent` 0.4603/0.9107 ms, `head -5` 0.4568/1.0938 ms and `grep` 0.5547/3.1894 ms. Process-cold p50 was `true` 8.0479/13.6720 ms, `echo hello-agent` 7.9747/13.2603 ms, `head -5` 8.4656/14.5545 ms and `grep` 8.9092/17.8229 ms. Lajush output was one character shorter per command in that harness, so this is a timing result, not a claim of byte-identical output. fastsh has no Linux binary. The older head-to-head, with the Linux numbers measured here, is in [docs/fastsh-comparison.md](docs/fastsh-comparison.md).
 
 ### On Linux (measured here, 12 Dec 2026)
 
-lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.10 measurement — v0.0.10 numbers will replace it only after a new run), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
+lajush v0.0.8 vs native bash (measured 12 Dec 2026; this is a v0.0.8 measurement record, not a v0.0.10 measurement), 28 rows, same method as the Windows run, on this Linux VM while it was heavily loaded, so absolute times are inflated; the relative comparison holds. lajush MCP (cache off) is faster than native bash on median in 26 of 28 rows, with 6 strict wins and 0 strict losses. A repeated call answered from memory costs about 0.06 to 0.3 ms. `run_batch` beats sequential native about 3x at 10x and 20x commands (single saved trial). A 1.29 MB output reaches the agent as about 4.2 KB (about a 300x reduction). The MCP server held about 2.4 MB RSS, flat over 100 calls (v0.0.8, measured 12 Dec 2026 on this loaded Linux VM; not a current-version measurement).
 
-Honest gaps, filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
+Honest gaps from that same v0.0.8 Linux measurement (12 Dec 2026), filed for Engineering: awk on a 200,000-line file is slower than native (`awk '{s += length($0)} END {print s}'` 1278 ms vs 396 ms); a small 5-command `run_batch` loses to sequential native (3.9 s vs 1.0 s, single saved trial) while 10x and 20x win; and the CLI is much slower than the MCP server, so the MCP server is the fast path. See [docs/fastsh-comparison.md](docs/fastsh-comparison.md) for the full numbers.
 
-What it costs you: each call gets a fresh shell, so `cd` and variables do not carry to the next call (pass `cwd`); permission rules written for the client's own shell tool do not apply to lajush's `run`; it is a 0.0.x release, first made for Windows; and some coreutils (`cp`, `mkdir`, …) still start a bundled process of about 10 ms.
+What it costs you: each call gets a fresh shell, so `cd` and variables do not carry to the next call (pass `cwd`); permission rules written for the client's own shell tool do not apply to lajush's `run`; it is a 0.0.x release, first made for Windows; and some coreutils (`cp`, `mkdir`, …) still start a bundled process instead of running as built-ins.
 
 ## Known limitations
 
 Known, tracked, and not fixed in v0.0.10 (full detail in the
 [v0.0.10 release notes](release-notes/v0.0.10.md) and
-[Releases and updates](docs/releases.md)):
+[Releases and updates](docs/releases.md)). This list describes
+v0.0.10; it does not state the status of unreleased changes on
+the `dev` branch:
 
 - Performance (#26, closed): the combined startup gate passed in 3/3
   valid Windows CI sessions at n=120 per lane (median ≤22.408 ms,
