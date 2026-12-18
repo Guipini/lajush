@@ -137,6 +137,29 @@ published version.
 
 ### Fixed
 
+- The awk pipe-flush test cases no longer race the pipe command's
+  exit. Both cases printed to a `cat <file>` command that never
+  reads its standard input, so whether the buffered print reached
+  the pipe before `cat` exited decided between success and a fatal
+  broken pipe (the same head passed one CI run and failed its
+  duplicate). The pipe commands now drain standard input after
+  reading the file, which keeps the flush-order assertion exact
+  and removes the scheduling race. Test change only; no program
+  behaviour change.
+
+- A forced single-process run on Linux no longer waits a full second
+  in teardown. Teardown freezes the process's other threads twice —
+  once when the outcome is reported and once at the end of the tree —
+  and the parking signal handler blocked its own signal while it ran,
+  so already-parked threads could never acknowledge the second
+  freeze, which then waited out its one-second bound on every run
+  (`true` measured at about 1,016 ms). The handler is now installed
+  with `SA_NODEFER`, so a parked thread re-enters it, acknowledges
+  again and parks again; containment, statuses and output are
+  unchanged, and single-process remains opt-in on Linux
+  (`LAJUSH_FORCE_SINGLE_PROCESS=1`), with the worker still the
+  default there.
+
 - The `tokio` dependency is updated from 1.54.1 to 1.54.2.
   Dependency update only; no program behaviour change is intended.
 
