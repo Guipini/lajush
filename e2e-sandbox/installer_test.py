@@ -497,7 +497,8 @@ def check_pinned_route():
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
     expected_triggers = {
-        "bench.yml": {"workflow_dispatch": None},
+        "bench.yml": {"workflow_dispatch": None,
+                      "pull_request": ("dev",)},
         "bench-linux.yml": {"push": ("dev",),
                             "pull_request": ("dev",),
                             "workflow_dispatch": None},
@@ -523,6 +524,12 @@ def check_pinned_route():
         got = workflow_triggers(text)
         check(f"{name} triggers do not duplicate push and pull request",
               got == want, str(got))
+    bench_text = (ROOT / ".github" / "workflows" / "bench.yml").read_text()
+    for needle in ('"tools/bench_fastsh.py"', '"site/index.html"',
+                   '"src/**"', "'100'", "'1000'", "--batch 25",
+                   "cancel-in-progress: ${{ github.event_name == "
+                   "'pull_request' }}"):
+        check(f"bench workflow pins {needle}", needle in bench_text)
     check("workflow trigger assertion catches unscoped push",
           workflow_triggers("on:\n  push:\n  pull_request:\n")
           == {"push": None, "pull_request": None}

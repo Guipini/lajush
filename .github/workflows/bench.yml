@@ -1,17 +1,21 @@
-# Pinned benchmark: lajush (built here from the dispatched commit, SHA
-# recorded) against fastsh v1.5.0 exactly (hardcoded SHA-256, fail-closed,
-# no latest-release resolution) and native Git Bash / PowerShell 7, on a
-# GitHub Windows runner. Started by hand only (workflow_dispatch); there
-# is deliberately no push/pull_request trigger. n=1000 per lane, per
-# command, per temperature (warm kept-warm, process-cold fresh process);
-# see tools/bench_fastsh.py for the methodology. Raw samples and the
-# summary are uploaded as artifacts; the table lands in the run summary.
-# Timeout 180 min: 4,000 process-cold pwsh samples dominate the budget.
-# The legacy cargo benches run afterwards as supplementary rows.
 name: bench
 
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [dev]
+    paths:
+      - "tools/bench_fastsh.py"
+      - "tools/test_bench_fastsh.py"
+      - ".github/workflows/bench.yml"
+      - "site/index.html"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+concurrency:
+  group: bench-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -58,10 +62,12 @@ jobs:
           "fastsh $tag pinned, sha256 $got verified" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
           "" | Add-Content $env:GITHUB_STEP_SUMMARY
           "FASTSH_EXE=$PWD\fastsh\fastsh-windows-x86_64.exe" | Add-Content $env:GITHUB_ENV
-      - name: Benchmark n=1000 warm and process-cold
+      - name: Benchmark warm, process-cold, batch and output
         shell: pwsh
+        env:
+          BENCH_N: ${{ github.event_name == 'pull_request' && '100' || '1000' }}
         run: |
-          python tools/bench_fastsh.py --lajush target/release/lajush.exe --fastsh fastsh/fastsh-windows-x86_64.exe --n 1000 --out bench-out --lajush-sha $env:GITHUB_SHA
+          python tools/bench_fastsh.py --lajush target/release/lajush.exe --fastsh fastsh/fastsh-windows-x86_64.exe --n $env:BENCH_N --batch 25 --out bench-out --lajush-sha ${{ github.event.pull_request.head.sha || github.sha }}
           $code = $LASTEXITCODE
           Get-Content bench-out/bench-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY
           exit $code
@@ -72,8 +78,8 @@ jobs:
           path: bench-out/
           if-no-files-found: error
       - name: Legacy cargo bench (supplementary)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
         run: cargo bench --locked --bench calls
       - name: Stages of one call (supplementary)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
         run: cargo bench --locked --bench stages
