@@ -30,6 +30,10 @@ class CodeCommentGateTests(unittest.TestCase):
         text = "/// @param input — source text; @param limit — maximum results.\nfn take(input: &str, limit: usize) -> &str { input }\n"
         self.assertEqual([], self.scan("sample.rs", text))
 
+    def test_rust_move_closure_param(self):
+        text = "// @param line: buffer.\nfn f() { let read = move |line: &mut Vec<u8>| line.len(); }\n"
+        self.assertEqual([], self.scan("sample.rs", text))
+
     def test_rust_summary_and_missing_param(self):
         text = "// Summarizes the input.\nfn take(input: &str, limit: usize) -> &str { input }\n"
         self.assertEqual(["C002", "C003", "C003"], self.codes(self.scan("sample.rs", text)))

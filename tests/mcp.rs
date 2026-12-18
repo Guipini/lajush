@@ -325,8 +325,6 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
     }
     // Sent to the model on every turn: kept short.
     assert!(description.len() <= 340, "{} bytes: {description:?}", description.len());
-    // The whole discovery reply is budgeted: compact first stage, full
-    // detail in docs/mcp.md, so it cannot quietly bloat again.
     let bytes = serde_json::to_string(&reply).unwrap().len();
     assert!(bytes <= 2200, "{bytes} bytes: {reply}");
 }

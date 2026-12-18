@@ -1133,6 +1133,7 @@ fn batch_schema() -> Value {
 }
 
 /// The `timeout_ms` argument of a tool that stops `what`.
+/// @param what: the work the timeout stops.
 fn timeout_schema(what: &str) -> Value {
     let default_ms = Config::default().timeout.get().as_millis();
     json!({
