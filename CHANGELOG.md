@@ -8,27 +8,6 @@ published version.
 
 ### Added
 
-- Linux aarch64 and Windows arm64 release assets
-  (`lajush-linux-aarch64`, `lajush-windows-arm64.exe`) alongside the
-  existing x86_64/x64 programs, built and tested on native arm64
-  runners in CI (test, shim and installer legs) and in the release
-  workflow, which asserts the runner architecture matches each asset.
-  `SHA256SUMS` and the SLSA build-provenance attestation now cover all
-  six files. Both Linux programs keep a glibc 2.35 floor (oldest
-  supported Ubuntu runners, asserted in the release workflow). The
-  installers select the native architecture's asset, verify the
-  downloaded program really is that architecture, and refuse any other
-  architecture; the built-in updater's asset is chosen by the build's
-  own architecture, so no update ever crosses architectures. The
-  pinned v0.0.10 one-liners remain x64/x86_64 only until the pin moves
-  after the first release carrying the arm64 assets. The oracle golden
-  replay now pins `TZ=UTC`, the zone the goldens were recorded in, so it
-  no longer depends on the runner's local time zone (the Windows arm64
-  runner is not on UTC); the seamless-update end-to-end tests use the
-  binary under test as the old install on aarch64, where no earlier
-  release binary exists.
-
-
 - The Linux benchmark gate now also measures a cold `awk` sum against
   native `awk`, runs fault-injection checks in CI (timeout and
   background containment, bad configuration, broken pipe, mixed
@@ -100,6 +79,28 @@ published version.
   change. The installer end-to-end test asserts the workflow's exact
   permissions, job bounds and pinned action commits. Documentation
   and workflow change only; no program behaviour change.
+
+- Linux aarch64 and Windows arm64 release assets
+  (`lajush-linux-aarch64`, `lajush-windows-arm64.exe`) alongside the
+  existing x86_64/x64 programs, built and tested on native arm64
+  runners in CI (test, shim and installer legs) and in the release
+  workflow, which asserts the runner architecture matches each asset.
+  `SHA256SUMS` and the SLSA build-provenance attestation now cover all
+  six files. Both Linux programs keep a glibc 2.35 floor (oldest
+  supported Ubuntu runners, asserted in the release workflow). The
+  installers select the native architecture's asset, verify the
+  downloaded program really is that architecture, and refuse any other
+  architecture; the built-in updater's asset is chosen by the build's
+  own architecture, so no update ever crosses architectures. The
+  pinned v0.0.10 one-liners remain x64/x86_64 only until the pin moves
+  after the first release carrying the arm64 assets. The oracle golden
+  replay now pins `TZ=UTC`, the zone the goldens were recorded in, so it
+  no longer depends on the runner's local time zone (the Windows arm64
+  runner is not on UTC); the seamless-update end-to-end tests use the
+  binary under test as the old install on aarch64, where no earlier
+  release binary exists.
+
+
 
 ### Security
 
