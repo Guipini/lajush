@@ -8,6 +8,30 @@ published version.
 
 ### Added
 
+- GNU-style flags agents commonly write are now accepted by the
+  built-ins instead of failing with a usage error: `grep -I`, `-a`,
+  `--binary-files=binary|text|without-match`, `-b`/`--byte-offset`,
+  `-U`/`--binary`, `-d`/`--directories=read|recurse|skip`, `-V`,
+  `--line-buffered` and `--label`; `jq`/`yq --version`/`-V`,
+  `--help`/`-h` and `-f`/`--from-file`; `rg --version`/`-V`,
+  `--help`/`-h`, `-a`/`--text`, `--no-text` and
+  `-d`/`--max-depth`. Binary handling
+  in `grep` follows GNU: a matching binary input reports `binary
+  file matches` on standard error instead of printing lines, `-I`
+  treats it as no match, and `-a` searches it as text. A
+  differential test (`tools/differential_gnu.py`) compares status,
+  stdout and stderr against the native tools in CI.
+- A Linux benchmark gate (`bench-linux` workflow,
+  `tools/bench_linux.py`) runs on pushes and pull requests to `dev`:
+  cold CLI, MCP warm, `run_batch`, resident memory and reply bytes
+  against native bash, as medians of per-round medians with
+  interleaved native samples and thresholds set for
+  order-of-magnitude regressions rather than runner noise. The table
+  and JSON summary are uploaded as an artifact. Documentation now
+  states that the warm MCP path is the default fast path for agents
+  on Linux and that the cold CLI costs roughly 3 ms more per small
+  command than a new native bash, with the measurement limits.
+
 - Brand logo assets under `site/assets/logo/` (mark, lockup, favicon
   and app icon in light, dark and mono variants), wired into the
   landing page header and favicon links and shown at the top of the
