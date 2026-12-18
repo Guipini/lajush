@@ -25,6 +25,9 @@ GOOD = {
         "cli_seq_100000_bytes": 4188,
         "native_seq_100000_bytes": 588895,
     },
+    "cold_cli_awk": {"lajush": {"p50_ms": 7.0, "p95_ms": 9.0, "samples": 100}, "native_bash": {"p50_ms": 4.0, "p95_ms": 5.0, "samples": 100}},
+    "faults": {"timeout-containment": {"ok": True, "detail": "status 124"}},
+    "startup_trace_ms": {stage: 1.0 for stage in bench.TRACE_STAGES},
     "binary_bytes": 26000000,
 }
 
@@ -63,9 +66,30 @@ class BenchLinux(unittest.TestCase):
         failures = bench.evaluate(report)
         self.assertTrue(any(f.startswith("output-cap") for f in failures))
 
+    def test_awk_regression_fails_gate(self):
+        report = copy.deepcopy(GOOD)
+        report["cold_cli_awk"]["lajush"]["p50_ms"] = 100.0
+        failures = bench.evaluate(report)
+        self.assertTrue(any(f.startswith("cold-cli-awk") for f in failures))
+
+    def test_fault_failure_fails_gate(self):
+        report = copy.deepcopy(GOOD)
+        report["faults"]["timeout-containment"] = {"ok": False, "detail": "status 0"}
+        failures = bench.evaluate(report)
+        self.assertTrue(any(f.startswith("fault-timeout-containment") for f in failures))
+
+    def test_missing_trace_stage_fails_gate(self):
+        report = copy.deepcopy(GOOD)
+        del report["startup_trace_ms"]["worker-ready"]
+        failures = bench.evaluate(report)
+        self.assertTrue(any(f.startswith("startup-trace") for f in failures))
+
     def test_render_names_lanes_and_verdict(self):
         text = bench.render(copy.deepcopy(GOOD), [])
         self.assertIn("MCP warm `true`", text)
+        self.assertIn("cold CLI awk sum", text)
+        self.assertIn("Fault timeout-containment: PASS", text)
+        self.assertIn("Startup trace median", text)
         self.assertIn("Gate: PASS", text)
 
 

@@ -162,6 +162,20 @@ RG_CASES = [
     ["rg", "--c", "hello", "txt.txt"],
     ["rg", "-q", "-c", "hello", "missing"],
 ]
+AWK_CASES = [
+    ["awk", "{print $1, $2}", "awk.txt"],
+    ["awk", "{s += $2} END {print s}", "awk.txt"],
+    ["awk", "-F,", "{print $2}", "awk.csv"],
+    ["awk", 'BEGIN {OFS = "-"} {print NR, NF, $0}', "awk.txt"],
+    ["awk", '$1 == "a" {c++} END {print c + 0}', "awk.txt"],
+    ["awk", "{print substr($1, 1, 1), length($0)}", "awk.txt"],
+    ["awk", 'BEGIN {printf "%d %.1f %s\n", 7, 2.5, "x"}'],
+    ["awk", '{a[$1] += $2} END {print a["a"], a["b"]}', "awk.txt"],
+    ["awk", "-v", "x=5", "BEGIN {print x + 1}"],
+    ["awk", "NR == 2 {print}", "awk.txt"],
+    ["awk", "{print toupper($1)}", "awk.txt"],
+    ["awk", "{print $2}", "-"],
+]
 VERSION_CASES = [
     ["grep", "-V"],
     ["grep", "--version"],
@@ -207,6 +221,8 @@ def fixtures(folder):
     Path(folder, "treebin2").mkdir()
     Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
     Path(folder, "bad.json").write_text("x\n")
+    Path(folder, "awk.txt").write_text("a 1 x\nb 2 y\na 3 z\n")
+    Path(folder, "awk.csv").write_text("a,1\nb,2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
@@ -248,7 +264,7 @@ def check_shape(lajush, argv, cwd, needle):
 
 def main(argv=None):
     """@param argv: arguments or None for sys.argv. @returns exit status."""
-    parser = argparse.ArgumentParser(description="Differential test against native grep/jq/rg")
+    parser = argparse.ArgumentParser(description="Differential test against native grep/jq/rg/awk")
     parser.add_argument("--lajush", required=True)
     args = parser.parse_args(argv)
     lajush = str(Path(args.lajush).resolve())
@@ -256,7 +272,7 @@ def main(argv=None):
     skipped = []
     with tempfile.TemporaryDirectory() as cwd:
         fixtures(cwd)
-        groups = [("grep", GREP_CASES), ("jq", JQ_CASES), ("rg", RG_CASES)]
+        groups = [("grep", GREP_CASES), ("jq", JQ_CASES), ("rg", RG_CASES), ("awk", AWK_CASES)]
         for tool, cases in groups:
             if shutil.which(tool) is None:
                 skipped.append(tool)

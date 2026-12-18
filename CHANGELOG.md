@@ -8,6 +8,16 @@ published version.
 
 ### Added
 
+- The Linux benchmark gate now also measures a cold `awk` sum against
+  native `awk`, runs fault-injection checks in CI (timeout and
+  background containment, bad configuration, broken pipe, mixed
+  `run_batch` statuses and a `--after` dependency), and reports
+  median startup-trace stage offsets for cold `true`. The GNU
+  differential test now compares the built-in `awk` against native
+  `awk` as well as `grep`, `jq` and `rg`. Harness and documentation
+  change only; no program behaviour change, and no parity or speed
+  claim beyond the measured lanes.
+
 - `jq` output modes now follow jq for `--raw-output0` (implies `-r`,
   a NUL byte after each output, `-j` or not), `-a`/`--ascii-output`
   (non-ASCII output escaped as `\uXXXX` with surrogate pairs, strings
