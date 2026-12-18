@@ -96,9 +96,11 @@ published version.
   after the first release carrying the arm64 assets. The oracle golden
   replay now pins `TZ=UTC`, the zone the goldens were recorded in, so it
   no longer depends on the runner's local time zone (the Windows arm64
-  runner is not on UTC); the seamless-update end-to-end tests use the
-  binary under test as the old install on aarch64, where no earlier
-  release binary exists.
+  runner is not on UTC); on aarch64, where no earlier release binary
+  exists, the shared-core end-to-end test uses the binary under test as
+  the old install and the relay-swap test is ignored until the first
+  aarch64 release (the shim end-to-end leg covers relay pickup with
+  stamped old and new builds on arm64 meanwhile).
 
 
 

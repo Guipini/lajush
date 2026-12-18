@@ -468,6 +468,7 @@ fn pid_alive(pid: u32) -> bool {
 /// A live relay swap: the installed 0.0.8 relay moves to the staged update
 /// (the binary under test) at the next request, and the new core answers.
 #[test]
+#[cfg_attr(target_arch = "aarch64", ignore = "no aarch64 release binary exists yet")]
 fn relay_swaps_to_staged_release_mid_session() {
     let dir = sandbox("relay");
     let old = old_exe(&dir);
