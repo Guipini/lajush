@@ -104,6 +104,15 @@ JQ_CASES = [
     ["jq", "-s", ".", "tree"],
     ["jq", ".", "tree", "tree"],
     ["jq", "-R", "-s", ".", "in.json", "in.json"],
+    ["jq", "-a", "-c", ".", "uni.json"],
+    ["jq", "-ac", ".", "uni.json"],
+    ["jq", "-ar", ".a", "uni.json"],
+    ["jq", "--ascii-output", ".", "uni.json"],
+    ["jq", "--raw-output0", ".a", "uni.json"],
+    ["jq", "--raw-output0", "-c", ".", "uni.json"],
+    ["jq", "-j", "--raw-output0", ".a", "uni.json"],
+    ["jq", "-a", "--raw-output0", "-c", ".", "uni.json"],
+    ["jq", "--unbuffered", "-c", ".", "uni.json"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -198,6 +207,7 @@ def fixtures(folder):
     Path(folder, "treebin2").mkdir()
     Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
     Path(folder, "bad.json").write_text("x\n")
+    Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
 def run(argv, cwd, stdin=b""):
