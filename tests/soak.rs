@@ -334,8 +334,6 @@ fn mixed_operations_do_not_leak() {
     let _ = server.child.wait();
 }
 
-/// Twenty small `run_batch` commands timed (p50, p95, bytes) for the
-/// worker-pool comparison; ignored with the soak, no threshold asserted.
 #[ignore = "timing: run with --ignored --nocapture"]
 #[test]
 fn run_batch_twenty_small_commands_timing() {
@@ -388,7 +386,6 @@ fn cold_run_ms(program: &str, force_single: bool) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-/// Prints cold worker, cold single-process and warm MCP startup timing.
 #[test]
 #[ignore = "startup timing: run with --ignored --nocapture"]
 fn startup_timing() {
