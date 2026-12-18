@@ -584,30 +584,7 @@ extern "C" fn freeze_handler(_signal: i32) {
     }
 }
 
-/// Parks every other thread of this process where it stands, so no
-/// background shell task can run another command while the
-/// single-process run tears its tree down (#26 C2): killing a
-/// descendant first would wake the task waiting on it, which could then
-/// run its next command (`echo late > file` after a killed `sleep`) —
-/// in the worker that task died with the worker process.
-///
-/// This must not use `SIGSTOP`: a stop signal's default action applies
-/// to the whole thread group even when `tgkill` names one thread, so
-/// the thread doing the teardown stopped with the rest whenever the
-/// stop landed before its `_exit` — the intermittent Linux CI hang at
-/// 81202f2/b2e9fd8, where simple single-process commands (`echo out`,
-/// `exit 300`) never ended. A caught signal is delivered to the named
-/// thread alone, so `SIGUSR2` with a parking handler freezes each
-/// other thread and leaves the caller running. The handler is
-/// installed only here, at teardown, after the command's outcome is
-/// claimed: during the command the signal keeps its default action, as
-/// in the worker.
-///
-/// The wait is bounded: a thread that cannot take the signal (blocked
-/// mask, uninterruptible sleep, already exiting) must not hold the
-/// teardown, and a signalled thread that has since exited counts as
-/// parked. The caller must end the process without returning to
-/// normal work: parked threads never resume.
+/// Parks every other thread for teardown; caller must end the process. @param exclude: thread to spare, or `None`.
 #[cfg(target_os = "linux")]
 pub fn stop_other_threads(exclude: Option<i32>) {
     // The acknowledgement pipe first, so no parked thread can write
@@ -619,9 +596,15 @@ pub fn stop_other_threads(exclude: Option<i32>) {
     if unsafe { libc::pipe2(ack.as_mut_ptr(), libc::O_CLOEXEC | libc::O_NONBLOCK) } == 0 {
         FREEZE_ACK_FD.store(ack[1], Ordering::SeqCst);
     }
-    // SAFETY: installing the parking handler for the teardown signal;
-    // nothing else in the process uses SIGUSR2.
-    unsafe { libc::signal(libc::SIGUSR2, freeze_handler as *const () as usize) };
+    // SAFETY: SIGUSR2 parking handler, unused elsewhere; SA_NODEFER re-acknowledges freeze two.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = freeze_handler as *const () as usize;
+    action.sa_flags = libc::SA_NODEFER;
+    // SAFETY: plain arguments; the mask is emptied before use.
+    unsafe {
+        libc::sigemptyset(&mut action.sa_mask);
+        libc::sigaction(libc::SIGUSR2, &action, std::ptr::null_mut());
+    }
     let me = std::process::id() as i32;
     // SAFETY: plain arguments; gettid cannot fail.
     let mine = unsafe { libc::syscall(libc::SYS_gettid) } as i32;
