@@ -28,6 +28,14 @@ The installer verifies the downloaded program against the release `SHA256SUMS` b
 
 Trust note: verification proves the installer script matches the `SHA256SUMS` published in the same pinned release, so a tampered or corrupted script asset, or a mismatched pair, fails closed. It does not prove the release itself: `SHA256SUMS` is unsigned and comes from the same origin, so the remaining trust is in the copied one-liner, TLS, the hosting service and the release publisher. A fully compromised release whose script and `SHA256SUMS` were replaced consistently would still verify. For a stronger check, compare the script checksum against a value obtained through an independent trusted channel before running it.
 
+Build provenance: releases published after this change carry a GitHub artifact attestation (SLSA build provenance) for every asset — both programs, both installer scripts and `SHA256SUMS` — created by the release workflow before the release is published; a release whose attestation fails after retries is not published. Verify a downloaded file manually with the GitHub CLI before running it:
+
+```sh
+gh attestation verify <file> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml
+```
+
+The pinned v0.0.10 release predates attestation and has none, so the command above fails for its assets; that is expected, not a sign of tampering. The installer and the built-in updater do not yet verify attestations themselves — they still check `SHA256SUMS` only — so until that enforcement lands, the manual check is the provenance check.
+
 The manual steps below still work as a fallback. A program kept outside a `bin` directory (such as `C:\tools\lajush`) stays single-file and does not move into the `bin`/`lib` layout. On Linux `lajush install` finds the clients' folders from `HOME` (and `XDG_CONFIG_HOME`).
 
 ### Let your AI agent install it
