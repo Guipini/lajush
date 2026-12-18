@@ -322,8 +322,14 @@ def main():
     fake_gh_dir = os.path.join(work, "fake-gh")
     os.makedirs(fake_gh_dir, exist_ok=True)
     if os.name == "nt":
-        with open(os.path.join(fake_gh_dir, "gh.cmd"), "w") as f:
-            f.write("@exit /b 0\r\n")
+        src = os.path.join(fake_gh_dir, "gh.cs")
+        with open(src, "w") as f:
+            f.write("class P { static int Main() { return 0; } }")
+        csc = os.path.join(os.environ.get("SystemRoot", "C:\\Windows"),
+                           "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe")
+        proc = subprocess.run([csc, "/nologo", "/out:" + os.path.join(fake_gh_dir, "gh.exe"), src],
+                              capture_output=True, text=True, timeout=120)
+        check(proc.returncode == 0, "fake gh.exe compiles: %s" % proc.stdout.strip())
     else:
         fake_gh = os.path.join(fake_gh_dir, "gh")
         with open(fake_gh, "w") as f:
