@@ -50,7 +50,7 @@ therefore happens in CI, not on older developer machines.
 | Provisional CI ceiling | 28 MiB (29,360,128 bytes) | Measured size plus about 11% headroom; growth past this fails CI until the owner accepts it. |
 | Proposed target | 24 MiB | Below today's size; needs a deliberate reduction slice, for example revisiting `opt-level = "s"` (previously measured at 18,962,432 bytes, with no reproducible startup win) or pruning bundled commands. |
 | Proposed gzip ceiling | 12 MiB (12,582,912 bytes) | Download-size guard, about 12% above the measured gzip size. |
-| Proposed smoke peak RSS | 256 MiB | Wide regression ceiling for `lajush run true` (median of 3, Linux `ru_maxrss`); tighten once CI prints the first measured median. |
+| Proposed smoke peak RSS | 64 MiB (65,536 KiB) | Wide regression ceiling for `lajush run true`: first CI measurement median 17,448 KiB (runs 17,352 / 17,508 / 17,448 KiB, Linux `ru_maxrss`), so the ceiling is about 3.7x the median. |
 
 No tier above is approved until the owner records a decision.
 Raising a ceiling in the same change that breaches it requires
@@ -65,7 +65,7 @@ build and before the artifact upload:
 python3 tools/test_check_binary_budget.py
 python3 tools/check_binary_budget.py target/release/lajush \
   --max-bytes 29360128 --max-gzip-bytes 12582912 \
-  --max-rss-kib 262144 -- {bin} run true
+  --max-rss-kib 65536 -- {bin} run true
 ```
 
 Size and gzip checks are deterministic. The RSS check uses the
