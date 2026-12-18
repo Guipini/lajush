@@ -278,11 +278,7 @@ fn attestation_args(file: &Path) -> Vec<OsString> {
 /// @param tag release the program claims to be; refusal is fail-closed.
 fn verify_attestation_with(gh: &Path, file: &Path, tag: &str) -> Result<(), String> {
     let mut cmd = Command::new(gh);
-    cmd.args(attestation_args(file))
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.args(attestation_args(file)).env("GH_NO_UPDATE_NOTIFIER", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(e) => {
