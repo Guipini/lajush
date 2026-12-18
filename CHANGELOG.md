@@ -156,6 +156,19 @@ published version.
 
 ### Fixed
 
+- A panic inside an MCP call, request, message classification or one
+  batch slot no longer kills the serving thread or leaks call places:
+  the call is answered with an internal error, batch places are
+  returned on every path, a panicking batch slot fails as a command
+  error, and a failed serving-thread spawn is logged and uncounted
+  instead of panicking under the state lock. Regression tests cover a
+  panicking call, panicking batch slots, a panicking request followed
+  by a normal one, and a failed spawn. The soak test now saturates all
+  four call places before its warm-up plateau, and the thread baseline
+  is the plateau window maximum, so a one-thread dip in the last
+  warm-up sample does not read as growth; its leak assertions are
+  unchanged.
+
 - The awk pipe-flush test cases no longer race the pipe command's
   exit. Both cases printed to a `cat <file>` command that never
   reads its standard input, so whether the buffered print reached
