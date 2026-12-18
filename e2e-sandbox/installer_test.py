@@ -115,6 +115,31 @@ def job_timeouts(text):
     return timeouts
 
 
+def workflow_triggers(text):
+    """@param text - workflow YAML text. @returns event to branch tuple or None."""
+    triggers = {}
+    event = None
+    in_on = False
+    for line in text.splitlines():
+        if line == "on:":
+            in_on = True
+            continue
+        if in_on and line and not line.startswith(" "):
+            break
+        if not in_on:
+            continue
+        match = re.match(r"  ([A-Za-z_]+):$", line)
+        if match:
+            event = match.group(1)
+            triggers[event] = None
+            continue
+        match = re.match(r"    branches: \[([^]]*)\]$", line)
+        if match and event is not None:
+            triggers[event] = tuple(
+                item.strip() for item in match.group(1).split(",") if item.strip())
+    return triggers
+
+
 def workflow_permissions(text):
     """@param text - workflow YAML text."""
     lines = text.splitlines()
@@ -455,6 +480,39 @@ def check_pinned_route():
         disabled = checkout_persist_disabled(text)
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
+    expected_triggers = {
+        "bench.yml": {"workflow_dispatch": None},
+        "bench-linux.yml": {"push": ("dev",),
+                            "pull_request": ("dev",),
+                            "workflow_dispatch": None},
+        "ci.yml": {"push": ("dev",), "pull_request": ("dev",)},
+        "code-comment-gate.yml": {"pull_request": ("dev",),
+                                  "pull_request_review": None},
+        "f20-2.yml": {"pull_request": ("dev",), "push": ("dev",)},
+        "format.yml": {"workflow_dispatch": None},
+        "macos-refusal.yml": {"workflow_dispatch": None,
+                              "pull_request": ("dev",)},
+        "oracle.yml": {"workflow_dispatch": None},
+        "pages.yml": {"workflow_dispatch": None},
+        "profile.yml": {"workflow_dispatch": None},
+        "release.yml": {"workflow_dispatch": None},
+        "repeat.yml": {"workflow_dispatch": None},
+        "seamless-repeat.yml": {"push": ("dev",),
+                                "pull_request": ("dev",)}}
+    check("every workflow trigger is asserted",
+          found == set(expected_triggers), str(sorted(found)))
+    for name, want in expected_triggers.items():
+        text = (ROOT / ".github" / "workflows" / name).read_text()
+        got = workflow_triggers(text)
+        check(f"{name} triggers do not duplicate push and pull request",
+              got == want, str(got))
+    check("workflow trigger assertion catches unscoped push",
+          workflow_triggers("on:\n  push:\n  pull_request:\n")
+          == {"push": None, "pull_request": None}
+          and workflow_triggers(
+              "on:\n  push:\n    branches: [dev]\n"
+              "  pull_request:\n    branches: [dev]\n")
+          == {"push": ("dev",), "pull_request": ("dev",)})
     pinned_actions = {
         "actions/checkout":
             "3d3c42e5aac5ba805825da76410c181273ba90b1",

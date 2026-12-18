@@ -226,6 +226,26 @@ published version.
 
 ### Fixed
 
+- Continuous integration no longer runs the same commit twice for a
+  pull-request branch push: `ci` and `seamless-repeat` push triggers
+  are scoped to `dev`, pull-request triggers are scoped to the `dev`
+  base, and superseded pull-request runs are cancelled while `dev`
+  push runs are never cancelled, so exact-head evidence for the
+  latest head is kept. The `bench-linux` workflow follows the same
+  cancellation rule. The installer end-to-end test asserts the
+  trigger of every workflow, `bench-linux` included, with a fixture
+  proving an unscoped push trigger is caught. Workflow and test
+  change only; no program behaviour change.
+
+- The worker heartbeat test no longer reports a slow runner as a
+  dead worker. Its five-second total budget expired under load
+  beside the busy-loop jobs and the timeout was reported as
+  "worker ended"; the budget is now fifteen seconds, a timeout and
+  a disconnect are reported distinctly with the tick count, and
+  the one-second worst-gap assertion between ticks is unchanged
+  (admission latency beside busy jobs stays covered by the
+  candidate case). Test change only; no program behaviour change.
+
 - The soak test's warm-up plateau is now the thread-count maximum
   stopping rising for ten samples, with that maximum as the baseline.
   A stable low count could still be under-saturated (25 threads in
