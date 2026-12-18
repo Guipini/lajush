@@ -315,7 +315,6 @@ fn mixed_operations_do_not_leak() {
     let _ = server.child.wait();
 }
 
-
 /// One cold `run true` in milliseconds.
 /// @param program: binary to run; @param force_single: single-process lane when true.
 fn cold_run_ms(program: &str, force_single: bool) -> f64 {
