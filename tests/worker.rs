@@ -198,8 +198,7 @@ fn nothing_persists_between_requests() {
     assert_eq!(r.out(), format!("{first}[]\n"));
 }
 
-/// The one-request hint spends the template, so a second request proves
-/// the rebuild: fresh state, and the hint is never visible to a command.
+/// A second request after the one-request hint runs fresh; hint hidden.
 #[test]
 fn a_single_request_hint_still_serves_further_requests_fresh() {
     let mut w = Worker::start(&[("LAJUSH_WORKER_SINGLE", "1")]);

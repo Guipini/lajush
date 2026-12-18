@@ -317,9 +317,8 @@ impl Session {
         Outcome { stdout, stderr, stdout_file, stderr_file, status, elapsed: start.elapsed(), cached: false, made }
     }
 
-    /// Runs `command` as [`Session::run`] does, but hands each piece of its
-    /// output to `sink` as it comes, unchanged (not cleaned, not capped).
-    /// Returns how the command ended and when the call started.
+    /// Runs `command`, handing output to `sink` unchanged as it comes.
+    /// @param command: command line. @param cwd: folder. @param timeout: limit. @param cancel: stop flag. @param sink: output.
     pub fn run_raw(
         &mut self,
         command: &str,
@@ -579,14 +578,18 @@ struct Worker {
 }
 
 impl Worker {
-    /// Starts a worker in its job; a fork start falls back to executing.
+    /// Starts a worker in its job, hint set either way; fork falls back to executing.
     /// @param program: worker program. @param frame_limit: frame limit. @param fork: fork start. @param single: one call expected.
     fn spawn(program: &WorkerProgram, frame_limit: u32, fork: bool, single: bool) -> Result<Self, String> {
         crate::startup_trace::mark("session-spawn-begin");
-        // The one-request hint is set either way, so a value inherited
-        // from the caller's environment never decides it.
         let mut program = program.clone();
-        program.envs.retain(|(name, _)| name != crate::worker::SINGLE_VAR);
+        let mut envs = Vec::new();
+        for entry in program.envs.drain(..) {
+            if entry.0 != crate::worker::SINGLE_VAR {
+                envs.push(entry);
+            }
+        }
+        program.envs = envs;
         program.envs.push((crate::worker::SINGLE_VAR.into(), if single { "1".into() } else { "0".into() }));
         let (child, requests, mut frames) = Self::start(&program, fork)?;
         crate::startup_trace::mark("session-spawned");

@@ -21,11 +21,7 @@
 //! Speed: the next request's shell copy, pipes and input file are made while
 //! the worker waits ([`Prepared`]), and the pipes are read by long-lived
 //! threads ([`Readers`]); starting two threads per request cost more than
-//! the rest of a short request. A worker the session expects to serve one
-//! request ([`SINGLE_VAR`]) spends its template shell on that request
-//! instead of cloning it, and makes no copy for a next request; the hint
-//! is never trusted for correctness, so a further request rebuilds the
-//! template and the worker then serves requests as usual.
+//! the rest of a short request.
 
 use std::fs::File;
 use std::sync::{Arc, Mutex};
@@ -170,8 +166,6 @@ pub fn main() -> u8 {
         };
         crate::startup_trace::mark("worker-request-received");
         if next.is_none() && template.is_none() {
-            // The hint was wrong, or preparing spent the template and
-            // failed: rebuild it and serve further requests as usual.
             single = false;
             template = match runtime.block_on(crate::engine::new_shell_with_spawner(spawner.clone())) {
                 Ok(shell) => Some(shell),
@@ -230,7 +224,7 @@ pub const SINGLE_VAR: &str = "LAJUSH_WORKER_SINGLE";
 
 /// Whether the session expects one request; removes [`SINGLE_VAR`].
 fn single_request_hint() -> bool {
-    let hint = std::env::var(SINGLE_VAR).is_ok_and(|value| value == "1");
+    let hint = matches!(std::env::var(SINGLE_VAR), Ok(value) if value == "1");
     // SAFETY: called before any other thread starts, as for STDIN_VAR.
     unsafe { std::env::remove_var(SINGLE_VAR) };
     hint
