@@ -670,8 +670,8 @@ impl Host {
     }
 
     /// @param t: nanoseconds since the Unix epoch.
-    fn zoned(&self, t: i128) -> Option<jiff::ZonedDateTime> {
-        Some(jiff::Timestamp::from_nanosecond(t).ok()?.to_zoned_datetime(self.tz.clone()))
+    fn zoned(&self, t: i128) -> Option<jiff::Zoned> {
+        Some(jiff::Timestamp::from_nanosecond(t).ok()?.to_zoned(self.tz.clone()))
     }
 }
 
@@ -2432,7 +2432,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
     }
 
     /// @param t: nanoseconds since the Unix epoch.
-    fn zoned(&self, t: i128) -> Option<jiff::ZonedDateTime> {
+    fn zoned(&self, t: i128) -> Option<jiff::Zoned> {
         self.host.zoned(t)
     }
 

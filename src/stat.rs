@@ -113,7 +113,7 @@ fn kind(s: &Stat, size: u64) -> &'static str {
 /// @param tz: time zone.
 fn human_time(t: Option<SystemTime>, tz: &jiff::tz::TimeZone) -> String {
     let Some(ts) = t.and_then(|t| jiff::Timestamp::try_from(t).ok()) else { return "-".into() };
-    let z = ts.to_zoned_datetime(tz.clone());
+    let z = ts.to_zoned(tz.clone());
     z.strftime("%Y-%m-%d %H:%M:%S.%N %z").to_string()
 }
 

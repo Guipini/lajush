@@ -330,7 +330,7 @@ fn long_line(m: &Member, tz: &jiff::tz::TimeZone) -> String {
     if let Ok(seconds) = i64::try_from(m.mtime)
         && let Ok(t) = jiff::Timestamp::from_second(seconds)
     {
-        when = t.to_zoned_datetime(tz.clone()).strftime("%Y-%m-%d %H:%M").to_string();
+        when = t.to_zoned(tz.clone()).strftime("%Y-%m-%d %H:%M").to_string();
     }
     let size = m.data.len().to_string();
     let width = 19usize.saturating_sub(m.owner.len() + 1).max(size.len());
