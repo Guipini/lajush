@@ -456,12 +456,14 @@ impl Redactor {
             if let Some(last) = bytes.last() {
                 self.prev = Some(*last);
             }
+            self.base += bytes.len();
             return bytes.to_vec();
         }
         let mut out = Vec::new();
         let mut bytes = bytes;
         if let State::Swallow(ok) = self.state {
             let n = count_run(bytes, ok);
+            self.base += n;
             if n == bytes.len() {
                 if n > 0 {
                     self.prev = Some(b'0');
@@ -478,9 +480,11 @@ impl Redactor {
                     if !bytes.is_empty() {
                         self.prev = Some(b'0');
                     }
+                    self.base += bytes.len();
                     return out;
                 }
                 Some(at) => {
+                    self.base += at + 1;
                     out.push(quote);
                     self.prev = Some(quote);
                     self.state = State::Normal;
@@ -1215,7 +1219,7 @@ impl Redactor {
         }
         let name = &self.pending[name_start..pos];
         let Some(explicit) = secret_key(name) else {
-            return if pos == self.pending.len() && !last && potential_key(name) { Hit::Maybe(i) } else { Hit::No };
+            return if pos == self.pending.len() && !last { Hit::Maybe(i) } else { Hit::No };
         };
         match self.pending.get(pos) {
             None => return if last { Hit::No } else { Hit::Maybe(i) },
@@ -1254,7 +1258,7 @@ impl Redactor {
             Some(at) => &name[at + 1..],
             None => name,
         };
-        if pos == self.pending.len() && !last && (segment.is_empty() || potential_key(segment)) {
+        if pos == self.pending.len() && !last {
             return Hit::Maybe(i);
         }
         let Some(explicit) = secret_key(segment) else {
@@ -1435,7 +1439,7 @@ fn tail_hold(pending: &[u8]) -> Option<usize> {
     while start > 0 && end - start < MAX_KEY && key_byte(pending[start - 1]) {
         start -= 1;
     }
-    if start == end || !potential_key(&pending[start..end]) {
+    if start == end {
         return None;
     }
     if start > 0 && matches!(pending[start - 1], b'"' | b'\'') {
@@ -1445,45 +1449,6 @@ fn tail_hold(pending: &[u8]) -> Option<usize> {
         }
     }
     Some(start)
-}
-
-/// @param key: a trailing key that more bytes could complete.
-fn potential_key(key: &[u8]) -> bool {
-    let normalized = normalize_key(key);
-    if secret_key_normalized(&normalized).is_some() {
-        return true;
-    }
-    for keyword in KEYWORDS {
-        if keyword.starts_with(&normalized) {
-            return true;
-        }
-    }
-    if normalized.ends_with(b"_") {
-        return true;
-    }
-    if let Some(at) = find_byte_rev(&normalized, b'_') {
-        let suffix = &normalized[at + 1..];
-        if suffix.len() >= 2 {
-            for keyword in KEYWORDS {
-                if keyword.starts_with(suffix) {
-                    return true;
-                }
-            }
-        }
-    }
-    for keyword in KEYWORDS {
-        for len in 3..keyword.len() {
-            if normalized.ends_with(&keyword[..len]) {
-                return true;
-            }
-        }
-    }
-    for scheme in SCHEMES {
-        if scheme.starts_with(&normalized) {
-            return true;
-        }
-    }
-    false
 }
 
 /// @param bytes: from the marker start; @param word: `begin` or `end`.
@@ -1656,90 +1621,6 @@ const SECRET_KEYWORDS: &[&[u8]] = &[
     b"tokenvalue",
     b"secretvalue",
     b"apikeyvalue",
-];
-
-/// Every secret-named assignment keyword, for trailing-key holding.
-const KEYWORDS: &[&[u8]] = &[
-    b"password",
-    b"passwd",
-    b"passphrase",
-    b"pwd",
-    b"password_hash",
-    b"passwd_hash",
-    b"passphrase_hash",
-    b"pwd_hash",
-    b"secret",
-    b"token",
-    b"api_key",
-    b"apikey",
-    b"access_key",
-    b"private_key",
-    b"secret_key",
-    b"signing_key",
-    b"encryption_key",
-    b"master_key",
-    b"auth_key",
-    b"credential",
-    b"credentials",
-    b"authorization",
-    b"session",
-    b"session_id",
-    b"sessionid",
-    b"jwt",
-    b"client_secret",
-    b"access_token",
-    b"auth_token",
-    b"refresh_token",
-    b"id_token",
-    b"password_value",
-    b"passwd_value",
-    b"passphrase_value",
-    b"passwordvalue",
-    b"token_value",
-    b"secret_value",
-    b"api_key_value",
-    b"private_key_value",
-    b"access_key_value",
-    b"secret_key_value",
-    b"signing_key_value",
-    b"encryption_key_value",
-    b"master_key_value",
-    b"auth_key_value",
-    b"credential_value",
-    b"tokenvalue",
-    b"secretvalue",
-    b"apikeyvalue",
-];
-
-/// URL schemes whose split form is held at a chunk tail.
-const SCHEMES: &[&[u8]] = &[
-    b"http",
-    b"https",
-    b"ws",
-    b"wss",
-    b"ftp",
-    b"sftp",
-    b"ssh",
-    b"git",
-    b"postgres",
-    b"postgresql",
-    b"mysql",
-    b"mariadb",
-    b"mongodb",
-    b"redis",
-    b"amqp",
-    b"kafka",
-    b"ldap",
-    b"ldaps",
-    b"smtp",
-    b"mssql",
-    b"sqlserver",
-    b"oracle",
-    b"cassandra",
-    b"couchdb",
-    b"memcached",
-    b"nats",
-    b"mqtt",
 ];
 
 /// @param key: an assignment key.
@@ -3513,8 +3394,8 @@ mod tests {
         let text = "password: string\nAuthorization: Bearer authentication\nBasic authentication is required\nBasic configuration guide\nBearer authentication is required\ntoken=abc123\nmonkey=Abc123456789\nhttps://example.com:8080/path@other.example\nhttps://example.com/@user\ngit@github.com:org/repo.git\nlet password = get_password();\nlet password = user_password;\nlet token = access_token_value;\nsecret: required\nsession=abc\n";
         assert_eq!(redacted(&[text.as_bytes()]), text);
         let mut redact = Redactor::default();
-        assert_eq!(redact.feed(b"hello-world"), b"hello-world");
-        assert_eq!(redact.feed(b"hello"), b"hello");
+        assert_eq!(redact.feed(b"hello-world"), b"");
+        assert_eq!(redact.feed(b" hello\n"), b"hello-world hello\n");
         let mut redact = Redactor::default();
         assert_eq!(redact.feed(b"API_KEY"), b"");
         let out = redact.feed(b"=Abc123456789xyz\n");
@@ -3572,6 +3453,62 @@ mod tests {
     fn ordinary_gate2_neighbours_are_not_redacted() {
         let text = "password: string\npassword: required\npasswordValue: string\nlet password = get_password();\nlet password = user_password;\npassword = config.db.password\npassword = examplePassword123\npassword = authentication\npassword = correct.horse.battery\npassword = aaaaaaaa\npassword=$DB_PASSWORD\npassword=********\ntoken = abcdefghijklmnopqrst\nBearer authentication is required\nBasic configuration guide\n--password <password>\n--password required\n--password --help\n<password>string</password>\nAuthorization: Digest username=\"u\", response=\"abc123\"\napi_key=example123456789\n";
         assert_eq!(redacted(&[text.as_bytes()]), text);
+    }
+
+    #[test]
+    fn gate3_prefixed_keys_split_across_chunks_are_redacted() {
+        let text = "<x:password>correcthorsebattery</x:password>\n<ns:password>correcthorsebattery</ns:password>\n<a:b:password>correcthorsebattery</a:b:password>\n<namespace:password>correcthorsebattery</namespace:password>\n<x:token>Abc123456789xyz</x:token>\ndbPassword=correcthorsebattery\nmyApiKey=Abc123456789xyz\ndb_password=correcthorsebattery\n--db-password correcthorsebattery\n";
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in ["correcthorsebattery", "Abc123456789xyz"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let out = redacted(&pieces);
+        assert!(!out.contains("correcthorsebattery") && !out.contains("Abc123456789xyz"), "{out}");
+        let ordinary = "<ns:note>hello world</ns:note>\ndbNote=hello\nmyApiNote=hello\ndb_note=hello\n--db-note hello\nnamespace=hello\n";
+        for split in 0..=ordinary.len() {
+            assert_eq!(redacted(&[&ordinary.as_bytes()[..split], &ordinary.as_bytes()[split..]]), ordinary, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = ordinary.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), ordinary);
+    }
+
+    #[test]
+    fn stream_base_tracks_every_fed_byte() {
+        let mut redact = Redactor::default();
+        let mut fed = 0;
+        for piece in [
+            &b"12345"[..],
+            b"API_KEY=Abc123456789xyz",
+            b"morevalue",
+            b"tail\nnext",
+            b" password=\"Abc123456789xyz",
+            b"more",
+            b"tail\" done\n",
+            b"https://user:Passw0rd123@db.example/app\n",
+            b"hello",
+        ] {
+            fed += piece.len();
+            redact.feed(piece);
+            assert_eq!(redact.base + redact.pending.len(), fed, "after {piece:?}");
+        }
+        redact.end();
+        assert_eq!(redact.base, fed);
+    }
+
+    #[test]
+    fn repeated_prefixed_patterns_stay_linear() {
+        let started = std::time::Instant::now();
+        let xml = "<namespace:note>hello</namespace:note>".repeat(10_000);
+        assert_eq!(redacted(&[xml.as_bytes()]), xml);
+        let flag = "--db-note hello ".repeat(20_000);
+        assert_eq!(redacted(&[flag.as_bytes()]), flag);
+        let word = "a".repeat(50_000);
+        let pieces: Vec<&[u8]> = word.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), word);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
     }
 
     #[test]

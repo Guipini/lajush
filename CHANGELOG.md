@@ -26,8 +26,11 @@ published version.
   amortized across repeated triggers, so repeated assignment and URL
   patterns stay linear. Ordinary output such as counters, hashes,
   short values, type annotations, prose and spaced-separator code
-  references is unchanged, and an ordinary trailing word is released
-  without waiting for more output.
+  references is unchanged; a trailing key-like word of at most 128
+  bytes may be held until the next chunk or the end of the stream,
+  because a later chunk could complete it into a prefixed or
+  namespaced secret-named key, and is then released unchanged if it
+  does not.
   `LAJUSH_REDACT_SECRETS=off` restores exact output, and
   `lajush run --cap 0` remains an explicit uncut, unredacted stream.
   This is a safety net against accidental exposure into an agent
