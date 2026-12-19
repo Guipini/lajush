@@ -469,7 +469,7 @@ impl Redactor {
                 (Escape::Start | Escape::Intermediate, 0x20..=0x2f) => Escape::Intermediate,
                 (Escape::Csi, 0x40..=0x7e) => {
                     let keep = matches!(byte, b'm' | b'K')
-                        && self.csi.len() <= 34
+                        && self.csi.len() <= 1034
                         && self.csi[2..].iter().all(|byte| byte.is_ascii_digit() || *byte == b';');
                     if keep {
                         self.csi.push(byte);
@@ -482,7 +482,7 @@ impl Redactor {
                     Escape::None
                 }
                 (Escape::Csi, _) => {
-                    if self.csi.len() <= 34 {
+                    if self.csi.len() <= 1034 {
                         self.csi.push(byte);
                     }
                     Escape::Csi
@@ -592,7 +592,7 @@ impl Redactor {
             State::Normal => self.scan(&mut out, true),
         }
         self.take_escapes(usize::MAX, &mut out);
-        if self.escape == Escape::Csi && self.csi.len() <= 34 && self.csi[2..].iter().all(|byte| byte.is_ascii_digit() || *byte == b';') {
+        if self.escape == Escape::Csi && self.csi.len() <= 1034 && self.csi[2..].iter().all(|byte| byte.is_ascii_digit() || *byte == b';') {
             out.extend_from_slice(&self.csi);
         }
         self.escape = Escape::None;
