@@ -1092,6 +1092,24 @@ fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
     {
         offset = parsed;
     }
+    if error.contains("value expected") {
+        let mut end = offset.min(data.len());
+        while end < data.len() && !matches!(data[end], b' ' | b'\t' | b'\r' | b'\n' | b']' | b'}' | b',' | b':') {
+            end += 1;
+        }
+        if end > offset {
+            let (pos, eof) = if end == data.len() { (end, " at EOF") } else { (end + 1, "") };
+            let mut line = 1 + lines_before;
+            let mut column = pos;
+            for (index, byte) in data[..pos].iter().enumerate() {
+                if *byte == 10 {
+                    line += 1;
+                    column = pos - index - 1;
+                }
+            }
+            return format!("parse error: Invalid numeric literal{eof} at line {line}, column {column}");
+        }
+    }
     let upto = &data[..offset.min(data.len())];
     let mut line = 2 + lines_before;
     let mut column = offset;

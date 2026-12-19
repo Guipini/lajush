@@ -192,6 +192,8 @@ JQ_CASES = [
     ["jq", "-cn", "--rawfile", "x", "bin.dat", "$x"],
     ["jq", "-n", "--rawfile", "x", "--", "$x"],
     ["jq", "-cn", "--rawfile", "-x", "txt.txt", "$ARGS"],
+    ["jq", ".", "partial.json"],
+    ["jq", "-n", "--slurpfile", "x", "token.json", "$x"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -311,6 +313,7 @@ def fixtures(folder):
     Path(folder, "vals.json").write_text('1\n{"a": 2}\n"x"\n')
     Path(folder, "empty.txt").write_text("")
     Path(folder, "partial.json").write_text("1 2 garbage")
+    Path(folder, "token.json").write_text("garbage more")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
