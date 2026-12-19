@@ -1081,7 +1081,7 @@ def main():
         if not windows:
             bare = td / "bare-bin"
             bare.mkdir()
-            for tool in ("sh", "uname", "curl", "mktemp", "awk", "grep",
+            for tool in ("sh", "uname", "curl", "mktemp", "awk", "grep", "od",
                          "sha256sum", "shasum", "tr", "date", "wc", "sleep",
                          "chmod", "cp", "mv", "mkdir", "rm", "cat", "ls",
                          "basename", "readlink", "cmp", "rmdir"):
