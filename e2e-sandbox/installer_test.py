@@ -419,7 +419,8 @@ def check_pinned_route():
     expected_timeouts = {
         "bench.yml": {"bench": 180},
         "bench-linux.yml": {"linux": 20},
-        "ci.yml": {"test": 45, "linux": 30, "shim": 15, "installer": 30},
+        "ci.yml": {"test-matrix": 45, "test": 5, "shim": 15,
+                       "installer": 30},
         "code-comment-gate.yml": {"code-comments": 10},
         "f20-2.yml": {"windows-startup": 30},
         "format.yml": {"format": 15},
@@ -481,7 +482,8 @@ def check_pinned_route():
         check(f"{name} checkouts do not persist credentials",
               bool(disabled) and all(disabled), str(disabled))
     expected_triggers = {
-        "bench.yml": {"workflow_dispatch": None},
+        "bench.yml": {"workflow_dispatch": None,
+                      "pull_request": ("dev",)},
         "bench-linux.yml": {"push": ("dev",),
                             "pull_request": ("dev",),
                             "workflow_dispatch": None},
@@ -507,6 +509,12 @@ def check_pinned_route():
         got = workflow_triggers(text)
         check(f"{name} triggers do not duplicate push and pull request",
               got == want, str(got))
+    bench_text = (ROOT / ".github" / "workflows" / "bench.yml").read_text()
+    for needle in ('"tools/bench_fastsh.py"', '"site/index.html"',
+                   '"src/**"', "'100'", "'1000'", "--batch 25",
+                   "cancel-in-progress: ${{ github.event_name == "
+                   "'pull_request' }}"):
+        check(f"bench workflow pins {needle}", needle in bench_text)
     check("workflow trigger assertion catches unscoped push",
           workflow_triggers("on:\n  push:\n  pull_request:\n")
           == {"push": None, "pull_request": None}
@@ -543,13 +551,39 @@ def check_pinned_route():
               f"uses: actions/attest-build-provenance@{attest_pin}") == 3
           and release_text.count("continue-on-error: true") == 2
           and all(release_text.count(f"            dist/{asset}\n") == 3
-                  for asset in ("lajush.exe", "lajush-linux-x86_64",
+                  for asset in ("lajush.exe", "lajush-windows-arm64.exe",
+                                "lajush-linux-x86_64",
+                                "lajush-linux-aarch64",
                                 "install.sh", "install.ps1",
                                 "SHA256SUMS"))
           and release_text.index("name: Package")
           < release_text.index("id: attest1")
           < release_text.index("id: attest2")
           < release_text.index("name: Publish"))
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    updater_text = (ROOT / "src" / "update.rs").read_text()
+    check("arm64 build, test and release legs are native and fail-closed",
+          "windows-11-arm" in ci_text
+          and "ubuntu-24.04-arm" in ci_text
+          and "windows-11-arm" in release_text
+          and "ubuntu-22.04-arm" in release_text
+          and "runner.arch" in ci_text
+          and "aarch64|arm64" in texts["install.sh"]
+          and "lajush-linux-aarch64" in texts["install.sh"]
+          and "PROCESSOR_ARCHITEW6432" in texts["install.ps1"]
+          and "lajush-windows-arm64.exe" in texts["install.ps1"]
+          and 'const PROGRAM: &str = "lajush-windows-arm64.exe";'
+          in updater_text
+          and 'const PROGRAM: &str = "lajush-linux-aarch64";'
+          in updater_text
+          and "sha256sum lajush.exe lajush-windows-arm64.exe "
+          "lajush-linux-x86_64 lajush-linux-aarch64 install.sh "
+          "install.ps1 > SHA256SUMS" in release_text)
+    check("ci aggregator carries the required test check name",
+          "\n  test:\n    name: test\n    needs: test-matrix\n"
+          in ci_text
+          and "if: ${{ !cancelled() }}" in ci_text
+          and 'test "$RESULT" = "success"' in ci_text)
     verify = ("gh attestation verify <file> -R UntaDotMy/lajush")
     signer = ("--signer-workflow "
               "UntaDotMy/lajush/.github/workflows/release.yml")
@@ -821,7 +855,21 @@ def main():
     args = parser.parse_args()
 
     windows = platform.system() == "Windows"
-    asset = "lajush.exe" if windows else "lajush-linux-x86_64"
+    machine = platform.machine().lower()
+    assets = {("Windows", "amd64"): "lajush.exe",
+              ("Windows", "x86_64"): "lajush.exe",
+              ("Windows", "arm64"): "lajush-windows-arm64.exe",
+              ("Windows", "aarch64"): "lajush-windows-arm64.exe",
+              ("Linux", "x86_64"): "lajush-linux-x86_64",
+              ("Linux", "amd64"): "lajush-linux-x86_64",
+              ("Linux", "aarch64"): "lajush-linux-aarch64",
+              ("Linux", "arm64"): "lajush-linux-aarch64"}
+    asset = assets.get((platform.system(), machine))
+    if asset is None and not (args.expect_refusal
+                              or args.expect_refusal_stubbed):
+        check("fixture asset matches the native architecture", False,
+              f"{platform.system()} {machine}")
+        asset = "lajush.exe" if windows else "lajush-linux-x86_64"
 
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)

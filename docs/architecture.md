@@ -32,4 +32,4 @@ The PE delay-import gate in CI checks the exact delay descriptor set.
 
 ## Platform boundary
 
-Supported release platforms are Windows x64 and Linux x86_64. macOS is not supported and no macOS release asset is published; macOS support is outside the product scope, not a known limitation or release gate.
+Supported release platforms are Windows x64/arm64 and Linux x86_64/aarch64 (arm64/aarch64 assets from the first release after this change; v0.0.10 is x64/x86_64 only), each built and tested on a native runner, with a glibc 2.35 floor on both Linux architectures. The installer and updater select only the native architecture's asset and refuse any other. macOS is not supported and no macOS release asset is published; macOS support is outside the product scope, not a known limitation or release gate.

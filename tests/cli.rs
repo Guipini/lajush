@@ -500,8 +500,7 @@ fn bundled_commands_run_after_the_running_file_is_moved() {
     assert_eq!(code, Some(0));
 }
 
-/// A bundled command whose reader goes away ends as a GNU program ends by
-/// `SIGPIPE`: status 141, no message.
+/// A bundled command whose reader goes away ends with status 141, no message.
 #[test]
 fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("broken-pipe");
@@ -519,13 +518,7 @@ fn a_bundled_command_with_no_reader_ends_quietly_with_141() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "141\n141\n");
 }
 
-/// `lajush run` on Linux starts its worker by forking this process: with
-/// startup tracing on, the trace names the fork. This asserts the backend
-/// that actually ran — spawning the binary only makes the fork likely, and
-/// a silent fallback to executing the worker would pass every other test
-/// here while losing the startup saving. It also shows tracing does not
-/// hang the run: the fork happens before any output lock is taken, so the
-/// child never prints its marks under a lock this process holds.
+/// The Linux cold run forks its worker and releases it by the bounded proof.
 #[test]
 #[cfg(target_os = "linux")]
 fn run_starts_its_worker_by_forking() {
@@ -534,6 +527,58 @@ fn run_starts_its_worker_by_forking() {
     let err = text(&out.stderr);
     assert!(err.contains("session-forked"), "no fork mark in trace: {err}");
     assert!(err.contains("worker-ready"), "no worker-ready mark in trace: {err}");
+    assert!(err.contains("session-release-bounded"), "clean release did not use the bounded proof: {err}");
+}
+
+/// Orphaned and daemonized work left by a clean call ends with the run.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_ends_orphaned_and_daemonized_work_left_by_a_clean_call() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_daemon_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, command) in [
+        ("orphan", format!("sh -c '(sleep 2; echo late > \"{}/orphan.txt\") >/dev/null 2>&1 & echo started'", dir.display())),
+        (
+            "daemon",
+            format!(
+                "sh -c 'setsid sh -c \"(sleep 2; echo late > \\\"{}/daemon.txt\\\") >/dev/null 2>&1 &\" >/dev/null 2>&1; echo started'",
+                dir.display()
+            ),
+        ),
+    ] {
+        let out = run_with(&["run", &command], None);
+        assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "started\n".to_owned()), "{name}: {}", text(&out.stderr));
+    }
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!dir.join("orphan.txt").exists(), "orphaned work outlived lajush");
+    assert!(!dir.join("daemon.txt").exists(), "daemonized work outlived lajush");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A daemonized spawner churning short-lived children is not alone and ends with the run, late file and all.
+#[test]
+#[cfg(target_os = "linux")]
+fn run_ends_a_daemonized_spawner_churning_children() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_churn_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let command = format!(
+        "sh -c 'setsid sh -c \"echo \\$\\$ > \\\"{}/spawner.pid\\\"; i=0; while [ \\$i -lt 60 ]; do sleep 0.05 & i=\\$((i+1)); done; sleep 2; echo late > \\\"{}/churn.txt\\\"\" >/dev/null 2>&1 & n=0; while [ ! -f {}/spawner.pid ] && [ $n -lt 500 ]; do sleep 0.01; n=$((n+1)); done; echo started'",
+        dir.display(),
+        dir.display(),
+        dir.display()
+    );
+    let out = lajush().env("LAJUSH_STARTUP_TRACE", "1").args(["run", &command]).output().expect("run lajush");
+    assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "started\n".to_owned()), "{}", text(&out.stderr));
+    let err = text(&out.stderr);
+    assert!(err.contains("session-release-bounded"), "release did not use the bounded proof: {err}");
+    assert!(err.contains("session-release-not-alone"), "churning spawner was called alone: {err}");
+    let spawner: u32 = std::fs::read_to_string(dir.join("spawner.pid")).expect("spawner pid file").trim().parse().expect("spawner pid");
+    assert!(!std::path::Path::new(&format!("/proc/{spawner}")).exists(), "spawner {spawner} not confirmed gone");
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    assert!(!dir.join("churn.txt").exists(), "churning daemonized work outlived lajush");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Startup trace v2 (#26 P0): every line carries pid and epoch_ms with
