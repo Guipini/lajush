@@ -17,7 +17,7 @@ A fast, native command runner for AI agents on Windows (and, newer, Linux). One 
 
 ## Install
 
-Windows x64 and Linux x86_64 only. **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing. macOS support is outside the product scope, not a known limitation or release gate.
+Windows x64/arm64 and Linux x86_64/aarch64 from the next release; the one-liners below are still pinned to v0.0.10, which carries Windows x64 and Linux x86_64 only, so do not use them on arm64/aarch64 until the pin moves to a release with the arm64 assets (the v0.0.10 Linux installer refuses aarch64, and its Windows installer would fetch the x64 program). **macOS is not supported**: there is no macOS release asset, and the installer refuses on macOS instead of guessing. macOS support is outside the product scope, not a known limitation or release gate. The Linux programs need glibc 2.35 or newer on both architectures (built on the oldest supported Ubuntu runners; the release workflow asserts no newer `GLIBC_` symbol). The installer picks the asset for the native architecture and refuses any other architecture instead of guessing; the built-in updater likewise only ever downloads its own architecture's asset.
 
 One line, Linux:
 
@@ -37,7 +37,7 @@ The installer verifies the downloaded program against the release `SHA256SUMS` a
 
 Trust note: the checksum proves the installer script matches the `SHA256SUMS` published in the same pinned release, and the attestation proves the script and the program were built by this repository's release workflow, so a tampered or corrupted asset, a mismatched pair, or a release replaced consistently across script, program and `SHA256SUMS` fails closed. The remaining trust is in the copied one-liner itself, TLS, the hosting service, the GitHub CLI and its sign-in, and the release workflow identity the attestation is pinned to.
 
-Build provenance: the release workflow creates a GitHub artifact attestation (SLSA build provenance) for every asset of a release it publishes — both programs, both installer scripts and `SHA256SUMS` — before the release is published; the published v0.0.10 predates that workflow step and has no attestation (see below). a release whose attestation fails after retries is not published. The bootstrap one-liners, the installer scripts and the built-in updater verify the attestation themselves and fail closed: without `gh`, or when verification fails for any reason (no attestation, wrong signer, not signed in, or not finished within 120 seconds), nothing is run, installed, staged or applied, and an existing install is left untouched. The updater verifies again before applying an already-staged update, and an already-staged copy is never trusted on its checksum alone, so a staged file replaced after staging, or staged before this enforcement existed, is refused at apply. The same check by hand, before running a downloaded file:
+Build provenance: the release workflow creates a GitHub artifact attestation (SLSA build provenance) for every asset of a release it publishes — all four programs (Windows x64/arm64, Linux x86_64/aarch64), both installer scripts and `SHA256SUMS` — before the release is published; the published v0.0.10 predates that workflow step and has no attestation (see below). A release whose attestation fails after retries is not published. The bootstrap one-liners, the installer scripts and the built-in updater verify the attestation themselves and fail closed: without `gh`, or when verification fails for any reason (no attestation, wrong signer, not signed in, or not finished within 120 seconds), nothing is run, installed, staged or applied, and an existing install is left untouched. The updater verifies again before applying an already-staged update, and an already-staged copy is never trusted on its checksum alone, so a staged file replaced after staging, or staged before this enforcement existed, is refused at apply. The same check by hand, before running a downloaded file:
 
 ```sh
 gh attestation verify <file> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml --predicate-type https://slsa.dev/provenance/v1
@@ -76,14 +76,16 @@ Install lajush (https://github.com/UntaDotMy/lajush) on this Windows PC:
    ```
 5. Start the clients again. In Codex, trust the lajush hook in `/hooks`.
 
-On Linux, manual installation follows the same pattern: download
-`lajush-linux-x86_64` and `SHA256SUMS` from the release, verify the binary
-with `sha256sum -c --ignore-missing SHA256SUMS`, confirm the
-`lajush-linux-x86_64: OK` line, and verify its build provenance with
-`gh attestation verify lajush-linux-x86_64 -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml --predicate-type https://slsa.dev/provenance/v1`
+On Linux, manual installation follows the same pattern: download the
+program for the machine's architecture (`lajush-linux-x86_64` or
+`lajush-linux-aarch64`; glibc 2.35 or newer) and `SHA256SUMS` from the
+release, verify the binary with `sha256sum -c --ignore-missing SHA256SUMS`,
+confirm its `OK` line, and verify its build provenance with
+`gh attestation verify <program> -R UntaDotMy/lajush --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml --predicate-type https://slsa.dev/provenance/v1`
 (stop if it fails or `gh` is unavailable), place it in a stable directory on `PATH` as
 `lajush`, make it executable, then run `lajush install --dry-run` before
-`lajush install`.
+`lajush install`. On Windows arm64 the manual program is
+`lajush-windows-arm64.exe`, kept in its folder as `lajush.exe`.
 
 Install adds lajush as an MCP server to every agent client it finds, with a rule telling agents to use it and, where the client takes one, a hook that turns the client's own shell off, in every project. `lajush.exe uninstall` gives each file back as it was. [Agent clients](docs/clients.md) has the details, ZCode's hook switch included.
 

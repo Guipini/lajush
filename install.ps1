@@ -10,8 +10,11 @@ $Prefix = if ($env:LAJUSH_PREFIX) { $env:LAJUSH_PREFIX } else { Join-Path $env:L
 $BinDir = Join-Path $Prefix "bin"
 $LibDir = Join-Path $Prefix "lib\lajush"
 $Program = Join-Path $BinDir "lajush.exe"
-$Asset = "lajush.exe"
+$Asset = ""
+$ExpectedMachine = 0
 
+# @param path - program path.
+function Get-PeMachine { param($path) try { $bytes = [IO.File]::ReadAllBytes($path); $pe = [BitConverter]::ToInt32($bytes, 0x3C); return [BitConverter]::ToUInt16($bytes, $pe + 4) } catch { return 0 } }
 function Say($Message) { Write-Host $Message }
 function Die($Message) { throw "lajush installer: $Message" }
 
@@ -164,8 +167,9 @@ function Invoke-InstallFromRelease {
         try { Get-Download "$base/$Asset" (Join-Path $tmpDir $Asset) }
         catch { Die "could not download $Asset; nothing installed" }
 
+        $assetPattern = '^([0-9a-fA-F]{64})\s+\*?' + [regex]::Escape($Asset) + '\s*$'
         $entries = @(Get-Content -LiteralPath (Join-Path $tmpDir "SHA256SUMS") |
-            Where-Object { $_ -match '^([0-9a-fA-F]{64})\s+\*?lajush\.exe\s*$' })
+            Where-Object { $_ -match $assetPattern })
         if ($entries.Count -ne 1) {
             Die "SHA256SUMS does not list $Asset exactly once; nothing installed"
         }
@@ -175,6 +179,9 @@ function Invoke-InstallFromRelease {
             Die "SHA-256 mismatch for $Asset (expected $expected, got $actual); nothing installed"
         }
         Say "SHA-256 verified."
+        if ((Get-PeMachine (Join-Path $tmpDir $Asset)) -ne $ExpectedMachine) {
+            Die "downloaded program is not native $nativeArch; nothing installed"
+        }
 
         $downloaded = Join-Path $tmpDir $Asset
         Invoke-AttestationVerify $downloaded
@@ -223,19 +230,26 @@ if ($Mode -eq "uninstall") {
     return
 }
 
-if (-not [Environment]::Is64BitOperatingSystem) {
-    Die "unsupported architecture: 32-bit Windows (Windows x64 only)"
+$nativeArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+switch ($nativeArch) {
+    "AMD64" { $Asset = "lajush.exe"; $ExpectedMachine = 0x8664 }
+    "ARM64" { $Asset = "lajush-windows-arm64.exe"; $ExpectedMachine = 0xAA64 }
+    default { Die "unsupported architecture: $nativeArch (Windows x64/arm64 only); nothing installed" }
 }
 
 if ($Mode -eq "update" -and (Test-Path -LiteralPath $Program) -and
     $env:LAJUSH_FORCE_DOWNLOAD -ne "1") {
-    Say "Updating with the installed program (lajush update)..."
-    & $Program update
-    if ($LASTEXITCODE -eq 0) {
-        Say "Update done. Restart your agent clients if they were running."
-        return
+    if ((Get-PeMachine $Program) -eq $ExpectedMachine) {
+        Say "Updating with the installed program (lajush update)..."
+        & $Program update
+        if ($LASTEXITCODE -eq 0) {
+            Say "Update done. Restart your agent clients if they were running."
+            return
+        }
+        Say "lajush update did not complete; falling back to a verified download."
+    } else {
+        Say "Installed program is not native $nativeArch; downloading the native release instead."
     }
-    Say "lajush update did not complete; falling back to a verified download."
 }
 
 Invoke-InstallFromRelease

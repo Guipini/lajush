@@ -17,25 +17,53 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    runs-on: windows-latest
+  test-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            arch: X64
+            python: python
+            artifact: lajush-windows
+            built: target/release/lajush.exe
+          - os: windows-11-arm
+            arch: ARM64
+            python: python
+            artifact: lajush-windows-arm64
+            built: target/release/lajush.exe
+          - os: ubuntu-latest
+            arch: X64
+            python: python3
+            artifact: lajush-linux
+            built: target/release/lajush
+          - os: ubuntu-24.04-arm
+            arch: ARM64
+            python: python3
+            artifact: lajush-linux-arm64
+            built: target/release/lajush
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      # Bench harness tests first (cheap, no build): on Windows this
-      # exercises the real pwsh lane, incl. Select-String -NoEmphasis
-      # regression from bench run 49515896468.
+      - name: Check the runner architecture
+        shell: bash
+        env:
+          WANT_ARCH: ${{ matrix.arch }}
+          GOT_ARCH: ${{ runner.arch }}
+        run: |
+          echo "runner arch: $GOT_ARCH (want $WANT_ARCH)"
+          test "$GOT_ARCH" = "$WANT_ARCH"
       - name: Bench harness tests
-        run: python tools/test_bench_fastsh.py
+        run: ${{ matrix.python }} tools/test_bench_fastsh.py
       - name: Install Rust 1.99.0 with clippy and rustfmt
+        shell: bash
         run: |
           rustup toolchain install 1.99.0 --profile minimal --component clippy --component rustfmt
           rustup default 1.99.0
           rustc --version
-      # Downloaded crates and earlier build output, so a push rebuilds only
-      # what changed. Keyed on the toolchain and the lockfile.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
@@ -43,42 +71,33 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-1.99.0-
-      # Code rustfmt would change fails the run; format.yml makes the patch.
+            ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-
       - name: Format
+        if: matrix.os == 'windows-latest'
         run: cargo fmt --all --check
-      # Clippy and the tests still run when an earlier step failed (the run
-      # stays failed), so one push shows every problem, not the first.
       - name: Clippy
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
-      # The MCP tests again, with `lajush mcp` relaying to a core of its own.
       - name: Test the relay
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         env:
           LAJUSH_RELAY: "on"
         run: cargo test --locked --no-fail-fast --test mcp
-      # P0-C leak/zombie soak, smaller than the 100k-operation artifact run.
       - name: Soak
         if: ${{ !cancelled() }}
         env:
           LAJUSH_SOAK_OPS: "20000"
         run: cargo test --locked --test soak -- --ignored --nocapture
-      # Release binary for the Part 2 deep-test (PR #3): the test job builds
-      # debug only, so build release first, then upload it.
       - name: Build release binary
         if: ${{ !cancelled() }}
         run: cargo build --release --locked
-      # PE delay-import hard gate before the Windows artifact can be used: the PE
-      # delay-import layout must be safe, then security/randomness first calls
-      # (token/security and SystemFunction036) must work twice.
-      - name: Check PE delay-import layout and security/randomness first calls (#26)
-        if: ${{ !cancelled() }}
+      - name: Check PE delay-import layout and security/randomness first calls
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -102,61 +121,30 @@ jobs:
             mktemp_out=$("$exe" run "mktemp")
             test -n "$mktemp_out"
           done
-      # Upload only when every earlier step succeeded: a binary that
-      # failed the PE gate must not become a downloadable artifact.
+      - name: Record the Linux binary architecture and glibc symbols
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          file target/release/lajush
+          objdump -T target/release/lajush | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -n 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ success() }}
         with:
-          name: lajush-windows
-          path: target/release/lajush.exe
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.built }}
           if-no-files-found: error
-  # The same checks on Linux, where lajush is built and used from source.
-  linux:
+  test:
+    name: test
+    needs: test-matrix
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Bench harness tests
-        run: python3 tools/test_bench_fastsh.py
-      - name: Install Rust 1.99.0 with clippy
-        run: |
-          rustup toolchain install 1.99.0 --profile minimal --component clippy
-          rustup default 1.99.0
-          rustc --version
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-rust-1.99.0-
-      - name: Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
-        if: ${{ !cancelled() }}
-        run: cargo test --locked --no-fail-fast
-      # P0-C leak/zombie soak, smaller than the 100k-operation artifact run.
-      - name: Soak
-        if: ${{ !cancelled() }}
+      - name: Check every test matrix leg passed
         env:
-          LAJUSH_SOAK_OPS: "20000"
-        run: cargo test --locked --test soak -- --ignored --nocapture
-      # Release binary for the Part 2 deep-test (PR #3): the test job builds
-      # debug only, so build release first, then upload it.
-      - name: Build release binary
-        if: ${{ !cancelled() }}
-        run: cargo build --release --locked
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: ${{ !cancelled() }}
-        with:
-          name: lajush-linux
-          path: target/release/lajush
-          if-no-files-found: error
+          RESULT: ${{ needs.test-matrix.result }}
+        run: |
+          echo "test matrix result: $RESULT"
+          test "$RESULT" = "success"
   # Phase 2 shim (seamless updates): two stamped builds of the same source,
   # then the end-to-end driver (install/migrate, pointer swap, relay
   # pickup, rollback, uninstall) on Windows and Linux, with no Developer
@@ -171,7 +159,7 @@ jobs:
   shim:
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     defaults:
@@ -193,9 +181,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-1.99.0-
+            ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-
       - name: Build the old version (v0.0.9, release lane)
         env:
           LAJUSH_LANE: release
@@ -255,7 +243,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: [windows-latest, windows-11-arm, ubuntu-latest, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -275,9 +263,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-rust-1.99.0-
+            ${{ runner.os }}-${{ runner.arch }}-rust-1.99.0-
       - name: Build release binary
         run: cargo build --release --locked
       - name: Installer end to end (pinned bootstrap, tamper refusal, install, update, uninstall, reinstall)

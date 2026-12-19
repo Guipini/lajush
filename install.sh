@@ -7,7 +7,8 @@ PREFIX="${LAJUSH_PREFIX:-$HOME/.local}"
 BIN_DIR="$PREFIX/bin"
 LIB_DIR="$PREFIX/lib/lajush"
 PROGRAM="$BIN_DIR/lajush"
-ASSET="lajush-linux-x86_64"
+ASSET=""
+EXPECTED_ELF=""
 MARKER_BEGIN="# >>> lajush >>>"
 MARKER_END="# <<< lajush <<<"
 
@@ -140,6 +141,9 @@ download() {
     esac
 }
 
+# @param $1 - program path.
+elf_machine() { od -An -tu1 -j 18 -N 2 "$1" 2>/dev/null | tr -d ' \n'; }
+
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum "$1" | awk '{print $1}'
@@ -213,6 +217,8 @@ install_from_release() {
         die "SHA-256 mismatch for $ASSET (expected $expected, got $actual); nothing installed"
     fi
     say "SHA-256 verified."
+    [ "$(elf_machine "$tmp_dir/$ASSET")" = "$EXPECTED_ELF" ] || \
+        die "downloaded program is not native $arch; nothing installed"
 
     verify_attestation "$tmp_dir/$ASSET"
     say "Build provenance attestation verified."
@@ -254,21 +260,26 @@ fi
 os=$(uname -s)
 arch=$(uname -m)
 if [ "$os" = "Darwin" ]; then
-    die "macOS is not supported: lajush has no macOS release asset (Windows x64 and Linux x86_64 only). Nothing installed."
+    die "macOS is not supported: lajush has no macOS release asset (Windows x64/arm64 and Linux x86_64/aarch64 only). Nothing installed."
 fi
-[ "$os" = "Linux" ] || die "unsupported operating system: $os (Linux x86_64 only; on Windows use install.ps1)"
+[ "$os" = "Linux" ] || die "unsupported operating system: $os (Linux x86_64/aarch64 only; on Windows use install.ps1)"
 case "$arch" in
-    x86_64|amd64) ;;
-    *) die "unsupported architecture: $arch (Linux x86_64 only)" ;;
+    x86_64|amd64) ASSET="lajush-linux-x86_64"; EXPECTED_ELF="620" ;;
+    aarch64|arm64) ASSET="lajush-linux-aarch64"; EXPECTED_ELF="1830" ;;
+    *) die "unsupported architecture: $arch (Linux x86_64/aarch64 only); nothing installed" ;;
 esac
 
 if [ "$MODE" = "update" ] && [ -x "$PROGRAM" ] && [ "${LAJUSH_FORCE_DOWNLOAD:-}" != "1" ]; then
-    say "Updating with the installed program (lajush update)..."
-    if "$PROGRAM" update; then
-        say "Update done. Restart your agent clients if they were running."
-        exit 0
+    if [ "$(elf_machine "$PROGRAM")" = "$EXPECTED_ELF" ]; then
+        say "Updating with the installed program (lajush update)..."
+        if "$PROGRAM" update; then
+            say "Update done. Restart your agent clients if they were running."
+            exit 0
+        fi
+        say "lajush update did not complete; falling back to a verified download."
+    else
+        say "Installed program is not native $arch; downloading the native release instead."
     fi
-    say "lajush update did not complete; falling back to a verified download."
 fi
 
 install_from_release
