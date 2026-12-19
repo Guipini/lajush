@@ -562,7 +562,7 @@ fn type_name(v: &Val) -> &'static str {
 
 /// @param code: a `halt_error` exit code. @returns the process status jq exits with.
 fn halt_status(code: f64) -> i32 {
-    if code.is_finite() && code >= 1.0 && code < 2_147_483_648.0 {
+    if (1.0..2_147_483_648.0).contains(&code) {
         (code as i64 % 256) as i32
     } else {
         0
