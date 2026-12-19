@@ -1350,7 +1350,8 @@ mod tests {
     /// @param args: arguments. @returns options parsed with no files present.
     fn parse(args: &[&str]) -> Result<super::Options, super::ParseError> {
         // @param name: file name.
-        super::parse(args, false, &mut |name| Err(format!("{name}")))
+        let mut read = |name: &str| Err(name.to_owned());
+        super::parse(args, false, &mut read)
     }
 
     #[test]
