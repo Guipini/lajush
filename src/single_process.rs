@@ -621,11 +621,8 @@ struct Exec {
     go: Receiver<()>,
 }
 
-/// The execution thread: builds the runtime and shell while the caller
-/// loads the config, then runs the one command through the shared core.
-/// It never returns an outcome the waiting thread has not been told
-/// about: every path sends `Ready`, `Done`, `Died` or `Ended`, or the
-/// channel disconnects when the caller has already given up.
+/// Execution thread: builds runtime and shell while the caller loads config, then runs the command.
+/// @param exec: command, streams, config and event channels.
 fn exec_main(exec: Exec) {
     crate::startup_trace::mark("c2-exec-started");
     let Exec { containment, command, cwd, stdin, frame_limit, events, config, go } = exec;
@@ -717,7 +714,7 @@ fn exec_main(exec: Exec) {
     };
     let call = Call { id: 0, cwd: cwd.as_deref(), command: &command, others: Others::OwnJob(Some(baseline.as_slice())) };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(crate::exec_core::run_one(prepared, &config, &readers, &spawner, call))
+        runtime.block_on(crate::exec_core::run_one(prepared, config.drain, &readers, &spawner, call))
     }));
     match outcome {
         Ok(outcome) if !SELF_KILLED.load(Ordering::Acquire) => {
