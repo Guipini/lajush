@@ -451,6 +451,7 @@ impl Redactor {
             && !has_alpha(bytes)
             && !bytes.contains(&b'-')
             && !bytes.contains(&b'/')
+            && !bytes.contains(&b'<')
         {
             if let Some(last) = bytes.last() {
                 self.prev = Some(*last);
