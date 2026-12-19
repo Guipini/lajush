@@ -8,6 +8,18 @@ published version.
 
 ### Added
 
+- The built-in `jq` (and `yq`) now follows jq for `--seq`
+  (application/json-seq): each JSON output is preceded by a record
+  separator, except a raw string output, input before the first
+  record separator is abandoned, and a parse error in the input is
+  reported as `ignoring parse error: ...` and parsing recovers from
+  it, with status 0 unless `-e` or a file error says otherwise.
+  With `-R` the input lines are read as before and only the output
+  is prefixed; `yq` reads YAML as before and prefixes its JSON
+  output. Previously `--seq` was accepted and changed nothing.
+  The GNU differential test compares these cases against native
+  `jq`.
+
 - The built-in `jq` (and `yq`) now follows jq for `--rawfile` and
   `--slurpfile`: `$NAME` is the file's string contents, or an array
   of the JSON values in the file, and both appear in `$ARGS.named`
