@@ -825,10 +825,10 @@ fn has_alpha(bytes: &[u8]) -> bool {
 fn next_trigger(bytes: &[u8], from: usize) -> usize {
     let mut i = from;
     while i < bytes.len() {
-        match bytes[i] {
-            b'-' | b'=' | b':' | b'a' | b'A' | b'b' | b'B' | b'g' | b'x' | b's' | b'r' => return i,
-            _ => i += 1,
+        if b"-=:aAbBgxsr".contains(&bytes[i]) {
+            return i;
         }
+        i += 1;
     }
     i
 }
