@@ -32,6 +32,16 @@ published version.
   options were unknown and `$ARGS` was not defined. The GNU differential test compares
   these cases against native `jq`.
 
+- The built-in `jq` now reads JSON numbers as jq 1.7 reads them, in
+  the input, `--argjson` and `--jsonargs` alike: `-.5`, `.5`, `01`,
+  `+1`, `1.`, `NaN` and `Infinity` are numbers (nested too), a number
+  keeps jq's written form (`-1e3` reads back `-1E+3`, where it was
+  written back as read before), and hex or a bare `1e` is still an
+  error. Previously the strict JSON reader rejected every loose form
+  with a usage or parse error. Filter literals keep jq's grammar, so
+  `+1` and `NaN` in a filter are still errors. The GNU differential
+  test compares these cases against native `jq`.
+
 - On Linux, a clean `lajush run` now proves its worker alone from the
   bounded children tree instead of scanning every process in `/proc`:
   the one-shot CLI marks itself a child subreaper before the worker

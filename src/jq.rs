@@ -133,6 +133,329 @@ fn is_option(a: &str) -> bool {
     }
 }
 
+/// A number jq reads but JSON does not write: `NaN`, or `Infinity` with its sign.
+#[derive(Clone, Copy)]
+enum Special {
+    Nan,
+    Inf(bool),
+}
+
+/// One rewritten number: where it was, and what stands there now.
+struct Rewrite {
+    at: usize,
+    end: usize,
+    text: String,
+    special: Option<Special>,
+}
+
+/// JSON with jq's loose numbers rewritten, ready for the strict reader.
+struct Loose {
+    bytes: Vec<u8>,
+    specials: Vec<Special>,
+    spans: Vec<(usize, usize, usize, usize)>,
+}
+
+const SENTINEL: &str = "0.31415926535897932384626433832795028841971693993751058209749445923078164062862089986280348253421170679";
+
+/// @param negative: sign. @param int: integer digits. @param frac: fraction digits. @param exp: written exponent.
+/// @returns the number as jq writes it back, clamped as jq clamps it.
+fn canonical(negative: bool, int: &[u8], frac: &[u8], exp: i64) -> String {
+    let mut coeff: Vec<u8> = int.iter().chain(frac).copied().collect();
+    let mut lead = 0;
+    while lead < coeff.len() && coeff[lead] == b'0' {
+        lead += 1;
+    }
+    coeff.drain(..lead);
+    if coeff.is_empty() {
+        coeff.push(b'0');
+    }
+    let zero = coeff.len() == 1 && coeff[0] == b'0';
+    let mut exp = exp - frac.len() as i64;
+    if !zero && exp + coeff.len() as i64 - 1 > 999_999_999 {
+        return format!("{}1.7976931348623157e+308", if negative { "-" } else { "" });
+    }
+    if zero {
+        exp = exp.clamp(-999_999_999, 999_999_999);
+    }
+    let adjusted = exp + coeff.len() as i64 - 1;
+    let digits = String::from_utf8_lossy(&coeff);
+    let mut out = if negative { "-".to_owned() } else { String::new() };
+    if exp <= 0 && adjusted >= -6 {
+        if exp == 0 {
+            out.push_str(&digits);
+        } else if adjusted >= 0 {
+            let split = (coeff.len() as i64 + exp) as usize;
+            out.push_str(&digits[..split]);
+            out.push('.');
+            out.push_str(&digits[split..]);
+        } else {
+            out.push_str("0.");
+            out.push_str(&"0".repeat((-adjusted - 1) as usize));
+            out.push_str(&digits);
+        }
+    } else {
+        out.push_str(&digits[..1]);
+        if digits.len() > 1 {
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('E');
+        if adjusted >= 0 {
+            out.push('+');
+        }
+        out.push_str(&adjusted.to_string());
+    }
+    out
+}
+
+/// @param data: JSON bytes. @param at: index. @returns whether a digit sits there.
+fn digit_at(data: &[u8], at: usize) -> bool {
+    matches!(data.get(at), Some(byte) if byte.is_ascii_digit())
+}
+
+/// @param data: JSON bytes. @param at: index. @param first: one byte. @param second: another byte.
+/// @returns whether either byte sits there.
+fn either_at(data: &[u8], at: usize, first: u8, second: u8) -> bool {
+    matches!(data.get(at), Some(byte) if *byte == first || *byte == second)
+}
+
+/// @param data: JSON bytes. @param end: token end. @returns whether a number may end there, as jq allows.
+fn boundary(data: &[u8], end: usize) -> bool {
+    match data.get(end) {
+        None => true,
+        Some(byte) => !byte.is_ascii_alphanumeric() && *byte != b'.' && *byte != b'_' && *byte != b'+' && *byte != b'-',
+    }
+}
+
+/// @param data: JSON bytes. @param at: token start. @returns token end, its rewrite and any special, if jq reads a number there.
+fn number_token(data: &[u8], at: usize) -> Option<(usize, String, Option<Special>)> {
+    let mut i = at;
+    let mut negative = false;
+    if either_at(data, i, b'+', b'-') {
+        negative = data[i] == b'-';
+        i += 1;
+    }
+    let rest = &data[i..];
+    for (word, special) in [("infinity", Special::Inf(negative)), ("inf", Special::Inf(negative)), ("nan", Special::Nan)] {
+        if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word.as_bytes()) {
+            let end = i + word.len();
+            if boundary(data, end) {
+                return Some((end, SENTINEL.to_owned(), Some(special)));
+            }
+            return None;
+        }
+    }
+    let int_at = i;
+    while digit_at(data, i) {
+        i += 1;
+    }
+    let int = &data[int_at..i];
+    let mut frac: &[u8] = &[];
+    if data.get(i) == Some(&b'.') {
+        let frac_at = i + 1;
+        i = frac_at;
+        while digit_at(data, i) {
+            i += 1;
+        }
+        frac = &data[frac_at..i];
+    }
+    if int.is_empty() && frac.is_empty() {
+        return None;
+    }
+    let mut exp: i64 = 0;
+    if either_at(data, i, b'e', b'E') {
+        let mut j = i + 1;
+        let mut exp_negative = false;
+        if either_at(data, j, b'+', b'-') {
+            exp_negative = data[j] == b'-';
+            j += 1;
+        }
+        let digits_at = j;
+        while digit_at(data, j) {
+            exp = (exp * 10 + i64::from(data[j] - b'0')).min(4_000_000_000);
+            j += 1;
+        }
+        if j == digits_at {
+            return None;
+        }
+        if exp_negative {
+            exp = -exp;
+        }
+        i = j;
+    }
+    if boundary(data, i) { Some((i, canonical(negative, int, frac, exp), None)) } else { None }
+}
+
+/// @param data: JSON bytes. @returns the same JSON with jq's loose numbers rewritten for the strict reader.
+fn loose_json(data: &[u8]) -> Loose {
+    let mut rewrites: Vec<Rewrite> = Vec::new();
+    let mut i = 0;
+    let mut in_string = false;
+    while i < data.len() {
+        let byte = data[i];
+        if in_string {
+            match byte {
+                b'\\' => i += 1,
+                b'"' => in_string = false,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            i += 1;
+            continue;
+        }
+        let next = data.get(i + 1);
+        let candidate = byte.is_ascii_digit()
+            || (byte == b'.' && digit_at(data, i + 1))
+            || ((byte == b'+' || byte == b'-')
+                && matches!(next, Some(next) if next.is_ascii_digit() || *next == b'.' || next.is_ascii_alphabetic()))
+            || byte == b'n' || byte == b'N' || byte == b'i' || byte == b'I';
+        if candidate && let Some((end, text, special)) = number_token(data, i) {
+            if special.is_some() || text == SENTINEL || text.as_bytes() != &data[i..end] {
+                rewrites.push(Rewrite { at: i, end, text, special });
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    let mut specials: Vec<Special> = Vec::new();
+    for rewrite in &rewrites {
+        if let Some(special) = rewrite.special {
+            specials.push(special);
+        }
+    }
+    if rewrites.is_empty() {
+        return Loose { bytes: data.to_vec(), specials, spans: Vec::new() };
+    }
+    let mut bytes = Vec::with_capacity(data.len());
+    let mut spans = Vec::new();
+    let mut from = 0;
+    for rewrite in &rewrites {
+        bytes.extend_from_slice(&data[from..rewrite.at]);
+        let text = if rewrite.special.is_none() && !specials.is_empty() && rewrite.text == SENTINEL {
+            format!("{SENTINEL}0")
+        } else {
+            rewrite.text.clone()
+        };
+        spans.push((bytes.len(), text.len(), rewrite.at, rewrite.end - rewrite.at));
+        bytes.extend_from_slice(text.as_bytes());
+        from = rewrite.end;
+    }
+    bytes.extend_from_slice(&data[from..]);
+    Loose { bytes, specials, spans }
+}
+
+/// @param loose: rewritten JSON. @param offset: byte offset in it. @returns the offset in the original JSON.
+fn original_offset(loose: &Loose, offset: usize) -> usize {
+    let mut shift: i64 = 0;
+    for (new_at, new_len, old_at, old_len) in &loose.spans {
+        if offset < *new_at {
+            break;
+        }
+        if offset < new_at + new_len {
+            return old_at + (offset - new_at).min(*old_len);
+        }
+        shift += *old_len as i64 - *new_len as i64;
+    }
+    (offset as i64 + shift).max(0) as usize
+}
+
+/// @param v: a value. @returns it as compact JSON.
+fn compact_json(v: &Val) -> String {
+    let pp = jaq_json::write::Pp { indent: None, sort_keys: false, styles: jaq_json::write::Styles::default(), sep_space: false };
+    let mut out = Vec::new();
+    let _ = jaq_json::write::write(&mut out, &pp, 0, v);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// @param v: a value. @param specials: loose numbers in reading order. @param at: next special. @param text: sentinel as written.
+/// @param depth: nesting depth. @returns v with each sentinel standing for its loose number.
+fn fill_specials(v: Val, specials: &[Special], at: &mut usize, text: &str, depth: usize) -> Val {
+    if *at >= specials.len() || depth > 512 {
+        return v;
+    }
+    match v {
+        Val::Arr(items) => {
+            let mut out: Vec<Val> = Vec::new();
+            for item in items.iter() {
+                out.push(fill_specials(item.clone(), specials, at, text, depth + 1));
+            }
+            out.into_iter().collect()
+        }
+        Val::Obj(map) => {
+            let mut out = jaq_json::Map::default();
+            for (key, value) in map.iter() {
+                out.insert(key.clone(), fill_specials(value.clone(), specials, at, text, depth + 1));
+            }
+            Val::obj(out)
+        }
+        other if matches!(other, Val::Num(_)) && compact_json(&other) == text => {
+            let special = specials[*at];
+            *at += 1;
+            match special {
+                Special::Nan => Val::from(f64::NAN),
+                Special::Inf(true) => Val::from(f64::NEG_INFINITY),
+                Special::Inf(false) => Val::from(f64::INFINITY),
+            }
+        }
+        other => other,
+    }
+}
+
+/// @param loose: rewritten JSON. @returns the sentinel as the strict reader writes it back.
+fn sentinel_text(loose: &Loose) -> String {
+    if loose.specials.is_empty() {
+        return String::new();
+    }
+    match jaq_json::read::parse_single(SENTINEL.as_bytes()) {
+        Ok(v) => compact_json(&v),
+        Err(_) => SENTINEL.to_owned(),
+    }
+}
+
+/// @param data: JSON bytes. @returns the one value jq reads from them.
+fn parse_json_single(data: &[u8]) -> Result<Val, String> {
+    let loose = loose_json(data);
+    let text = sentinel_text(&loose);
+    match jaq_json::read::parse_single(&loose.bytes) {
+        Ok(v) => Ok(fill_specials(v, &loose.specials, &mut 0, &text, 0)),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// @param loose: rewritten JSON. @param error: strict reader error. @returns the error at the original offset.
+fn mapped_error(loose: &Loose, error: &str) -> String {
+    if let Some(rest) = error.strip_prefix("byte offset ")
+        && let Some((head, tail)) = rest.split_once(':')
+        && let Ok(offset) = head.parse::<usize>()
+    {
+        return format!("byte offset {}:{tail}", original_offset(loose, offset));
+    }
+    error.to_owned()
+}
+
+/// @param data: JSON bytes. @returns each value jq reads from them, or the first error.
+fn parse_json_many(data: &[u8]) -> Vec<Result<Val, String>> {
+    let loose = loose_json(data);
+    let text = sentinel_text(&loose);
+    let mut at = 0;
+    let mut out = Vec::new();
+    for v in jaq_json::read::parse_many(&loose.bytes) {
+        match v {
+            Ok(v) => out.push(Ok(fill_specials(v, &loose.specials, &mut at, &text, 0))),
+            Err(e) => {
+                out.push(Err(mapped_error(&loose, &e.to_string())));
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
@@ -147,7 +470,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 o.filter = Some(a.to_owned());
             } else if let Some(json) = positional_json {
                 let value = if json {
-                    match jaq_json::read::parse_single(a.as_bytes()) {
+                    match parse_json_single(a.as_bytes()) {
                         Ok(parsed) => parsed,
                         Err(_) => return Err("invalid JSON text passed to --jsonargs".to_owned()),
                     }
@@ -209,7 +532,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                     let value = if a == "--arg" {
                         Val::from((*value).to_owned())
                     } else {
-                        match jaq_json::read::parse_single(value.as_bytes()) {
+                        match parse_json_single(value.as_bytes()) {
                             Ok(parsed) => parsed,
                             Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
                         }
@@ -324,11 +647,11 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
             continue;
         }
         let mut parse_failed = false;
-        for v in jaq_json::read::parse_many(&data) {
+        for v in parse_json_many(&data) {
             match v {
                 Ok(v) => values.push(v),
                 Err(e) => {
-                    failures.push((parse_message(&e.to_string(), &data, lines_before), 5));
+                    failures.push((parse_message(&e, &data, lines_before), 5));
                     parse_failed = true;
                     break;
                 }
@@ -671,6 +994,68 @@ mod tests {
         assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "-1x"], false).is_err());
         let o = super::parse(&["-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"], false).unwrap();
         assert_eq!(o.vars.len(), 1);
+    }
+
+    #[test]
+    fn loose_numbers_parse_as_jq() {
+        for (input, want) in [
+            ("-.5", "-0.5"),
+            (".5", "0.5"),
+            ("01", "1"),
+            ("+1", "1"),
+            ("1.", "1"),
+            ("1.e3", "1E+3"),
+            (".5e2", "5E+1"),
+            ("-1e3", "-1E+3"),
+            ("1e3", "1E+3"),
+            ("01.500", "1.500"),
+            ("00.50", "0.50"),
+            ("-0.0", "-0.0"),
+            ("1e-5", "0.00001"),
+            ("1e999", "1E+999"),
+            ("123456789012345678901234567890", "123456789012345678901234567890"),
+            ("[01,.5,1.,+1]", "[1,0.5,1,1]"),
+            ("{\"a\":-.5}", "{\"a\":-0.5}"),
+            ("NaN", "null"),
+            ("nan", "null"),
+            ("Infinity", "1.7976931348623157e+308"),
+            ("-Infinity", "-1.7976931348623157e+308"),
+            ("+inf", "1.7976931348623157e+308"),
+            ("[NaN,Infinity,-Infinity]", "[null,1.7976931348623157e+308,-1.7976931348623157e+308]"),
+            ("\"-.5 01 NaN\"", "\"-.5 01 NaN\""),
+            ("true", "true"),
+            ("null", "null"),
+        ] {
+            let value = super::parse_json_single(input.as_bytes()).expect(input);
+            assert_eq!(super::compact_json(&value), want, "{input}");
+        }
+        assert!(matches!(super::parse_json_single(b"NaN").unwrap(), jaq_json::Val::Num(_)));
+        assert!(matches!(super::parse_json_single(b"Infinity").unwrap(), jaq_json::Val::Num(_)));
+        for input in ["1e", "0x10", "0X1p4", "1a", "Infinityy", "infinit", "-.e3", ".e3", "1..2", "--1", "+", "-.", "[1,]", "{a:1}"] {
+            assert!(super::parse_json_single(input.as_bytes()).is_err(), "{input}");
+        }
+        for input in ["01x", "1e+", "nanx", "1 2"] {
+            assert!(super::parse_json_single(input.as_bytes()).is_err(), "{input}");
+        }
+        let many = super::parse_json_many(b"-.5 01 NaN -1e3");
+        let mut text: Vec<String> = Vec::new();
+        for v in many {
+            text.push(super::compact_json(&v.expect("value")));
+        }
+        assert_eq!(text, ["-0.5", "1", "null", "-1E+3"]);
+        let many = super::parse_json_many(b"01 x");
+        assert_eq!(many.len(), 2);
+        assert!(many[1].is_err());
+        let o = super::parse(&["-n", "--argjson", "x", "-.5", "$x"], false).unwrap();
+        assert_eq!(super::compact_json(&o.vars[0].1), "-0.5");
+        let o = super::parse(&["-n", "$ARGS.positional", "--jsonargs", "--", "-.5", "+1", "01", "NaN", "-1e3"], false).unwrap();
+        let mut text: Vec<String> = Vec::new();
+        for v in &o.positional {
+            text.push(super::compact_json(v));
+        }
+        assert_eq!(text, ["-0.5", "1", "1", "null", "-1E+3"]);
+        assert!(super::parse(&["-n", "--argjson", "x", "1e", "$x"], false).is_err());
+        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "--", "0x10"], false).is_err());
     }
 
     #[test]

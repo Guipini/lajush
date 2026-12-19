@@ -140,6 +140,24 @@ JQ_CASES = [
     ["jq", "$ARGS", "in.json", "--args", "-1"],
     ["jq", "-n", "$ARGS", "--jsonargs", "-1x"],
     ["jq", "-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"],
+    ["jq", "-c", ".", "loose.json"],
+    ["jq", "-c", ".", "num.json"],
+    ["jq", "-cn", "-1e3"],
+    ["jq", "-cn", "1e3"],
+    ["jq", "-cn", ".5"],
+    ["jq", "-cn", "-.5"],
+    ["jq", "-cn", "01"],
+    ["jq", "-cn", "1."],
+    ["jq", "-cn", "[.5,01,1.]"],
+    ["jq", "-cn", "--jsonargs", "$ARGS.positional", "--", "-.5", ".5", "01", "+1", "1.", "NaN", "Infinity", "-Infinity", "-1e3"],
+    ["jq", "-cn", "--jsonargs", "$ARGS.positional", "--", "[01,.5]", '{"a":.5}'],
+    ["jq", "-cn", "--argjson", "x", "-.5", "$x"],
+    ["jq", "-cn", "--argjson", "x", "NaN", "$x|type"],
+    ["jq", "-cn", "--argjson", "x", "Infinity", "$x"],
+    ["jq", "-cn", "--argjson", "x", "-1e3", "$x"],
+    ["jq", "-cn", "--argjson", "x", "1e", "$x"],
+    ["jq", "-cn", "--jsonargs", "$ARGS", "--", "0x10"],
+    ["jq", "-cn", "--jsonargs", "$ARGS", "--", "1e"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -248,6 +266,8 @@ def fixtures(folder):
     Path(folder, "treebin2").mkdir()
     Path(folder, "treebin2", "big.dat").write_bytes(b"bye first\n" + b"x" * 202000 + b"\nhello\x00nul\nhello last\n")
     Path(folder, "bad.json").write_text("x\n")
+    Path(folder, "loose.json").write_text("[01, .5, 1., +1, NaN, Infinity, -Infinity]\n")
+    Path(folder, "num.json").write_text("-1e3\n")
     Path(folder, "awk.txt").write_text("a 1 x\nb 2 y\na 3 z\n")
     Path(folder, "awk.csv").write_text("a,1\nb,2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
