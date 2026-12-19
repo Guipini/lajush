@@ -761,10 +761,13 @@ fn lend_err(io: &mut Io) {
 
 /// @param io: streams whose error writer the sink gives back.
 fn reclaim_err(io: &mut Io) {
-    // @param slot: side sink slot. @param sink: the sink in it.
+    // @param slot: side sink slot.
     let reclaim = |slot: &std::cell::RefCell<Option<SideSink>>| {
-        if let Some(err) = slot.borrow_mut().as_mut().and_then(|sink| sink.err.take()) {
-            io.err = err;
+        let mut slot = slot.borrow_mut();
+        if let Some(sink) = slot.as_mut() {
+            if let Some(err) = sink.err.take() {
+                io.err = err;
+            }
         }
     };
     SIDE_SINK.with(reclaim);
@@ -2860,8 +2863,13 @@ mod tests {
             super::write_side(true, &jaq_json::Val::from(n as f64));
         }
         let written = shared.0.lock().unwrap().clone();
-        // @param byte: one written byte.
-        assert_eq!(written.iter().filter(|byte| **byte == b'\n').count(), 10_001);
+        let mut lines = 0;
+        for byte in &written {
+            if *byte == b'\n' {
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 10_001);
         drop(guard);
         super::write_side(true, &jaq_json::Val::from(2.0));
         assert_eq!(shared.0.lock().unwrap().len(), written.len());
