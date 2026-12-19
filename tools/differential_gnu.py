@@ -157,6 +157,18 @@ JQ_CASES = [
     ["jq", "-cn", "--argjson", "x", "1e", "$x"],
     ["jq", "-cn", "--jsonargs", "$ARGS", "--", "0x10"],
     ["jq", "-cn", "--jsonargs", "$ARGS", "--", "1e"],
+    ["jq", "-cn", ".5+1"],
+    ["jq", "-cn", ".5-.5"],
+    ["jq", "-cn", "-.5+1"],
+    ["jq", "-cn", "[.5+1]"],
+    ["jq", "-cn", "1+.5"],
+    ["jq", "-c", ".", "special.json"],
+    ["jq", "-c", ".", "exp.json"],
+    ["jq", "-c", ".", "adj.json"],
+    ["jq", "-c", ".", "adj2.json"],
+    ["jq", "-cn", "--argjson", "x", "1+.5", "$x"],
+    ["jq", "-cn", "--argjson", "x", "1NaN", "$x"],
+    ["jq", "-cn", "--argjson", "x", '{"a":NaN,"a":Infinity}', "$x"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -267,6 +279,10 @@ def fixtures(folder):
     Path(folder, "bad.json").write_text("x\n")
     Path(folder, "loose.json").write_text("[01, .5, 1., +1, NaN, Infinity, -Infinity]\n")
     Path(folder, "num.json").write_text("-1e3\n")
+    Path(folder, "special.json").write_text('{"b":NaN,"a":Infinity}\n{"a":NaN,"a":Infinity,"b":NaN}\n')
+    Path(folder, "exp.json").write_text("1e-9999999999\n0e-9999999999\n12e-1147483647\n")
+    Path(folder, "adj.json").write_text("[1+.5]\n")
+    Path(folder, "adj2.json").write_text("1NaN")
     Path(folder, "awk.txt").write_text("a 1 x\nb 2 y\na 3 z\n")
     Path(folder, "awk.csv").write_text("a,1\nb,2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())

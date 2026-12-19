@@ -41,7 +41,12 @@ published version.
   with a usage or parse error. Filter literals follow jq too (`.5`
   and `1.` are numbers, `+1` and `NaN` are still errors); a negated
   exponent literal in a filter (`-1e3`) still writes back `-1E+3`
-  where jq writes `-1000`. The GNU differential
+  where jq writes `-1000`, `NaN|tojson`/`NaN|tostring` still keep
+  jaq's `NaN` spelling where jq writes `null`, and an `Infinity`
+  read from the input still compares equal to the largest finite
+  literal where jq keeps them apart on `==`. Numbers or literals
+  written together with no separator (`[1+.5]`, `1NaN`) are errors,
+  as in jq. The GNU differential
   test compares these cases against native `jq`.
 
 - On Linux, a clean `lajush run` now proves its worker alone from the
