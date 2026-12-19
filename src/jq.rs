@@ -588,7 +588,9 @@ fn take_halt_value() -> Option<Val> {
 fn halt_error(mut cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
     let code = cv.0.pop_var();
     let Some(code) = code.as_f64() else {
-        let message = format!("{} ({}) halt_error/1: number required", type_name(&cv.1), compact_json(&print_ready(cv.1.clone())));
+        let shown = compact_json(&print_ready(cv.1.clone()));
+        let shown = if shown.len() > 14 { format!("{}...", String::from_utf8_lossy(&shown.as_bytes()[..11])) } else { shown };
+        let message = format!("{} ({shown}) halt_error/1: number required", type_name(&cv.1));
         return jaq_core::box_iter::box_once(Err(jaq_core::Exn::from(jaq_core::Error::str(message))));
     };
     set_halt_value(Some(cv.1));
@@ -2093,7 +2095,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                     Err(exn) => {
                         let _ = io.out.flush();
                         if let Some(value) = take_halt_value() {
-                            match print_ready(value) {
+                            match value {
                                 Val::Null => {}
                                 Val::TStr(text) => {
                                     let _ = io.err.write_all(&text);
@@ -2102,7 +2104,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                                     let _ = io.err.write_all(&text);
                                 }
                                 other => {
-                                    let _ = writeln!(io.err, "{}", compact_json(&other));
+                                    let _ = writeln!(io.err, "{}", compact_json(&print_ready(other)));
                                 }
                             }
                         }

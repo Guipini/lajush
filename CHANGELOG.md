@@ -20,7 +20,8 @@ published version.
   runtime error is reported and the remaining inputs still run, as
   in jq, `halt` stops at once, `halt_error` prints its input to
   standard error as jq does (a string as it is, null not at all,
-  any other value as compact JSON) and stops with the given
+  any other value as compact JSON, so NaN prints as `null` and
+  Infinity clamped) and stops with the given
   status, and a `--seq` parse error is printed in input order
   around them. Previously `--seq` was accepted and
   changed nothing, and `halt_error` printed nothing. Known gaps:

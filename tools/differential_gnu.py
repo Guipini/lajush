@@ -258,6 +258,32 @@ JQ_CASES = [
     ["jq", "-n", '6|halt_error("x")'],
     ["jq", "-n", "try (6|halt_error) catch ."],
     ["jq", "-c", ".,halt_error", "plainrun.json"],
+    ["jq", "-n", "nan|halt_error"],
+    ["jq", "-n", "infinite|halt_error"],
+    ["jq", "-n", "(-infinite)|halt_error"],
+    ["jq", "-n", "[nan,infinite,(-infinite)]|halt_error"],
+    ["jq", "-n", "{a:nan,b:infinite}|halt_error"],
+    ["jq", "-n", "[1,[nan]]|halt_error"],
+    ["jq", "-n", "nan|halt_error(3)"],
+    ["jq", "-n", "infinite|halt_error(3)"],
+    ["jq", "-n", "6|halt_error(nan)"],
+    ["jq", "-n", "6|halt_error(infinite)"],
+    ["jq", "-n", "6|halt_error(-infinite)"],
+    ["jq", "-n", '"msg"|halt_error(nan)'],
+    ["jq", "-n", "null|halt_error(infinite)"],
+    ["jq", "-n", 'nan|halt_error("x")'],
+    ["jq", "-n", 'infinite|halt_error("x")'],
+    ["jq", "-n", '(-infinite)|halt_error("x")'],
+    ["jq", "-n", '"aaaaaaaaaaaa"|halt_error("x")'],
+    ["jq", "-n", '"aaaaaaaaaaaaa"|halt_error("x")'],
+    ["jq", "-n", "-S", "{b:nan,a:infinite}|halt_error"],
+    ["jq", "-n", "-a", '"é"|halt_error'],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnan.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltinf.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnull.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnested.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltbefore.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltbefore2.json"],
 ]
 YQ_SEQ_CASES = [
     (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
@@ -269,6 +295,9 @@ YQ_SEQ_CASES = [
     (["yq", "--seq", "-s", "-c", ".", "doc.yaml", "doc2.yaml"], 0, b'\x1e[{"a":1,"name":"x"},{"b":2}]\n', b""),
     (["yq", "--seq", "-c", "halt_error", "doc.yaml"], 5, b"", b'{"a":1,"name":"x"}\n'),
     (["yq", "--seq", "-c", ".name|halt_error", "doc.yaml"], 5, b"", b"x"),
+    (["yq", "--seq", "-c", "nan|halt_error", "doc.yaml"], 5, b"", b"null\n"),
+    (["yq", "--seq", "-c", "infinite|halt_error", "doc.yaml"], 5, b"", b"1.7976931348623157e+308\n"),
+    (["yq", "--seq", "-c", "null|halt_error", "doc.yaml"], 5, b"", b""),
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -407,6 +436,12 @@ def fixtures(folder):
     Path(folder, "plainrun.json").write_bytes(b"6\n7\nbad\n8\n")
     Path(folder, "seqmany.json").write_bytes(b"\x1ebad\n" * 250000 + b"\x1e6\n")
     Path(folder, "seqhaltstr.json").write_bytes(b'\x1e"msg"\n\x1ebad\n')
+    Path(folder, "seqhaltnan.json").write_bytes(b"\x1eNaN\n\x1ebad\n")
+    Path(folder, "seqhaltinf.json").write_bytes(b"\x1eInfinity\n")
+    Path(folder, "seqhaltnull.json").write_bytes(b"\x1enull\n\x1ebad\n")
+    Path(folder, "seqhaltnested.json").write_bytes(b"\x1e[NaN,Infinity]\n")
+    Path(folder, "seqhaltbefore.json").write_bytes(b"\x1ebad\n\x1eNaN\n")
+    Path(folder, "seqhaltbefore2.json").write_bytes(b"\x1ebad\n\x1eInfinity\n\x1ebad2\n")
     Path(folder, "doc.yaml").write_text("a: 1\nname: x\n")
     Path(folder, "doc2.yaml").write_text("b: 2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
