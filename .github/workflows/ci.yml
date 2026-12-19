@@ -96,6 +96,13 @@ jobs:
       - name: Build release binary
         if: ${{ !cancelled() }}
         run: cargo build --release --locked
+      - name: Binary size and memory budget
+        if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' }}
+        run: |
+          python3 tools/test_check_binary_budget.py
+          python3 tools/check_binary_budget.py target/release/lajush \
+            --max-bytes 29360128 --max-gzip-bytes 12582912 \
+            --max-rss-kib 65536 -- {bin} run true
       - name: Check PE delay-import layout and security/randomness first calls
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: bash
