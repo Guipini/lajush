@@ -11,7 +11,7 @@ use crate::builtin_io::{BROKEN_PIPE_STATUS, describe};
 use crate::config::{CallTimeout, Config};
 use crate::mcp::{BatchArgs, MIN_BATCH_SHARE, Slot, check_after, exited_zero, next_slot, render_batch};
 use crate::output;
-use crate::output::{OutputFiles, Summary};
+use crate::output::{OutputFiles, Redactor, Summary};
 use crate::session::{Outcome, Session, Status, Stream, WorkerProgram};
 
 /// `lajush run --help`.
@@ -24,7 +24,9 @@ Runs a bash command line in a fresh shell and exits with its status.
                       for byte; past it the first and last parts stay, with a line
                       naming the file that holds all of it and a [summary:] of
                       what was cut (default: LAJUSH_OUTPUT_CAP, 4096).
-                      0 keeps everything, uncut
+                      0 keeps everything, uncut and unredacted; otherwise
+                      secret-shaped output is redacted unless
+                      LAJUSH_REDACT_SECRETS=off
   --timeout-ms <ms>   stop the command and everything it started after <ms>
                       milliseconds (default: one day)
   --file <path>       read the command line from <path> ('-': standard input),
@@ -265,6 +267,7 @@ pub fn run(args: &[&str]) -> u8 {
     };
     let cap = args.cap.unwrap_or(config.output_cap);
     let files = config.output_files.clone();
+    let redact = config.redact_secrets;
     backend.set_config(config);
     crate::startup_trace::mark("cli-prepared");
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
@@ -302,8 +305,8 @@ pub fn run(args: &[&str]) -> u8 {
             host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
         });
     }
-    let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone());
-    let mut err = RawCap::new(std::io::stderr().lock(), cap, files);
+    let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone(), redact);
+    let mut err = RawCap::new(std::io::stderr().lock(), cap, files, redact);
     // As on the `--cap=0` path: a closed pipe stops the command early,
     // and the first write failure per stream decides the status at the end.
     let cancel = AtomicBool::new(false);
@@ -467,6 +470,7 @@ struct RawCap<W: Write> {
     /// Started once the stream outgrows the cap, so the summary covers every
     /// byte, not only the part cut.
     summary: Option<Summary>,
+    redact: Option<Redactor>,
     /// The first failure writing to `out`, kept for the exit status (#21).
     /// Once set, `out` is not written to again; the cap, kept file and
     /// summary accounting carry on so they stay whole.
@@ -474,9 +478,22 @@ struct RawCap<W: Write> {
 }
 
 impl<W: Write> RawCap<W> {
-    fn new(out: W, cap: usize, files: OutputFiles) -> Self {
+    /// @param out: stream; @param cap: byte cap; @param files: kept files; @param redact: redact secrets.
+    fn new(out: W, cap: usize, files: OutputFiles, redact: bool) -> Self {
         let half = cap / 2;
-        Self { out, cap, half, head: Vec::new(), held: VecDeque::new(), total: 0, files, kept: None, summary: None, first_error: None }
+        let redact = redact.then(Redactor::default);
+        Self { out, cap, half, head: Vec::new(), held: VecDeque::new(), total: 0, files, kept: None, summary: None, redact, first_error: None }
+    }
+
+    /// @param bytes: the next output bytes.
+    fn push(&mut self, bytes: &[u8]) {
+        if let Some(mut redact) = self.redact.take() {
+            let emitted = redact.feed(bytes);
+            self.redact = Some(redact);
+            self.push_inner(&emitted);
+        } else {
+            self.push_inner(bytes);
+        }
     }
 
     /// Whether writing to the stream met a closed pipe, so the caller can
@@ -495,7 +512,8 @@ impl<W: Write> RawCap<W> {
         }
     }
 
-    fn push(&mut self, mut bytes: &[u8]) {
+    /// @param bytes: the next output bytes.
+    fn push_inner(&mut self, mut bytes: &[u8]) {
         self.total += bytes.len() as u64;
         if self.kept.is_none() && self.head.len() < self.half {
             let n = bytes.len().min(self.half - self.head.len());
@@ -547,6 +565,14 @@ impl<W: Write> RawCap<W> {
     /// summary of what was cut, and the tail; returns the stream and the
     /// first write failure it met, if any.
     fn finish(mut self) -> (W, Option<io::Error>) {
+        if let Some(mut redact) = self.redact.take() {
+            let emitted = redact.end();
+            self.push_inner(&emitted);
+        }
+        self.finish_inner()
+    }
+
+    fn finish_inner(mut self) -> (W, Option<io::Error>) {
         let held: Vec<u8> = std::mem::take(&mut self.held).into();
         match self.kept.take() {
             None => {
@@ -735,7 +761,7 @@ mod tests {
                 text.push_str(&format!("{file}:{}:    let x = {i};\n", i + 1));
             }
         }
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone());
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
         cap.push(text.as_bytes());
         let (out, error) = cap.finish();
         assert!(error.is_none());
@@ -763,7 +789,7 @@ mod tests {
         }
         // In pieces, so the summary starts on one push and is fed by later ones.
         let bytes = text.as_bytes();
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone());
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
         cap.push(&bytes[..500]);
         cap.push(&bytes[500..1500]);
         cap.push(&bytes[1500..]);
@@ -784,9 +810,39 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_split_across_pushes_is_redacted_in_output_and_kept_file() {
+        let files = files_in("cli_redact_cut");
+        let github = format!("ghp_{}", "A1".repeat(18));
+        let mut text = String::new();
+        for i in 1..=300 {
+            if i == 150 {
+                text.push_str(&format!("error: leaked {github}\n"));
+            } else {
+                text.push_str(&format!("step {i}\n"));
+            }
+        }
+        let bytes = text.as_bytes();
+        let at = text.find(&github).unwrap() + 10;
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        cap.push(&bytes[..at]);
+        cap.push(&bytes[at..]);
+        let (out, error) = cap.finish();
+        assert!(error.is_none());
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains(&github) && out.contains("[redacted]"), "{out}");
+        let kept = std::fs::read_dir(&files.dir).unwrap().flatten().next().unwrap().path();
+        let kept_text = std::fs::read_to_string(kept).unwrap();
+        assert!(!kept_text.contains(&github) && kept_text.contains("[redacted]"), "{kept_text}");
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), false);
+        cap.push(format!("{github}\n").as_bytes());
+        assert_eq!(cap.finish().0, format!("{github}\n").into_bytes());
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
     fn uncut_output_has_no_summary_and_is_unchanged() {
         let files = files_in("cli_summary_uncut");
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone());
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
         cap.push(b"hello\n");
         let (out, error) = cap.finish();
         assert!(error.is_none());
@@ -811,13 +867,10 @@ mod tests {
         }
     }
 
-    /// #21: the first write failure is kept, the stream is not written to
-    /// again, and a closed pipe is visible while the command still runs
-    /// (so the worker can be stopped early).
     #[test]
     fn raw_cap_keeps_the_first_write_error_and_stops_writing() {
         let files = files_in("cli_write_error");
-        let mut cap = RawCap::new(Failing { kind: io::ErrorKind::BrokenPipe, attempts: 0 }, 200, files.clone());
+        let mut cap = RawCap::new(Failing { kind: io::ErrorKind::BrokenPipe, attempts: 0 }, 200, files.clone(), true);
         cap.push(b"hello\n");
         assert!(cap.broken_pipe());
         cap.push(&[b'x'; 500]);

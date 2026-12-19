@@ -72,7 +72,7 @@ to `dev`, so these numbers are checked rather than assumed.
 
 ## Concurrency and output
 
-Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Output cutting preserves the beginning and end of long streams, removes colour codes and overwritten carriage-return text, and names a file containing the complete output when truncation occurs. Cut replies can include a summary of files and error or warning lines. Repeated and changed output can be reported by reference or as changed lines; see [Configuration](configuration.md) for the controls and retention limits. Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
+Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Output cutting preserves the beginning and end of long streams, removes colour codes and overwritten carriage-return text, redacts secret-shaped output by default (`LAJUSH_REDACT_SECRETS=off` restores exact output, unreleased), and names a file containing the complete output as returned when truncation occurs. Cut replies can include a summary of files and error or warning lines. Repeated and changed output can be reported by reference or as changed lines; see [Configuration](configuration.md) for the controls and retention limits. Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
 
 ## Isolation limitation
 

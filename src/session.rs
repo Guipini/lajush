@@ -297,7 +297,8 @@ impl Session {
         self.run_capped(command, cwd, timeout, cancel, self.config.output_cap)
     }
 
-    /// [`Session::run`], with each output stream kept to `cap` bytes.
+    /// @param command: command line; @param cwd: folder; @param timeout: limit.
+    /// @param cancel: stop flag; @param cap: output cap per stream.
     pub fn run_capped(
         &mut self,
         command: &str,
@@ -307,7 +308,8 @@ impl Session {
         cap: usize,
     ) -> Outcome {
         let files = self.config.output_files.clone();
-        let (mut stdout, mut stderr) = (Capped::with_files(cap, &files), Capped::with_files(cap, &files));
+        let redact = self.config.redact_secrets;
+        let (mut stdout, mut stderr) = (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),
