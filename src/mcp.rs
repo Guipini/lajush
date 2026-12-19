@@ -1071,14 +1071,8 @@ impl Server {
         for (command, outcome) in batch.commands.iter().zip(&outcomes) {
             notes.push(outcome.as_ref().and_then(|o| self.same.note(command, batch.cwd.as_deref(), o)));
         }
-        let (text, is_error) = render_batch(
-            &batch.commands,
-            &outcomes,
-            &slots,
-            &notes,
-            start.elapsed().as_millis(),
-            self.core.config.redact_secrets,
-        );
+        let (text, is_error) =
+            render_batch(&batch.commands, &outcomes, &slots, &notes, start.elapsed().as_millis(), self.core.config.redact_secrets);
         for (outcome, note) in outcomes.iter().zip(&notes) {
             self.core.stats.count(outcome.as_ref(), note.as_ref(), 0);
         }

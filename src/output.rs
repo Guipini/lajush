@@ -750,7 +750,13 @@ impl Redactor {
             return Hit::No;
         }
         match self.pending.get(i + 1) {
-            None => if last { Hit::No } else { Hit::Maybe(i) },
+            None => {
+                if last {
+                    Hit::No
+                } else {
+                    Hit::Maybe(i)
+                }
+            }
             Some(b'/') => self.authority(i, i + 2, last),
             Some(_) => Hit::No,
         }
@@ -907,11 +913,7 @@ impl Redactor {
                 None => Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then: State::SwallowQuote(quote) },
             };
         }
-        if closing.is_none() && !last && value_end == self.pending.len() && run <= MAX_DECIDE {
-            Hit::Maybe(key_start)
-        } else {
-            Hit::No
-        }
+        if closing.is_none() && !last && value_end == self.pending.len() && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
     }
 }
 
@@ -1245,16 +1247,8 @@ fn host_like(host: &[u8]) -> bool {
 }
 
 /// Password-named assignment keywords, normalized with `_` separators.
-const PASSWORD_KEYWORDS: &[&[u8]] = &[
-    b"password",
-    b"passwd",
-    b"passphrase",
-    b"pwd",
-    b"password_hash",
-    b"passwd_hash",
-    b"passphrase_hash",
-    b"pwd_hash",
-];
+const PASSWORD_KEYWORDS: &[&[u8]] =
+    &[b"password", b"passwd", b"passphrase", b"pwd", b"password_hash", b"passwd_hash", b"passphrase_hash", b"pwd_hash"];
 
 /// Other secret-named assignment keywords, normalized with `_` separators.
 const SECRET_KEYWORDS: &[&[u8]] = &[
