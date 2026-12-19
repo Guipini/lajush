@@ -237,6 +237,9 @@ fn count_run(bytes: &[u8], ok: fn(u8) -> bool) -> usize {
     n
 }
 
+/// One provider prefix: prefix, least run after it, run byte test, exact run.
+type Prefix = (&'static [u8], usize, fn(u8) -> bool, bool);
+
 /// Where the redactor is in a stream.
 #[derive(Clone, Copy, Default)]
 enum State {
@@ -447,7 +450,7 @@ impl Redactor {
         if !self.boundary(i) {
             return Hit::No;
         }
-        const PREFIXES: &[(&[u8], usize, fn(u8) -> bool, bool)] = &[
+        const PREFIXES: &[Prefix] = &[
             (b"github_pat_", 20, alnum_underscore_byte, false),
             (b"ghp_", 20, alnum_byte, false),
             (b"gho_", 20, alnum_byte, false),
@@ -2219,8 +2222,8 @@ mod tests {
             "a {github} b\n{fine}\n{aws}\n{stripe}\nAuthorization: Bearer abcDEF123456._-xyz\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\nBearer abcDEF1234567890\npostgres://user:Passw0rd123@db.example/app\nAPI_KEY=Abc123456789xyz\n{{\"password\": \"Abc123456789\"}}\n-----BEGIN RSA PRIVATE KEY-----\nMIIBfakefakefake1234567890\n-----END RSA PRIVATE KEY-----\ndone\n"
         );
         let out = redacted(&[text.as_bytes()]);
-        for secret in [&github, &fine, &aws, &stripe, "abcDEF123456._-xyz", "dXNlcjpwYXNzd29yZA==", "abcDEF1234567890", "Passw0rd123", "Abc123456789xyz", "Abc123456789", "MIIBfakefakefake1234567890"] {
-            assert!(!out.contains(secret.as_str()), "{secret} leaked in {out}");
+        for secret in [github.as_str(), fine.as_str(), aws.as_str(), stripe.as_str(), "abcDEF123456._-xyz", "dXNlcjpwYXNzd29yZA==", "abcDEF1234567890", "Passw0rd123", "Abc123456789xyz", "Abc123456789", "MIIBfakefakefake1234567890"] {
+            assert!(!out.contains(secret), "{secret} leaked in {out}");
         }
         assert!(out.contains("a [redacted] b"), "{out}");
         assert!(out.contains("postgres://user:[redacted]@db.example/app"), "{out}");
@@ -2237,8 +2240,8 @@ mod tests {
         );
         for split in 0..=text.len() {
             let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
-            for secret in [&github, "Abc123456789xyz", "Passw0rd123", "abcDEF1234567890", "MIIBfakefakefake1234567890"] {
-                assert!(!out.contains(secret.as_str()), "split {split}: {secret} leaked in {out}");
+            for secret in [github.as_str(), "Abc123456789xyz", "Passw0rd123", "abcDEF1234567890", "MIIBfakefakefake1234567890"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
             }
         }
         let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
