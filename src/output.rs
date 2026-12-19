@@ -265,7 +265,7 @@ enum State {
     Normal,
     PrivateKey,
     Swallow(fn(u8) -> bool),
-    SwallowQuote(u8),
+    SwallowQuote(u8, bool, u8),
 }
 
 /// How a value was introduced, for false-positive exceptions.
@@ -474,21 +474,25 @@ impl Redactor {
             self.prev = Some(b'0');
             bytes = &bytes[n..];
         }
-        if let State::SwallowQuote(quote) = self.state {
-            match find_quote(bytes, quote) {
+        if let State::SwallowQuote(quote, escaped, tail) = self.state {
+            match find_closing(bytes, quote, escaped, tail) {
                 None => {
                     if !bytes.is_empty() {
                         self.prev = Some(b'0');
                     }
+                    self.state = State::SwallowQuote(quote, escaped, tail_run(bytes, tail));
                     self.base += bytes.len();
                     return out;
                 }
-                Some(at) => {
-                    self.base += at + 1;
+                Some((_, resume)) => {
+                    self.base += resume;
+                    if escaped {
+                        out.push(b'\\');
+                    }
                     out.push(quote);
                     self.prev = Some(quote);
                     self.state = State::Normal;
-                    bytes = &bytes[at + 1..];
+                    bytes = &bytes[resume..];
                 }
             }
         }
@@ -504,7 +508,7 @@ impl Redactor {
     pub(crate) fn end(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         match self.state {
-            State::Swallow(_) | State::SwallowQuote(_) => self.state = State::Normal,
+            State::Swallow(_) | State::SwallowQuote(..) => self.state = State::Normal,
             State::PrivateKey => {
                 self.clear_pending();
                 self.state = State::Normal;
@@ -582,14 +586,18 @@ impl Redactor {
                             self.prev = Some(b'0');
                             return true;
                         }
-                        State::SwallowQuote(quote) => match find_quote(&self.pending, quote) {
+                        State::SwallowQuote(quote, escaped, tail) => match find_closing(&self.pending, quote, escaped, tail) {
                             None => {
+                                self.state = State::SwallowQuote(quote, escaped, tail_run(&self.pending, tail));
                                 self.clear_pending();
                                 self.prev = Some(b'0');
                                 return false;
                             }
-                            Some(at) => {
-                                self.drain_pending(at + 1);
+                            Some((_, resume)) => {
+                                self.drain_pending(resume);
+                                if escaped {
+                                    out.push(b'\\');
+                                }
                                 out.push(quote);
                                 self.prev = Some(quote);
                                 self.state = State::Normal;
@@ -899,8 +907,8 @@ impl Redactor {
             let (value_start, value_end, next_pos) = if quoted {
                 let quote = self.pending[pos];
                 let limit = (pos + 1 + MAX_USERINFO).min(self.pending.len());
-                match find_quote(&self.pending[pos + 1..limit], quote) {
-                    Some(at) => (pos + 1, pos + 1 + at, pos + 1 + at + 1),
+                match find_closing(&self.pending[pos + 1..limit], quote, false, 0) {
+                    Some((at, _)) => (pos + 1, pos + 1 + at, pos + 1 + at + 1),
                     None => return if !last && limit == self.pending.len() { Hit::Maybe(start) } else { Hit::No },
                 }
             } else {
@@ -913,7 +921,15 @@ impl Redactor {
                 let truncated = value_end - value_start > MAX_DECIDE;
                 if value_ok(value, truncated, false, quoted, ValueContext::Strict, None) {
                     let then = if quoted {
-                        if truncated { State::SwallowQuote(self.pending[value_start - 1]) } else { State::Normal }
+                        if truncated {
+                            State::SwallowQuote(
+                                self.pending[value_start - 1],
+                                false,
+                                tail_run(&self.pending[value_start..value_start + run], 0),
+                            )
+                        } else {
+                            State::Normal
+                        }
                     } else if value_end == self.pending.len() || truncated {
                         State::Swallow(value_byte)
                     } else {
@@ -1155,13 +1171,14 @@ impl Redactor {
 
     /// @param key_start: match start for holding; @param pos: first value byte; @param explicit: password-named key; @param context: how the value was introduced; @param last: no more bytes will come.
     fn value_at(&self, key_start: usize, mut pos: usize, explicit: bool, context: ValueContext, last: bool) -> Hit {
-        if self.pending.get(pos) == Some(&b'\\') && matches!(self.pending.get(pos + 1), Some(b'"' | b'\'')) {
+        let escaped = self.pending.get(pos) == Some(&b'\\') && matches!(self.pending.get(pos + 1), Some(b'"' | b'\''));
+        if escaped {
             pos += 1;
         }
         if let Some(&quote) = self.pending.get(pos)
             && (quote == b'"' || quote == b'\'')
         {
-            return self.quoted_value(key_start, pos + 1, quote, explicit, last);
+            return self.quoted_value(key_start, pos + 1, quote, escaped, explicit, last);
         }
         let run = count_run_limited(&self.pending[pos..], value_byte, MAX_DECIDE + 1);
         let value = &self.pending[pos..pos + run];
@@ -1185,11 +1202,11 @@ impl Redactor {
         if at_end && !last && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
     }
 
-    /// @param key_start: match start for holding; @param pos: first value byte; @param quote: closing quote; @param explicit: password-named key; @param last: no more bytes will come.
-    fn quoted_value(&self, key_start: usize, pos: usize, quote: u8, explicit: bool, last: bool) -> Hit {
+    /// @param key_start: match start for holding; @param pos: first value byte; @param quote: closing quote; @param escaped: closing quote is backslash-escaped; @param explicit: password-named key; @param last: no more bytes will come.
+    fn quoted_value(&self, key_start: usize, pos: usize, quote: u8, escaped: bool, explicit: bool, last: bool) -> Hit {
         let limit = (pos + MAX_USERINFO).min(self.pending.len());
-        let (closing, value_end) = match find_quote(&self.pending[pos..limit], quote) {
-            Some(at) => (Some(pos + at), pos + at),
+        let (closing, value_end) = match find_closing(&self.pending[pos..limit], quote, escaped, 0) {
+            Some((at, _)) => (Some(pos + at), pos + at),
             None => (None, limit),
         };
         let run = (value_end - pos).min(MAX_DECIDE + 1);
@@ -1198,7 +1215,12 @@ impl Redactor {
         if value_ok(value, truncated, explicit, true, ValueContext::Strict, None) {
             return match closing {
                 Some(at) => Hit::Yes { keep_until: pos, end: at, extra: b"", then: State::Normal },
-                None => Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then: State::SwallowQuote(quote) },
+                None => Hit::Yes {
+                    keep_until: pos,
+                    end: pos + run,
+                    extra: b"",
+                    then: State::SwallowQuote(quote, escaped, tail_run(&self.pending[pos..pos + run], 0)),
+                },
             };
         }
         if closing.is_none() && !last && value_end == self.pending.len() && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
@@ -1384,20 +1406,37 @@ fn is_trigger(b: u8) -> bool {
         || b == b'y'
 }
 
-/// @param bytes: bytes to search; @param quote: quote byte to find unescaped.
-fn find_quote(bytes: &[u8], quote: u8) -> Option<usize> {
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&quote) {
-            i += 2;
+/// @param bytes: bytes to search; @param quote: quote byte; @param escaped: closing quote carries one backslash; @param tail: backslash run before `bytes`, capped at two; returns value end and resume offsets.
+fn find_closing(bytes: &[u8], quote: u8, escaped: bool, tail: u8) -> Option<(usize, usize)> {
+    for i in 0..bytes.len() {
+        if bytes[i] != quote {
             continue;
         }
-        if bytes[i] == quote {
-            return Some(i);
+        let mut run = 0;
+        while run < i && bytes[i - run - 1] == b'\\' {
+            run += 1;
         }
-        i += 1;
+        let total = run + if run == i { usize::from(tail) } else { 0 };
+        if escaped && total == 1 {
+            return Some((i - run, i + 1));
+        }
+        if !escaped && total == 0 {
+            return Some((i, i + 1));
+        }
     }
     None
+}
+
+/// @param bytes: bytes just swallowed; @param tail: backslash run before them, capped at two.
+fn tail_run(bytes: &[u8], tail: u8) -> u8 {
+    let mut run = 0usize;
+    while run < bytes.len() && bytes[bytes.len() - run - 1] == b'\\' {
+        run += 1;
+    }
+    if run == bytes.len() {
+        run += usize::from(tail);
+    }
+    run.min(2) as u8
 }
 
 /// @param hay: bytes to search; @param needle: lower-case bytes to find.
@@ -1428,6 +1467,9 @@ fn tail_hold(pending: &[u8]) -> Option<usize> {
     }
     if spaces > MAX_SPACES {
         return None;
+    }
+    if end > 0 && pending[end - 1] == b'\\' {
+        end -= 1;
     }
     if end > 0 && matches!(pending[end - 1], b'"' | b'\'') {
         end -= 1;
@@ -3476,6 +3518,32 @@ mod tests {
     }
 
     #[test]
+    fn gate4_escaped_quote_keys_split_across_chunks_are_redacted() {
+        let text = "{\\\"dbPassword\\\":\\\"correcthorsebattery\\\"} ordinary tail\n{\\\"password\\\":\\\"correcthorsebattery\\\"} ordinary tail\n{\\\"dbPassword\\\"=\\\"correcthorsebattery\\\"} ordinary tail\n{\\'dbPassword\\':\\'correcthorsebattery\\'} ordinary tail\n{\\\"dbPassword\\\" : \\\"correcthorsebattery\\\"} ordinary tail\n{\\\"dbPassword\\\":\\\"correct\\\\\\\"horsebattery\\\"} ordinary tail\n";
+        let want = "{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n{\\\"password\\\":\\\"[redacted]\\\"} ordinary tail\n{\\\"dbPassword\\\"=\\\"[redacted]\\\"} ordinary tail\n{\\'dbPassword\\':\\'[redacted]\\'} ordinary tail\n{\\\"dbPassword\\\" : \\\"[redacted]\\\"} ordinary tail\n{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n";
+        assert_eq!(redacted(&[text.as_bytes()]), want);
+        for split in 0..=text.len() {
+            assert_eq!(redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]), want, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), want);
+        let long = format!("{{\\\"dbPassword\\\":\\\"{}\\\"}} ordinary tail\n", "correcthorsebattery".repeat(12));
+        let long_want = "{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n";
+        for split in 0..=long.len() {
+            assert_eq!(redacted(&[&long.as_bytes()[..split], &long.as_bytes()[split..]]), long_want, "long split {split}");
+        }
+        let pieces: Vec<&[u8]> = long.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), long_want);
+        let ordinary = "{\\\"dbNote\\\":\\\"hello\\\"} ordinary tail\n{\\'note\\':\\'hello\\'} ordinary tail\nhello\\ world\n";
+        assert_eq!(redacted(&[ordinary.as_bytes()]), ordinary);
+        for split in 0..=ordinary.len() {
+            assert_eq!(redacted(&[&ordinary.as_bytes()[..split], &ordinary.as_bytes()[split..]]), ordinary, "ordinary split {split}");
+        }
+        let pieces: Vec<&[u8]> = ordinary.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), ordinary);
+    }
+
+    #[test]
     fn stream_base_tracks_every_fed_byte() {
         let mut redact = Redactor::default();
         let mut fed = 0;
@@ -3488,6 +3556,10 @@ mod tests {
             b"more",
             b"tail\" done\n",
             b"https://user:Passw0rd123@db.example/app\n",
+            b"{\\\"dbPassword\\\":\\\"correcthorsebattery\\",
+            b"\"} ordinary\n",
+            b"hello\\",
+            b" world\n",
             b"hello",
         ] {
             fed += piece.len();
@@ -3505,6 +3577,8 @@ mod tests {
         assert_eq!(redacted(&[xml.as_bytes()]), xml);
         let flag = "--db-note hello ".repeat(20_000);
         assert_eq!(redacted(&[flag.as_bytes()]), flag);
+        let escaped = "hello\\".repeat(20_000);
+        assert_eq!(redacted(&[escaped.as_bytes()]), escaped);
         let word = "a".repeat(50_000);
         let pieces: Vec<&[u8]> = word.as_bytes().chunks(1).collect();
         assert_eq!(redacted(&pieces), word);

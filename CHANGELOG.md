@@ -17,7 +17,8 @@ published version.
   `Authorization` bearer, basic, token and `ApiKey` values, a Digest
   `response` parameter and bare bearer/basic credential shapes,
   passwords in URL userinfo including protocol-relative URLs, and
-  secret-named assignments, XML element text and `--flag` values
+  secret-named assignments (including backslash-escaped quoted
+  keys and values), XML element text and `--flag` values
   including camelCase keys such as `accessToken`, `clientSecret` and
   `passwordValue`, explicit password values including crypt-style
   hashes, and `=>` and `:=` separators; the replacement is the fixed
@@ -27,8 +28,9 @@ published version.
   patterns stay linear. Ordinary output such as counters, hashes,
   short values, type annotations, prose and spaced-separator code
   references is unchanged; a trailing key-like word of at most 128
-  bytes may be held until the next chunk or the end of the stream,
-  because a later chunk could complete it into a prefixed or
+  bytes, with a single backslash after it, may be held until the
+  next chunk or the end of the stream, because a later chunk could
+  complete it into a prefixed or
   namespaced secret-named key, and is then released unchanged if it
   does not.
   `LAJUSH_REDACT_SECRETS=off` restores exact output, and
