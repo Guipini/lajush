@@ -802,11 +802,8 @@ impl Redactor {
 
     /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
     fn scheme(&self, pos: usize, token_scheme: bool) -> Option<(&'static [u8], usize)> {
-        let schemes: &[&[u8]] = if token_scheme {
-            &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"]
-        } else {
-            &[b"bearer", b"basic"]
-        };
+        let schemes: &[&[u8]] =
+            if token_scheme { &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"] } else { &[b"bearer", b"basic"] };
         for &scheme in schemes {
             let end = pos + scheme.len();
             if end <= self.pending.len() && self.pending[pos..end].eq_ignore_ascii_case(scheme) {
@@ -818,11 +815,8 @@ impl Redactor {
 
     /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
     fn scheme_prefix(&self, pos: usize, token_scheme: bool) -> bool {
-        let schemes: &[&[u8]] = if token_scheme {
-            &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"]
-        } else {
-            &[b"bearer", b"basic"]
-        };
+        let schemes: &[&[u8]] =
+            if token_scheme { &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"] } else { &[b"bearer", b"basic"] };
         let rest = &self.pending[pos..];
         if rest.len() >= 7 {
             return false;
@@ -893,6 +887,9 @@ impl Redactor {
                 Some(_) => return Hit::No,
             }
             pos += count_spaces(&self.pending[pos..]);
+            if pos == self.pending.len() && !last {
+                return Hit::Maybe(start);
+            }
             let quoted = matches!(self.pending.get(pos), Some(b'"' | b'\''));
             let (value_start, value_end, next_pos) = if quoted {
                 let quote = self.pending[pos];
@@ -919,6 +916,9 @@ impl Redactor {
                     };
                     let end = if quoted && truncated { value_start + run } else { value_end };
                     return Hit::Yes { keep_until: value_start, end, extra: b"", then };
+                }
+                if value_end == self.pending.len() && !last && run <= MAX_DECIDE {
+                    return Hit::Maybe(start);
                 }
                 return Hit::No;
             }
@@ -1260,7 +1260,10 @@ impl Redactor {
             return Hit::No;
         };
         let mut p = pos;
-        while p < self.pending.len() && (self.pending[p] == b' ' || self.pending[p] == b'\t' || self.pending[p] == b'\r' || self.pending[p] == b'\n') && p - pos <= MAX_SPACES {
+        while p < self.pending.len()
+            && (self.pending[p] == b' ' || self.pending[p] == b'\t' || self.pending[p] == b'\r' || self.pending[p] == b'\n')
+            && p - pos <= MAX_SPACES
+        {
             p += 1;
         }
         match self.pending.get(p) {
@@ -1295,7 +1298,9 @@ impl Redactor {
         if !close_segment.eq_ignore_ascii_case(segment) {
             return Hit::No;
         }
-        while q < self.pending.len() && (self.pending[q] == b' ' || self.pending[q] == b'\t' || self.pending[q] == b'\r' || self.pending[q] == b'\n') {
+        while q < self.pending.len()
+            && (self.pending[q] == b' ' || self.pending[q] == b'\t' || self.pending[q] == b'\r' || self.pending[q] == b'\n')
+        {
             q += 1;
         }
         match self.pending.get(q) {
