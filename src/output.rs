@@ -236,6 +236,11 @@ fn value_byte(b: u8) -> bool {
         || b == b'{')
 }
 
+/// @param b: one byte.
+fn hash_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'$' || b == b'.' || b == b'/' || b == b'=' || b == b',' || b == b'+' || b == b'-' || b == b'_'
+}
+
 /// @param bytes: bytes to count; @param ok: byte test.
 fn count_run(bytes: &[u8], ok: fn(u8) -> bool) -> usize {
     count_run_limited(bytes, ok, usize::MAX)
@@ -261,6 +266,143 @@ enum State {
     PrivateKey,
     Swallow(fn(u8) -> bool),
     SwallowQuote(u8),
+}
+
+/// How a value was introduced, for false-positive exceptions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueContext {
+    Strict,
+    Typed,
+    SpacedEquals,
+}
+
+/// One authority scan already done, in stream coordinates.
+#[derive(Clone, Copy)]
+struct AuthorityScan {
+    from: usize,
+    end: usize,
+    last_at: Option<usize>,
+    first_colon: Option<usize>,
+    value_len: usize,
+    value_digits: bool,
+}
+
+/// Host validity after an `@`, updated one byte at a time.
+#[derive(Clone, Copy)]
+struct HostState {
+    name_len: usize,
+    name_ok: bool,
+    has_dot: bool,
+    local_ok: bool,
+    in_port: bool,
+    port_len: usize,
+    port_ok: bool,
+}
+
+impl Default for HostState {
+    fn default() -> Self {
+        Self { name_len: 0, name_ok: true, has_dot: false, local_ok: true, in_port: false, port_len: 0, port_ok: true }
+    }
+}
+
+impl HostState {
+    /// @param b: one host byte, not `@`, `/` or a delimiter.
+    fn note(&mut self, b: u8) {
+        if self.in_port {
+            self.port_len += 1;
+            self.port_ok &= b.is_ascii_digit();
+        } else if b == b':' {
+            self.in_port = true;
+        } else {
+            self.name_ok &= b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+            self.has_dot |= b == b'.';
+            self.local_ok &= self.name_len < 9 && b.eq_ignore_ascii_case(&b"localhost"[self.name_len]);
+            self.name_len += 1;
+        }
+    }
+
+    fn valid(&self) -> bool {
+        if self.name_len == 0 || !self.name_ok {
+            return false;
+        }
+        if self.in_port && (self.port_len == 0 || !self.port_ok) {
+            return false;
+        }
+        if self.has_dot || self.in_port {
+            return true;
+        }
+        self.name_len == 9 && self.local_ok
+    }
+}
+
+/// The `@` search after a slash in a URL password, in stream coordinates.
+/// Bytes before `end` were examined once; `valid` holds finalized hosts.
+#[derive(Default)]
+struct UserinfoScan {
+    start: usize,
+    end: usize,
+    valid: Vec<usize>,
+    valid_from: usize,
+    seg_at: Option<usize>,
+    host: HostState,
+    active: bool,
+}
+
+impl UserinfoScan {
+    /// @param pos: stream position of the byte; @param b: one scanned byte.
+    fn note(&mut self, pos: usize, b: u8) {
+        match b {
+            b'@' => {
+                self.seg_at = Some(pos);
+                self.host = HostState::default();
+            }
+            b'/' => self.finish_segment(),
+            _ => {
+                if self.seg_at.is_some() {
+                    self.host.note(b);
+                }
+            }
+        }
+    }
+
+    fn finish_segment(&mut self) {
+        if let Some(at) = self.seg_at.take()
+            && self.host.valid()
+        {
+            self.valid.push(at);
+        }
+        self.host = HostState::default();
+    }
+
+    /// @param from: authority start; @param end: slash before the search.
+    fn chosen(&mut self, from: usize, end: usize) -> Option<usize> {
+        while self.valid_from < self.valid.len() && self.valid[self.valid_from] <= end + 1 {
+            self.valid_from += 1;
+        }
+        if self.valid_from > 1024 && self.valid_from * 2 >= self.valid.len() {
+            self.valid.drain(..self.valid_from);
+            self.valid_from = 0;
+        }
+        let limit = from + MAX_USERINFO;
+        if let Some(at) = self.seg_at
+            && at > end + 1
+            && at <= limit
+            && self.host.valid()
+        {
+            return Some(at);
+        }
+        let slice = &self.valid[self.valid_from..];
+        let (mut lo, mut hi) = (0, slice.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if slice[mid] <= limit {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo > 0 && slice[lo - 1] > end + 1 { Some(slice[lo - 1]) } else { None }
+    }
 }
 
 /// One match decision at a position in the pending bytes.
@@ -296,6 +438,9 @@ pub(crate) struct Redactor {
     pending: Vec<u8>,
     prev: Option<u8>,
     state: State,
+    base: usize,
+    authority_scan: Option<AuthorityScan>,
+    userinfo_scan: UserinfoScan,
 }
 
 impl Redactor {
@@ -356,7 +501,7 @@ impl Redactor {
         match self.state {
             State::Swallow(_) | State::SwallowQuote(_) => self.state = State::Normal,
             State::PrivateKey => {
-                self.pending.clear();
+                self.clear_pending();
                 self.state = State::Normal;
             }
             State::Normal => self.scan(&mut out, true),
@@ -370,6 +515,17 @@ impl Redactor {
             out.extend_from_slice(&self.pending[..to]);
             self.prev = Some(self.pending[to - 1]);
         }
+    }
+
+    /// @param n: pending bytes to drop from the front.
+    fn drain_pending(&mut self, n: usize) {
+        self.pending.drain(..n);
+        self.base += n;
+    }
+
+    fn clear_pending(&mut self) {
+        self.base += self.pending.len();
+        self.pending.clear();
     }
 
     /// @param out: receives redacted bytes; @param last: no more bytes will come.
@@ -390,7 +546,7 @@ impl Redactor {
                 Hit::No => i += 1,
                 Hit::Maybe(hold) => {
                     self.emit(out, hold);
-                    self.pending.drain(..hold);
+                    self.drain_pending(hold);
                     return false;
                 }
                 Hit::Yes { keep_until, end, extra, then } => {
@@ -401,7 +557,7 @@ impl Redactor {
                         out.extend_from_slice(extra);
                         self.prev = extra.last().copied();
                     }
-                    self.pending.drain(..end);
+                    self.drain_pending(end);
                     self.state = then;
                     match then {
                         State::Normal => return true,
@@ -412,23 +568,23 @@ impl Redactor {
                         State::Swallow(ok) => {
                             let n = count_run(&self.pending, ok);
                             if n == self.pending.len() {
-                                self.pending.clear();
+                                self.clear_pending();
                                 self.prev = Some(b'0');
                                 return false;
                             }
-                            self.pending.drain(..n);
+                            self.drain_pending(n);
                             self.state = State::Normal;
                             self.prev = Some(b'0');
                             return true;
                         }
                         State::SwallowQuote(quote) => match find_quote(&self.pending, quote) {
                             None => {
-                                self.pending.clear();
+                                self.clear_pending();
                                 self.prev = Some(b'0');
                                 return false;
                             }
                             Some(at) => {
-                                self.pending.drain(..at + 1);
+                                self.drain_pending(at + 1);
                                 out.push(quote);
                                 self.prev = Some(quote);
                                 self.state = State::Normal;
@@ -440,7 +596,7 @@ impl Redactor {
             }
         }
         self.emit(out, limit);
-        self.pending.drain(..limit);
+        self.drain_pending(limit);
         false
     }
 
@@ -452,7 +608,7 @@ impl Redactor {
             match key_marker(&self.pending[start..], b"end") {
                 Marker::Yes(end) => {
                     let line: Vec<u8> = self.pending[start..start + end].to_vec();
-                    self.pending.drain(..start + end);
+                    self.drain_pending(start + end);
                     out.extend_from_slice(&line);
                     self.prev = line.last().copied();
                     self.state = State::Normal;
@@ -460,7 +616,7 @@ impl Redactor {
                     return;
                 }
                 Marker::Maybe => {
-                    self.pending.drain(..start);
+                    self.drain_pending(start);
                     return;
                 }
                 Marker::No => from = start + 1,
@@ -473,13 +629,17 @@ impl Redactor {
                 break;
             }
         }
-        self.pending.drain(..self.pending.len() - hold);
+        self.drain_pending(self.pending.len() - hold);
     }
 
     /// @param i: position to test; @param last: no more bytes will come.
-    fn hit(&self, i: usize, last: bool) -> Hit {
+    fn hit(&mut self, i: usize, last: bool) -> Hit {
         match self.pending[i] {
-            b'-' => self.private_begin(i, last),
+            b'-' => match self.flag_value(i, last) {
+                Hit::No => self.private_begin(i, last),
+                hit => hit,
+            },
+            b'<' => self.xml_value(i, last),
             b'/' => self.protocol_relative(i, last),
             b'=' | b':' => self.assignment_or_url(i, last),
             b'a' | b'A' => match self.authorization(i, last) {
@@ -623,6 +783,9 @@ impl Redactor {
         let Some((scheme, after)) = self.scheme(pos, true) else {
             return if !last && self.scheme_prefix(pos, true) { Hit::Maybe(i) } else { Hit::No };
         };
+        if scheme == b"digest" {
+            return self.digest_value(i, after, last);
+        }
         self.auth_value(i, after, last, 8, false, scheme)
     }
 
@@ -639,7 +802,11 @@ impl Redactor {
 
     /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
     fn scheme(&self, pos: usize, token_scheme: bool) -> Option<(&'static [u8], usize)> {
-        let schemes: &[&[u8]] = if token_scheme { &[b"bearer", b"basic", b"token"] } else { &[b"bearer", b"basic"] };
+        let schemes: &[&[u8]] = if token_scheme {
+            &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"]
+        } else {
+            &[b"bearer", b"basic"]
+        };
         for &scheme in schemes {
             let end = pos + scheme.len();
             if end <= self.pending.len() && self.pending[pos..end].eq_ignore_ascii_case(scheme) {
@@ -651,9 +818,13 @@ impl Redactor {
 
     /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
     fn scheme_prefix(&self, pos: usize, token_scheme: bool) -> bool {
-        let schemes: &[&[u8]] = if token_scheme { &[b"bearer", b"basic", b"token"] } else { &[b"bearer", b"basic"] };
+        let schemes: &[&[u8]] = if token_scheme {
+            &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"]
+        } else {
+            &[b"bearer", b"basic"]
+        };
         let rest = &self.pending[pos..];
-        if rest.len() >= 6 {
+        if rest.len() >= 7 {
             return false;
         }
         let lowered = lower(rest);
@@ -689,8 +860,83 @@ impl Redactor {
         if at_end && !last && run <= MAX_DECIDE { Hit::Maybe(start) } else { Hit::No }
     }
 
+    /// @param start: match start for holding; @param after: just past `Digest`; @param last: no more bytes will come.
+    fn digest_value(&self, start: usize, after: usize, last: bool) -> Hit {
+        match self.pending.get(after) {
+            None => return if last { Hit::No } else { Hit::Maybe(start) },
+            Some(b' ' | b'\t') => {}
+            Some(_) => return Hit::No,
+        }
+        let mut pos = after + count_spaces(&self.pending[after..]);
+        loop {
+            if pos - start > MAX_USERINFO {
+                return Hit::No;
+            }
+            pos += count_spaces(&self.pending[pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b'\n' | b'\r') => return Hit::No,
+                Some(_) => {}
+            }
+            let name_start = pos;
+            while pos < self.pending.len() && pos - name_start < 64 && (key_byte(self.pending[pos]) && self.pending[pos] != b'.') {
+                pos += 1;
+            }
+            if pos == name_start {
+                return Hit::No;
+            }
+            let name = &self.pending[name_start..pos];
+            pos += count_spaces(&self.pending[pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b'=') => pos += 1,
+                Some(_) => return Hit::No,
+            }
+            pos += count_spaces(&self.pending[pos..]);
+            let quoted = matches!(self.pending.get(pos), Some(b'"' | b'\''));
+            let (value_start, value_end, next_pos) = if quoted {
+                let quote = self.pending[pos];
+                let limit = (pos + 1 + MAX_USERINFO).min(self.pending.len());
+                match find_quote(&self.pending[pos + 1..limit], quote) {
+                    Some(at) => (pos + 1, pos + 1 + at, pos + 1 + at + 1),
+                    None => return if !last && limit == self.pending.len() { Hit::Maybe(start) } else { Hit::No },
+                }
+            } else {
+                let run = count_run_limited(&self.pending[pos..], value_byte, MAX_DECIDE + 1);
+                (pos, pos + run, pos + run)
+            };
+            if name.eq_ignore_ascii_case(b"response") {
+                let run = (value_end - value_start).min(MAX_DECIDE + 1);
+                let value = &self.pending[value_start..value_start + run];
+                let truncated = value_end - value_start > MAX_DECIDE;
+                if value_ok(value, truncated, false, quoted, ValueContext::Strict, None) {
+                    let then = if quoted {
+                        if truncated { State::SwallowQuote(self.pending[value_start - 1]) } else { State::Normal }
+                    } else if value_end == self.pending.len() || truncated {
+                        State::Swallow(value_byte)
+                    } else {
+                        State::Normal
+                    };
+                    let end = if quoted && truncated { value_start + run } else { value_end };
+                    return Hit::Yes { keep_until: value_start, end, extra: b"", then };
+                }
+                return Hit::No;
+            }
+            if !quoted && value_end == self.pending.len() && !last {
+                return Hit::Maybe(start);
+            }
+            pos = next_pos + count_spaces(&self.pending[next_pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b',') => pos += 1,
+                Some(b'\n' | b'\r') => return Hit::No,
+                Some(_) => return Hit::No,
+            }
+        }
+    }
+
     /// @param i: position of the separator; @param last: no more bytes will come.
-    fn assignment_or_url(&self, i: usize, last: bool) -> Hit {
+    fn assignment_or_url(&mut self, i: usize, last: bool) -> Hit {
         match self.assignment(i, last) {
             Hit::No if self.pending[i] == b':' => {
                 let rest = &self.pending[i + 1..];
@@ -710,7 +956,7 @@ impl Redactor {
     }
 
     /// @param i: position of the `:` in `://`; @param last: no more bytes will come.
-    fn url(&self, i: usize, last: bool) -> Hit {
+    fn url(&mut self, i: usize, last: bool) -> Hit {
         let mut start = i;
         while start > 0 && i - start < 64 && scheme_byte(self.pending[start - 1]) {
             start -= 1;
@@ -726,7 +972,7 @@ impl Redactor {
     }
 
     /// @param i: position of the first `/`; @param last: no more bytes will come.
-    fn protocol_relative(&self, i: usize, last: bool) -> Hit {
+    fn protocol_relative(&mut self, i: usize, last: bool) -> Hit {
         let prev = if i > 0 { Some(self.pending[i - 1]) } else { self.prev };
         let open = match prev {
             None => true,
@@ -763,67 +1009,81 @@ impl Redactor {
     }
 
     /// @param start: match start for holding; @param from: first authority byte; @param last: no more bytes will come.
-    fn authority(&self, start: usize, from: usize, last: bool) -> Hit {
-        let mut end = from;
-        while end < self.pending.len() && end - from <= MAX_USERINFO + 320 && !authority_delimiter(self.pending[end]) {
-            end += 1;
+    fn authority(&mut self, start: usize, from: usize, last: bool) -> Hit {
+        let base = self.base;
+        let from_s = base + from;
+        let mut scan = match self.authority_scan {
+            Some(scan) if scan.from == from_s => scan,
+            _ => AuthorityScan { from: from_s, end: from_s, last_at: None, first_colon: None, value_len: 0, value_digits: true },
+        };
+        while scan.end < base + self.pending.len()
+            && scan.end - from_s <= MAX_USERINFO + 320
+            && !authority_delimiter(self.pending[scan.end - base])
+        {
+            let b = self.pending[scan.end - base];
+            if b == b'@' {
+                scan.last_at = Some(scan.end);
+            }
+            match scan.first_colon {
+                None if b == b':' => scan.first_colon = Some(scan.end),
+                Some(colon) if scan.end > colon => {
+                    scan.value_len += 1;
+                    scan.value_digits &= b.is_ascii_digit();
+                }
+                _ => {}
+            }
+            scan.end += 1;
         }
+        self.authority_scan = Some(scan);
+        let end = scan.end - base;
         if end == self.pending.len() && !last && end - from <= MAX_USERINFO + 320 {
             return Hit::Maybe(start);
         }
-        let authority = &self.pending[from..end];
-        if let Some(at) = find_byte_rev(authority, b'@') {
-            return match find_byte(&authority[..at], b':') {
-                Some(colon) if colon + 1 < at && at <= MAX_USERINFO => {
-                    Hit::Yes { keep_until: from + colon + 1, end: from + at, extra: b"", then: State::Normal }
+        if let Some(at_s) = scan.last_at {
+            return match scan.first_colon {
+                Some(colon_s) if colon_s < at_s && colon_s + 1 < at_s && at_s - from_s <= MAX_USERINFO => {
+                    Hit::Yes { keep_until: colon_s - base + 1, end: at_s - base, extra: b"", then: State::Normal }
                 }
                 _ => Hit::No,
             };
         }
-        if end == self.pending.len() {
+        if end == self.pending.len() || end - from > MAX_USERINFO + 320 || self.pending[end] != b'/' {
             return Hit::No;
         }
-        if end - from > MAX_USERINFO + 320 {
-            return Hit::No;
-        }
-        if self.pending[end] != b'/' {
-            return Hit::No;
-        }
-        let Some(colon) = find_byte(authority, b':') else {
+        let Some(colon_s) = scan.first_colon else {
             return Hit::No;
         };
-        let before_slash = &authority[colon + 1..];
-        if colon == 0 {
+        if colon_s == from_s || scan.value_len == 0 || scan.value_digits {
             return Hit::No;
         }
-        if before_slash.is_empty() {
-            return Hit::No;
+        let scan_start_s = base + end + 1;
+        let reuse = self.userinfo_scan.active && self.userinfo_scan.start <= scan_start_s && scan_start_s <= self.userinfo_scan.end;
+        if !reuse {
+            let mut valid = std::mem::take(&mut self.userinfo_scan.valid);
+            valid.clear();
+            self.userinfo_scan = UserinfoScan { start: scan_start_s, end: scan_start_s, valid, ..UserinfoScan::default() };
+            self.userinfo_scan.active = true;
         }
-        if all_digits(before_slash) {
-            return Hit::No;
+        while self.userinfo_scan.end < base + self.pending.len()
+            && self.userinfo_scan.end - from_s <= MAX_USERINFO + 320
+            && !userinfo_delimiter(self.pending[self.userinfo_scan.end - base])
+        {
+            let pos = self.userinfo_scan.end;
+            let b = self.pending[pos - base];
+            self.userinfo_scan.note(pos, b);
+            self.userinfo_scan.end += 1;
         }
-        let mut ats = Vec::new();
-        let mut scan = end + 1;
-        while scan < self.pending.len() && scan - from <= MAX_USERINFO + 320 && !userinfo_delimiter(self.pending[scan]) {
-            if self.pending[scan] == b'@' {
-                ats.push(scan);
-            }
-            scan += 1;
+        if self.userinfo_scan.end < base + self.pending.len() && userinfo_delimiter(self.pending[self.userinfo_scan.end - base]) {
+            self.userinfo_scan.finish_segment();
         }
-        if scan == self.pending.len() && !last && scan - from <= MAX_USERINFO + 320 {
+        let scan_end_s = self.userinfo_scan.end;
+        if scan_end_s == base + self.pending.len() && !last && scan_end_s - from_s <= MAX_USERINFO + 320 {
             return Hit::Maybe(start);
         }
-        let mut chosen = None;
-        for at in ats.into_iter().rev() {
-            if at > end + 1 && at - from <= MAX_USERINFO && host_like(&self.pending[at + 1..scan]) {
-                chosen = Some(at);
-                break;
-            }
-        }
-        let Some(at) = chosen else {
+        let Some(at_s) = self.userinfo_scan.chosen(from_s, base + end) else {
             return Hit::No;
         };
-        Hit::Yes { keep_until: from + colon + 1, end: at, extra: b"", then: State::Normal }
+        Hit::Yes { keep_until: colon_s - base + 1, end: at_s - base, extra: b"", then: State::Normal }
     }
 
     /// @param i: position of the separator; @param last: no more bytes will come.
@@ -840,6 +1100,13 @@ impl Redactor {
         if self.pending[i] == b':' && self.pending.get(i + 1) == Some(&b':') {
             return Hit::No;
         }
+        let sep_len = if (self.pending[i] == b'=' && self.pending.get(i + 1) == Some(&b'>'))
+            || (self.pending[i] == b':' && self.pending.get(i + 1) == Some(&b'='))
+        {
+            2
+        } else {
+            1
+        };
         let mut key_end = i;
         let mut spaces_before = 0;
         while key_end > 0 && matches!(self.pending[key_end - 1], b' ' | b'\t') && spaces_before <= MAX_SPACES {
@@ -865,33 +1132,49 @@ impl Redactor {
         let Some(explicit) = secret_key(&self.pending[key_start..key_end]) else {
             return Hit::No;
         };
-        let mut pos = i + 1;
+        let mut pos = i + sep_len;
         let spaces = count_spaces(&self.pending[pos..]);
         if spaces > MAX_SPACES {
             return Hit::No;
         }
         pos += spaces;
-        let spaced_equals = self.pending[i] == b'=' && (spaces_before > 0 || spaces > 0);
-        let mut quote = None;
+        let context = if self.pending[i] == b':' && sep_len == 1 {
+            if spaces > 0 { ValueContext::Typed } else { ValueContext::Strict }
+        } else if spaces_before > 0 || spaces > 0 {
+            ValueContext::SpacedEquals
+        } else {
+            ValueContext::Strict
+        };
+        self.value_at(key_start, pos, explicit, context, last)
+    }
+
+    /// @param key_start: match start for holding; @param pos: first value byte; @param explicit: password-named key; @param context: how the value was introduced; @param last: no more bytes will come.
+    fn value_at(&self, key_start: usize, mut pos: usize, explicit: bool, context: ValueContext, last: bool) -> Hit {
         if self.pending.get(pos) == Some(&b'\\') && matches!(self.pending.get(pos + 1), Some(b'"' | b'\'')) {
             pos += 1;
         }
-        if let Some(&q) = self.pending.get(pos)
-            && (q == b'"' || q == b'\'')
+        if let Some(&quote) = self.pending.get(pos)
+            && (quote == b'"' || quote == b'\'')
         {
-            quote = Some(q);
-            pos += 1;
-        }
-        if let Some(q) = quote {
-            return self.quoted_value(key_start, pos, q, explicit, last);
+            return self.quoted_value(key_start, pos + 1, quote, explicit, last);
         }
         let run = count_run_limited(&self.pending[pos..], value_byte, MAX_DECIDE + 1);
         let value = &self.pending[pos..pos + run];
         let at_end = pos + run == self.pending.len();
+        if at_end && !last && !value.is_empty() && value.len() < 7 && b"$argon2".starts_with(value) {
+            return Hit::Maybe(key_start);
+        }
         let truncated = run > MAX_DECIDE;
         let next = self.pending.get(pos + run).copied();
-        if value_ok(value, truncated, explicit, false, spaced_equals, next) {
-            let then = if at_end || truncated { State::Swallow(value_byte) } else { State::Normal };
+        if value_ok(value, truncated, explicit, false, context, next) {
+            let argon = value.len() >= 7 && value[..7].eq_ignore_ascii_case(b"$argon2");
+            let then = if argon {
+                State::Swallow(hash_byte)
+            } else if at_end || truncated {
+                State::Swallow(value_byte)
+            } else {
+                State::Normal
+            };
             return Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then };
         }
         if at_end && !last && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
@@ -907,13 +1190,127 @@ impl Redactor {
         let run = (value_end - pos).min(MAX_DECIDE + 1);
         let value = &self.pending[pos..pos + run];
         let truncated = value_end - pos > MAX_DECIDE;
-        if value_ok(value, truncated, explicit, true, false, None) {
+        if value_ok(value, truncated, explicit, true, ValueContext::Strict, None) {
             return match closing {
                 Some(at) => Hit::Yes { keep_until: pos, end: at, extra: b"", then: State::Normal },
                 None => Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then: State::SwallowQuote(quote) },
             };
         }
         if closing.is_none() && !last && value_end == self.pending.len() && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
+    }
+
+    /// @param i: position of the first `-`; @param last: no more bytes will come.
+    fn flag_value(&self, i: usize, last: bool) -> Hit {
+        if self.pending.get(i + 1) != Some(&b'-') || !self.boundary(i) {
+            return Hit::No;
+        }
+        let name_start = i + 2;
+        let mut pos = name_start;
+        while pos < self.pending.len() && pos - name_start < MAX_KEY && key_byte(self.pending[pos]) && self.pending[pos] != b'.' {
+            pos += 1;
+        }
+        if pos == name_start {
+            return if pos == self.pending.len() && !last { Hit::Maybe(i) } else { Hit::No };
+        }
+        let name = &self.pending[name_start..pos];
+        let Some(explicit) = secret_key(name) else {
+            return if pos == self.pending.len() && !last && potential_key(name) { Hit::Maybe(i) } else { Hit::No };
+        };
+        match self.pending.get(pos) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(b'=') => return Hit::No,
+            Some(b' ' | b'\t') => {}
+            Some(_) => return Hit::No,
+        }
+        let spaces = count_spaces(&self.pending[pos..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        pos += spaces;
+        if pos == self.pending.len() {
+            return if last { Hit::No } else { Hit::Maybe(i) };
+        }
+        if self.pending[pos..].starts_with(b"--") && self.pending.get(pos + 2).is_some_and(u8::is_ascii_alphabetic) {
+            return Hit::No;
+        }
+        self.value_at(i, pos, explicit, ValueContext::Typed, last)
+    }
+
+    /// @param i: position of the `<`; @param last: no more bytes will come.
+    fn xml_value(&self, i: usize, last: bool) -> Hit {
+        match self.pending.get(i + 1) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(&b) if b.is_ascii_alphabetic() || b == b'_' => {}
+            Some(_) => return Hit::No,
+        }
+        let name_start = i + 1;
+        let mut pos = name_start;
+        while pos < self.pending.len() && pos - name_start < MAX_KEY && (key_byte(self.pending[pos]) || self.pending[pos] == b':') {
+            pos += 1;
+        }
+        let name = &self.pending[name_start..pos];
+        let segment = match find_byte_rev(name, b':') {
+            Some(at) => &name[at + 1..],
+            None => name,
+        };
+        if pos == self.pending.len() && !last && (segment.is_empty() || potential_key(segment)) {
+            return Hit::Maybe(i);
+        }
+        let Some(explicit) = secret_key(segment) else {
+            return Hit::No;
+        };
+        let mut p = pos;
+        while p < self.pending.len() && (self.pending[p] == b' ' || self.pending[p] == b'\t' || self.pending[p] == b'\r' || self.pending[p] == b'\n') && p - pos <= MAX_SPACES {
+            p += 1;
+        }
+        match self.pending.get(p) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(b'>') => {}
+            Some(_) => return Hit::No,
+        }
+        let value_start = p + 1;
+        let limit = (value_start + MAX_USERINFO + 1).min(self.pending.len());
+        let closing = match find_byte(&self.pending[value_start..limit], b'<') {
+            Some(at) => value_start + at,
+            None => return if !last && limit == self.pending.len() { Hit::Maybe(i) } else { Hit::No },
+        };
+        let mut q = closing + 1;
+        if self.pending.get(q) != Some(&b'/') {
+            let incomplete = q == self.pending.len() && !last;
+            return if incomplete { Hit::Maybe(i) } else { Hit::No };
+        }
+        q += 1;
+        let close_start = q;
+        while q < self.pending.len() && q - close_start < MAX_KEY && (key_byte(self.pending[q]) || self.pending[q] == b':') {
+            q += 1;
+        }
+        if q == self.pending.len() && !last {
+            return Hit::Maybe(i);
+        }
+        let close_name = &self.pending[close_start..q];
+        let close_segment = match find_byte_rev(close_name, b':') {
+            Some(at) => &close_name[at + 1..],
+            None => close_name,
+        };
+        if !close_segment.eq_ignore_ascii_case(segment) {
+            return Hit::No;
+        }
+        while q < self.pending.len() && (self.pending[q] == b' ' || self.pending[q] == b'\t' || self.pending[q] == b'\r' || self.pending[q] == b'\n') {
+            q += 1;
+        }
+        match self.pending.get(q) {
+            None if !last => return Hit::Maybe(i),
+            Some(b'>') => {}
+            _ => return Hit::No,
+        }
+        let run = (closing - value_start).min(MAX_DECIDE + 1);
+        let value = &self.pending[value_start..value_start + run];
+        let truncated = closing - value_start > MAX_DECIDE;
+        if value_ok(value, truncated, explicit, false, ValueContext::Typed, None) {
+            Hit::Yes { keep_until: value_start, end: closing, extra: b"", then: State::Normal }
+        } else {
+            Hit::No
+        }
     }
 }
 
@@ -957,19 +1354,10 @@ fn find_byte_rev(bytes: &[u8], want: u8) -> Option<usize> {
     None
 }
 
-/// @param bytes: bytes to test.
-fn all_digits(bytes: &[u8]) -> bool {
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return false;
-        }
-    }
-    true
-}
-
 /// @param b: one byte.
 fn is_trigger(b: u8) -> bool {
     b == b'-'
+        || b == b'<'
         || b == b'/'
         || b == b'='
         || b == b':'
@@ -1207,48 +1595,21 @@ fn userinfo_delimiter(b: u8) -> bool {
         || b == b','
 }
 
-/// @param host: bytes after the `@` in a URL with a slash in its password.
-fn host_like(host: &[u8]) -> bool {
-    let mut end = 0;
-    while end < host.len() && host[end] != b'/' && host[end] != b'?' && host[end] != b'#' {
-        end += 1;
-    }
-    let host = &host[..end];
-    if host.is_empty() {
-        return false;
-    }
-    let (name, port) = match find_byte(host, b':') {
-        Some(at) => (&host[..at], Some(&host[at + 1..])),
-        None => (host, None),
-    };
-    if name.is_empty() {
-        return false;
-    }
-    for &b in name {
-        if !b.is_ascii_alphanumeric() && b != b'.' && b != b'-' && b != b'_' {
-            return false;
-        }
-    }
-    if let Some(port) = port {
-        if port.is_empty() {
-            return false;
-        }
-        if !all_digits(port) {
-            return false;
-        }
-    }
-    if name.contains(&b'.') {
-        return true;
-    }
-    if name.eq_ignore_ascii_case(b"localhost") {
-        return true;
-    }
-    port.is_some()
-}
-
 /// Password-named assignment keywords, normalized with `_` separators.
-const PASSWORD_KEYWORDS: &[&[u8]] =
-    &[b"password", b"passwd", b"passphrase", b"pwd", b"password_hash", b"passwd_hash", b"passphrase_hash", b"pwd_hash"];
+const PASSWORD_KEYWORDS: &[&[u8]] = &[
+    b"password",
+    b"passwd",
+    b"passphrase",
+    b"pwd",
+    b"password_hash",
+    b"passwd_hash",
+    b"passphrase_hash",
+    b"pwd_hash",
+    b"password_value",
+    b"passwd_value",
+    b"passphrase_value",
+    b"passwordvalue",
+];
 
 /// Other secret-named assignment keywords, normalized with `_` separators.
 const SECRET_KEYWORDS: &[&[u8]] = &[
@@ -1275,6 +1636,20 @@ const SECRET_KEYWORDS: &[&[u8]] = &[
     b"auth_token",
     b"refresh_token",
     b"id_token",
+    b"token_value",
+    b"secret_value",
+    b"api_key_value",
+    b"private_key_value",
+    b"access_key_value",
+    b"secret_key_value",
+    b"signing_key_value",
+    b"encryption_key_value",
+    b"master_key_value",
+    b"auth_key_value",
+    b"credential_value",
+    b"tokenvalue",
+    b"secretvalue",
+    b"apikeyvalue",
 ];
 
 /// Every secret-named assignment keyword, for trailing-key holding.
@@ -1310,6 +1685,24 @@ const KEYWORDS: &[&[u8]] = &[
     b"auth_token",
     b"refresh_token",
     b"id_token",
+    b"password_value",
+    b"passwd_value",
+    b"passphrase_value",
+    b"passwordvalue",
+    b"token_value",
+    b"secret_value",
+    b"api_key_value",
+    b"private_key_value",
+    b"access_key_value",
+    b"secret_key_value",
+    b"signing_key_value",
+    b"encryption_key_value",
+    b"master_key_value",
+    b"auth_key_value",
+    b"credential_value",
+    b"tokenvalue",
+    b"secretvalue",
+    b"apikeyvalue",
 ];
 
 /// URL schemes whose split form is held at a chunk tail.
@@ -1404,6 +1797,20 @@ fn secret_key_normalized(normalized: &[u8]) -> Option<bool> {
 
 /// @param value: an authorization or assignment value.
 fn prose_word(value: &[u8]) -> bool {
+    const WORDS: &[&[u8]] = &[b"authentication", b"authorization", b"credentials", b"credential", b"password", b"token", b"secret"];
+    if type_word(value) {
+        return true;
+    }
+    for word in WORDS {
+        if value.eq_ignore_ascii_case(word) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a type or status word, not a credential.
+fn type_word(value: &[u8]) -> bool {
     const WORDS: &[&[u8]] = &[
         b"string",
         b"str",
@@ -1419,13 +1826,6 @@ fn prose_word(value: &[u8]) -> bool {
         b"array",
         b"required",
         b"optional",
-        b"authentication",
-        b"authorization",
-        b"credentials",
-        b"credential",
-        b"password",
-        b"token",
-        b"secret",
         b"none",
         b"null",
         b"true",
@@ -1479,6 +1879,60 @@ fn prose_word(value: &[u8]) -> bool {
     false
 }
 
+/// @param value: a value that names code, not a credential.
+fn code_ref_prefix(value: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[b"process.", b"config.", b"settings.", b"env.", b"os.environ", b"self.", b"this."];
+    let lowered = lower(value);
+    for prefix in PREFIXES {
+        if lowered.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a placeholder or code-reference value.
+fn placeholder_prefix(value: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[b"example", b"sample", b"changeme", b"placeholder", b"your-", b"your_", b"xxxx", b"redacted"];
+    let lowered = lower(value);
+    if code_ref_prefix(value) {
+        return true;
+    }
+    for prefix in PREFIXES {
+        if lowered.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a crypt-style password hash, such as bcrypt or argon2id.
+fn hash_form(value: &[u8]) -> bool {
+    if value.len() < 16 || value[0] != b'$' || !value[1].is_ascii_alphanumeric() {
+        return false;
+    }
+    let mut dollars = 0;
+    for &b in value {
+        if b == b'$' {
+            dollars += 1;
+        }
+    }
+    dollars >= 3
+}
+
+/// @param value: an upper-case shell variable reference, such as `$DB_PASSWORD`.
+fn dollar_var(value: &[u8]) -> bool {
+    if value.len() < 2 || value[0] != b'$' || !(value[1].is_ascii_uppercase() || value[1] == b'_') {
+        return false;
+    }
+    for &b in &value[1..] {
+        if !b.is_ascii_uppercase() && !b.is_ascii_digit() && b != b'_' {
+            return false;
+        }
+    }
+    true
+}
+
 /// @param value: an authorization value; @param scheme: the auth scheme.
 fn auth_shape(value: &[u8], scheme: &[u8]) -> bool {
     let (mut upper, mut lower_count, mut digit, mut punct) = (0usize, 0usize, false, false);
@@ -1498,6 +1952,9 @@ fn auth_shape(value: &[u8], scheme: &[u8]) -> bool {
         if !base64 {
             return false;
         }
+        if value.len() >= 20 {
+            return true;
+        }
         if digit {
             return true;
         }
@@ -1506,7 +1963,7 @@ fn auth_shape(value: &[u8], scheme: &[u8]) -> bool {
         }
         return upper >= 2 && lower_count >= 2;
     }
-    if value.len() >= 24 {
+    if value.len() >= 20 {
         return true;
     }
     if digit {
@@ -1518,44 +1975,25 @@ fn auth_shape(value: &[u8], scheme: &[u8]) -> bool {
     upper >= 2 && lower_count >= 2
 }
 
-/// @param value: an assignment value prefix; @param truncated: value continues past the prefix; @param explicit: password-named key; @param quoted: value was quoted; @param spaced_equals: spaces around `=`; @param next: byte after the value.
-fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, spaced_equals: bool, next: Option<u8>) -> bool {
-    if value.is_empty() || matches!(value[0], b'$' | b'<' | b'*') {
+/// @param value: an assignment value prefix; @param truncated: value continues past the prefix; @param explicit: password-named key; @param quoted: value was quoted; @param context: how the value was introduced; @param next: byte after the value.
+fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, context: ValueContext, next: Option<u8>) -> bool {
+    if value.is_empty() {
         return false;
     }
-    if !quoted && next == Some(b'(') {
+    let mut masked = true;
+    for &b in value {
+        masked &= b == b'*';
+    }
+    if masked {
         return false;
     }
-    if !truncated && prose_word(value) {
+    if hash_form(value) {
+        return true;
+    }
+    if !truncated && dollar_var(value) {
         return false;
     }
-    let lowered = lower(value);
-    const PLACEHOLDERS: &[&[u8]] = &[
-        b"example",
-        b"sample",
-        b"changeme",
-        b"placeholder",
-        b"your-",
-        b"your_",
-        b"xxxx",
-        b"redacted",
-        b"process.",
-        b"config.",
-        b"settings.",
-        b"env.",
-        b"os.environ",
-        b"self.",
-        b"this.",
-    ];
-    for placeholder in PLACEHOLDERS {
-        if lowered.starts_with(placeholder) {
-            return false;
-        }
-    }
-    if dotted_name(value) {
-        return false;
-    }
-    if spaced_equals && !quoted && identifier_like(value) && value.contains(&b'_') {
+    if !quoted && next == Some(b'(') && ((identifier_like(value) && value.contains(&b'_')) || dotted_name(value)) {
         return false;
     }
     let (mut letter, mut digit, mut upper, mut lower_count, mut punct, mut same) = (false, false, false, false, false, true);
@@ -1567,10 +2005,29 @@ fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, spaced_
         punct |= !b.is_ascii_alphanumeric() && b != b'_';
         same &= b == value[0];
     }
-    if same && !truncated {
-        return false;
-    }
     if explicit {
+        match context {
+            ValueContext::Strict => {}
+            ValueContext::Typed => {
+                if !truncated && type_word(value) {
+                    return false;
+                }
+                if code_ref_prefix(value) {
+                    return false;
+                }
+            }
+            ValueContext::SpacedEquals => {
+                if !truncated && (prose_word(value) || same) {
+                    return false;
+                }
+                if placeholder_prefix(value) || dotted_name(value) {
+                    return false;
+                }
+                if !quoted && identifier_like(value) && value.contains(&b'_') {
+                    return false;
+                }
+            }
+        }
         if value.len() >= 8 {
             return true;
         }
@@ -1578,6 +2035,18 @@ fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, spaced_
             return punct || (digit && letter) || (upper && lower_count);
         }
         return value.len() == 3 && punct && (digit || letter);
+    }
+    if !truncated && (prose_word(value) || same) {
+        return false;
+    }
+    if placeholder_prefix(value) {
+        return false;
+    }
+    if context == ValueContext::SpacedEquals && !quoted && identifier_like(value) && value.contains(&b'_') {
+        return false;
+    }
+    if dotted_name(value) && !(context != ValueContext::SpacedEquals && value.len() >= 20) {
+        return false;
     }
     if value.len() < 10 {
         return false;
@@ -1597,8 +2066,16 @@ fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, spaced_
     if value.len() >= 32 {
         return true;
     }
-    if value.len() >= 20 && ((upper && lower_count) || punct) {
-        return true;
+    if value.len() >= 20 {
+        if upper && lower_count {
+            return true;
+        }
+        if punct {
+            return true;
+        }
+        if context != ValueContext::SpacedEquals {
+            return true;
+        }
     }
     if quoted && value.len() >= 16 {
         return true;
@@ -2961,7 +3438,7 @@ mod tests {
 
     #[test]
     fn ordinary_output_is_not_redacted() {
-        let text = "token_count=123456789012\npassword: string\ntoken=abc123\nsha256=abcdef1234567890abcdef1234567890\nid=550e8400-e29b-41d4-a716-446655440000\ncommit da39a3ee5e6b4b0d3255bfef95601890afd80709\nBearer authentication is required\npk_live_1234567890abcdef\npassword=example123456\nhttps://example.com:8080/path\ngit@github.com:org/repo.git\nlet password = get_password();\nAuthorization: Bearer short\nmonkey=Abc123456789\nsession=abc\nerror: something failed\n";
+        let text = "token_count=123456789012\npassword: string\ntoken=abc123\nsha256=abcdef1234567890abcdef1234567890\nid=550e8400-e29b-41d4-a716-446655440000\ncommit da39a3ee5e6b4b0d3255bfef95601890afd80709\nBearer authentication is required\npk_live_1234567890abcdef\npassword = example123456\nhttps://example.com:8080/path\ngit@github.com:org/repo.git\nlet password = get_password();\nAuthorization: Bearer short\nmonkey=Abc123456789\nsession=abc\nerror: something failed\n";
         assert_eq!(redacted(&[text.as_bytes()]), text);
     }
 
@@ -3036,6 +3513,73 @@ mod tests {
         assert_eq!(redact.feed(b"API_KEY"), b"");
         let out = redact.feed(b"=Abc123456789xyz\n");
         assert_eq!(String::from_utf8(out).unwrap(), "API_KEY=[redacted]\n");
+    }
+
+    #[test]
+    fn gate2_cases_are_redacted() {
+        let text = "PASSWORD_HASH=$2b$12$abcdefghijklmnopqrstuvwx\npassword_hash=$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA\npassword_hash=$6$rounds=5000$saltstring$abcdefghijklmnopqrstuvwx\n{\"password_hash\":\"$2b$12$abcdefghijklmnopqrstuvwx\"}\npassword_hash:$2b$12$abcdefghijklmnopqrstuvwx\npassword=correct.horse.battery\n{\"password\":\"correct.horse.battery\"}\npassword=authentication\npassword=credentials\n{\"password\":\"authentication\"}\npassword=examplePassword123\npassword=changeme123456\npassword=aaaaaaaa\npassword=Abc123456789(\npassword=$ecret123456\npasswordValue=Abc123456789xyz\ntokenValue=Abc123456789xyz\napiKeyValue=Abc123456789xyz\n<password>correcthorsebattery</password>\n<ns:password>correct horse battery</ns:password>\n--password correcthorsebattery\n--password \"correct horse battery\"\npassword => correcthorsebattery\npassword:=correcthorsebattery\nAuthorization: Digest username=\"u\", response=\"abcdef1234567890abcdef1234567890\"\nAuthorization: ApiKey Abc123456789xyz\ntoken=abcdefghijklmnopqrst\nclientSecret=abcdefghijklmnopqrstuvwxyzabcde\nBearer abcdefghijklmnopqrst\nBasic abcdefghijklmnopqrst\ntoken=abcdefgh.ijklmnop.qrstuvwx\n";
+        let out = redacted(&[text.as_bytes()]);
+        for secret in [
+            "$2b$12$abcdefghijklmnopqrstuvwx",
+            "$argon2id$",
+            "c2FsdA$aGFzaA",
+            "$6$rounds=5000$",
+            "correct.horse.battery",
+            "authentication",
+            "credentials",
+            "examplePassword123",
+            "changeme123456",
+            "aaaaaaaa",
+            "Abc123456789",
+            "$ecret123456",
+            "Abc123456789xyz",
+            "correcthorsebattery",
+            "correct horse battery",
+            "abcdef1234567890abcdef1234567890",
+            "abcdefghijklmnopqrst",
+            "abcdefghijklmnopqrstuvwxyzabcde",
+            "abcdefgh.ijklmnop.qrstuvwx",
+        ] {
+            assert!(!out.contains(secret), "{secret} leaked in {out}");
+        }
+        assert!(out.contains("PASSWORD_HASH=[redacted]"), "{out}");
+        assert!(out.contains("<password>[redacted]</password>"), "{out}");
+        assert!(out.contains("--password [redacted]"), "{out}");
+        assert!(out.contains("response=\"[redacted]\"") || out.contains("response=\"[redacted]"), "{out}");
+    }
+
+    #[test]
+    fn gate2_cases_split_across_chunks_are_redacted() {
+        let text = "PASSWORD_HASH=$2b$12$abcdefghijklmnopqrstuvwx\npassword_hash=$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA\npasswordValue=correcthorsebattery\n<password>correcthorsebattery</password>\n--password correcthorsebattery\npassword => correcthorsebattery\nAuthorization: Digest username=\"u\", response=\"abcdef1234567890abcdef1234567890\"\n";
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in ["$2b$12$abcdefghijklmnopqrstuvwx", "c2FsdA$aGFzaA", "correcthorsebattery", "abcdef1234567890abcdef1234567890"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let out = redacted(&pieces);
+        assert!(!out.contains("correcthorsebattery") && !out.contains("c2FsdA$aGFzaA"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_gate2_neighbours_are_not_redacted() {
+        let text = "password: string\npassword: required\npasswordValue: string\nlet password = get_password();\nlet password = user_password;\npassword = config.db.password\npassword = examplePassword123\npassword = authentication\npassword = correct.horse.battery\npassword = aaaaaaaa\npassword=$DB_PASSWORD\npassword=********\ntoken = abcdefghijklmnopqrst\nBearer authentication is required\nBasic configuration guide\n--password <password>\n--password required\n--password --help\n<password>string</password>\nAuthorization: Digest username=\"u\", response=\"abc123\"\napi_key=example123456789\n";
+        assert_eq!(redacted(&[text.as_bytes()]), text);
+    }
+
+    #[test]
+    fn repeated_url_patterns_stay_linear() {
+        let started = std::time::Instant::now();
+        let short_scheme = "ab://u:".repeat(100_000);
+        assert_eq!(redacted(&[short_scheme.as_bytes()]), short_scheme);
+        let long_scheme = "https://user:".repeat(50_000);
+        assert_eq!(redacted(&[long_scheme.as_bytes()]), long_scheme);
+        let bad_host = "ab://u:pa/@h:zz".repeat(20_000);
+        assert_eq!(redacted(&[bad_host.as_bytes()]), bad_host);
+        let long_bad_host = format!("{}pa/{}{}:b\n", "ab://u:".repeat(200), "@".repeat(100), "a".repeat(4000));
+        assert_eq!(redacted(&[long_bad_host.as_bytes()]), long_bad_host);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
     }
 
     #[test]

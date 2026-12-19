@@ -14,16 +14,20 @@ published version.
   chunks. Covered shapes are the provider token prefixes listed in
   `docs/security.md` (including generic `sk-`, `hf_`, `npm_` and
   `ya29.`), private-key blocks including lower-case markers,
-  `Authorization` bearer, basic and token values and bare bearer/basic
-  credential shapes, passwords in URL userinfo including
-  protocol-relative URLs, and secret-named assignments including
-  camelCase keys such as `accessToken` and `clientSecret` and
-  explicit password values; the replacement is the fixed marker
-  `[redacted]`. Value scanning is bounded to a short prefix and a
-  decided long value is swallowed whole, so repeated assignment
+  `Authorization` bearer, basic, token and `ApiKey` values, a Digest
+  `response` parameter and bare bearer/basic credential shapes,
+  passwords in URL userinfo including protocol-relative URLs, and
+  secret-named assignments, XML element text and `--flag` values
+  including camelCase keys such as `accessToken`, `clientSecret` and
+  `passwordValue`, explicit password values including crypt-style
+  hashes, and `=>` and `:=` separators; the replacement is the fixed
+  marker `[redacted]`. Value scanning is bounded to a short prefix, a
+  decided long value is swallowed whole and URL authority scanning is
+  amortized across repeated triggers, so repeated assignment and URL
   patterns stay linear. Ordinary output such as counters, hashes,
-  short values, type annotations and prose is unchanged, and an
-  ordinary trailing word is released without waiting for more output.
+  short values, type annotations, prose and spaced-separator code
+  references is unchanged, and an ordinary trailing word is released
+  without waiting for more output.
   `LAJUSH_REDACT_SECRETS=off` restores exact output, and
   `lajush run --cap 0` remains an explicit uncut, unredacted stream.
   This is a safety net against accidental exposure into an agent
