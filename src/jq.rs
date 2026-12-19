@@ -2020,7 +2020,16 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 Err(exn) => match exn.get_err() {
                     Ok(e) => {
                         let _ = io.out.flush();
-                        let _ = writeln!(io.err, "jq: error (at {shown}): {e}");
+                        match e.into_val() {
+                            Val::TStr(text) | Val::BStr(text) => {
+                                let _ = write!(io.err, "jq: error (at {shown}): ");
+                                let _ = io.err.write_all(&text);
+                                let _ = writeln!(io.err);
+                            }
+                            other => {
+                                let _ = writeln!(io.err, "jq: error (at {shown}) (not a string): {}", compact_json(&other));
+                            }
+                        }
                         failed = true;
                         break;
                     }

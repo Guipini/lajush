@@ -238,6 +238,7 @@ JQ_CASES = [
     ["jq", "--seq", "-c", ".,halt", "seqrun.json"],
     ["jq", "--seq", "-c", ".,halt", "seqrun2.json"],
     ["jq", "--seq", "-c", 'if .==6 then error("x") else . end', "seqrun3.json"],
+    ["jq", "--seq", "-c", "error(1)", "seqrun.json"],
 ]
 YQ_SEQ_CASES = [
     (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
