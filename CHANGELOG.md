@@ -41,6 +41,19 @@ published version.
   are unchanged. Cold-path change only; no parity claim beyond the
   measured CI lanes.
 
+- The built-in `jq` (and `yq`) now follows jq for `--args` and
+  `--jsonargs`: the remaining non-option arguments are positional
+  string or JSON values instead of files (options after them are
+  still options, and `--` still ends option parsing), invalid JSON
+  for `--jsonargs` is the same usage error jq gives, and `$ARGS` is
+  always defined as `{positional, named}`, with `named` holding the
+  `--arg`/`--argjson` values (first value wins for a repeated name,
+  for `$name` and `named` alike). Only `-` followed by a letter or
+  `-` starts an option, as in jq, so `-1` is a filter, file or
+  positional value instead of an unknown option. Previously both
+  options were unknown and `$ARGS` was not defined. The GNU differential test compares
+  these cases against native `jq`.
+
 - On Linux, a clean `lajush run` now proves its worker alone from the
   bounded children tree instead of scanning every process in `/proc`:
   the one-shot CLI marks itself a child subreaper before the worker

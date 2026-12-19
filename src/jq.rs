@@ -44,6 +44,8 @@ struct Options {
     from_file: bool,
     /// `--arg` / `--argjson` values, with their `$` names.
     vars: Vec<(String, Val)>,
+    /// `--args` / `--jsonargs` values, for `$ARGS.positional`.
+    positional: Vec<Val>,
     filter: Option<String>,
     files: Vec<String>,
 }
@@ -120,17 +122,39 @@ fn ascii_escaped(json: &[u8]) -> Vec<u8> {
     out
 }
 
+/// @param a: one argument. @returns whether jq treats it as an option.
+fn is_option(a: &str) -> bool {
+    if !a.starts_with('-') {
+        return false;
+    }
+    match a.as_bytes().get(1) {
+        Some(byte) => byte.is_ascii_alphabetic() || *byte == b'-',
+        None => false,
+    }
+}
+
 /// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
     let mut i = 0;
     let mut options_end = false;
+    let mut positional_json: Option<bool> = None;
     while i < args.len() {
         let a = args[i];
         i += 1;
-        if options_end || !a.starts_with('-') || a == "-" {
+        if options_end || !is_option(a) {
             if o.filter.is_none() {
                 o.filter = Some(a.to_owned());
+            } else if let Some(json) = positional_json {
+                let value = if json {
+                    match jaq_json::read::parse_single(a.as_bytes()) {
+                        Ok(parsed) => parsed,
+                        Err(_) => return Err("invalid JSON text passed to --jsonargs".to_owned()),
+                    }
+                } else {
+                    Val::from(a.to_owned())
+                };
+                o.positional.push(value);
             } else {
                 o.files.push(a.to_owned());
             }
@@ -147,6 +171,8 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 return Ok(o);
             }
             "--from-file" => o.from_file = true,
+            "--args" => positional_json = Some(false),
+            "--jsonargs" => positional_json = Some(true),
             "--null-input" => o.null_input = true,
             "--slurp" => o.slurp = true,
             "--raw-output" => o.raw_output = true,
@@ -172,15 +198,24 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                     return Err(format!("{a} takes two parameters (e.g. {a} varname value)"));
                 };
                 i += 2;
-                let value = if a == "--arg" {
-                    Val::from((*value).to_owned())
-                } else {
-                    match jaq_json::read::parse_single(value.as_bytes()) {
-                        Ok(parsed) => parsed,
-                        Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                let name = format!("${name}");
+                let mut seen = false;
+                for (existing, _) in &o.vars {
+                    if existing == &name {
+                        seen = true;
                     }
-                };
-                o.vars.push((format!("${name}"), value));
+                }
+                if !seen {
+                    let value = if a == "--arg" {
+                        Val::from((*value).to_owned())
+                    } else {
+                        match jaq_json::read::parse_single(value.as_bytes()) {
+                            Ok(parsed) => parsed,
+                            Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                        }
+                    };
+                    o.vars.push((name, value));
+                }
             }
             _ if a.starts_with("--") => return Err(format!("Unknown option {a}")),
             _ => {
@@ -217,6 +252,22 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
         }
     }
     Ok(o)
+}
+
+/// @param o: parsed options. @returns `$ARGS` as jq defines it.
+fn args_value(o: &Options) -> Val {
+    let mut named = jaq_json::Map::default();
+    let mut seen: Vec<&str> = Vec::new();
+    for (name, value) in &o.vars {
+        if !seen.contains(&name.as_str()) {
+            seen.push(name);
+            named.insert(Val::from(name.trim_start_matches('$').to_owned()), value.clone());
+        }
+    }
+    let mut args = jaq_json::Map::default();
+    args.insert(Val::from("positional".to_owned()), o.positional.clone().into_iter().collect());
+    args.insert(Val::from("named".to_owned()), Val::obj(named));
+    Val::obj(args)
 }
 
 /// @param io: streams. @param message: error text.
@@ -352,6 +403,8 @@ Options:\n\
   -f, --from-file FILE      read the filter from FILE\n\
       --arg NAME VALUE      set $NAME to the string VALUE\n\
       --argjson NAME JSON   set $NAME to the JSON value\n\
+      --args                remaining arguments are positional strings\n\
+      --jsonargs            remaining arguments are positional JSON\n\
       --tab                 use tabs for indentation\n\
       --indent N            use N spaces for indentation\n\
   -V, --version             display version information and exit\n\
@@ -445,7 +498,13 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let names: Vec<&str> = o.vars.iter().map(|(n, _)| n.as_str()).collect();
+    let mut names: Vec<&str> = Vec::new();
+    for (name, _) in &o.vars {
+        if name != "$ARGS" {
+            names.push(name);
+        }
+    }
+    names.push("$ARGS");
     let filter = match Compiler::default().with_funs(funs).with_global_vars(names).compile(modules) {
         Ok(f) => f,
         Err(errors) => {
@@ -468,7 +527,13 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         styles: jaq_json::write::Styles::default(),
         sep_space: !flat,
     };
-    let vars: Vec<Val> = o.vars.iter().map(|(_, v)| v.clone()).collect();
+    let mut vars: Vec<Val> = Vec::new();
+    for (name, value) in &o.vars {
+        if name != "$ARGS" {
+            vars.push(value.clone());
+        }
+    }
+    vars.push(args_value(&o));
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
     let mut documents = 0;
@@ -575,6 +640,37 @@ mod tests {
         assert!(super::parse(&["--unbuffered", "."], false).unwrap().unbuffered);
         assert_eq!(super::ascii_escaped("{\"hé\":\"😀\"}".as_bytes()), b"{\"h\\u00e9\":\"\\ud83d\\ude00\"}");
         assert_eq!(super::ascii_escaped(b"plain"), b"plain");
+    }
+
+    #[test]
+    fn args_and_jsonargs_parse() {
+        let o = super::parse(&["-n", "$ARGS", "--args", "a", "b"], false).unwrap();
+        assert_eq!(o.positional.len(), 2);
+        assert!(o.files.is_empty());
+        let o = super::parse(&["$ARGS.positional", "in.json", "--args", "z"], false).unwrap();
+        assert_eq!(o.files, vec!["in.json".to_owned()]);
+        assert_eq!(o.positional.len(), 1);
+        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "1", "--args", "a"], false).unwrap();
+        assert_eq!(o.positional.len(), 2);
+        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "notjson"], false).is_err());
+        let o = super::parse(&["-n", "--arg", "x", "1", "$ARGS", "--args", "a"], false).unwrap();
+        let text = format!("{:?}", super::args_value(&o));
+        assert!(text.contains("positional") && text.contains("named"), "{text}");
+        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3"], false).unwrap();
+        assert_eq!(o.positional.len(), 3);
+        assert!(o.files.is_empty());
+        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "-.5", "-9x"], false).unwrap();
+        assert_eq!(o.positional.len(), 3);
+        let o = super::parse(&["-n", "-1"], false).unwrap();
+        assert_eq!(o.filter.as_deref(), Some("-1"));
+        let o = super::parse(&[".", "-1"], false).unwrap();
+        assert_eq!(o.files, vec!["-1".to_owned()]);
+        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "--arg", "y", "z", "-2"], false).unwrap();
+        assert_eq!(o.positional.len(), 2);
+        assert!(super::parse(&["-n", "$ARGS", "--args", "-1", "-x"], false).is_err());
+        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "-1x"], false).is_err());
+        let o = super::parse(&["-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"], false).unwrap();
+        assert_eq!(o.vars.len(), 1);
     }
 
     #[test]
