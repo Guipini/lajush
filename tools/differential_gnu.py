@@ -168,6 +168,30 @@ JQ_CASES = [
     ["jq", "-cn", "--argjson", "x", "1+.5", "$x"],
     ["jq", "-cn", "--argjson", "x", "1NaN", "$x"],
     ["jq", "-cn", "--argjson", "x", '{"a":NaN,"a":Infinity}', "$x"],
+    ["jq", "-n", "--rawfile", "x", "txt.txt", "$x"],
+    ["jq", "-n", "--slurpfile", "x", "vals.json", "$ARGS"],
+    ["jq", "-cn", "--arg", "b", "1", "--rawfile", "a", "txt.txt", "--slurpfile", "c", "vals.json", "$ARGS"],
+    ["jq", "-cn", "--rawfile", "x", "empty.txt", "--slurpfile", "y", "empty.txt", "[$x, $y]"],
+    ["jq", "-n", "--rawfile", "x", "missing", "$x"],
+    ["jq", "-n", "--slurpfile", "x", "missing", "$x"],
+    ["jq", "-n", "--slurpfile", "x", "bad.json", "$x"],
+    ["jq", "-n", "--slurpfile", "x", "partial.json", "$x"],
+    ["jq", "-n", "--rawfile", "x", "tree", "$x"],
+    ["jq", "-n", "--slurpfile", "x", "tree", "$x"],
+    ["jq", "-n", "--rawfile", "x"],
+    ["jq", "-n", "--slurpfile"],
+    ["jq", "-cn", "--arg", "x", "first", "--rawfile", "x", "missing", "[$x, $ARGS]"],
+    ["jq", "-cn", "--rawfile", "x", "txt.txt", "--argjson", "x", "notjson", "$x"],
+    ["jq", "-cn", "--slurpfile", "x", "special.json", "$x"],
+    ["jq", "-cn", "--rawfile", "ARGS", "txt.txt", "$ARGS"],
+    ["jq", "-n", "--rawfile", "x", "-"],
+    ["jq", "-cn", "[$x, $ARGS]", "--args", "a", "--rawfile", "x", "txt.txt", "b"],
+    ["jq", "-n", "--rawfile", "x", "missing", "--bogus", "$x"],
+    ["jq", "--rawfile", "x", "missing", "--help"],
+    ["jq", "--rawfile", "x", "txt.txt", "$x", "in.json"],
+    ["jq", "-cn", "--rawfile", "x", "bin.dat", "$x"],
+    ["jq", "-n", "--rawfile", "x", "--", "$x"],
+    ["jq", "-cn", "--rawfile", "-x", "txt.txt", "$ARGS"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -284,6 +308,9 @@ def fixtures(folder):
     Path(folder, "adj2.json").write_text("1NaN")
     Path(folder, "awk.txt").write_text("a 1 x\nb 2 y\na 3 z\n")
     Path(folder, "awk.csv").write_text("a,1\nb,2\n")
+    Path(folder, "vals.json").write_text('1\n{"a": 2}\n"x"\n')
+    Path(folder, "empty.txt").write_text("")
+    Path(folder, "partial.json").write_text("1 2 garbage")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
