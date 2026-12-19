@@ -559,13 +559,20 @@ const DEFAULT_STYLES: [&str; 8] = ["0;90", "0;39", "0;39", "0;39", "0;32", "1;39
 /// @param env: `JQ_COLORS` value, if set. @returns styles and whether the value was rejected.
 fn color_styles(env: Option<&str>) -> ([String; 8], bool) {
     let mut styles: [String; 8] = DEFAULT_STYLES.map(str::to_owned);
-    let Some(env) = env.filter(|env| !env.is_empty()) else { return (styles, false) };
+    let env = match env {
+        Some(env) if !env.is_empty() => env,
+        _ => return (styles, false),
+    };
     let mut fields: Vec<&str> = env.split(':').collect();
     if fields.last() == Some(&"") {
         fields.pop();
     }
     for (at, field) in fields.iter().take(8).enumerate() {
-        if field.len() > 1024 || !field.bytes().all(|byte| byte.is_ascii_digit() || byte == b';') {
+        let mut field_ok = field.len() <= 1024;
+        for byte in field.bytes() {
+            field_ok = field_ok && (byte.is_ascii_digit() || byte == b';');
+        }
+        if !field_ok {
             return (DEFAULT_STYLES.map(str::to_owned), true);
         }
         styles[at] = (*field).to_owned();
@@ -594,7 +601,7 @@ fn json_token_end(json: &[u8], at: usize) -> usize {
         return json.len();
     }
     let mut i = at;
-    while i < json.len() && !matches!(json[i], b',' | b']' | b'}' | b' ' | b'\t' | b'\n' | b'\r') {
+    while i < json.len() && json[i] != b',' && json[i] != b']' && json[i] != b'}' && json[i] != b' ' && json[i] != b'\t' && json[i] != b'\n' && json[i] != b'\r' {
         i += 1;
     }
     i
@@ -603,7 +610,7 @@ fn json_token_end(json: &[u8], at: usize) -> usize {
 /// @param json: plain JSON. @param at: offset. @returns the offset past any whitespace.
 fn json_ws_end(json: &[u8], at: usize) -> usize {
     let mut i = at;
-    while i < json.len() && matches!(json[i], b' ' | b'\t' | b'\n' | b'\r') {
+    while i < json.len() && (json[i] == b' ' || json[i] == b'\t' || json[i] == b'\n' || json[i] == b'\r') {
         i += 1;
     }
     i
@@ -615,66 +622,61 @@ fn colorize(json: &[u8], styles: &[String; 8]) -> Vec<u8> {
     let mut stack: Vec<u8> = Vec::new();
     let mut i = 0;
     while i < json.len() {
-        match json[i] {
-            b'{' | b'[' => {
-                let open = json[i];
-                let close = if open == b'{' { b'}' } else { b']' };
-                let at = if open == b'{' { 6 } else { 5 };
-                let next = json_ws_end(json, i + 1);
-                style_start(&mut out, styles, at);
-                out.push(open);
-                if json.get(next) == Some(&close) {
-                    out.push(close);
-                    i = next + 1;
-                } else {
-                    stack.push(open);
-                    i += 1;
-                }
-                out.extend_from_slice(b"\x1b[0m");
-            }
-            b'}' | b']' | b',' | b':' => {
-                let at = if json[i] == b'}' || json[i] == b':' || stack.last() == Some(&b'{') { 6 } else { 5 };
-                style_start(&mut out, styles, at);
-                out.push(json[i]);
-                out.extend_from_slice(b"\x1b[0m");
-                if matches!(json[i], b'}' | b']') {
-                    stack.pop();
-                }
+        let byte = json[i];
+        if byte == b'{' || byte == b'[' {
+            let close = if byte == b'{' { b'}' } else { b']' };
+            let at = if byte == b'{' { 6 } else { 5 };
+            let next = json_ws_end(json, i + 1);
+            style_start(&mut out, styles, at);
+            out.push(byte);
+            if json.get(next) == Some(&close) {
+                out.push(close);
+                i = next + 1;
+            } else {
+                stack.push(byte);
                 i += 1;
             }
-            b' ' | b'\t' | b'\n' | b'\r' => {
-                let next = json_ws_end(json, i);
-                out.extend_from_slice(&json[i..next]);
-                i = next;
+            out.extend_from_slice(b"\x1b[0m");
+        } else if byte == b'}' || byte == b']' || byte == b',' || byte == b':' {
+            let at = if byte == b'}' || byte == b':' || stack.last() == Some(&b'{') { 6 } else { 5 };
+            style_start(&mut out, styles, at);
+            out.push(byte);
+            out.extend_from_slice(b"\x1b[0m");
+            if byte == b'}' || byte == b']' {
+                stack.pop();
             }
-            _ => {
-                let end = json_token_end(json, i);
-                let token = &json[i..end];
-                let key = stack.last() == Some(&b'{') && json.get(json_ws_end(json, end)) == Some(&b':');
-                let at = match token {
-                    b"null" => 0,
-                    b"false" => 1,
-                    b"true" => 2,
-                    _ if token.first() == Some(&b'"') => {
-                        if key { 7 } else { 4 }
-                    }
-                    _ => 3,
-                };
-                style_start(&mut out, styles, at);
-                match token {
-                    b"NaN" => {
-                        style_start(&mut out, styles, 0);
-                        out.extend_from_slice(b"null\x1b[0m\x1b[0m");
-                    }
-                    b"Infinity" => out.extend_from_slice(b"1.7976931348623157e+308\x1b[0m"),
-                    b"-Infinity" => out.extend_from_slice(b"-1.7976931348623157e+308\x1b[0m"),
-                    _ => {
-                        out.extend_from_slice(token);
-                        out.extend_from_slice(b"\x1b[0m");
-                    }
+            i += 1;
+        } else if byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r' {
+            let next = json_ws_end(json, i);
+            out.extend_from_slice(&json[i..next]);
+            i = next;
+        } else {
+            let end = json_token_end(json, i);
+            let token = &json[i..end];
+            let key = stack.last() == Some(&b'{') && json.get(json_ws_end(json, end)) == Some(&b':');
+            let at = match token {
+                b"null" => 0,
+                b"false" => 1,
+                b"true" => 2,
+                _ if token.first() == Some(&b'"') => {
+                    if key { 7 } else { 4 }
                 }
-                i = end;
+                _ => 3,
+            };
+            style_start(&mut out, styles, at);
+            match token {
+                b"NaN" => {
+                    style_start(&mut out, styles, 0);
+                    out.extend_from_slice(b"null\x1b[0m\x1b[0m");
+                }
+                b"Infinity" => out.extend_from_slice(b"1.7976931348623157e+308\x1b[0m"),
+                b"-Infinity" => out.extend_from_slice(b"-1.7976931348623157e+308\x1b[0m"),
+                _ => {
+                    out.extend_from_slice(token);
+                    out.extend_from_slice(b"\x1b[0m");
+                }
             }
+            i = end;
         }
     }
     out
@@ -2170,7 +2172,10 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     if bad_colors {
         let _ = writeln!(io.err, "Failed to set $JQ_COLORS");
     }
-    let no_color = io.env("NO_COLOR").is_some_and(|value| !value.is_empty());
+    let no_color = match io.env("NO_COLOR") {
+        Some(value) => !value.is_empty(),
+        None => false,
+    };
     let color = !o.monochrome_output && (o.color_output || (io.out_is_tty && !no_color));
     let code = if o.from_file {
         let file = o.filter.as_deref().unwrap_or(".");

@@ -465,12 +465,18 @@ impl Redactor {
                     self.csi = vec![0x1b, b'['];
                     Escape::Csi
                 }
-                (Escape::Start, b']' | b'P' | b'X' | b'^' | b'_') => Escape::Text,
+                (Escape::Start, b']') => Escape::Text,
+                (Escape::Start, b'P') => Escape::Text,
+                (Escape::Start, b'X') => Escape::Text,
+                (Escape::Start, b'^') => Escape::Text,
+                (Escape::Start, b'_') => Escape::Text,
                 (Escape::Start | Escape::Intermediate, 0x20..=0x2f) => Escape::Intermediate,
                 (Escape::Csi, 0x40..=0x7e) => {
-                    let keep = matches!(byte, b'm' | b'K')
-                        && self.csi.len() <= 1034
-                        && self.csi[2..].iter().all(|byte| byte.is_ascii_digit() || *byte == b';');
+                    let mut params_ok = true;
+                    for param in &self.csi[2..] {
+                        params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+                    }
+                    let keep = (byte == b'm' || byte == b'K') && self.csi.len() <= 1034 && params_ok;
                     if keep {
                         self.csi.push(byte);
                         let at = self.base + self.pending.len() + stripped.len();
@@ -502,7 +508,11 @@ impl Redactor {
 
     /// @param upto: stripped offset. @param out: receives kept sequences at or before it.
     fn take_escapes(&mut self, upto: usize, out: &mut Vec<u8>) {
-        while self.escapes.front().is_some_and(|(at, _)| *at <= upto) {
+        loop {
+            let Some(&(at, _)) = self.escapes.front() else { break };
+            if at > upto {
+                break;
+            }
             if let Some((_, sequence)) = self.escapes.pop_front() {
                 out.extend_from_slice(&sequence);
             }
@@ -511,7 +521,11 @@ impl Redactor {
 
     /// @param before: stripped offset; sequences before it are dropped.
     fn drop_escapes(&mut self, before: usize) {
-        while self.escapes.front().is_some_and(|(at, _)| *at < before) {
+        loop {
+            let Some(&(at, _)) = self.escapes.front() else { break };
+            if at >= before {
+                break;
+            }
             self.escapes.pop_front();
         }
     }
@@ -592,7 +606,11 @@ impl Redactor {
             State::Normal => self.scan(&mut out, true),
         }
         self.take_escapes(usize::MAX, &mut out);
-        if self.escape == Escape::Csi && self.csi.len() <= 1034 && self.csi[2..].iter().all(|byte| byte.is_ascii_digit() || *byte == b';') {
+        let mut params_ok = true;
+        for param in self.csi.get(2..).unwrap_or(&[]) {
+            params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+        }
+        if self.escape == Escape::Csi && self.csi.len() <= 1034 && params_ok {
             out.extend_from_slice(&self.csi);
         }
         self.escape = Escape::None;
@@ -603,7 +621,11 @@ impl Redactor {
     /// @param out: receives redacted bytes; @param to: pending bytes before this offset go out.
     fn emit(&mut self, out: &mut Vec<u8>, to: usize) {
         let mut pos = 0;
-        while self.escapes.front().is_some_and(|(at, _)| *at <= self.base + to) {
+        loop {
+            let Some(&(at, _)) = self.escapes.front() else { break };
+            if at > self.base + to {
+                break;
+            }
             let Some((at, sequence)) = self.escapes.pop_front() else { break };
             let rel = at.saturating_sub(self.base).min(to);
             if rel > pos {

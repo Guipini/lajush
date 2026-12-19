@@ -1,7 +1,5 @@
-//! A frame for the smaller in-process commands (`cmp`, `rev`, `xxd`, …): one
-//! function per command takes the arguments and an [`Io`] (standard
-//! streams, files named relative to the shell's folder, `/dev/*` names) and
-//! returns the exit status. [`tool!`] makes the brush builtin around it.
+//! A frame for smaller in-process commands (`cmp`, `rev`, `xxd`, …), whose
+//! functions take arguments and an [`Io`] and return the exit status.
 
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
@@ -76,15 +74,18 @@ impl Io<'_> {
     }
 }
 
-/// Runs `run` with the context's streams; a write to a closed pipe gives
-/// [`BROKEN_PIPE_STATUS`].
+/// @param context: execution context. @param args: command arguments.
+/// @param run: command function; a closed pipe gives [`BROKEN_PIPE_STATUS`].
 pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[&str], run: fn(&mut Io, &[&str]) -> u8) -> u8 {
     let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(f) as Box<dyn Read>) };
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let mut io = Io {
         out: BufWriter::with_capacity(64 * 1024, Box::new(context.stdout())),
-        out_is_tty: context.try_fd(OpenFiles::STDOUT_FD).is_some_and(|file| file.is_terminal()),
+        out_is_tty: match context.try_fd(OpenFiles::STDOUT_FD) {
+            Some(file) => file.is_terminal(),
+            None => false,
+        },
         err: Box::new(context.stderr()),
         stdin: Box::new(context.stdin()),
         open_device: &open_device,
