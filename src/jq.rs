@@ -825,6 +825,10 @@ enum SeqFrame {
     ObjSep,
 }
 
+/// Values read from json-seq, by end index, and failures by preceding value count.
+type SeqValues = Vec<(usize, Val)>;
+type Failures = Vec<(usize, String, u8)>;
+
 /// @param sorted: ascending indexes. @param bound: exclusive bound. @returns how many indexes are below it.
 fn sorted_before(sorted: &[usize], bound: usize) -> usize {
     let mut low = 0;
@@ -1055,7 +1059,7 @@ fn seq_place(
     data: &[u8],
     stack: &mut [SeqFrame],
     start: &mut Option<usize>,
-    values: &mut Vec<(usize, Val)>,
+    values: &mut SeqValues,
     errors: &mut Vec<(usize, String)>,
     end: usize,
     key_string: bool,
@@ -1095,7 +1099,7 @@ fn seq_place(
 }
 
 /// @param data: json-seq input bytes. @returns the values jq reads and its ignored parse errors, by stream position.
-fn seq_parse(data: &[u8]) -> (Vec<(usize, Val)>, Vec<(usize, String)>) {
+fn seq_parse(data: &[u8]) -> (SeqValues, Vec<(usize, String)>) {
     let mut values = Vec::new();
     let mut errors = Vec::new();
     let mut lines = Vec::new();
@@ -1597,7 +1601,7 @@ fn args_value(o: &Options) -> Val {
 
 /// @param io: streams. @param failures: failures by preceding value count. @param at: next failure.
 /// @param upto: print failures preceding at most this many values. @param status: first failure status.
-fn print_failures(io: &mut Io, failures: &[(usize, String, u8)], at: &mut usize, upto: usize, status: &mut u8) {
+fn print_failures(io: &mut Io, failures: &Failures, at: &mut usize, upto: usize, status: &mut u8) {
     while *at < failures.len() && failures[*at].0 <= upto {
         let (_, message, code) = &failures[*at];
         if *status == 0 {
@@ -1620,8 +1624,8 @@ fn usage(io: &mut Io, message: &str) -> u8 {
 
 /// @param io: streams and files. @param o: parsed options.
 /// @returns values with their error locations, and failures by how many values precede them.
-fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, u8)>) {
-    let mut failures: Vec<(usize, String, u8)> = Vec::new();
+fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Failures) {
+    let mut failures: Failures = Vec::new();
     let mut values: Vec<(Val, String)> = Vec::new();
     if o.null_input {
         return (vec![(Val::Null, "<unknown>".to_owned())], failures);
