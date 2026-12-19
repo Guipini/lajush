@@ -1,19 +1,20 @@
-//! A frame for the smaller in-process commands (`cmp`, `rev`, `xxd`, …): one
-//! function per command takes the arguments and an [`Io`] (standard
-//! streams, files named relative to the shell's folder, `/dev/*` names) and
-//! returns the exit status. [`tool!`] makes the brush builtin around it.
+//! A frame for smaller in-process commands (`cmp`, `rev`, `xxd`, …), whose
+//! functions take arguments and an [`Io`] and return the exit status.
 
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
 use brush_core::commands::ExecutionContext;
 use brush_core::extensions::ShellExtensions;
+use brush_core::openfiles::OpenFiles;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text};
 
 /// What a command reads and writes.
 pub(crate) struct Io<'a> {
     pub out: BufWriter<Box<dyn Write>>,
+    /// Whether standard output is a terminal, for colour defaults.
+    pub out_is_tty: bool,
     pub err: Box<dyn Write>,
     stdin: Box<dyn Read>,
     open_device: &'a dyn Fn(&str) -> Option<Box<dyn Read>>,
@@ -73,14 +74,18 @@ impl Io<'_> {
     }
 }
 
-/// Runs `run` with the context's streams; a write to a closed pipe gives
-/// [`BROKEN_PIPE_STATUS`].
+/// @param context: execution context. @param args: command arguments.
+/// @param run: command function; a closed pipe gives [`BROKEN_PIPE_STATUS`].
 pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[&str], run: fn(&mut Io, &[&str]) -> u8) -> u8 {
     let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(f) as Box<dyn Read>) };
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let mut io = Io {
         out: BufWriter::with_capacity(64 * 1024, Box::new(context.stdout())),
+        out_is_tty: match context.try_fd(OpenFiles::STDOUT_FD) {
+            Some(file) => file.is_terminal(),
+            None => false,
+        },
         err: Box::new(context.stderr()),
         stdin: Box::new(context.stdin()),
         open_device: &open_device,

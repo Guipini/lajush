@@ -8,6 +8,118 @@ published version.
 
 ### Added
 
+- The built-in `jq` (and `yq`) now follows jq for
+  `-C`/`--color-output` and `-M`/`--monochrome-output`: JSON output
+  is coloured byte for byte as current native jq colours it
+  (the placement jq 1.7 used differs), including
+  compact, pretty, tab and indent layouts, sorted keys, ASCII
+  output, raw and join output (a raw string is not coloured),
+  `--seq` prefixes, slurp and raw input, and NaN printed as a
+  doubly wrapped `null`. `-M` wins over `-C` in either order.
+  Without either option, output is coloured only when standard
+  output is a terminal and `NO_COLOR` is unset or empty, as in jq;
+  `TERM` does not change this. `JQ_COLORS` sets the eight styles
+  (null, false, true, number, string, array, object, key) with
+  jq's parsing: fields past the eighth are ignored, a field is digits
+  and semicolons, with no field length limit as in current jq,
+  and an invalid value
+  prints `Failed to set $JQ_COLORS` and the default styles are
+  used. `debug` now prints its compact `["DEBUG:", value]` line to
+  standard error, coloured when colour is on and following `-S`
+  and `-a`, and the `stderr` filter prints its input uncoloured,
+  as in jq; `halt_error` and runtime errors stay uncoloured.
+  `yq` colours its JSON output the same way and leaves YAML output
+  uncoloured. `debug` and `stderr` write to standard error as the
+  filter evaluates them, as in jq, so a generator that yields no
+  output streams its side effects instead of holding them in memory
+  until the next output, error or end of input. Secret redaction
+  now reads through colour sequences
+  in command output, so a coloured secret-named value is redacted
+  in the reply, the summary and the kept file, with the colour
+  sequences around it kept and the output cap counting the bytes
+  actually returned; one colour sequence is kept only while its
+  `JQ_COLORS` field is at most 131,070 digits and semicolons, so a
+  longer field loses its colour sequence in redacted output, and
+  other escape sequences are left out of
+  redacted output, as the cleaned output path already left them
+  out, and `lajush run --cap 0` remains an explicit uncut,
+  unredacted stream. Previously `-C` and `-M` were accepted and
+  changed nothing, and `debug` and `stderr` printed nothing. Known
+  gaps: there is no `--stream`, and `--stream-errors` is accepted
+  and changes nothing yet. The GNU differential test compares
+  these cases, including `JQ_COLORS` and `NO_COLOR` environments,
+  against native `jq` and checks `yq` colour output exactly.
+
+- The built-in `jq` (and `yq`) now follows jq for `--seq`
+  (application/json-seq): each JSON output is preceded by a record
+  separator, except a raw string output, input before the first
+  record separator is abandoned, and a parse error in the input is
+  reported as `ignoring parse error: ...` and parsing recovers from
+  it, with status 0 unless `-e` or a file error says otherwise.
+  With `-R` the input lines are read as before and only the output
+  is prefixed; `yq` reads YAML as before and prefixes its JSON
+  output (YAML output and a raw string are not prefixed). A filter
+  runtime error is reported and the remaining inputs still run, as
+  in jq, `halt` stops at once, `halt_error` prints its input to
+  standard error as jq does (a string as it is, null not at all,
+  any other value as compact JSON, so NaN prints as `null` and
+  Infinity clamped) and stops with the given
+  status, and a `--seq` parse error is printed in input order
+  around them. Previously `--seq` was accepted and
+  changed nothing, and `halt_error` printed nothing. Known gaps:
+  `--stream-errors` is accepted and changes nothing yet (jq emits stream-error values with `--stream`
+  or `--seq`), `--seq` does not reproduce jq's parsing depth limit,
+  a byte that is not UTF-8 inside a `--seq` string is kept as that
+  byte where jq writes U+FFFD, a lone low surrogate escape in a
+  `--seq` string is not turned into U+FFFD as jq does, and a missing
+  file in the middle of a `--seq` file list does not silently drop
+  the values after it as jq can. The GNU differential test compares
+  these cases against native `jq`, checks `yq --seq` output exactly,
+  and compares 250,000 `--seq` parse errors and 1,000,000 `--seq`
+  values across 1,000 files by checksum.
+
+- The built-in `jq` (and `yq`) now follows jq for `--rawfile` and
+  `--slurpfile`: `$NAME` is the file's string contents, or an array
+  of the JSON values in the file, and both appear in `$ARGS.named`
+  alongside `--arg`/`--argjson`. Files are read in argument order,
+  a repeated name keeps its first value and its later file is not
+  read, `-` is a literal file name rather than standard input, and
+  an unreadable file or invalid JSON in a `--slurpfile` is jq's
+  `Bad JSON in ...` error with status 2. Previously both options
+  were unknown. The GNU differential test compares these cases
+  against native `jq`.
+
+- Secret-shaped command output is redacted by default before it is
+  returned, summarised, kept in a complete-output file or echoed in a
+  `run_batch` command header, including a secret split across output
+  chunks. Covered shapes are the provider token prefixes listed in
+  `docs/security.md` (including generic `sk-`, `hf_`, `npm_` and
+  `ya29.`), private-key blocks including lower-case markers,
+  `Authorization` bearer, basic, token and `ApiKey` values, a Digest
+  `response` parameter and bare bearer/basic credential shapes,
+  passwords in URL userinfo including protocol-relative URLs, and
+  secret-named assignments (including backslash-escaped quoted
+  keys and values), XML element text and `--flag` values
+  including camelCase keys such as `accessToken`, `clientSecret` and
+  `passwordValue`, explicit password values including crypt-style
+  hashes, and `=>` and `:=` separators; the replacement is the fixed
+  marker `[redacted]`. Value scanning is bounded to a short prefix, a
+  decided long value is swallowed whole and URL authority scanning is
+  amortized across repeated triggers, so repeated assignment and URL
+  patterns stay linear. Ordinary output such as counters, hashes,
+  short values, type annotations, prose and spaced-separator code
+  references is unchanged; a trailing key-like word of at most 128
+  bytes, with a single backslash after it, may be held until the
+  next chunk or the end of the stream, because a later chunk could
+  complete it into a prefixed or
+  namespaced secret-named key, and is then released unchanged if it
+  does not.
+  `LAJUSH_REDACT_SECRETS=off` restores exact output, and
+  `lajush run --cap 0` remains an explicit uncut, unredacted stream.
+  This is a safety net against accidental exposure into an agent
+  context, not a guarantee: generic, encoded or otherwise uncovered
+  secret shapes can still pass, as `docs/security.md` states exactly.
+
 - A worker started for one call (`lajush run`) now spends its template
   shell on that call instead of cloning it first, and makes no copy
   for a next call that never comes. The session states the
@@ -31,6 +143,24 @@ published version.
   positional value instead of an unknown option. Previously both
   options were unknown and `$ARGS` was not defined. The GNU differential test compares
   these cases against native `jq`.
+
+- The built-in `jq` now reads JSON numbers as jq 1.7 reads them, in
+  the input, `--argjson` and `--jsonargs` alike: `-.5`, `.5`, `01`,
+  `+1`, `1.`, `NaN` and `Infinity` are numbers (nested too), a number
+  keeps jq's written form (`-1e3` reads back `-1E+3`, where it was
+  written back as read before), and hex or a bare `1e` is still an
+  error. Previously the strict JSON reader rejected every loose form
+  with a usage or parse error. Filter literals follow jq too (`.5`
+  and `1.` are numbers, `+1` and `NaN` are still errors); a negated
+  exponent literal in a filter (`-1e3`) still writes back `-1E+3`
+  where jq writes `-1000`, a filter subtraction that cancels a
+  fraction (`.5-.5`) still writes back `0.0` where jq writes `0`, `NaN|tojson`/`NaN|tostring` still keep
+  jaq's `NaN` spelling where jq writes `null`, and an `Infinity`
+  read from the input still compares equal to the largest finite
+  literal where jq keeps them apart on `==`. Numbers or literals
+  written together with no separator (`[1+.5]`, `1NaN`) are errors,
+  as in jq. The GNU differential
+  test compares these cases against native `jq`.
 
 - On Linux, a clean `lajush run` now proves its worker alone from the
   bounded children tree instead of scanning every process in `/proc`:
@@ -303,6 +433,17 @@ published version.
   only; no behaviour change.
 
 ### Changed
+
+- A worker now reads only the settings it uses
+  (`LAJUSH_FRAME_LIMIT`, `LAJUSH_DRAIN_MS` and
+  `LAJUSH_MAX_SHELL_TASKS`, with the same validation and defaults)
+  instead of the whole configuration, so worker start no longer pays
+  for settings only the caller uses, such as the output folder and
+  the processor count behind `LAJUSH_MAX_CALLS`. The CLI and server
+  still validate the whole configuration before a request runs, so a
+  bad value elsewhere is still the same error; containment, request
+  isolation and the warm worker paths are unchanged. Cold-path
+  change only, unreleased and absent from v0.0.10.
 
 - The binary no longer carries two datetime stacks: the direct `jiff`
   and `parse_datetime` dependencies now match the versions already in

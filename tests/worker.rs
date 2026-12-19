@@ -213,6 +213,13 @@ fn a_single_request_hint_still_serves_further_requests_fresh() {
 }
 
 #[test]
+fn a_worker_ignores_settings_it_does_not_use() {
+    let mut w = Worker::start(&[("LAJUSH_OUTPUT_CAP", "zzz"), ("LAJUSH_MAX_CALLS", "many")]);
+    let r = w.run(1, "echo still here");
+    assert_eq!((r.out(), r.exit), ("still here\n".into(), 0));
+}
+
+#[test]
 fn exit_ends_the_request_not_the_worker() {
     let mut w = Worker::start(&[]);
     assert_eq!(w.run(1, "exit 3").exit, 3);

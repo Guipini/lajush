@@ -163,6 +163,2012 @@ pub fn sweep(files: &OutputFiles) {
     }
 }
 
+/// What replaces a secret in output.
+const REDACTED: &[u8] = b"[redacted]";
+
+/// Longest value prefix scanned to decide a match; a decided long value is
+/// swallowed whole, so scanning stays bounded however long the value is.
+const MAX_DECIDE: usize = 128;
+
+/// Longest key or scheme looked back over for an assignment or URL.
+const MAX_KEY: usize = 128;
+
+/// Longest run of spaces held or scanned around a separator or scheme.
+const MAX_SPACES: usize = 1024;
+
+/// Longest URL userinfo held undecided while waiting for its `@`.
+const MAX_USERINFO: usize = 4096;
+
+/// @param b: one byte.
+fn key_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+/// @param b: one byte.
+fn alnum_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+}
+
+/// @param b: one byte.
+fn alnum_underscore_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// @param b: one byte.
+fn token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
+}
+
+/// @param b: one byte.
+fn upper_digit_byte(b: u8) -> bool {
+    b.is_ascii_uppercase() || b.is_ascii_digit()
+}
+
+/// @param b: one byte.
+fn auth_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'~' || b == b'+' || b == b'/' || b == b'=' || b == b'-'
+}
+
+/// @param b: one byte.
+fn google_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+/// @param b: one byte.
+fn value_byte(b: u8) -> bool {
+    !(b == b' '
+        || b == b'\t'
+        || b == b'\r'
+        || b == b'\n'
+        || b == b'"'
+        || b == b'\''
+        || b == b'`'
+        || b == b','
+        || b == b';'
+        || b == b'}'
+        || b == b']'
+        || b == b')'
+        || b == b'<'
+        || b == b'>'
+        || b == b'|'
+        || b == b'('
+        || b == b'['
+        || b == b'{')
+}
+
+/// @param b: one byte.
+fn hash_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'$' || b == b'.' || b == b'/' || b == b'=' || b == b',' || b == b'+' || b == b'-' || b == b'_'
+}
+
+/// @param bytes: bytes to count; @param ok: byte test.
+fn count_run(bytes: &[u8], ok: fn(u8) -> bool) -> usize {
+    count_run_limited(bytes, ok, usize::MAX)
+}
+
+/// @param bytes: bytes to count; @param ok: byte test; @param limit: most counted.
+fn count_run_limited(bytes: &[u8], ok: fn(u8) -> bool, limit: usize) -> usize {
+    let mut n = 0;
+    while n < bytes.len() && n < limit && ok(bytes[n]) {
+        n += 1;
+    }
+    n
+}
+
+/// One provider prefix: prefix, least run after it, run byte test, exact run.
+type Prefix = (&'static [u8], usize, fn(u8) -> bool, bool);
+
+/// Where the redactor is in a stream.
+#[derive(Clone, Copy, Default)]
+enum State {
+    #[default]
+    Normal,
+    PrivateKey,
+    Swallow(fn(u8) -> bool),
+    SwallowQuote(u8, bool, u8),
+}
+
+/// How a value was introduced, for false-positive exceptions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ValueContext {
+    Strict,
+    Typed,
+    SpacedEquals,
+}
+
+/// One authority scan already done, in stream coordinates.
+#[derive(Clone, Copy)]
+struct AuthorityScan {
+    from: usize,
+    end: usize,
+    last_at: Option<usize>,
+    first_colon: Option<usize>,
+    value_len: usize,
+    value_digits: bool,
+}
+
+/// Host validity after an `@`, updated one byte at a time.
+#[derive(Clone, Copy)]
+struct HostState {
+    name_len: usize,
+    name_ok: bool,
+    has_dot: bool,
+    local_ok: bool,
+    in_port: bool,
+    port_len: usize,
+    port_ok: bool,
+}
+
+impl Default for HostState {
+    fn default() -> Self {
+        Self { name_len: 0, name_ok: true, has_dot: false, local_ok: true, in_port: false, port_len: 0, port_ok: true }
+    }
+}
+
+impl HostState {
+    /// @param b: one host byte, not `@`, `/` or a delimiter.
+    fn note(&mut self, b: u8) {
+        if self.in_port {
+            self.port_len += 1;
+            self.port_ok &= b.is_ascii_digit();
+        } else if b == b':' {
+            self.in_port = true;
+        } else {
+            self.name_ok &= b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_');
+            self.has_dot |= b == b'.';
+            self.local_ok &= self.name_len < 9 && b.eq_ignore_ascii_case(&b"localhost"[self.name_len]);
+            self.name_len += 1;
+        }
+    }
+
+    fn valid(&self) -> bool {
+        if self.name_len == 0 || !self.name_ok {
+            return false;
+        }
+        if self.in_port && (self.port_len == 0 || !self.port_ok) {
+            return false;
+        }
+        if self.has_dot || self.in_port {
+            return true;
+        }
+        self.name_len == 9 && self.local_ok
+    }
+}
+
+/// The `@` search after a slash in a URL password, in stream coordinates.
+/// Bytes before `end` were examined once; `valid` holds finalized hosts.
+#[derive(Default)]
+struct UserinfoScan {
+    start: usize,
+    end: usize,
+    valid: Vec<usize>,
+    valid_from: usize,
+    seg_at: Option<usize>,
+    host: HostState,
+    active: bool,
+}
+
+impl UserinfoScan {
+    /// @param pos: stream position of the byte; @param b: one scanned byte.
+    fn note(&mut self, pos: usize, b: u8) {
+        match b {
+            b'@' => {
+                self.seg_at = Some(pos);
+                self.host = HostState::default();
+            }
+            b'/' => self.finish_segment(),
+            _ => {
+                if self.seg_at.is_some() {
+                    self.host.note(b);
+                }
+            }
+        }
+    }
+
+    fn finish_segment(&mut self) {
+        if let Some(at) = self.seg_at.take()
+            && self.host.valid()
+        {
+            self.valid.push(at);
+        }
+        self.host = HostState::default();
+    }
+
+    /// @param from: authority start; @param end: slash before the search.
+    fn chosen(&mut self, from: usize, end: usize) -> Option<usize> {
+        while self.valid_from < self.valid.len() && self.valid[self.valid_from] <= end + 1 {
+            self.valid_from += 1;
+        }
+        if self.valid_from > 1024 && self.valid_from * 2 >= self.valid.len() {
+            self.valid.drain(..self.valid_from);
+            self.valid_from = 0;
+        }
+        let limit = from + MAX_USERINFO;
+        if let Some(at) = self.seg_at
+            && at > end + 1
+            && at <= limit
+            && self.host.valid()
+        {
+            return Some(at);
+        }
+        let slice = &self.valid[self.valid_from..];
+        let (mut lo, mut hi) = (0, slice.len());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if slice[mid] <= limit {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo > 0 && slice[lo - 1] > end + 1 { Some(slice[lo - 1]) } else { None }
+    }
+}
+
+/// One match decision at a position in the pending bytes.
+enum Hit {
+    No,
+    Maybe(usize),
+    Yes { keep_until: usize, end: usize, extra: &'static [u8], then: State },
+}
+
+/// One key marker decision: no marker, a marker that more bytes may
+/// complete, or a marker ending at the given offset.
+enum Marker {
+    No,
+    Maybe,
+    Yes(usize),
+}
+
+/// @param text: text to redact; @param redact: whether redaction is on.
+pub(crate) fn redact_text(text: &str, redact: bool) -> String {
+    if !redact {
+        return text.to_owned();
+    }
+    let mut redactor = Redactor::default();
+    let mut out = redactor.feed(text.as_bytes());
+    out.extend_from_slice(&redactor.end());
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A streaming redactor for high-confidence credential shapes in one stream.
+/// A tail more bytes could complete into a shape is held back, bounded above.
+#[derive(Default)]
+pub(crate) struct Redactor {
+    pending: Vec<u8>,
+    prev: Option<u8>,
+    state: State,
+    base: usize,
+    /// Colour sequences held for reinsertion, by stripped-stream offset.
+    escapes: std::collections::VecDeque<(usize, Vec<u8>)>,
+    /// Where the stripper is inside an escape sequence.
+    escape: Escape,
+    /// The colour sequence being read, when it may be kept.
+    csi: Vec<u8>,
+    authority_scan: Option<AuthorityScan>,
+    userinfo_scan: UserinfoScan,
+}
+
+impl Redactor {
+    /// @param bytes: the next output bytes.
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut stripped = Vec::with_capacity(bytes.len());
+        self.strip_escapes(bytes, &mut stripped);
+        self.feed_stripped(&stripped)
+    }
+
+    /// @param bytes: output bytes. @param stripped: bytes with escape sequences left out.
+    fn strip_escapes(&mut self, bytes: &[u8], stripped: &mut Vec<u8>) {
+        for &byte in bytes {
+            self.escape = match (self.escape, byte) {
+                (Escape::Start, b'[') => {
+                    self.csi = vec![0x1b, b'['];
+                    Escape::Csi
+                }
+                (Escape::Start, b']') => Escape::Text,
+                (Escape::Start, b'P') => Escape::Text,
+                (Escape::Start, b'X') => Escape::Text,
+                (Escape::Start, b'^') => Escape::Text,
+                (Escape::Start, b'_') => Escape::Text,
+                (Escape::Start | Escape::Intermediate, 0x20..=0x2f) => Escape::Intermediate,
+                (Escape::Csi, 0x40..=0x7e) => {
+                    let mut params_ok = true;
+                    for param in &self.csi[2..] {
+                        params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+                    }
+                    let keep = (byte == b'm' || byte == b'K') && self.csi.len() <= 131072 && params_ok;
+                    if keep {
+                        self.csi.push(byte);
+                        let at = self.base + self.pending.len() + stripped.len();
+                        let sequence = std::mem::take(&mut self.csi);
+                        self.escapes.push_back((at, sequence));
+                    } else {
+                        self.csi.clear();
+                    }
+                    Escape::None
+                }
+                (Escape::Csi, _) => {
+                    if self.csi.len() <= 131072 {
+                        self.csi.push(byte);
+                    }
+                    Escape::Csi
+                }
+                (Escape::Text, 0x07) | (Escape::TextEsc, _) => Escape::None,
+                (Escape::Text, 0x1b) => Escape::TextEsc,
+                (Escape::Text, _) => Escape::Text,
+                (Escape::Start | Escape::Intermediate, _) => Escape::None,
+                (Escape::None, 0x1b) => Escape::Start,
+                (Escape::None, _) => {
+                    stripped.push(byte);
+                    Escape::None
+                }
+            };
+        }
+    }
+
+    /// @param upto: stripped offset. @param out: receives kept sequences at or before it.
+    fn take_escapes(&mut self, upto: usize, out: &mut Vec<u8>) {
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at > upto {
+                break;
+            }
+            if let Some((_, sequence)) = self.escapes.pop_front() {
+                out.extend_from_slice(&sequence);
+            }
+        }
+    }
+
+    /// @param before: stripped offset; sequences before it are dropped.
+    fn drop_escapes(&mut self, before: usize) {
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at >= before {
+                break;
+            }
+            self.escapes.pop_front();
+        }
+    }
+
+    /// @param bytes: the next output bytes, escape sequences already left out.
+    fn feed_stripped(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if matches!(self.state, State::Normal)
+            && self.escapes.is_empty()
+            && self.pending.is_empty()
+            && !has_alpha(bytes)
+            && !bytes.contains(&b'-')
+            && !bytes.contains(&b'/')
+            && !bytes.contains(&b'<')
+        {
+            if let Some(last) = bytes.last() {
+                self.prev = Some(*last);
+            }
+            self.base += bytes.len();
+            return bytes.to_vec();
+        }
+        let mut out = Vec::new();
+        let mut bytes = bytes;
+        if let State::Swallow(ok) = self.state {
+            let n = count_run(bytes, ok);
+            self.base += n;
+            self.drop_escapes(self.base);
+            if n == bytes.len() {
+                if n > 0 {
+                    self.prev = Some(b'0');
+                }
+                return out;
+            }
+            self.state = State::Normal;
+            self.prev = Some(b'0');
+            bytes = &bytes[n..];
+        }
+        if let State::SwallowQuote(quote, escaped, tail) = self.state {
+            match find_closing(bytes, quote, escaped, tail) {
+                None => {
+                    if !bytes.is_empty() {
+                        self.prev = Some(b'0');
+                    }
+                    self.state = State::SwallowQuote(quote, escaped, tail_run(bytes, tail));
+                    self.base += bytes.len();
+                    self.drop_escapes(self.base);
+                    return out;
+                }
+                Some((_, resume)) => {
+                    self.base += resume;
+                    self.drop_escapes(self.base);
+                    if escaped {
+                        out.push(b'\\');
+                    }
+                    out.push(quote);
+                    self.prev = Some(quote);
+                    self.state = State::Normal;
+                    bytes = &bytes[resume..];
+                }
+            }
+        }
+        self.pending.extend_from_slice(bytes);
+        if matches!(self.state, State::PrivateKey) {
+            self.process_key(&mut out);
+        } else {
+            self.scan(&mut out, false);
+        }
+        out
+    }
+
+    pub(crate) fn end(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        match self.state {
+            State::Swallow(_) | State::SwallowQuote(..) => self.state = State::Normal,
+            State::PrivateKey => {
+                self.clear_pending();
+                self.state = State::Normal;
+            }
+            State::Normal => self.scan(&mut out, true),
+        }
+        self.take_escapes(usize::MAX, &mut out);
+        let mut params_ok = true;
+        for param in self.csi.get(2..).unwrap_or(&[]) {
+            params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+        }
+        if self.escape == Escape::Csi && self.csi.len() <= 131072 && params_ok {
+            out.extend_from_slice(&self.csi);
+        }
+        self.escape = Escape::None;
+        self.csi.clear();
+        out
+    }
+
+    /// @param out: receives redacted bytes; @param to: pending bytes before this offset go out.
+    fn emit(&mut self, out: &mut Vec<u8>, to: usize) {
+        let mut pos = 0;
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at > self.base + to {
+                break;
+            }
+            let Some((at, sequence)) = self.escapes.pop_front() else { break };
+            let rel = at.saturating_sub(self.base).min(to);
+            if rel > pos {
+                out.extend_from_slice(&self.pending[pos..rel]);
+                pos = rel;
+            }
+            out.extend_from_slice(&sequence);
+        }
+        if to > pos {
+            out.extend_from_slice(&self.pending[pos..to]);
+        }
+        if to > 0 {
+            self.prev = Some(self.pending[to - 1]);
+        }
+    }
+
+    /// @param n: pending bytes to drop from the front.
+    fn drain_pending(&mut self, n: usize) {
+        self.pending.drain(..n);
+        self.base += n;
+        self.drop_escapes(self.base);
+    }
+
+    fn clear_pending(&mut self) {
+        self.base += self.pending.len();
+        self.pending.clear();
+        self.drop_escapes(self.base);
+    }
+
+    /// @param out: receives redacted bytes; @param last: no more bytes will come.
+    fn scan(&mut self, out: &mut Vec<u8>, last: bool) {
+        while self.scan_once(out, last) {}
+    }
+
+    /// @param out: receives redacted bytes; @param last: no more bytes will come; returns whether to scan again.
+    fn scan_once(&mut self, out: &mut Vec<u8>, last: bool) -> bool {
+        let limit = if last { self.pending.len() } else { tail_hold(&self.pending).unwrap_or(self.pending.len()) };
+        let mut i = 0;
+        while i < limit {
+            i = next_trigger(&self.pending, i).min(limit);
+            if i >= limit {
+                break;
+            }
+            match self.hit(i, last) {
+                Hit::No => i += 1,
+                Hit::Maybe(hold) => {
+                    self.emit(out, hold);
+                    self.drain_pending(hold);
+                    return false;
+                }
+                Hit::Yes { keep_until, end, extra, then } => {
+                    self.emit(out, keep_until);
+                    out.extend_from_slice(REDACTED);
+                    self.prev = Some(b']');
+                    if !extra.is_empty() {
+                        out.extend_from_slice(extra);
+                        self.prev = extra.last().copied();
+                    }
+                    self.drain_pending(end);
+                    self.state = then;
+                    match then {
+                        State::Normal => return true,
+                        State::PrivateKey => {
+                            self.process_key(out);
+                            return false;
+                        }
+                        State::Swallow(ok) => {
+                            let n = count_run(&self.pending, ok);
+                            if n == self.pending.len() {
+                                self.clear_pending();
+                                self.prev = Some(b'0');
+                                return false;
+                            }
+                            self.drain_pending(n);
+                            self.state = State::Normal;
+                            self.prev = Some(b'0');
+                            return true;
+                        }
+                        State::SwallowQuote(quote, escaped, tail) => match find_closing(&self.pending, quote, escaped, tail) {
+                            None => {
+                                self.state = State::SwallowQuote(quote, escaped, tail_run(&self.pending, tail));
+                                self.clear_pending();
+                                self.prev = Some(b'0');
+                                return false;
+                            }
+                            Some((_, resume)) => {
+                                self.drain_pending(resume);
+                                if escaped {
+                                    out.push(b'\\');
+                                }
+                                out.push(quote);
+                                self.prev = Some(quote);
+                                self.state = State::Normal;
+                                return true;
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        self.emit(out, limit);
+        self.drain_pending(limit);
+        false
+    }
+
+    /// @param out: receives the private-key end line and what follows it.
+    fn process_key(&mut self, out: &mut Vec<u8>) {
+        let mut from = 0;
+        while let Some(rel) = find_ci(&self.pending[from..], b"-----end ") {
+            let start = from + rel;
+            match key_marker(&self.pending[start..], b"end") {
+                Marker::Yes(end) => {
+                    let line: Vec<u8> = self.pending[start..start + end].to_vec();
+                    self.drop_escapes(self.base + start);
+                    self.take_escapes(self.base + start, out);
+                    self.drain_pending(start + end);
+                    out.extend_from_slice(&line);
+                    self.prev = line.last().copied();
+                    self.state = State::Normal;
+                    self.scan(out, false);
+                    return;
+                }
+                Marker::Maybe => {
+                    self.drain_pending(start);
+                    return;
+                }
+                Marker::No => from = start + 1,
+            }
+        }
+        let mut hold = 0;
+        for n in (1..=8.min(self.pending.len())).rev() {
+            if b"-----end ".starts_with(&lower(&self.pending[self.pending.len() - n..])) {
+                hold = n;
+                break;
+            }
+        }
+        self.drain_pending(self.pending.len() - hold);
+    }
+
+    /// @param i: position to test; @param last: no more bytes will come.
+    fn hit(&mut self, i: usize, last: bool) -> Hit {
+        match self.pending[i] {
+            b'-' => match self.flag_value(i, last) {
+                Hit::No => self.private_begin(i, last),
+                hit => hit,
+            },
+            b'<' => self.xml_value(i, last),
+            b'/' => self.protocol_relative(i, last),
+            b'=' | b':' => self.assignment_or_url(i, last),
+            b'a' | b'A' => match self.authorization(i, last) {
+                Hit::No if self.pending[i] == b'A' => self.provider(i, last),
+                hit => hit,
+            },
+            b'b' | b'B' => self.bare_auth(i, last),
+            b'g' => self.provider(i, last),
+            b'h' => self.provider(i, last),
+            b'n' => self.provider(i, last),
+            b'r' => self.provider(i, last),
+            b's' => self.provider(i, last),
+            b'x' => self.provider(i, last),
+            b'y' => self.provider(i, last),
+            _ => Hit::No,
+        }
+    }
+
+    /// @param i: position to test.
+    fn boundary(&self, i: usize) -> bool {
+        let prev = if i > 0 { Some(self.pending[i - 1]) } else { self.prev };
+        match prev {
+            None => true,
+            Some(p) => !p.is_ascii_alphanumeric() && p != b'_' && p != b'-',
+        }
+    }
+
+    /// @param i: position to test.
+    fn loose_boundary(&self, i: usize) -> bool {
+        let prev = if i > 0 { Some(self.pending[i - 1]) } else { self.prev };
+        match prev {
+            None => true,
+            Some(p) => !p.is_ascii_alphanumeric(),
+        }
+    }
+
+    /// @param i: position of the marker; @param last: no more bytes will come.
+    fn private_begin(&self, i: usize, last: bool) -> Hit {
+        if !self.loose_boundary(i) {
+            return Hit::No;
+        }
+        match key_marker(&self.pending[i..], b"begin") {
+            Marker::Yes(end) => Hit::Yes { keep_until: i + end, end: i + end, extra: b"\n", then: State::PrivateKey },
+            Marker::Maybe if !last => Hit::Maybe(i),
+            _ => Hit::No,
+        }
+    }
+
+    /// @param i: position of the prefix; @param last: no more bytes will come.
+    fn provider(&self, i: usize, last: bool) -> Hit {
+        if !self.loose_boundary(i) {
+            return Hit::No;
+        }
+        const PREFIXES: &[Prefix] = &[
+            (b"github_pat_", 20, alnum_underscore_byte, false),
+            (b"ghp_", 20, alnum_byte, false),
+            (b"gho_", 20, alnum_byte, false),
+            (b"ghu_", 20, alnum_byte, false),
+            (b"ghs_", 20, alnum_byte, false),
+            (b"ghr_", 20, alnum_byte, false),
+            (b"glpat-", 20, token_byte, false),
+            (b"xoxb-", 10, token_byte, false),
+            (b"xoxp-", 10, token_byte, false),
+            (b"xoxa-", 10, token_byte, false),
+            (b"xoxr-", 10, token_byte, false),
+            (b"xoxs-", 10, token_byte, false),
+            (b"sk_live_", 16, alnum_byte, false),
+            (b"rk_live_", 16, alnum_byte, false),
+            (b"sk_test_", 16, alnum_byte, false),
+            (b"rk_test_", 16, alnum_byte, false),
+            (b"sk-ant-", 20, token_byte, false),
+            (b"sk-proj-", 20, token_byte, false),
+            (b"hf_", 20, alnum_byte, false),
+            (b"npm_", 20, alnum_byte, false),
+            (b"ya29.", 20, google_byte, false),
+            (b"AKIA", 16, upper_digit_byte, true),
+            (b"ASIA", 16, upper_digit_byte, true),
+            (b"AIza", 35, token_byte, true),
+            (b"sk-", 32, alnum_byte, false),
+        ];
+        let rest = &self.pending[i..];
+        for &(prefix, min, ok, exact) in PREFIXES {
+            if prefix[0] != rest[0] {
+                continue;
+            }
+            if rest.len() < prefix.len() {
+                if prefix.starts_with(rest) && !last {
+                    return Hit::Maybe(i);
+                }
+                continue;
+            }
+            if !rest.starts_with(prefix) {
+                continue;
+            }
+            let run = count_run_limited(&rest[prefix.len()..], ok, min + 1);
+            let at_end = i + prefix.len() + run == self.pending.len();
+            if exact {
+                if run >= min {
+                    return Hit::Yes { keep_until: i, end: i + prefix.len() + min, extra: b"", then: State::Swallow(ok) };
+                }
+                return if at_end && !last { Hit::Maybe(i) } else { Hit::No };
+            }
+            if run >= min {
+                let then = if at_end || run > min { State::Swallow(ok) } else { State::Normal };
+                return Hit::Yes { keep_until: i, end: i + prefix.len() + run, extra: b"", then };
+            }
+            return if at_end && !last { Hit::Maybe(i) } else { Hit::No };
+        }
+        Hit::No
+    }
+
+    /// @param i: position of the header name; @param last: no more bytes will come.
+    fn authorization(&self, i: usize, last: bool) -> Hit {
+        if !self.boundary(i) {
+            return Hit::No;
+        }
+        let word = b"authorization";
+        let rest = &self.pending[i..];
+        if rest.len() < word.len() {
+            return if word.starts_with(&lower(rest)) && !last { Hit::Maybe(i) } else { Hit::No };
+        }
+        if !rest[..word.len()].eq_ignore_ascii_case(word) {
+            return Hit::No;
+        }
+        let mut pos = i + word.len();
+        let spaces = count_spaces(&self.pending[pos..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        pos += spaces;
+        match self.pending.get(pos) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(b':') => pos += 1,
+            Some(_) => return Hit::No,
+        }
+        let spaces = count_spaces(&self.pending[pos..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        pos += spaces;
+        let Some((scheme, after)) = self.scheme(pos, true) else {
+            return if !last && self.scheme_prefix(pos, true) { Hit::Maybe(i) } else { Hit::No };
+        };
+        if scheme == b"digest" {
+            return self.digest_value(i, after, last);
+        }
+        self.auth_value(i, after, last, 8, false, scheme)
+    }
+
+    /// @param i: position of the scheme; @param last: no more bytes will come.
+    fn bare_auth(&self, i: usize, last: bool) -> Hit {
+        if !self.boundary(i) {
+            return Hit::No;
+        }
+        let Some((scheme, after)) = self.scheme(i, false) else {
+            return if !last && self.scheme_prefix(i, false) { Hit::Maybe(i) } else { Hit::No };
+        };
+        self.auth_value(i, after, last, if scheme == b"basic" { 8 } else { 16 }, true, scheme)
+    }
+
+    /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
+    fn scheme(&self, pos: usize, token_scheme: bool) -> Option<(&'static [u8], usize)> {
+        let schemes: &[&[u8]] =
+            if token_scheme { &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"] } else { &[b"bearer", b"basic"] };
+        for &scheme in schemes {
+            let end = pos + scheme.len();
+            if end <= self.pending.len() && self.pending[pos..end].eq_ignore_ascii_case(scheme) {
+                return Some((scheme, end));
+            }
+        }
+        None
+    }
+
+    /// @param pos: position of the scheme; @param token_scheme: also accept the `token` scheme.
+    fn scheme_prefix(&self, pos: usize, token_scheme: bool) -> bool {
+        let schemes: &[&[u8]] =
+            if token_scheme { &[b"bearer", b"basic", b"token", b"apikey", b"api-key", b"digest"] } else { &[b"bearer", b"basic"] };
+        let rest = &self.pending[pos..];
+        if rest.len() >= 7 {
+            return false;
+        }
+        let lowered = lower(rest);
+        for scheme in schemes {
+            if scheme.starts_with(&lowered) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// @param start: match start for holding; @param after: just past the scheme; @param last: no more bytes; @param min: least value length; @param strict: prose-safe value shape; @param scheme: the auth scheme.
+    fn auth_value(&self, start: usize, after: usize, last: bool, min: usize, strict: bool, scheme: &[u8]) -> Hit {
+        match self.pending.get(after) {
+            None => return if last { Hit::No } else { Hit::Maybe(start) },
+            Some(b' ' | b'\t') => {}
+            Some(_) => return Hit::No,
+        }
+        let spaces = count_spaces(&self.pending[after..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        let pos = after + spaces;
+        let run = count_run_limited(&self.pending[pos..], auth_byte, MAX_DECIDE + 1);
+        let value = &self.pending[pos..pos + run];
+        let at_end = pos + run == self.pending.len();
+        let truncated = run > MAX_DECIDE;
+        let ok = run >= min && !prose_word(value) && (!strict || auth_shape(value, scheme));
+        if ok {
+            let then = if at_end || truncated { State::Swallow(auth_byte) } else { State::Normal };
+            return Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then };
+        }
+        if at_end && !last && run <= MAX_DECIDE { Hit::Maybe(start) } else { Hit::No }
+    }
+
+    /// @param start: match start for holding; @param after: just past `Digest`; @param last: no more bytes will come.
+    fn digest_value(&self, start: usize, after: usize, last: bool) -> Hit {
+        match self.pending.get(after) {
+            None => return if last { Hit::No } else { Hit::Maybe(start) },
+            Some(b' ' | b'\t') => {}
+            Some(_) => return Hit::No,
+        }
+        let mut pos = after + count_spaces(&self.pending[after..]);
+        loop {
+            if pos - start > MAX_USERINFO {
+                return Hit::No;
+            }
+            pos += count_spaces(&self.pending[pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b'\n' | b'\r') => return Hit::No,
+                Some(_) => {}
+            }
+            let name_start = pos;
+            while pos < self.pending.len() && pos - name_start < 64 && (key_byte(self.pending[pos]) && self.pending[pos] != b'.') {
+                pos += 1;
+            }
+            if pos == name_start {
+                return Hit::No;
+            }
+            let name = &self.pending[name_start..pos];
+            pos += count_spaces(&self.pending[pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b'=') => pos += 1,
+                Some(_) => return Hit::No,
+            }
+            pos += count_spaces(&self.pending[pos..]);
+            if pos == self.pending.len() && !last {
+                return Hit::Maybe(start);
+            }
+            let quoted = matches!(self.pending.get(pos), Some(b'"' | b'\''));
+            let (value_start, value_end, next_pos) = if quoted {
+                let quote = self.pending[pos];
+                let limit = (pos + 1 + MAX_USERINFO).min(self.pending.len());
+                match find_closing(&self.pending[pos + 1..limit], quote, false, 0) {
+                    Some((at, _)) => (pos + 1, pos + 1 + at, pos + 1 + at + 1),
+                    None => return if !last && limit == self.pending.len() { Hit::Maybe(start) } else { Hit::No },
+                }
+            } else {
+                let run = count_run_limited(&self.pending[pos..], value_byte, MAX_DECIDE + 1);
+                (pos, pos + run, pos + run)
+            };
+            if name.eq_ignore_ascii_case(b"response") {
+                let run = (value_end - value_start).min(MAX_DECIDE + 1);
+                let value = &self.pending[value_start..value_start + run];
+                let truncated = value_end - value_start > MAX_DECIDE;
+                if value_ok(value, truncated, false, quoted, ValueContext::Strict, None) {
+                    let then = if quoted {
+                        if truncated {
+                            State::SwallowQuote(
+                                self.pending[value_start - 1],
+                                false,
+                                tail_run(&self.pending[value_start..value_start + run], 0),
+                            )
+                        } else {
+                            State::Normal
+                        }
+                    } else if value_end == self.pending.len() || truncated {
+                        State::Swallow(value_byte)
+                    } else {
+                        State::Normal
+                    };
+                    let end = if quoted && truncated { value_start + run } else { value_end };
+                    return Hit::Yes { keep_until: value_start, end, extra: b"", then };
+                }
+                if value_end == self.pending.len() && !last && run <= MAX_DECIDE {
+                    return Hit::Maybe(start);
+                }
+                return Hit::No;
+            }
+            if !quoted && value_end == self.pending.len() && !last {
+                return Hit::Maybe(start);
+            }
+            pos = next_pos + count_spaces(&self.pending[next_pos..]);
+            match self.pending.get(pos) {
+                None => return if last { Hit::No } else { Hit::Maybe(start) },
+                Some(b',') => pos += 1,
+                Some(b'\n' | b'\r') => return Hit::No,
+                Some(_) => return Hit::No,
+            }
+        }
+    }
+
+    /// @param i: position of the separator; @param last: no more bytes will come.
+    fn assignment_or_url(&mut self, i: usize, last: bool) -> Hit {
+        match self.assignment(i, last) {
+            Hit::No if self.pending[i] == b':' => {
+                let rest = &self.pending[i + 1..];
+                if rest.starts_with(b"//") {
+                    return self.url(i, last);
+                }
+                if rest.is_empty() {
+                    return self.url(i, last);
+                }
+                if rest == b"/" {
+                    return self.url(i, last);
+                }
+                Hit::No
+            }
+            hit => hit,
+        }
+    }
+
+    /// @param i: position of the `:` in `://`; @param last: no more bytes will come.
+    fn url(&mut self, i: usize, last: bool) -> Hit {
+        let mut start = i;
+        while start > 0 && i - start < 64 && scheme_byte(self.pending[start - 1]) {
+            start -= 1;
+        }
+        let scheme = &self.pending[start..i];
+        if scheme.len() < 2 || !scheme[0].is_ascii_alphabetic() || (start > 0 && scheme_byte(self.pending[start - 1])) {
+            return Hit::No;
+        }
+        if i + 3 > self.pending.len() {
+            return if last { Hit::No } else { Hit::Maybe(start) };
+        }
+        self.authority(start, i + 3, last)
+    }
+
+    /// @param i: position of the first `/`; @param last: no more bytes will come.
+    fn protocol_relative(&mut self, i: usize, last: bool) -> Hit {
+        let prev = if i > 0 { Some(self.pending[i - 1]) } else { self.prev };
+        let open = match prev {
+            None => true,
+            Some(p) => {
+                p == b' '
+                    || p == b'\t'
+                    || p == b'\r'
+                    || p == b'\n'
+                    || p == b'"'
+                    || p == b'\''
+                    || p == b'('
+                    || p == b'['
+                    || p == b'{'
+                    || p == b'='
+                    || p == b';'
+                    || p == b','
+                    || p == b'<'
+            }
+        };
+        if !open {
+            return Hit::No;
+        }
+        match self.pending.get(i + 1) {
+            None => {
+                if last {
+                    Hit::No
+                } else {
+                    Hit::Maybe(i)
+                }
+            }
+            Some(b'/') => self.authority(i, i + 2, last),
+            Some(_) => Hit::No,
+        }
+    }
+
+    /// @param start: match start for holding; @param from: first authority byte; @param last: no more bytes will come.
+    fn authority(&mut self, start: usize, from: usize, last: bool) -> Hit {
+        let base = self.base;
+        let from_s = base + from;
+        let mut scan = match self.authority_scan {
+            Some(scan) if scan.from == from_s => scan,
+            _ => AuthorityScan { from: from_s, end: from_s, last_at: None, first_colon: None, value_len: 0, value_digits: true },
+        };
+        while scan.end < base + self.pending.len()
+            && scan.end - from_s <= MAX_USERINFO + 320
+            && !authority_delimiter(self.pending[scan.end - base])
+        {
+            let b = self.pending[scan.end - base];
+            if b == b'@' {
+                scan.last_at = Some(scan.end);
+            }
+            match scan.first_colon {
+                None if b == b':' => scan.first_colon = Some(scan.end),
+                Some(colon) if scan.end > colon => {
+                    scan.value_len += 1;
+                    scan.value_digits &= b.is_ascii_digit();
+                }
+                _ => {}
+            }
+            scan.end += 1;
+        }
+        self.authority_scan = Some(scan);
+        let end = scan.end - base;
+        if end == self.pending.len() && !last && end - from <= MAX_USERINFO + 320 {
+            return Hit::Maybe(start);
+        }
+        if let Some(at_s) = scan.last_at {
+            return match scan.first_colon {
+                Some(colon_s) if colon_s < at_s && colon_s + 1 < at_s && at_s - from_s <= MAX_USERINFO => {
+                    Hit::Yes { keep_until: colon_s - base + 1, end: at_s - base, extra: b"", then: State::Normal }
+                }
+                _ => Hit::No,
+            };
+        }
+        if end == self.pending.len() || end - from > MAX_USERINFO + 320 || self.pending[end] != b'/' {
+            return Hit::No;
+        }
+        let Some(colon_s) = scan.first_colon else {
+            return Hit::No;
+        };
+        if colon_s == from_s || scan.value_len == 0 || scan.value_digits {
+            return Hit::No;
+        }
+        let scan_start_s = base + end + 1;
+        let reuse = self.userinfo_scan.active && self.userinfo_scan.start <= scan_start_s && scan_start_s <= self.userinfo_scan.end;
+        if !reuse {
+            let mut valid = std::mem::take(&mut self.userinfo_scan.valid);
+            valid.clear();
+            self.userinfo_scan = UserinfoScan { start: scan_start_s, end: scan_start_s, valid, ..UserinfoScan::default() };
+            self.userinfo_scan.active = true;
+        }
+        while self.userinfo_scan.end < base + self.pending.len()
+            && self.userinfo_scan.end - from_s <= MAX_USERINFO + 320
+            && !userinfo_delimiter(self.pending[self.userinfo_scan.end - base])
+        {
+            let pos = self.userinfo_scan.end;
+            let b = self.pending[pos - base];
+            self.userinfo_scan.note(pos, b);
+            self.userinfo_scan.end += 1;
+        }
+        if self.userinfo_scan.end < base + self.pending.len() && userinfo_delimiter(self.pending[self.userinfo_scan.end - base]) {
+            self.userinfo_scan.finish_segment();
+        }
+        let scan_end_s = self.userinfo_scan.end;
+        if scan_end_s == base + self.pending.len() && !last && scan_end_s - from_s <= MAX_USERINFO + 320 {
+            return Hit::Maybe(start);
+        }
+        let Some(at_s) = self.userinfo_scan.chosen(from_s, base + end) else {
+            return Hit::No;
+        };
+        Hit::Yes { keep_until: colon_s - base + 1, end: at_s - base, extra: b"", then: State::Normal }
+    }
+
+    /// @param i: position of the separator; @param last: no more bytes will come.
+    fn assignment(&self, i: usize, last: bool) -> Hit {
+        if self.pending[i] == b'=' && self.pending.get(i + 1) == Some(&b'=') {
+            return Hit::No;
+        }
+        if self.pending[i] == b'='
+            && i > 0
+            && (self.pending[i - 1] == b'=' || self.pending[i - 1] == b'!' || self.pending[i - 1] == b'<' || self.pending[i - 1] == b'>')
+        {
+            return Hit::No;
+        }
+        if self.pending[i] == b':' && self.pending.get(i + 1) == Some(&b':') {
+            return Hit::No;
+        }
+        let sep_len = if (self.pending[i] == b'=' && self.pending.get(i + 1) == Some(&b'>'))
+            || (self.pending[i] == b':' && self.pending.get(i + 1) == Some(&b'='))
+        {
+            2
+        } else {
+            1
+        };
+        let mut key_end = i;
+        let mut spaces_before = 0;
+        while key_end > 0 && matches!(self.pending[key_end - 1], b' ' | b'\t') && spaces_before <= MAX_SPACES {
+            key_end -= 1;
+            spaces_before += 1;
+        }
+        if spaces_before > MAX_SPACES {
+            return Hit::No;
+        }
+        if key_end > 0 && matches!(self.pending[key_end - 1], b'"' | b'\'') {
+            key_end -= 1;
+            if key_end > 0 && self.pending[key_end - 1] == b'\\' {
+                key_end -= 1;
+            }
+        }
+        let mut key_start = key_end;
+        while key_start > 0 && key_end - key_start < MAX_KEY && key_byte(self.pending[key_start - 1]) {
+            key_start -= 1;
+        }
+        if key_start == key_end {
+            return Hit::No;
+        }
+        let Some(explicit) = secret_key(&self.pending[key_start..key_end]) else {
+            return Hit::No;
+        };
+        let mut pos = i + sep_len;
+        let spaces = count_spaces(&self.pending[pos..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        pos += spaces;
+        let context = if self.pending[i] == b':' && sep_len == 1 {
+            if spaces > 0 { ValueContext::Typed } else { ValueContext::Strict }
+        } else if spaces_before > 0 || spaces > 0 {
+            ValueContext::SpacedEquals
+        } else {
+            ValueContext::Strict
+        };
+        self.value_at(key_start, pos, explicit, context, last)
+    }
+
+    /// @param key_start: match start for holding; @param pos: first value byte; @param explicit: password-named key; @param context: how the value was introduced; @param last: no more bytes will come.
+    fn value_at(&self, key_start: usize, mut pos: usize, explicit: bool, context: ValueContext, last: bool) -> Hit {
+        let escaped = self.pending.get(pos) == Some(&b'\\') && matches!(self.pending.get(pos + 1), Some(b'"' | b'\''));
+        if escaped {
+            pos += 1;
+        }
+        if let Some(&quote) = self.pending.get(pos)
+            && (quote == b'"' || quote == b'\'')
+        {
+            return self.quoted_value(key_start, pos + 1, quote, escaped, explicit, last);
+        }
+        let run = count_run_limited(&self.pending[pos..], value_byte, MAX_DECIDE + 1);
+        let value = &self.pending[pos..pos + run];
+        let at_end = pos + run == self.pending.len();
+        if at_end && !last && !value.is_empty() && value.len() < 7 && b"$argon2".starts_with(value) {
+            return Hit::Maybe(key_start);
+        }
+        let truncated = run > MAX_DECIDE;
+        let next = self.pending.get(pos + run).copied();
+        if value_ok(value, truncated, explicit, false, context, next) {
+            let argon = value.len() >= 7 && value[..7].eq_ignore_ascii_case(b"$argon2");
+            let then = if argon {
+                State::Swallow(hash_byte)
+            } else if at_end || truncated {
+                State::Swallow(value_byte)
+            } else {
+                State::Normal
+            };
+            return Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then };
+        }
+        if at_end && !last && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
+    }
+
+    /// @param key_start: match start for holding; @param pos: first value byte; @param quote: closing quote; @param escaped: closing quote is backslash-escaped; @param explicit: password-named key; @param last: no more bytes will come.
+    fn quoted_value(&self, key_start: usize, pos: usize, quote: u8, escaped: bool, explicit: bool, last: bool) -> Hit {
+        let limit = (pos + MAX_USERINFO).min(self.pending.len());
+        let (closing, value_end) = match find_closing(&self.pending[pos..limit], quote, escaped, 0) {
+            Some((at, _)) => (Some(pos + at), pos + at),
+            None => (None, limit),
+        };
+        let run = (value_end - pos).min(MAX_DECIDE + 1);
+        let value = &self.pending[pos..pos + run];
+        let truncated = value_end - pos > MAX_DECIDE;
+        if value_ok(value, truncated, explicit, true, ValueContext::Strict, None) {
+            return match closing {
+                Some(at) => Hit::Yes { keep_until: pos, end: at, extra: b"", then: State::Normal },
+                None => Hit::Yes {
+                    keep_until: pos,
+                    end: pos + run,
+                    extra: b"",
+                    then: State::SwallowQuote(quote, escaped, tail_run(&self.pending[pos..pos + run], 0)),
+                },
+            };
+        }
+        if closing.is_none() && !last && value_end == self.pending.len() && run <= MAX_DECIDE { Hit::Maybe(key_start) } else { Hit::No }
+    }
+
+    /// @param i: position of the first `-`; @param last: no more bytes will come.
+    fn flag_value(&self, i: usize, last: bool) -> Hit {
+        if self.pending.get(i + 1) != Some(&b'-') || !self.boundary(i) {
+            return Hit::No;
+        }
+        let name_start = i + 2;
+        let mut pos = name_start;
+        while pos < self.pending.len() && pos - name_start < MAX_KEY && key_byte(self.pending[pos]) && self.pending[pos] != b'.' {
+            pos += 1;
+        }
+        if pos == name_start {
+            return if pos == self.pending.len() && !last { Hit::Maybe(i) } else { Hit::No };
+        }
+        let name = &self.pending[name_start..pos];
+        let Some(explicit) = secret_key(name) else {
+            return if pos == self.pending.len() && !last { Hit::Maybe(i) } else { Hit::No };
+        };
+        match self.pending.get(pos) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(b'=') => return Hit::No,
+            Some(b' ' | b'\t') => {}
+            Some(_) => return Hit::No,
+        }
+        let spaces = count_spaces(&self.pending[pos..]);
+        if spaces > MAX_SPACES {
+            return Hit::No;
+        }
+        pos += spaces;
+        if pos == self.pending.len() {
+            return if last { Hit::No } else { Hit::Maybe(i) };
+        }
+        if self.pending[pos..].starts_with(b"--") && self.pending.get(pos + 2).is_some_and(u8::is_ascii_alphabetic) {
+            return Hit::No;
+        }
+        self.value_at(i, pos, explicit, ValueContext::Typed, last)
+    }
+
+    /// @param i: position of the `<`; @param last: no more bytes will come.
+    fn xml_value(&self, i: usize, last: bool) -> Hit {
+        match self.pending.get(i + 1) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(&b) if b.is_ascii_alphabetic() || b == b'_' => {}
+            Some(_) => return Hit::No,
+        }
+        let name_start = i + 1;
+        let mut pos = name_start;
+        while pos < self.pending.len() && pos - name_start < MAX_KEY && (key_byte(self.pending[pos]) || self.pending[pos] == b':') {
+            pos += 1;
+        }
+        let name = &self.pending[name_start..pos];
+        let segment = match find_byte_rev(name, b':') {
+            Some(at) => &name[at + 1..],
+            None => name,
+        };
+        if pos == self.pending.len() && !last {
+            return Hit::Maybe(i);
+        }
+        let Some(explicit) = secret_key(segment) else {
+            return Hit::No;
+        };
+        let mut p = pos;
+        while p < self.pending.len()
+            && (self.pending[p] == b' ' || self.pending[p] == b'\t' || self.pending[p] == b'\r' || self.pending[p] == b'\n')
+            && p - pos <= MAX_SPACES
+        {
+            p += 1;
+        }
+        match self.pending.get(p) {
+            None => return if last { Hit::No } else { Hit::Maybe(i) },
+            Some(b'>') => {}
+            Some(_) => return Hit::No,
+        }
+        let value_start = p + 1;
+        let limit = (value_start + MAX_USERINFO + 1).min(self.pending.len());
+        let closing = match find_byte(&self.pending[value_start..limit], b'<') {
+            Some(at) => value_start + at,
+            None => return if !last && limit == self.pending.len() { Hit::Maybe(i) } else { Hit::No },
+        };
+        let mut q = closing + 1;
+        if self.pending.get(q) != Some(&b'/') {
+            let incomplete = q == self.pending.len() && !last;
+            return if incomplete { Hit::Maybe(i) } else { Hit::No };
+        }
+        q += 1;
+        let close_start = q;
+        while q < self.pending.len() && q - close_start < MAX_KEY && (key_byte(self.pending[q]) || self.pending[q] == b':') {
+            q += 1;
+        }
+        if q == self.pending.len() && !last {
+            return Hit::Maybe(i);
+        }
+        let close_name = &self.pending[close_start..q];
+        let close_segment = match find_byte_rev(close_name, b':') {
+            Some(at) => &close_name[at + 1..],
+            None => close_name,
+        };
+        if !close_segment.eq_ignore_ascii_case(segment) {
+            return Hit::No;
+        }
+        while q < self.pending.len()
+            && (self.pending[q] == b' ' || self.pending[q] == b'\t' || self.pending[q] == b'\r' || self.pending[q] == b'\n')
+        {
+            q += 1;
+        }
+        match self.pending.get(q) {
+            None if !last => return Hit::Maybe(i),
+            Some(b'>') => {}
+            _ => return Hit::No,
+        }
+        let run = (closing - value_start).min(MAX_DECIDE + 1);
+        let value = &self.pending[value_start..value_start + run];
+        let truncated = closing - value_start > MAX_DECIDE;
+        if value_ok(value, truncated, explicit, false, ValueContext::Typed, None) {
+            Hit::Yes { keep_until: value_start, end: closing, extra: b"", then: State::Normal }
+        } else {
+            Hit::No
+        }
+    }
+}
+
+/// @param bytes: bytes to lower-case.
+fn lower(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        out.push(b.to_ascii_lowercase());
+    }
+    out
+}
+
+/// @param bytes: bytes to search for spaces and tabs.
+fn count_spaces(bytes: &[u8]) -> usize {
+    let mut n = 0;
+    while n < bytes.len() && n <= MAX_SPACES && matches!(bytes[n], b' ' | b'\t') {
+        n += 1;
+    }
+    n
+}
+
+/// @param bytes: bytes to search; @param want: byte to find.
+fn find_byte(bytes: &[u8], want: u8) -> Option<usize> {
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == want {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// @param bytes: bytes to search; @param want: byte to find from the end.
+fn find_byte_rev(bytes: &[u8], want: u8) -> Option<usize> {
+    let mut idx = bytes.len();
+    while idx > 0 {
+        idx -= 1;
+        if bytes[idx] == want {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+/// @param b: one byte.
+fn is_trigger(b: u8) -> bool {
+    b == b'-'
+        || b == b'<'
+        || b == b'/'
+        || b == b'='
+        || b == b':'
+        || b == b'a'
+        || b == b'A'
+        || b == b'b'
+        || b == b'B'
+        || b == b'g'
+        || b == b'h'
+        || b == b'n'
+        || b == b'r'
+        || b == b's'
+        || b == b'x'
+        || b == b'y'
+}
+
+/// @param bytes: bytes to search; @param quote: quote byte; @param escaped: closing quote carries one backslash; @param tail: backslash run before `bytes`, capped at two; returns value end and resume offsets.
+fn find_closing(bytes: &[u8], quote: u8, escaped: bool, tail: u8) -> Option<(usize, usize)> {
+    for i in 0..bytes.len() {
+        if bytes[i] != quote {
+            continue;
+        }
+        let mut run = 0;
+        while run < i && bytes[i - run - 1] == b'\\' {
+            run += 1;
+        }
+        let total = run + if run == i { usize::from(tail) } else { 0 };
+        if escaped && total == 1 {
+            return Some((i - run, i + 1));
+        }
+        if !escaped && total == 0 {
+            return Some((i, i + 1));
+        }
+    }
+    None
+}
+
+/// @param bytes: bytes just swallowed; @param tail: backslash run before them, capped at two.
+fn tail_run(bytes: &[u8], tail: u8) -> u8 {
+    let mut run = 0usize;
+    while run < bytes.len() && bytes[bytes.len() - run - 1] == b'\\' {
+        run += 1;
+    }
+    if run == bytes.len() {
+        run += usize::from(tail);
+    }
+    run.min(2) as u8
+}
+
+/// @param hay: bytes to search; @param needle: lower-case bytes to find.
+fn find_ci(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return None;
+    }
+    for i in 0..=hay.len() - needle.len() {
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// @param b: one byte.
+fn scheme_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')
+}
+
+/// @param pending: pending output bytes.
+fn tail_hold(pending: &[u8]) -> Option<usize> {
+    let mut end = pending.len();
+    let mut spaces = 0;
+    while end > 0 && matches!(pending[end - 1], b' ' | b'\t') && spaces <= MAX_SPACES {
+        end -= 1;
+        spaces += 1;
+    }
+    if spaces > MAX_SPACES {
+        return None;
+    }
+    if end > 0 && pending[end - 1] == b'\\' {
+        end -= 1;
+    }
+    if end > 0 && matches!(pending[end - 1], b'"' | b'\'') {
+        end -= 1;
+        if end > 0 && pending[end - 1] == b'\\' {
+            end -= 1;
+        }
+    }
+    let mut start = end;
+    while start > 0 && end - start < MAX_KEY && key_byte(pending[start - 1]) {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    if start > 0 && matches!(pending[start - 1], b'"' | b'\'') {
+        start -= 1;
+        if start > 0 && pending[start - 1] == b'\\' {
+            start -= 1;
+        }
+    }
+    Some(start)
+}
+
+/// @param bytes: from the marker start; @param word: `begin` or `end`.
+fn key_marker(bytes: &[u8], word: &[u8]) -> Marker {
+    let head = 5 + word.len() + 1;
+    for (idx, want) in b"-----".iter().chain(word).chain(b" ").enumerate() {
+        match bytes.get(idx) {
+            None => return Marker::Maybe,
+            Some(got) if got.eq_ignore_ascii_case(want) => {}
+            Some(_) => return Marker::No,
+        }
+    }
+    let rest = &bytes[head..];
+    let searched = &rest[..rest.len().min(48)];
+    let Some(rel) = find_ci(searched, b"private key") else {
+        let labelish = rest.len() <= 48 && label_bytes(rest);
+        return if labelish { Marker::Maybe } else { Marker::No };
+    };
+    if rel > 32 || !label_bytes(&rest[..rel]) || (rel > 0 && rest[rel - 1] != b' ') {
+        return Marker::No;
+    }
+    let mut pos = head + rel + b"private key".len();
+    if bytes[pos..].len() >= 6 && bytes[pos..pos + 6].eq_ignore_ascii_case(b" block") {
+        pos += 6;
+    } else if b" block".starts_with(&lower(&bytes[pos..])) && !bytes[pos..].is_empty() {
+        return Marker::Maybe;
+    }
+    if bytes[pos..].starts_with(b"-----") {
+        pos += 5;
+    } else if b"-----".starts_with(&bytes[pos..]) {
+        return Marker::Maybe;
+    } else {
+        return Marker::No;
+    }
+    if bytes[pos..].starts_with(b"\r\n") {
+        pos += 2;
+    } else if bytes[pos..].starts_with(b"\n") {
+        pos += 1;
+    }
+    Marker::Yes(pos)
+}
+
+/// @param bytes: label bytes to test.
+fn label_bytes(bytes: &[u8]) -> bool {
+    for &b in bytes {
+        if !b.is_ascii_alphabetic() && !b.is_ascii_digit() && b != b' ' {
+            return false;
+        }
+    }
+    true
+}
+
+/// @param bytes: one chunk of output.
+fn has_alpha(bytes: &[u8]) -> bool {
+    for b in bytes {
+        if b.is_ascii_alphabetic() {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param bytes: pending output; @param from: first offset to test.
+fn next_trigger(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() {
+        if is_trigger(bytes[i]) {
+            return i;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// @param b: one byte.
+fn authority_delimiter(b: u8) -> bool {
+    b == b' '
+        || b == b'\t'
+        || b == b'\r'
+        || b == b'\n'
+        || b == b'/'
+        || b == b'?'
+        || b == b'#'
+        || b == b'"'
+        || b == b'\''
+        || b == b'<'
+        || b == b'>'
+        || b == b'`'
+        || b == b'|'
+        || b == b')'
+        || b == b']'
+        || b == b'}'
+        || b == b';'
+        || b == b','
+}
+
+/// @param b: one byte.
+fn userinfo_delimiter(b: u8) -> bool {
+    b == b' '
+        || b == b'\t'
+        || b == b'\r'
+        || b == b'\n'
+        || b == b'?'
+        || b == b'#'
+        || b == b'"'
+        || b == b'\''
+        || b == b'<'
+        || b == b'>'
+        || b == b'`'
+        || b == b'|'
+        || b == b')'
+        || b == b']'
+        || b == b'}'
+        || b == b';'
+        || b == b','
+}
+
+/// Password-named assignment keywords, normalized with `_` separators.
+const PASSWORD_KEYWORDS: &[&[u8]] = &[
+    b"password",
+    b"passwd",
+    b"passphrase",
+    b"pwd",
+    b"password_hash",
+    b"passwd_hash",
+    b"passphrase_hash",
+    b"pwd_hash",
+    b"password_value",
+    b"passwd_value",
+    b"passphrase_value",
+    b"passwordvalue",
+];
+
+/// Other secret-named assignment keywords, normalized with `_` separators.
+const SECRET_KEYWORDS: &[&[u8]] = &[
+    b"secret",
+    b"token",
+    b"api_key",
+    b"apikey",
+    b"access_key",
+    b"private_key",
+    b"secret_key",
+    b"signing_key",
+    b"encryption_key",
+    b"master_key",
+    b"auth_key",
+    b"credential",
+    b"credentials",
+    b"authorization",
+    b"session",
+    b"session_id",
+    b"sessionid",
+    b"jwt",
+    b"client_secret",
+    b"access_token",
+    b"auth_token",
+    b"refresh_token",
+    b"id_token",
+    b"token_value",
+    b"secret_value",
+    b"api_key_value",
+    b"private_key_value",
+    b"access_key_value",
+    b"secret_key_value",
+    b"signing_key_value",
+    b"encryption_key_value",
+    b"master_key_value",
+    b"auth_key_value",
+    b"credential_value",
+    b"tokenvalue",
+    b"secretvalue",
+    b"apikeyvalue",
+];
+
+/// @param key: an assignment key.
+fn normalize_key(key: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(key.len() + 4);
+    for (idx, &b) in key.iter().enumerate() {
+        if b == b'-' || b == b'.' {
+            out.push(b'_');
+            continue;
+        }
+        if b.is_ascii_uppercase() && idx > 0 {
+            let prev = key[idx - 1];
+            let next_lower = key.get(idx + 1).is_some_and(u8::is_ascii_lowercase);
+            let mut boundary_case = prev.is_ascii_lowercase();
+            boundary_case = boundary_case || prev.is_ascii_digit();
+            boundary_case = boundary_case || (prev.is_ascii_uppercase() && next_lower);
+            if boundary_case && out.last() != Some(&b'_') {
+                out.push(b'_');
+            }
+        }
+        out.push(b.to_ascii_lowercase());
+    }
+    out
+}
+
+/// @param key: an assignment key; returns whether it names a password.
+fn secret_key(key: &[u8]) -> Option<bool> {
+    secret_key_normalized(&normalize_key(key))
+}
+
+/// @param normalized: a normalized assignment key; returns whether it names a password.
+fn secret_key_normalized(normalized: &[u8]) -> Option<bool> {
+    for (keywords, explicit) in [(PASSWORD_KEYWORDS, true), (SECRET_KEYWORDS, false)] {
+        for keyword in keywords {
+            if normalized == *keyword {
+                return Some(explicit);
+            }
+            if normalized.len() > keyword.len() && normalized.ends_with(keyword) {
+                let before = normalized[normalized.len() - keyword.len() - 1];
+                const BARE: &[&[u8]] = &[
+                    b"password",
+                    b"passwd",
+                    b"passphrase",
+                    b"secret",
+                    b"token",
+                    b"session",
+                    b"credential",
+                    b"credentials",
+                    b"authorization",
+                    b"apikey",
+                ];
+                let bare = BARE.contains(keyword);
+                if before == b'_' || (bare && normalized.len() - keyword.len() >= 2) {
+                    return Some(explicit);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// @param value: an authorization or assignment value.
+fn prose_word(value: &[u8]) -> bool {
+    const WORDS: &[&[u8]] = &[b"authentication", b"authorization", b"credentials", b"credential", b"password", b"token", b"secret"];
+    if type_word(value) {
+        return true;
+    }
+    for word in WORDS {
+        if value.eq_ignore_ascii_case(word) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a type or status word, not a credential.
+fn type_word(value: &[u8]) -> bool {
+    const WORDS: &[&[u8]] = &[
+        b"string",
+        b"str",
+        b"text",
+        b"boolean",
+        b"bool",
+        b"number",
+        b"integer",
+        b"int",
+        b"float",
+        b"double",
+        b"object",
+        b"array",
+        b"required",
+        b"optional",
+        b"none",
+        b"null",
+        b"true",
+        b"false",
+        b"undefined",
+        b"hidden",
+        b"masked",
+        b"unknown",
+        b"default",
+        b"enabled",
+        b"disabled",
+        b"present",
+        b"missing",
+        b"empty",
+        b"valid",
+        b"invalid",
+        b"expired",
+        b"revoked",
+        b"active",
+        b"inactive",
+        b"pending",
+        b"approved",
+        b"rejected",
+        b"success",
+        b"failed",
+        b"failure",
+        b"error",
+        b"warning",
+        b"info",
+        b"debug",
+        b"trace",
+        b"public",
+        b"private",
+        b"protected",
+        b"internal",
+        b"external",
+        b"primary",
+        b"secondary",
+        b"current",
+        b"previous",
+        b"next",
+        b"first",
+        b"second",
+        b"third",
+    ];
+    for word in WORDS {
+        if value.eq_ignore_ascii_case(word) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a value that names code, not a credential.
+fn code_ref_prefix(value: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[b"process.", b"config.", b"settings.", b"env.", b"os.environ", b"self.", b"this."];
+    let lowered = lower(value);
+    for prefix in PREFIXES {
+        if lowered.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a placeholder or code-reference value.
+fn placeholder_prefix(value: &[u8]) -> bool {
+    const PREFIXES: &[&[u8]] = &[b"example", b"sample", b"changeme", b"placeholder", b"your-", b"your_", b"xxxx", b"redacted"];
+    let lowered = lower(value);
+    if code_ref_prefix(value) {
+        return true;
+    }
+    for prefix in PREFIXES {
+        if lowered.starts_with(prefix) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param value: a crypt-style password hash, such as bcrypt or argon2id.
+fn hash_form(value: &[u8]) -> bool {
+    if value.len() < 16 || value[0] != b'$' || !value[1].is_ascii_alphanumeric() {
+        return false;
+    }
+    let mut dollars = 0;
+    for &b in value {
+        if b == b'$' {
+            dollars += 1;
+        }
+    }
+    dollars >= 3
+}
+
+/// @param value: an upper-case shell variable reference, such as `$DB_PASSWORD`.
+fn dollar_var(value: &[u8]) -> bool {
+    if value.len() < 2 || value[0] != b'$' || !(value[1].is_ascii_uppercase() || value[1] == b'_') {
+        return false;
+    }
+    for &b in &value[1..] {
+        if !b.is_ascii_uppercase() && !b.is_ascii_digit() && b != b'_' {
+            return false;
+        }
+    }
+    true
+}
+
+/// @param value: an authorization value; @param scheme: the auth scheme.
+fn auth_shape(value: &[u8], scheme: &[u8]) -> bool {
+    let (mut upper, mut lower_count, mut digit, mut punct) = (0usize, 0usize, false, false);
+    for &b in value {
+        upper += usize::from(b.is_ascii_uppercase());
+        lower_count += usize::from(b.is_ascii_lowercase());
+        digit |= b.is_ascii_digit();
+        punct |= !b.is_ascii_alphanumeric() && auth_byte(b);
+    }
+    if scheme == b"basic" {
+        let mut base64 = true;
+        for &b in value {
+            if !b.is_ascii_alphanumeric() && b != b'+' && b != b'/' && b != b'=' {
+                base64 = false;
+            }
+        }
+        if !base64 {
+            return false;
+        }
+        if value.len() >= 20 {
+            return true;
+        }
+        if digit {
+            return true;
+        }
+        if punct {
+            return true;
+        }
+        return upper >= 2 && lower_count >= 2;
+    }
+    if value.len() >= 20 {
+        return true;
+    }
+    if digit {
+        return true;
+    }
+    if punct {
+        return true;
+    }
+    upper >= 2 && lower_count >= 2
+}
+
+/// @param value: an assignment value prefix; @param truncated: value continues past the prefix; @param explicit: password-named key; @param quoted: value was quoted; @param context: how the value was introduced; @param next: byte after the value.
+fn value_ok(value: &[u8], truncated: bool, explicit: bool, quoted: bool, context: ValueContext, next: Option<u8>) -> bool {
+    if value.is_empty() {
+        return false;
+    }
+    let mut masked = true;
+    for &b in value {
+        masked &= b == b'*';
+    }
+    if masked {
+        return false;
+    }
+    if hash_form(value) {
+        return true;
+    }
+    if !truncated && dollar_var(value) {
+        return false;
+    }
+    if !quoted && next == Some(b'(') && ((identifier_like(value) && value.contains(&b'_')) || dotted_name(value)) {
+        return false;
+    }
+    let (mut letter, mut digit, mut upper, mut lower_count, mut punct, mut same) = (false, false, false, false, false, true);
+    for &b in value {
+        letter |= b.is_ascii_alphabetic();
+        digit |= b.is_ascii_digit();
+        upper |= b.is_ascii_uppercase();
+        lower_count |= b.is_ascii_lowercase();
+        punct |= !b.is_ascii_alphanumeric() && b != b'_';
+        same &= b == value[0];
+    }
+    if explicit {
+        match context {
+            ValueContext::Strict => {}
+            ValueContext::Typed => {
+                if !truncated && type_word(value) {
+                    return false;
+                }
+                if code_ref_prefix(value) {
+                    return false;
+                }
+            }
+            ValueContext::SpacedEquals => {
+                if !truncated && (prose_word(value) || same) {
+                    return false;
+                }
+                if placeholder_prefix(value) || dotted_name(value) {
+                    return false;
+                }
+                if !quoted && identifier_like(value) && value.contains(&b'_') {
+                    return false;
+                }
+            }
+        }
+        if value.len() >= 8 {
+            return true;
+        }
+        if value.len() >= 4 {
+            return punct || (digit && letter) || (upper && lower_count);
+        }
+        return value.len() == 3 && punct && (digit || letter);
+    }
+    if !truncated && (prose_word(value) || same) {
+        return false;
+    }
+    if placeholder_prefix(value) {
+        return false;
+    }
+    if context == ValueContext::SpacedEquals && !quoted && identifier_like(value) && value.contains(&b'_') {
+        return false;
+    }
+    if dotted_name(value) && !(context != ValueContext::SpacedEquals && value.len() >= 20) {
+        return false;
+    }
+    if value.len() < 10 {
+        return false;
+    }
+    if !letter {
+        return digit && value.len() >= 16;
+    }
+    if digit {
+        if value.len() >= 12 {
+            return true;
+        }
+        if upper {
+            return true;
+        }
+        return punct;
+    }
+    if value.len() >= 32 {
+        return true;
+    }
+    if value.len() >= 20 {
+        if upper && lower_count {
+            return true;
+        }
+        if punct {
+            return true;
+        }
+        if context != ValueContext::SpacedEquals {
+            return true;
+        }
+    }
+    if quoted && value.len() >= 16 {
+        return true;
+    }
+    quoted && value.len() >= 12 && ((upper && lower_count) || punct)
+}
+
+/// @param value: an assignment value.
+fn identifier_like(value: &[u8]) -> bool {
+    if value.is_empty() || !(value[0].is_ascii_alphabetic() || value[0] == b'_') {
+        return false;
+    }
+    for &b in value {
+        if !b.is_ascii_alphanumeric() && b != b'_' {
+            return false;
+        }
+    }
+    true
+}
+
+/// @param value: an assignment value.
+fn dotted_name(value: &[u8]) -> bool {
+    if !value.contains(&b'.') {
+        return false;
+    }
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (idx, &b) in value.iter().enumerate() {
+        if b == b'.' {
+            parts.push(&value[from..idx]);
+            from = idx + 1;
+        }
+    }
+    parts.push(&value[from..]);
+    for part in parts {
+        if part.is_empty() || !(part[0].is_ascii_alphabetic() || part[0] == b'_') {
+            return false;
+        }
+        for &b in part {
+            if !b.is_ascii_alphanumeric() && b != b'_' {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// One output stream, cleaned and capped at a fixed number of bytes.
 pub struct Capped {
     head: Vec<u8>,
@@ -175,6 +2181,7 @@ pub struct Capped {
     newlines: u64,
     last: Option<u8>,
     clean: Cleaner,
+    redact: Option<Redactor>,
     raw: Raw,
     /// The summary of a cut output, started once the output outgrows what a
     /// reply keeps (when there is a file to name).
@@ -194,7 +2201,7 @@ enum Raw {
 }
 
 impl Capped {
-    /// Keeps at most `cap` bytes (at least one), with no file for the rest.
+    /// @param cap: most bytes kept.
     pub fn new(cap: usize) -> Self {
         let head_cap = cap.max(1).div_ceil(2);
         Self {
@@ -206,6 +2213,7 @@ impl Capped {
             newlines: 0,
             last: None,
             clean: Cleaner::default(),
+            redact: Some(Redactor::default()),
             raw: Raw::Off,
             summary: None,
         }
@@ -217,11 +2225,36 @@ impl Capped {
         Self { raw: Raw::Held(Vec::new(), files.clone()), ..Self::new(cap) }
     }
 
-    /// Adds bytes the command wrote.
+    /// @param redact: whether secret-shaped output is redacted (the default).
+    pub fn redacting(mut self, redact: bool) -> Self {
+        if !redact {
+            self.redact = None;
+        }
+        self
+    }
+
+    /// @param bytes: bytes the command wrote.
     pub fn push(&mut self, bytes: &[u8]) {
         let mut clean = std::mem::take(&mut self.clean);
-        clean.feed(bytes, &mut |b| self.keep(b));
+        if let Some(mut redact) = self.redact.take() {
+            let cleaned = clean.feed(bytes);
+            let keep_raw = !matches!(self.raw, Raw::Off);
+            let emitted = redact.feed(&cleaned);
+            self.keep(&emitted);
+            let emitted = if keep_raw { emitted } else { Vec::new() };
+            self.redact = Some(redact);
+            self.clean = clean;
+            self.raw_push(&emitted);
+            return;
+        }
+        let cleaned = clean.feed(bytes);
+        self.keep(&cleaned);
         self.clean = clean;
+        self.raw_push(bytes);
+    }
+
+    /// @param bytes: bytes for the kept file, raw or redacted as configured.
+    fn raw_push(&mut self, bytes: &[u8]) {
         let over = self.total > (self.head_cap + self.tail_cap) as u64;
         match &mut self.raw {
             Raw::Held(held, _) => {
@@ -304,7 +2337,11 @@ impl Capped {
     /// Bytes after cleaning so far, cut or not, counting a line still held
     /// back for a carriage return that may overwrite it.
     pub fn total(&self) -> u64 {
-        self.total + self.clean.line.len() as u64
+        let pending = match &self.redact {
+            Some(redact) => redact.pending.len(),
+            None => 0,
+        };
+        self.total + self.clean.line.len() as u64 + pending as u64
     }
 
     /// Cleaned bytes held now; never more than the cap.
@@ -323,7 +2360,19 @@ impl Capped {
     /// cut and the file could be made.
     pub fn finish_kept(mut self) -> (String, Option<KeptFile>) {
         let mut clean = std::mem::take(&mut self.clean);
-        clean.end(&mut |b| self.keep(b));
+        if let Some(mut redact) = self.redact.take() {
+            let cleaned = clean.end();
+            let keep_raw = !matches!(self.raw, Raw::Off);
+            let mut emitted = redact.feed(&cleaned);
+            emitted.extend_from_slice(&redact.end());
+            self.keep(&emitted);
+            if keep_raw {
+                self.raw_push(&emitted);
+            }
+        } else {
+            let cleaned = clean.end();
+            self.keep(&cleaned);
+        }
         let dropped = self.total - self.held() as u64;
         if dropped > 0 {
             self.start_file();
@@ -722,32 +2771,53 @@ struct Cleaner {
 }
 
 impl Cleaner {
-    fn feed(&mut self, bytes: &[u8], out: &mut impl FnMut(&[u8])) {
-        // The common case, plain lines, goes out whole.
-        if self.escape == Escape::None && !self.cr && !bytes.iter().any(|&b| b == 0x1b || b == b'\r') {
-            match bytes.iter().rposition(|&b| b == b'\n') {
-                Some(i) if self.line.is_empty() => out(&bytes[..=i]),
-                Some(i) => {
+    /// @param bytes: the next output bytes.
+    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut plain = self.escape == Escape::None && !self.cr;
+        if plain {
+            for &b in bytes {
+                if b == 0x1b || b == b'\r' {
+                    plain = false;
+                    break;
+                }
+            }
+        }
+        if plain {
+            let mut last_newline = None;
+            for (idx, &b) in bytes.iter().enumerate() {
+                if b == b'\n' {
+                    last_newline = Some(idx);
+                }
+            }
+            if let Some(i) = last_newline {
+                if self.line.is_empty() {
+                    out.extend_from_slice(&bytes[..=i]);
+                } else {
                     self.line.extend_from_slice(&bytes[..=i]);
-                    out(&self.line);
+                    out.extend_from_slice(&self.line);
                     self.line.clear();
                 }
-                None => {}
             }
-            let rest = bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+            let rest = match last_newline {
+                Some(i) => i + 1,
+                None => 0,
+            };
             self.line.extend_from_slice(&bytes[rest..]);
         } else {
             for &b in bytes {
-                self.byte(b, out);
+                self.byte(b, &mut out);
             }
         }
         if self.escape == Escape::None && !self.cr && self.line.len() > LINE_HOLD {
-            out(&self.line);
+            out.extend_from_slice(&self.line);
             self.line.clear();
         }
+        out
     }
 
-    fn byte(&mut self, b: u8, out: &mut impl FnMut(&[u8])) {
+    /// @param b: one byte; @param out: cleaned bytes so far.
+    fn byte(&mut self, b: u8, out: &mut Vec<u8>) {
         const ESC: u8 = 0x1b;
         self.escape = match (self.escape, b) {
             (Escape::Start, b'[') => Escape::Csi,
@@ -766,13 +2836,14 @@ impl Cleaner {
         };
     }
 
-    fn plain(&mut self, b: u8, out: &mut impl FnMut(&[u8])) {
+    /// @param b: one byte; @param out: cleaned bytes so far.
+    fn plain(&mut self, b: u8, out: &mut Vec<u8>) {
         if self.cr {
             match b {
                 b'\n' => {
                     self.cr = false;
                     self.line.extend_from_slice(b"\r\n");
-                    out(&self.line);
+                    out.extend_from_slice(&self.line);
                     self.line.clear();
                     return;
                 }
@@ -788,19 +2859,16 @@ impl Cleaner {
             b'\r' => self.cr = true,
             b'\n' => {
                 self.line.push(b'\n');
-                out(&self.line);
+                out.extend_from_slice(&self.line);
                 self.line.clear();
             }
             _ => self.line.push(b),
         }
     }
 
-    /// Gives out the last line; a carriage return at the very end
-    /// overwrote nothing.
-    fn end(&mut self, out: &mut impl FnMut(&[u8])) {
+    fn end(&mut self) -> Vec<u8> {
         self.cr = false;
-        out(&self.line);
-        self.line.clear();
+        std::mem::take(&mut self.line)
     }
 }
 
@@ -1352,6 +3420,388 @@ mod tests {
         c.push(b"src/a.rs:1:error: x\n");
         assert_eq!(c.finish(), "src/a.rs:1:error: x\n");
         let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    /// @param pieces: output pieces fed one by one.
+    fn redacted(pieces: &[&[u8]]) -> String {
+        let mut redact = Redactor::default();
+        let mut out = Vec::new();
+        for piece in pieces {
+            out.extend_from_slice(&redact.feed(piece));
+        }
+        out.extend_from_slice(&redact.end());
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn secret_shapes_are_redacted() {
+        let github = format!("ghp_{}", "A1".repeat(18));
+        let fine = format!("github_pat_{}", "C3_".repeat(10));
+        let aws = format!("AKIA{}", "1234567890ABCDEF");
+        let stripe = format!("sk_live_{}", "a1".repeat(12));
+        let text = format!(
+            "a {github} b\n{fine}\n{aws}\n{stripe}\nAuthorization: Bearer abcDEF123456._-xyz\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\nBearer abcDEF1234567890\npostgres://user:Passw0rd123@db.example/app\nAPI_KEY=Abc123456789xyz\n{{\"password\": \"Abc123456789\"}}\n-----BEGIN RSA PRIVATE KEY-----\nMIIBfakefakefake1234567890\n-----END RSA PRIVATE KEY-----\ndone\n"
+        );
+        let out = redacted(&[text.as_bytes()]);
+        for secret in [
+            github.as_str(),
+            fine.as_str(),
+            aws.as_str(),
+            stripe.as_str(),
+            "abcDEF123456._-xyz",
+            "dXNlcjpwYXNzd29yZA==",
+            "abcDEF1234567890",
+            "Passw0rd123",
+            "Abc123456789xyz",
+            "Abc123456789",
+            "MIIBfakefakefake1234567890",
+        ] {
+            assert!(!out.contains(secret), "{secret} leaked in {out}");
+        }
+        assert!(out.contains("a [redacted] b"), "{out}");
+        assert!(out.contains("postgres://user:[redacted]@db.example/app"), "{out}");
+        assert!(out.contains("API_KEY=[redacted]"), "{out}");
+        assert!(out.contains("\"password\": \"[redacted]\""), "{out}");
+        assert!(out.contains("-----BEGIN RSA PRIVATE KEY-----\n[redacted]\n-----END RSA PRIVATE KEY-----\ndone"), "{out}");
+    }
+
+    #[test]
+    fn a_secret_split_across_chunks_is_redacted_at_every_split() {
+        let github = format!("ghp_{}", "A1".repeat(18));
+        let text = format!(
+            "x {github} y\nAPI_KEY=Abc123456789xyz\npostgres://user:Passw0rd123@db.example/app\nAuthorization: Bearer abcDEF1234567890\n-----BEGIN PRIVATE KEY-----\nMIIBfakefakefake1234567890\n-----END PRIVATE KEY-----\n"
+        );
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in [github.as_str(), "Abc123456789xyz", "Passw0rd123", "abcDEF1234567890", "MIIBfakefakefake1234567890"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let out = redacted(&pieces);
+        assert!(!out.contains(&github) && out.contains("[redacted]"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_output_is_not_redacted() {
+        let text = "token_count=123456789012\npassword: string\ntoken=abc123\nsha256=abcdef1234567890abcdef1234567890\nid=550e8400-e29b-41d4-a716-446655440000\ncommit da39a3ee5e6b4b0d3255bfef95601890afd80709\nBearer authentication is required\npk_live_1234567890abcdef\npassword = example123456\nhttps://example.com:8080/path\ngit@github.com:org/repo.git\nlet password = get_password();\nAuthorization: Bearer short\nmonkey=Abc123456789\nsession=abc\nerror: something failed\n";
+        assert_eq!(redacted(&[text.as_bytes()]), text);
+    }
+
+    #[test]
+    fn gate_cases_are_redacted() {
+        let hf = format!("hf_{}", "a1".repeat(12));
+        let npm = format!("npm_{}", "b2".repeat(12));
+        let google = format!("ya29.{}", "c3-".repeat(10));
+        let generic = format!("sk-{}", "d4".repeat(18));
+        let embedded = format!("x-ghp_{}", "E5".repeat(18));
+        let text = format!(
+            "{{\"accessToken\": \"Abc123456789xyz\", \"clientSecret\": \"Def4567890abc\", \"authToken\": \"Ghi7890123def\", \"refreshToken\": \"Jkl0123456ghi\", \"privateKey\": \"Mno3456789jkl\"}}\n{{\"password\": \"correcthorsebattery\"}}\npassword=P@ssw0rd!\npwd=Ab1!xy\nPASSWORD_HASH=abcdef1234567890\nBasic dXNlcjpwYXNz\n{hf}\n{npm}\n{google}\n{generic}\n{embedded}\nhttps://user:p@ssw0rd@db.example/app\nhttps://user:pa/ssw0rd@db.example/app\n//user:Passw0rd123@db.example/app\nhttps://user:Passw0rd123@db.example\n-----begin rsa private key-----\nMIIBfakefakefake1234567890\n-----end rsa private key-----\n{{\\\"password\\\": \\\"Abc123456789\\\"}}\n\"password\": \"correct horse battery\"\n"
+        );
+        let out = redacted(&[text.as_bytes()]);
+        for secret in [
+            "Abc123456789xyz",
+            "Def4567890abc",
+            "Ghi7890123def",
+            "Jkl0123456ghi",
+            "Mno3456789jkl",
+            "correcthorsebattery",
+            "P@ssw0rd!",
+            "Ab1!xy",
+            "abcdef1234567890",
+            "dXNlcjpwYXNz",
+            hf.as_str(),
+            npm.as_str(),
+            google.as_str(),
+            generic.as_str(),
+            "p@ssw0rd",
+            "pa/ssw0rd",
+            "Passw0rd123",
+            "MIIBfakefakefake1234567890",
+            "Abc123456789",
+            "correct horse battery",
+        ] {
+            assert!(!out.contains(secret), "{secret} leaked in {out}");
+        }
+        assert!(out.contains("https://user:[redacted]@db.example/app"), "{out}");
+        assert!(out.contains("//user:[redacted]@db.example/app"), "{out}");
+        assert!(out.contains("-----begin rsa private key-----\n[redacted]\n-----end rsa private key-----"), "{out}");
+    }
+
+    #[test]
+    fn gate_cases_split_across_chunks_are_redacted() {
+        let text = "{\"accessToken\": \"Abc123456789xyz\"}\n//user:Passw0rd123@db.example/app\n-----begin private key-----\nMIIBfakefakefake1234567890\n-----end private key-----\n";
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in ["Abc123456789xyz", "Passw0rd123", "MIIBfakefakefake1234567890"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let spaced = format!("API_KEY{}=Abc123456789xyz\n", " ".repeat(100));
+        let out = redacted(&[&spaced.as_bytes()[..107], &spaced.as_bytes()[107..]]);
+        assert!(!out.contains("Abc123456789xyz"), "{out}");
+        let long_value = format!("API_KEY={}1 rest\n", "a".repeat(600));
+        let pieces: Vec<&[u8]> = long_value.as_bytes().chunks(97).collect();
+        assert_eq!(redacted(&pieces), "API_KEY=[redacted] rest\n");
+        let long_userinfo = format!("https://user:{}@db.example/app\n", "P".repeat(1500));
+        let pieces: Vec<&[u8]> = long_userinfo.as_bytes().chunks(97).collect();
+        assert_eq!(redacted(&pieces), "https://user:[redacted]@db.example/app\n");
+    }
+
+    #[test]
+    fn ordinary_gate_neighbours_are_not_redacted() {
+        let text = "password: string\nAuthorization: Bearer authentication\nBasic authentication is required\nBasic configuration guide\nBearer authentication is required\ntoken=abc123\nmonkey=Abc123456789\nhttps://example.com:8080/path@other.example\nhttps://example.com/@user\ngit@github.com:org/repo.git\nlet password = get_password();\nlet password = user_password;\nlet token = access_token_value;\nsecret: required\nsession=abc\n";
+        assert_eq!(redacted(&[text.as_bytes()]), text);
+        let mut redact = Redactor::default();
+        assert_eq!(redact.feed(b"hello-world"), b"");
+        assert_eq!(redact.feed(b" hello\n"), b"hello-world hello\n");
+        let mut redact = Redactor::default();
+        assert_eq!(redact.feed(b"API_KEY"), b"");
+        let out = redact.feed(b"=Abc123456789xyz\n");
+        assert_eq!(String::from_utf8(out).unwrap(), "API_KEY=[redacted]\n");
+    }
+
+    #[test]
+    fn gate2_cases_are_redacted() {
+        let text = "PASSWORD_HASH=$2b$12$abcdefghijklmnopqrstuvwx\npassword_hash=$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA\npassword_hash=$6$rounds=5000$saltstring$abcdefghijklmnopqrstuvwx\n{\"password_hash\":\"$2b$12$abcdefghijklmnopqrstuvwx\"}\npassword_hash:$2b$12$abcdefghijklmnopqrstuvwx\npassword=correct.horse.battery\n{\"password\":\"correct.horse.battery\"}\npassword=authentication\npassword=credentials\n{\"password\":\"authentication\"}\npassword=examplePassword123\npassword=changeme123456\npassword=aaaaaaaa\npassword=Abc123456789(\npassword=$ecret123456\npasswordValue=Abc123456789xyz\ntokenValue=Abc123456789xyz\napiKeyValue=Abc123456789xyz\n<password>correcthorsebattery</password>\n<ns:password>correct horse battery</ns:password>\n--password correcthorsebattery\n--password \"correct horse battery\"\npassword => correcthorsebattery\npassword:=correcthorsebattery\nAuthorization: Digest username=\"u\", response=\"abcdef1234567890abcdef1234567890\"\nAuthorization: ApiKey Abc123456789xyz\ntoken=abcdefghijklmnopqrst\nclientSecret=abcdefghijklmnopqrstuvwxyzabcde\nBearer abcdefghijklmnopqrst\nBasic abcdefghijklmnopqrst\ntoken=abcdefgh.ijklmnop.qrstuvwx\n";
+        let out = redacted(&[text.as_bytes()]);
+        for secret in [
+            "$2b$12$abcdefghijklmnopqrstuvwx",
+            "$argon2id$",
+            "c2FsdA$aGFzaA",
+            "$6$rounds=5000$",
+            "correct.horse.battery",
+            "authentication",
+            "credentials",
+            "examplePassword123",
+            "changeme123456",
+            "aaaaaaaa",
+            "Abc123456789",
+            "$ecret123456",
+            "Abc123456789xyz",
+            "correcthorsebattery",
+            "correct horse battery",
+            "abcdef1234567890abcdef1234567890",
+            "abcdefghijklmnopqrst",
+            "abcdefghijklmnopqrstuvwxyzabcde",
+            "abcdefgh.ijklmnop.qrstuvwx",
+        ] {
+            assert!(!out.contains(secret), "{secret} leaked in {out}");
+        }
+        assert!(out.contains("PASSWORD_HASH=[redacted]"), "{out}");
+        assert!(out.contains("<password>[redacted]</password>"), "{out}");
+        assert!(out.contains("--password [redacted]"), "{out}");
+        assert!(out.contains("response=\"[redacted]\"") || out.contains("response=\"[redacted]"), "{out}");
+    }
+
+    #[test]
+    fn gate2_cases_split_across_chunks_are_redacted() {
+        let text = "PASSWORD_HASH=$2b$12$abcdefghijklmnopqrstuvwx\npassword_hash=$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA\npasswordValue=correcthorsebattery\n<password>correcthorsebattery</password>\n--password correcthorsebattery\npassword => correcthorsebattery\nAuthorization: Digest username=\"u\", response=\"abcdef1234567890abcdef1234567890\"\n";
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in ["$2b$12$abcdefghijklmnopqrstuvwx", "c2FsdA$aGFzaA", "correcthorsebattery", "abcdef1234567890abcdef1234567890"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let out = redacted(&pieces);
+        assert!(!out.contains("correcthorsebattery") && !out.contains("c2FsdA$aGFzaA"), "{out}");
+    }
+
+    #[test]
+    fn ordinary_gate2_neighbours_are_not_redacted() {
+        let text = "password: string\npassword: required\npasswordValue: string\nlet password = get_password();\nlet password = user_password;\npassword = config.db.password\npassword = examplePassword123\npassword = authentication\npassword = correct.horse.battery\npassword = aaaaaaaa\npassword=$DB_PASSWORD\npassword=********\ntoken = abcdefghijklmnopqrst\nBearer authentication is required\nBasic configuration guide\n--password <password>\n--password required\n--password --help\n<password>string</password>\nAuthorization: Digest username=\"u\", response=\"abc123\"\napi_key=example123456789\n";
+        assert_eq!(redacted(&[text.as_bytes()]), text);
+    }
+
+    #[test]
+    fn gate3_prefixed_keys_split_across_chunks_are_redacted() {
+        let text = "<x:password>correcthorsebattery</x:password>\n<ns:password>correcthorsebattery</ns:password>\n<a:b:password>correcthorsebattery</a:b:password>\n<namespace:password>correcthorsebattery</namespace:password>\n<x:token>Abc123456789xyz</x:token>\ndbPassword=correcthorsebattery\nmyApiKey=Abc123456789xyz\ndb_password=correcthorsebattery\n--db-password correcthorsebattery\n";
+        for split in 0..=text.len() {
+            let out = redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]);
+            for secret in ["correcthorsebattery", "Abc123456789xyz"] {
+                assert!(!out.contains(secret), "split {split}: {secret} leaked in {out}");
+            }
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let out = redacted(&pieces);
+        assert!(!out.contains("correcthorsebattery") && !out.contains("Abc123456789xyz"), "{out}");
+        let ordinary = "<ns:note>hello world</ns:note>\ndbNote=hello\nmyApiNote=hello\ndb_note=hello\n--db-note hello\nnamespace=hello\n";
+        for split in 0..=ordinary.len() {
+            assert_eq!(redacted(&[&ordinary.as_bytes()[..split], &ordinary.as_bytes()[split..]]), ordinary, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = ordinary.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), ordinary);
+    }
+
+    #[test]
+    fn gate4_escaped_quote_keys_split_across_chunks_are_redacted() {
+        let text = "{\\\"dbPassword\\\":\\\"correcthorsebattery\\\"} ordinary tail\n{\\\"password\\\":\\\"correcthorsebattery\\\"} ordinary tail\n{\\\"dbPassword\\\"=\\\"correcthorsebattery\\\"} ordinary tail\n{\\'dbPassword\\':\\'correcthorsebattery\\'} ordinary tail\n{\\\"dbPassword\\\" : \\\"correcthorsebattery\\\"} ordinary tail\n{\\\"dbPassword\\\":\\\"correct\\\\\\\"horsebattery\\\"} ordinary tail\n";
+        let want = "{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n{\\\"password\\\":\\\"[redacted]\\\"} ordinary tail\n{\\\"dbPassword\\\"=\\\"[redacted]\\\"} ordinary tail\n{\\'dbPassword\\':\\'[redacted]\\'} ordinary tail\n{\\\"dbPassword\\\" : \\\"[redacted]\\\"} ordinary tail\n{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n";
+        assert_eq!(redacted(&[text.as_bytes()]), want);
+        for split in 0..=text.len() {
+            assert_eq!(redacted(&[&text.as_bytes()[..split], &text.as_bytes()[split..]]), want, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), want);
+        let long = format!("{{\\\"dbPassword\\\":\\\"{}\\\"}} ordinary tail\n", "correcthorsebattery".repeat(12));
+        let long_want = "{\\\"dbPassword\\\":\\\"[redacted]\\\"} ordinary tail\n";
+        for split in 0..=long.len() {
+            assert_eq!(redacted(&[&long.as_bytes()[..split], &long.as_bytes()[split..]]), long_want, "long split {split}");
+        }
+        let pieces: Vec<&[u8]> = long.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), long_want);
+        let ordinary = "{\\\"dbNote\\\":\\\"hello\\\"} ordinary tail\n{\\'note\\':\\'hello\\'} ordinary tail\nhello\\ world\n";
+        assert_eq!(redacted(&[ordinary.as_bytes()]), ordinary);
+        for split in 0..=ordinary.len() {
+            assert_eq!(redacted(&[&ordinary.as_bytes()[..split], &ordinary.as_bytes()[split..]]), ordinary, "ordinary split {split}");
+        }
+        let pieces: Vec<&[u8]> = ordinary.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), ordinary);
+    }
+
+    #[test]
+    fn stream_base_tracks_every_fed_byte() {
+        let mut redact = Redactor::default();
+        let mut fed = 0;
+        for piece in [
+            &b"12345"[..],
+            b"API_KEY=Abc123456789xyz",
+            b"morevalue",
+            b"tail\nnext",
+            b" password=\"Abc123456789xyz",
+            b"more",
+            b"tail\" done\n",
+            b"https://user:Passw0rd123@db.example/app\n",
+            b"{\\\"dbPassword\\\":\\\"correcthorsebattery\\",
+            b"\"} ordinary\n",
+            b"hello\\",
+            b" world\n",
+            b"hello",
+        ] {
+            fed += piece.len();
+            redact.feed(piece);
+            assert_eq!(redact.base + redact.pending.len(), fed, "after {piece:?}");
+        }
+        redact.end();
+        assert_eq!(redact.base, fed);
+    }
+
+    #[test]
+    fn repeated_prefixed_patterns_stay_linear() {
+        let started = std::time::Instant::now();
+        let xml = "<namespace:note>hello</namespace:note>".repeat(10_000);
+        assert_eq!(redacted(&[xml.as_bytes()]), xml);
+        let flag = "--db-note hello ".repeat(20_000);
+        assert_eq!(redacted(&[flag.as_bytes()]), flag);
+        let escaped = "hello\\".repeat(20_000);
+        assert_eq!(redacted(&[escaped.as_bytes()]), escaped);
+        let word = "a".repeat(50_000);
+        let pieces: Vec<&[u8]> = word.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), word);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn repeated_url_patterns_stay_linear() {
+        let started = std::time::Instant::now();
+        let short_scheme = "ab://u:".repeat(100_000);
+        assert_eq!(redacted(&[short_scheme.as_bytes()]), short_scheme);
+        let long_scheme = "https://user:".repeat(50_000);
+        assert_eq!(redacted(&[long_scheme.as_bytes()]), long_scheme);
+        let bad_host = "ab://u:pa/@h:zz".repeat(20_000);
+        assert_eq!(redacted(&[bad_host.as_bytes()]), bad_host);
+        let long_bad_host = format!("{}pa/{}{}:b\n", "ab://u:".repeat(200), "@".repeat(100), "a".repeat(4000));
+        assert_eq!(redacted(&[long_bad_host.as_bytes()]), long_bad_host);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn repeated_assignment_patterns_stay_linear() {
+        let started = std::time::Instant::now();
+        let password = "password=".repeat(30_000);
+        assert_eq!(redacted(&[password.as_bytes()]), "password=[redacted]");
+        let token = "token=".repeat(30_000);
+        assert_eq!(redacted(&[token.as_bytes()]), "token=[redacted]");
+        let placeholder = "api_key=example".repeat(20_000);
+        let out = redacted(&[placeholder.as_bytes()]);
+        assert_eq!(out.len(), placeholder.len());
+        let marker = "-----BEGIN ".repeat(20_000);
+        let out = redacted(&[marker.as_bytes()]);
+        assert_eq!(out.len(), marker.len());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn redaction_can_be_turned_off_for_exact_output() {
+        let github = format!("ghp_{}", "A1".repeat(18));
+        let text = format!("{github}\n");
+        let mut c = Capped::new(1000).redacting(false);
+        c.push(text.as_bytes());
+        assert_eq!(c.finish(), text);
+        let mut c = Capped::new(1000);
+        c.push(text.as_bytes());
+        assert_eq!(c.finish(), "[redacted]\n");
+    }
+
+    #[test]
+    fn a_cut_secret_is_redacted_in_the_reply_summary_and_kept_file() {
+        let files = files_in("redact_cut");
+        let github = format!("ghp_{}", "A1".repeat(18));
+        let mut text = String::new();
+        for i in 1..=300 {
+            if i == 150 {
+                text.push_str(&format!("error: leaked {github}\n"));
+            } else {
+                text.push_str(&format!("step {i}\n"));
+            }
+        }
+        let mut c = Capped::with_files(200, &files);
+        c.push(text.as_bytes());
+        let (out, kept) = c.finish_kept();
+        assert!(!out.contains(&github), "{out}");
+        let mut quoted = false;
+        for line in summary(&out) {
+            quoted |= line.contains("[redacted]");
+        }
+        assert!(quoted, "{out}");
+        let kept_text = std::fs::read_to_string(kept.unwrap().path).unwrap();
+        assert!(!kept_text.contains(&github) && kept_text.contains("[redacted]"), "{kept_text}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_long_secret_value_is_swallowed_whole() {
+        let value = format!("Abc123{}", "x9".repeat(1000));
+        let text = format!("API_KEY={value} rest\n");
+        let pieces: Vec<&[u8]> = text.as_bytes().chunks(97).collect();
+        let out = redacted(&pieces);
+        assert_eq!(out, "API_KEY=[redacted] rest\n");
+    }
+
+    #[test]
+    fn an_unended_private_key_body_is_redacted() {
+        let out = redacted(&[b"-----BEGIN PRIVATE KEY-----\nMIIBfakefakefake1234567890\n"]);
+        assert_eq!(out, "-----BEGIN PRIVATE KEY-----\n[redacted]\n");
+    }
+
+    #[test]
+    fn ansi_colour_does_not_hide_a_secret() {
+        let colored = "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"hunter2secret\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
+        let want =
+            "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[redacted]\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
+        assert_eq!(redacted(&[colored.as_bytes()]), want);
+        for split in 0..=colored.len() {
+            assert_eq!(redacted(&[&colored.as_bytes()[..split], &colored.as_bytes()[split..]]), want, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = colored.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), want);
+        let split_key = "\x1b[31mpass\x1b[0mword=hunter2secret\n";
+        assert_eq!(redacted(&[split_key.as_bytes()]), "\x1b[31mpass\x1b[0mword=[redacted]\n");
+        let plain_color = "\x1b[31mhello\x1b[0m world\n";
+        assert_eq!(redacted(&[plain_color.as_bytes()]), plain_color);
+        let osc = "\x1b]0;password=hunter2secret\x07hello\n";
+        assert_eq!(redacted(&[osc.as_bytes()]), "hello\n");
     }
 
     #[test]
