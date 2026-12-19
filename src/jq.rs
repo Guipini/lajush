@@ -825,10 +825,25 @@ enum SeqFrame {
     ObjSep,
 }
 
+/// @param sorted: ascending indexes. @param bound: exclusive bound. @returns how many indexes are below it.
+fn sorted_before(sorted: &[usize], bound: usize) -> usize {
+    let mut low = 0;
+    let mut high = sorted.len();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if sorted[mid] < bound {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
 /// @param lines: newline indexes in the input. @param pos: index just past the error.
 /// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
 fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
-    let before = lines.partition_point(|index| *index < pos);
+    let before = sorted_before(lines, pos);
     let line = before + 1;
     let column = if before == 0 { pos } else { pos - lines[before - 1] - 1 };
     let note = if resync { " (need RS to resync)" } else { "" };
@@ -968,7 +983,14 @@ enum SeqScalar {
 
 /// @param token: scalar token bytes. @returns how jq reads the token.
 fn seq_scalar(token: &[u8]) -> SeqScalar {
-    if let Some(nul) = token.iter().position(|byte| *byte == 0)
+    let mut nul = None;
+    for (at, byte) in token.iter().enumerate() {
+        if *byte == 0 {
+            nul = Some(at);
+            break;
+        }
+    }
+    if let Some(nul) = nul
         && seq_scalar(&token[..nul]) == SeqScalar::Number
     {
         return SeqScalar::Number;
@@ -1016,9 +1038,7 @@ fn seq_clean(span: &[u8]) -> Vec<u8> {
             out.push(byte);
             i += 1;
         } else if byte == 0 {
-            while i < span.len()
-                && !matches!(span[i], b' ' | b'\t' | b'\r' | b'\n' | 0x1e | b'[' | b']' | b'{' | b'}' | b',' | b':' | b'"')
-            {
+            while i < span.len() && !b" \t\r\n\x1e[]{},:\"".contains(&span[i]) {
                 i += 1;
             }
         } else {
@@ -1656,7 +1676,11 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, 
         if o.yaml {
             let text = String::from_utf8_lossy(&data);
             match crate::yaml::read(&text) {
-                Ok(read) => values.extend(read.into_iter().map(|value| (value, "<unknown>".to_owned()))),
+                Ok(read) => {
+                    for value in read {
+                        values.push((value, "<unknown>".to_owned()));
+                    }
+                }
                 Err(e) => {
                     failures.push((values.len(), format!("{e} (while parsing {name})"), 2));
                     break;
@@ -1698,9 +1722,15 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, 
         let mut ends = Vec::new();
         for (end, value) in read {
             ends.push(end);
-            let at = segments.partition_point(|(from, _)| *from < end).saturating_sub(1);
-            let (from, shown) = segments.get(at).map_or((0, "<stdin>"), |(from, shown)| (*from, shown.as_str()));
-            let line = lines.partition_point(|index| *index < end) - lines.partition_point(|index| *index < from) + 1;
+            let mut from = 0;
+            let mut shown = "<stdin>";
+            for (segment_from, segment_shown) in &segments {
+                if *segment_from < end {
+                    from = *segment_from;
+                    shown = segment_shown.as_str();
+                }
+            }
+            let line = sorted_before(&lines, end) - sorted_before(&lines, from) + 1;
             values.push((value, format!("{shown}:{line}")));
         }
         let mut m = 0;
@@ -1715,7 +1745,7 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, 
                 e += 1;
                 (error.0, error.1.clone(), 0)
             };
-            let before = ends.partition_point(|end| *end <= pos);
+            let before = sorted_before(&ends, pos + 1);
             failures.push((before, message, code));
         }
     }
@@ -1737,8 +1767,13 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, 
         if parse_code {
             return (Vec::new(), failures);
         }
-        let shown = values.last().map_or("<unknown>".to_owned(), |(_, shown)| shown.clone());
-        let slurped: Val = values.into_iter().map(|(value, _)| value).collect();
+        let mut shown = "<unknown>".to_owned();
+        let mut items = Vec::new();
+        for (value, at) in values {
+            shown = at;
+            items.push(value);
+        }
+        let slurped: Val = items.into_iter().collect();
         return (vec![(slurped, shown)], failures);
     }
     (values, failures)
