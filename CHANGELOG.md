@@ -41,7 +41,8 @@ published version.
   with a usage or parse error. Filter literals follow jq too (`.5`
   and `1.` are numbers, `+1` and `NaN` are still errors); a negated
   exponent literal in a filter (`-1e3`) still writes back `-1E+3`
-  where jq writes `-1000`, `NaN|tojson`/`NaN|tostring` still keep
+  where jq writes `-1000`, a filter subtraction that cancels a
+  fraction (`.5-.5`) still writes back `0.0` where jq writes `0`, `NaN|tojson`/`NaN|tostring` still keep
   jaq's `NaN` spelling where jq writes `null`, and an `Infinity`
   read from the input still compares equal to the largest finite
   literal where jq keeps them apart on `==`. Numbers or literals

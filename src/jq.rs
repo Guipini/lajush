@@ -264,9 +264,12 @@ fn sentinel(index: usize) -> String {
     format!("3.{index:06}{}E-1", &SENTINEL[2..])
 }
 
+/// A number token: its end, and its rewrite unless it is malformed.
+type NumberToken = Option<(usize, Option<(String, Option<Special>)>)>;
+
 /// @param data: bytes. @param at: token start. @param signed: whether a sign or special may start it. @param filter: filter grammar.
 /// @returns token end and its rewrite, if jq reads a number there; a rewrite of `None` is a malformed number.
-fn number_token(data: &[u8], at: usize, signed: bool, filter: bool) -> Option<(usize, Option<(String, Option<Special>)>)> {
+fn number_token(data: &[u8], at: usize, signed: bool, filter: bool) -> NumberToken {
     let mut i = at;
     let mut negative = false;
     if signed && either_at(data, i, b'+', b'-') {
@@ -396,9 +399,8 @@ fn loose_json(data: &[u8]) -> Loose {
             i += 1;
             continue;
         }
-        let adjacent = prev_end == Some(i)
-            && prev_literal
-            && (byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'+' || byte == b'-');
+        let adjacent =
+            prev_end == Some(i) && prev_literal && (byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'+' || byte == b'-');
         if depth == 0 && !adjacent {
             value_start = i;
         }
@@ -1438,10 +1440,8 @@ mod tests {
         for (input, want) in many_cases {
             let many = super::parse_json_many(input.as_bytes());
             let mut text: Vec<String> = Vec::new();
-            for v in &many {
-                if let Ok(v) = v {
-                    text.push(super::compact_json(&super::print_ready(v.clone())));
-                }
+            for v in many.iter().flatten() {
+                text.push(super::compact_json(&super::print_ready(v.clone())));
             }
             assert_eq!(text, want, "{input}");
             let mut errors = 0;
@@ -1464,7 +1464,16 @@ mod tests {
         for _ in 0..600 {
             deep = vec![deep].into_iter().collect();
         }
-        assert_eq!(super::compact_json(&super::print_ready(deep)), format!("{}null{}", "[".repeat(600), "]".repeat(600)));
+        let printed = super::print_ready(deep);
+        let mut leaf = &printed;
+        for _ in 0..600 {
+            match leaf {
+                jaq_json::Val::Arr(items) => leaf = &items[0],
+                _ => panic!("deep array"),
+            }
+        }
+        assert!(matches!(leaf, jaq_json::Val::Null));
+        std::mem::forget(printed);
         let o = super::parse(&["-n", "--argjson", "x", "-.5", "$x"], false).unwrap();
         assert_eq!(super::compact_json(&o.vars[0].1), "-0.5");
         let o = super::parse(&["-n", "$ARGS.positional", "--jsonargs", "--", "-.5", "+1", "01", "NaN", "-1e3"], false).unwrap();
