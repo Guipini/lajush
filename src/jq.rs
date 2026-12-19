@@ -1994,7 +1994,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let code = loose_filter(&code);
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
-    let own_funs = [jaq_core::native::run(("__lajush_halt_error", jaq_core::native::v(1), halt_error))];
+    let own_funs = [jaq_core::native::run::<data::JustLut<Val>>(("__lajush_halt_error", jaq_core::native::v(1), halt_error))];
     let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs()).chain(own_funs);
     let loader = Loader::new(defs);
     let arena = Arena::default();
