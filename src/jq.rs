@@ -890,7 +890,14 @@ fn seq_string(data: &[u8], start: usize) -> SeqString {
                     return SeqString::Cut(i + 1);
                 }
                 match *esc {
-                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => i += 2,
+                    b'"' => i += 2,
+                    b'\\' => i += 2,
+                    b'/' => i += 2,
+                    b'b' => i += 2,
+                    b'f' => i += 2,
+                    b'n' => i += 2,
+                    b'r' => i += 2,
+                    b't' => i += 2,
                     b'u' => match seq_hex(data, i + 2) {
                         Some(value) => {
                             if (0xd800..0xdc00).contains(&value) {
@@ -1253,13 +1260,6 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         seq_reset(&mut stack, &mut start);
                         i = end + 1;
                     }
-                    Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'"') | Some(b'[') | Some(b'{') => {
-                        if stack.is_empty() {
-                            start = Some(i);
-                        }
-                        seq_place(data, &mut stack, &mut start, &mut values, &mut errors, end, false);
-                        i = end;
-                    }
                     Some(b',') => {
                         match top {
                             Some(SeqFrame::ArrFirst) | Some(SeqFrame::ArrValue) => {
@@ -1288,7 +1288,9 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                             Some(SeqFrame::ObjFirst) | Some(SeqFrame::ObjKey) => {
                                 seq_error(data, end + 1, "Object keys must be strings", true, &mut errors);
                             }
-                            Some(SeqFrame::ArrFirst) | Some(SeqFrame::ArrValue) | Some(SeqFrame::ObjValue) => {
+                            Some(SeqFrame::ArrFirst)
+                            | Some(SeqFrame::ArrValue)
+                            | Some(SeqFrame::ObjValue) => {
                                 seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
                             }
                             _ => {
