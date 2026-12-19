@@ -68,6 +68,17 @@ pub struct Config {
     pub max_shell_tasks: usize,
 }
 
+/// Settings a worker uses; the caller validates the whole config.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerSettings {
+    /// Largest frame, in bytes (`LAJUSH_FRAME_LIMIT`).
+    pub frame_limit: u32,
+    /// Pipe drain wait after a command ends (`LAJUSH_DRAIN_MS`).
+    pub drain: Duration,
+    /// Shell tasks admitted at once (`LAJUSH_MAX_SHELL_TASKS`).
+    pub max_shell_tasks: usize,
+}
+
 /// A timeout for one call: from 1 ms to [`MAX_TIMEOUT`], so a zero or
 /// overflowing deadline cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +135,9 @@ fn is_pipe_name(name: &str) -> bool {
 /// Longest accepted output drain wait: one minute.
 pub const MAX_DRAIN: Duration = Duration::from_secs(60);
 
+/// Output drain wait when `LAJUSH_DRAIN_MS` is unset.
+pub const DEFAULT_DRAIN: Duration = Duration::from_millis(200);
+
 /// Longest accepted shell start wait: ten minutes.
 pub const MAX_READY: Duration = Duration::from_secs(10 * 60);
 
@@ -173,7 +187,7 @@ impl Default for Config {
             relay: true,
             pipe: None,
             core_idle: Duration::from_secs(10 * 60),
-            drain: Duration::from_millis(200),
+            drain: DEFAULT_DRAIN,
             ready: Duration::from_secs(10),
             max_calls: std::thread::available_parallelism().map_or(1, usize::from).min(MAX_CALLS),
             max_shell_tasks: DEFAULT_SHELL_TASKS,
@@ -209,6 +223,30 @@ impl Config {
         Ok(number(&lookup, "LAJUSH_MAX_SHELL_TASKS", DEFAULT_SHELL_TASKS as u64, 1, MAX_SHELL_TASKS as u64)? as usize)
     }
 
+    /// Worker settings from the environment alone; same validation as [`Config::from_env`].
+    pub fn worker_from_env() -> Result<WorkerSettings, ConfigError> {
+        Self::worker_from_lookup(env_var)
+    }
+
+    /// Worker settings through `lookup`, for tests.
+    /// @param lookup: returns a variable's value.
+    pub fn worker_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<WorkerSettings, ConfigError> {
+        Ok(WorkerSettings {
+            frame_limit: Self::frame_limit_from_lookup(&lookup)?,
+            drain: Self::drain_from_lookup(&lookup)?,
+            max_shell_tasks: Self::max_shell_tasks_from_lookup(&lookup)?,
+        })
+    }
+
+    /// Drain wait through `lookup`, for tests.
+    /// @param lookup: returns a variable's value.
+    pub fn drain_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Duration, ConfigError> {
+        let ms = number(&lookup, "LAJUSH_DRAIN_MS", DEFAULT_DRAIN.as_millis() as u64, 0, MAX_DRAIN.as_millis() as u64)?;
+        Ok(Duration::from_millis(ms))
+    }
+
+    /// Frame limit through `lookup`, for tests.
+    /// @param lookup: returns a variable's value.
     pub fn frame_limit_from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<u32, ConfigError> {
         let frame_limit = number(&lookup, "LAJUSH_FRAME_LIMIT", u64::from(DEFAULT_FRAME_LIMIT), u64::from(MIN_FRAME_LIMIT), u64::MAX)?;
         u32::try_from(frame_limit)
@@ -247,12 +285,18 @@ impl Config {
                 Some(other) => return Err(ConfigError(format!("LAJUSH_PIPE={other} must name a pipe, as {PIPE_PREFIX}name"))),
             },
             core_idle: Duration::from_millis(number(&lookup, "LAJUSH_CORE_IDLE_MS", ms(d.core_idle), 1, ms(MAX_TIMEOUT))?),
-            drain: Duration::from_millis(number(&lookup, "LAJUSH_DRAIN_MS", ms(d.drain), 0, ms(MAX_DRAIN))?),
+            drain: Self::drain_from_lookup(&lookup)?,
             ready: Duration::from_millis(number(&lookup, "LAJUSH_READY_MS", ms(d.ready), 1, ms(MAX_READY))?),
             max_calls: number(&lookup, "LAJUSH_MAX_CALLS", d.max_calls as u64, 1, MAX_CALLS as u64)? as usize,
             max_shell_tasks: Self::max_shell_tasks_from_lookup(&lookup)?,
         })
     }
+}
+
+/// Environment variable `name`, when set and Unicode.
+/// @param name: variable name.
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok()
 }
 
 /// @param lookup: variable reader; @param name: variable; @param default: value when unset.

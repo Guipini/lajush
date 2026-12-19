@@ -63,7 +63,7 @@ pub fn main() -> u8 {
     // SAFETY: no other thread runs yet, so none reads the environment.
     unsafe { std::env::remove_var(STDIN_VAR) };
     let mut single = single_request_hint();
-    let config = match Config::from_env() {
+    let config = match Config::worker_from_env() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("lajush worker: {e}");
@@ -182,7 +182,7 @@ pub fn main() -> u8 {
             None => Prepared::from_template(template.as_ref().expect("template rebuilt above"), stdin.as_ref()),
         };
         let call = Call { id, cwd: cwd.as_deref(), command: &command, others: Others::OwnJob(Some(baseline.as_slice())) };
-        let outcome = runtime.block_on(crate::exec_core::run_one(prepared, &config, &readers, &spawner, call));
+        let outcome = runtime.block_on(crate::exec_core::run_one(prepared, config.drain, &readers, &spawner, call));
         if let Some(note) = outcome.note {
             replies.send(Reply::Stderr { id, bytes: note.into_bytes() });
         }
