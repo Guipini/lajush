@@ -415,8 +415,8 @@ fn fill_specials(v: Val, specials: &[Special], at: &mut usize, text: &str, depth
 fn clamped(negative: bool) -> Val {
     let text = if negative { "-1.7976931348623157e+308" } else { "1.7976931348623157e+308" };
     match jaq_json::read::parse_single_num(text.as_bytes()) {
-        Ok(n) => Val::Num(n),
-        Err(_) => Val::from(if negative { -f64::MAX } else { f64::MAX }),
+        Some(n) => Val::Num(n),
+        None => Val::from(if negative { -f64::MAX } else { f64::MAX }),
     }
 }
 
