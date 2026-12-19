@@ -1094,7 +1094,7 @@ fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
     }
     if error.contains("value expected") {
         let mut end = offset.min(data.len());
-        while end < data.len() && !matches!(data[end], b' ' | b'\t' | b'\r' | b'\n' | b']' | b'}' | b',' | b':') {
+        while end < data.len() && !b" \t\r\n]},:".contains(&data[end]) {
             end += 1;
         }
         if end > offset {
