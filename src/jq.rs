@@ -122,6 +122,17 @@ fn ascii_escaped(json: &[u8]) -> Vec<u8> {
     out
 }
 
+/// @param a: one argument. @returns whether jq treats it as an option.
+fn is_option(a: &str) -> bool {
+    if !a.starts_with('-') {
+        return false;
+    }
+    match a.as_bytes().get(1) {
+        Some(byte) => byte.is_ascii_alphabetic() || *byte == b'-',
+        None => false,
+    }
+}
+
 /// @param args: command-line arguments. @param yaml: `yq` mode.
 fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     let mut o = Options { yaml, ..Options::default() };
@@ -131,7 +142,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
     while i < args.len() {
         let a = args[i];
         i += 1;
-        if options_end || !a.starts_with('-') || a == "-" {
+        if options_end || !is_option(a) {
             if o.filter.is_none() {
                 o.filter = Some(a.to_owned());
             } else if let Some(json) = positional_json {
@@ -187,15 +198,24 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                     return Err(format!("{a} takes two parameters (e.g. {a} varname value)"));
                 };
                 i += 2;
-                let value = if a == "--arg" {
-                    Val::from((*value).to_owned())
-                } else {
-                    match jaq_json::read::parse_single(value.as_bytes()) {
-                        Ok(parsed) => parsed,
-                        Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                let name = format!("${name}");
+                let mut seen = false;
+                for (existing, _) in &o.vars {
+                    if existing == &name {
+                        seen = true;
                     }
-                };
-                o.vars.push((format!("${name}"), value));
+                }
+                if !seen {
+                    let value = if a == "--arg" {
+                        Val::from((*value).to_owned())
+                    } else {
+                        match jaq_json::read::parse_single(value.as_bytes()) {
+                            Ok(parsed) => parsed,
+                            Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
+                        }
+                    };
+                    o.vars.push((name, value));
+                }
             }
             _ if a.starts_with("--") => return Err(format!("Unknown option {a}")),
             _ => {
@@ -636,6 +656,21 @@ mod tests {
         let o = super::parse(&["-n", "--arg", "x", "1", "$ARGS", "--args", "a"], false).unwrap();
         let text = format!("{:?}", super::args_value(&o));
         assert!(text.contains("positional") && text.contains("named"), "{text}");
+        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3", "-.5"], false).unwrap();
+        assert_eq!(o.positional.len(), 4);
+        assert!(o.files.is_empty());
+        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "-.5", "-9x"], false).unwrap();
+        assert_eq!(o.positional.len(), 3);
+        let o = super::parse(&["-n", "-1"], false).unwrap();
+        assert_eq!(o.filter.as_deref(), Some("-1"));
+        let o = super::parse(&[".", "-1"], false).unwrap();
+        assert_eq!(o.files, vec!["-1".to_owned()]);
+        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "--arg", "y", "z", "-2"], false).unwrap();
+        assert_eq!(o.positional.len(), 2);
+        assert!(super::parse(&["-n", "$ARGS", "--args", "-1", "-x"], false).is_err());
+        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "-1x"], false).is_err());
+        let o = super::parse(&["-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"], false).unwrap();
+        assert_eq!(o.vars.len(), 1);
     }
 
     #[test]

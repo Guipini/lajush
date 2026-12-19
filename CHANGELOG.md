@@ -25,8 +25,11 @@ published version.
   still options, and `--` still ends option parsing), invalid JSON
   for `--jsonargs` is the same usage error jq gives, and `$ARGS` is
   always defined as `{positional, named}`, with `named` holding the
-  `--arg`/`--argjson` values. Previously both options were unknown
-  and `$ARGS` was not defined. The GNU differential test compares
+  `--arg`/`--argjson` values (first value wins for a repeated name,
+  for `$name` and `named` alike). Only `-` followed by a letter or
+  `-` starts an option, as in jq, so `-1` is a filter, file or
+  positional value instead of an unknown option. Previously both
+  options were unknown and `$ARGS` was not defined. The GNU differential test compares
   these cases against native `jq`.
 
 - On Linux, a clean `lajush run` now proves its worker alone from the
