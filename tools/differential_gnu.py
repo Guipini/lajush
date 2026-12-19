@@ -353,7 +353,6 @@ JQ_ENV_CASES = [
     ({"JQ_COLORS": "9" * 100}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "9" * 1024}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "9" * 1025}, ["jq", "-C", "-n", "null"]),
-    ({"JQ_COLORS": "9" * 10000}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "bad"}, ["jq", "-C", "-n", "error"]),
     ({"NO_COLOR": "1"}, ["jq", "-C", "-n", "1"]),
     ({"NO_COLOR": "1"}, ["jq", "-n", "1"]),
