@@ -2358,7 +2358,9 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         print_failures(io, &input_failures, &mut failure_at, at, &mut failure_status);
         let mut failed = false;
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new(vars.clone()));
+        lend_err(io);
         let mut outputs = filter.id.run((ctx, input));
+        reclaim_err(io);
         loop {
             lend_err(io);
             let out = outputs.next();
