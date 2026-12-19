@@ -476,7 +476,7 @@ impl Redactor {
                     for param in &self.csi[2..] {
                         params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
                     }
-                    let keep = (byte == b'm' || byte == b'K') && self.csi.len() <= 1034 && params_ok;
+                    let keep = (byte == b'm' || byte == b'K') && self.csi.len() <= 131072 && params_ok;
                     if keep {
                         self.csi.push(byte);
                         let at = self.base + self.pending.len() + stripped.len();
@@ -488,7 +488,7 @@ impl Redactor {
                     Escape::None
                 }
                 (Escape::Csi, _) => {
-                    if self.csi.len() <= 1034 {
+                    if self.csi.len() <= 131072 {
                         self.csi.push(byte);
                     }
                     Escape::Csi
@@ -610,7 +610,7 @@ impl Redactor {
         for param in self.csi.get(2..).unwrap_or(&[]) {
             params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
         }
-        if self.escape == Escape::Csi && self.csi.len() <= 1034 && params_ok {
+        if self.escape == Escape::Csi && self.csi.len() <= 131072 && params_ok {
             out.extend_from_slice(&self.csi);
         }
         self.escape = Escape::None;

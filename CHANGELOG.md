@@ -21,7 +21,8 @@ published version.
   `TERM` does not change this. `JQ_COLORS` sets the eight styles
   (null, false, true, number, string, array, object, key) with
   jq's parsing: fields past the eighth are ignored, a field is digits
-  and semicolons within jq's length limit, and an invalid value
+  and semicolons, with no field length limit as in current jq,
+  and an invalid value
   prints `Failed to set $JQ_COLORS` and the default styles are
   used. `debug` now prints its compact `["DEBUG:", value]` line to
   standard error, coloured when colour is on and following `-S`

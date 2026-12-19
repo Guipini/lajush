@@ -568,7 +568,7 @@ fn color_styles(env: Option<&str>) -> ([String; 8], bool) {
         fields.pop();
     }
     for (at, field) in fields.iter().take(8).enumerate() {
-        let mut field_ok = field.len() <= 1024;
+        let mut field_ok = true;
         for byte in field.bytes() {
             field_ok = field_ok && (byte.is_ascii_digit() || byte == b';');
         }
@@ -2743,7 +2743,7 @@ mod tests {
         let (styles, bad) = super::color_styles(Some("::"));
         assert!(!bad && styles[0].is_empty() && styles[1].is_empty() && styles[2] == "0;39");
         assert!(!super::color_styles(Some("38;2;255;255;255")).1);
-        assert!(super::color_styles(Some(&"9".repeat(1025))).1);
+        assert!(!super::color_styles(Some(&"9".repeat(10000))).1);
         assert!(super::color_styles(Some("bad")).1);
         assert!(!super::color_styles(Some("")).1);
     }
