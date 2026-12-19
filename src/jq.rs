@@ -227,22 +227,25 @@ fn boundary(data: &[u8], end: usize) -> bool {
     }
 }
 
-/// @param data: JSON bytes. @param at: token start. @returns token end, its rewrite and any special, if jq reads a number there.
-fn number_token(data: &[u8], at: usize) -> Option<(usize, String, Option<Special>)> {
+/// @param data: bytes. @param at: token start. @param signed: whether a sign or special may start it.
+/// @returns token end, its rewrite and any special, if jq reads a number there.
+fn number_token(data: &[u8], at: usize, signed: bool) -> Option<(usize, String, Option<Special>)> {
     let mut i = at;
     let mut negative = false;
-    if either_at(data, i, b'+', b'-') {
+    if signed && either_at(data, i, b'+', b'-') {
         negative = data[i] == b'-';
         i += 1;
     }
     let rest = &data[i..];
-    for (word, special) in [("infinity", Special::Inf(negative)), ("inf", Special::Inf(negative)), ("nan", Special::Nan)] {
-        if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word.as_bytes()) {
-            let end = i + word.len();
-            if boundary(data, end) {
-                return Some((end, SENTINEL.to_owned(), Some(special)));
+    if signed {
+        for (word, special) in [("infinity", Special::Inf(negative)), ("inf", Special::Inf(negative)), ("nan", Special::Nan)] {
+            if rest.len() >= word.len() && rest[..word.len()].eq_ignore_ascii_case(word.as_bytes()) {
+                let end = i + word.len();
+                if boundary(data, end) {
+                    return Some((end, SENTINEL.to_owned(), Some(special)));
+                }
+                return None;
             }
-            return None;
         }
     }
     let int_at = i;
@@ -312,8 +315,11 @@ fn loose_json(data: &[u8]) -> Loose {
             || (byte == b'.' && digit_at(data, i + 1))
             || ((byte == b'+' || byte == b'-')
                 && matches!(next, Some(next) if next.is_ascii_digit() || *next == b'.' || next.is_ascii_alphabetic()))
-            || byte == b'n' || byte == b'N' || byte == b'i' || byte == b'I';
-        if candidate && let Some((end, text, special)) = number_token(data, i) {
+            || byte == b'n'
+            || byte == b'N'
+            || byte == b'i'
+            || byte == b'I';
+        if candidate && let Some((end, text, special)) = number_token(data, i, true) {
             if special.is_some() || text == SENTINEL || text.as_bytes() != &data[i..end] {
                 rewrites.push(Rewrite { at: i, end, text, special });
             }
@@ -398,11 +404,127 @@ fn fill_specials(v: Val, specials: &[Special], at: &mut usize, text: &str, depth
             *at += 1;
             match special {
                 Special::Nan => Val::from(f64::NAN),
-                Special::Inf(true) => Val::from(f64::NEG_INFINITY),
-                Special::Inf(false) => Val::from(f64::INFINITY),
+                Special::Inf(negative) => clamped(negative),
             }
         }
         other => other,
+    }
+}
+
+/// @param negative: sign. @returns the largest finite number, as jq prints Infinity.
+fn clamped(negative: bool) -> Val {
+    let text = if negative { "-1.7976931348623157e+308" } else { "1.7976931348623157e+308" };
+    match jaq_json::read::parse_single_num(text.as_bytes()) {
+        Ok(n) => Val::Num(n),
+        Err(_) => Val::from(if negative { -f64::MAX } else { f64::MAX }),
+    }
+}
+
+/// @param v: an output value. @param depth: nesting depth. @returns v as jq prints it, NaN as null and Infinity clamped.
+fn print_ready(v: Val, depth: usize) -> Val {
+    if depth > 512 {
+        return v;
+    }
+    match v {
+        Val::Arr(items) => {
+            let mut out: Vec<Val> = Vec::new();
+            for item in items.iter() {
+                out.push(print_ready(item.clone(), depth + 1));
+            }
+            out.into_iter().collect()
+        }
+        Val::Obj(map) => {
+            let mut out = jaq_json::Map::default();
+            for (key, value) in map.iter() {
+                out.insert(key.clone(), print_ready(value.clone(), depth + 1));
+            }
+            Val::obj(out)
+        }
+        other if matches!(other, Val::Num(_)) => match compact_json(&other).as_str() {
+            "NaN" => Val::Null,
+            "Infinity" => clamped(false),
+            "-Infinity" => clamped(true),
+            _ => other,
+        },
+        other => other,
+    }
+}
+
+/// @param code: a filter. @returns it with jq's loose number literals written as the strict lexer reads them.
+fn loose_filter(code: &str) -> String {
+    let data = code.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(data.len());
+    let mut stack: Vec<Option<usize>> = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        let byte = data[i];
+        if stack.last() == Some(&None) {
+            if byte == b'\\' && i + 1 < data.len() {
+                if data[i + 1] == b'(' {
+                    stack.push(Some(0));
+                }
+                out.extend_from_slice(&data[i..i + 2]);
+                i += 2;
+                continue;
+            }
+            if byte == b'"' {
+                stack.pop();
+            }
+            out.push(byte);
+            i += 1;
+            continue;
+        }
+        match byte {
+            b'"' => {
+                stack.push(None);
+                out.push(byte);
+                i += 1;
+            }
+            b'#' => {
+                while i < data.len() && data[i] != b'\n' {
+                    out.push(data[i]);
+                    i += 1;
+                }
+            }
+            b'(' => {
+                if let Some(Some(depth)) = stack.last_mut() {
+                    *depth += 1;
+                }
+                out.push(byte);
+                i += 1;
+            }
+            b')' => {
+                let mut close = false;
+                if let Some(Some(depth)) = stack.last_mut() {
+                    if *depth == 0 {
+                        close = true;
+                    } else {
+                        *depth -= 1;
+                    }
+                }
+                if close {
+                    stack.pop();
+                }
+                out.push(byte);
+                i += 1;
+            }
+            _ => {
+                let prev = if i == 0 { 0 } else { data[i - 1] };
+                let prev_ok = !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$' || prev == b'.');
+                let candidate = prev_ok && (byte.is_ascii_digit() || (byte == b'.' && digit_at(data, i + 1)));
+                if candidate && let Some((end, text, _)) = number_token(data, i, false) {
+                    out.extend_from_slice(text.as_bytes());
+                    i = end;
+                } else {
+                    out.push(byte);
+                    i += 1;
+                }
+            }
+        }
+    }
+    match String::from_utf8(out) {
+        Ok(text) => text,
+        Err(_) => code.to_owned(),
     }
 }
 
@@ -786,6 +908,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             }
         }
     };
+    let code = loose_filter(&code);
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
     let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs());
@@ -878,6 +1001,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 },
             };
             last = Some(!matches!(v, Val::Null | Val::Bool(false)));
+            let v = print_ready(v, 0);
             let ending: &[u8] = if o.raw_output0 {
                 b"\0"
             } else if o.join {
@@ -1027,7 +1151,7 @@ mod tests {
             ("null", "null"),
         ] {
             let value = super::parse_json_single(input.as_bytes()).expect(input);
-            assert_eq!(super::compact_json(&value), want, "{input}");
+            assert_eq!(super::compact_json(&super::print_ready(value, 0)), want, "{input}");
         }
         assert!(matches!(super::parse_json_single(b"NaN").unwrap(), jaq_json::Val::Num(_)));
         assert!(matches!(super::parse_json_single(b"Infinity").unwrap(), jaq_json::Val::Num(_)));
@@ -1056,6 +1180,26 @@ mod tests {
         assert_eq!(text, ["-0.5", "1", "1", "null", "-1E+3"]);
         assert!(super::parse(&["-n", "--argjson", "x", "1e", "$x"], false).is_err());
         assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "--", "0x10"], false).is_err());
+        for (filter, want) in [
+            (".5", "0.5"),
+            ("-.5", "-0.5"),
+            ("1.", "1"),
+            ("[.5,01,1.]", "[0.5,1,1]"),
+            ("1e3", "1E+3"),
+            ("-1e3", "-1E+3"),
+            (".a", ".a"),
+            ("..", ".."),
+            (".[0]", ".[0]"),
+            ("+1", "+1"),
+            ("NaN", "NaN"),
+            ("0x10", "0x10"),
+            ("1e", "1e"),
+            ("\".5\"", "\".5\""),
+            ("\"\\(.5)\"", "\"\\(0.5)\""),
+            ("# .5\n.5", "# .5\n0.5"),
+        ] {
+            assert_eq!(super::loose_filter(filter), want, "{filter}");
+        }
     }
 
     #[test]

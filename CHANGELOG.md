@@ -38,8 +38,10 @@ published version.
   keeps jq's written form (`-1e3` reads back `-1E+3`, where it was
   written back as read before), and hex or a bare `1e` is still an
   error. Previously the strict JSON reader rejected every loose form
-  with a usage or parse error. Filter literals keep jq's grammar, so
-  `+1` and `NaN` in a filter are still errors. The GNU differential
+  with a usage or parse error. Filter literals follow jq too (`.5`
+  and `1.` are numbers, `+1` and `NaN` are still errors); a negated
+  exponent literal in a filter (`-1e3`) still writes back `-1E+3`
+  where jq writes `-1000`. The GNU differential
   test compares these cases against native `jq`.
 
 - On Linux, a clean `lajush run` now proves its worker alone from the
