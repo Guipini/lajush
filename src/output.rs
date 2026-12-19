@@ -439,6 +439,12 @@ pub(crate) struct Redactor {
     prev: Option<u8>,
     state: State,
     base: usize,
+    /// Colour sequences held for reinsertion, by stripped-stream offset.
+    escapes: std::collections::VecDeque<(usize, Vec<u8>)>,
+    /// Where the stripper is inside an escape sequence.
+    escape: Escape,
+    /// The colour sequence being read, when it may be kept.
+    csi: Vec<u8>,
     authority_scan: Option<AuthorityScan>,
     userinfo_scan: UserinfoScan,
 }
@@ -446,7 +452,86 @@ pub(crate) struct Redactor {
 impl Redactor {
     /// @param bytes: the next output bytes.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut stripped = Vec::with_capacity(bytes.len());
+        self.strip_escapes(bytes, &mut stripped);
+        self.feed_stripped(&stripped)
+    }
+
+    /// @param bytes: output bytes. @param stripped: bytes with escape sequences left out.
+    fn strip_escapes(&mut self, bytes: &[u8], stripped: &mut Vec<u8>) {
+        for &byte in bytes {
+            self.escape = match (self.escape, byte) {
+                (Escape::Start, b'[') => {
+                    self.csi = vec![0x1b, b'['];
+                    Escape::Csi
+                }
+                (Escape::Start, b']') => Escape::Text,
+                (Escape::Start, b'P') => Escape::Text,
+                (Escape::Start, b'X') => Escape::Text,
+                (Escape::Start, b'^') => Escape::Text,
+                (Escape::Start, b'_') => Escape::Text,
+                (Escape::Start | Escape::Intermediate, 0x20..=0x2f) => Escape::Intermediate,
+                (Escape::Csi, 0x40..=0x7e) => {
+                    let mut params_ok = true;
+                    for param in &self.csi[2..] {
+                        params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+                    }
+                    let keep = (byte == b'm' || byte == b'K') && self.csi.len() <= 131072 && params_ok;
+                    if keep {
+                        self.csi.push(byte);
+                        let at = self.base + self.pending.len() + stripped.len();
+                        let sequence = std::mem::take(&mut self.csi);
+                        self.escapes.push_back((at, sequence));
+                    } else {
+                        self.csi.clear();
+                    }
+                    Escape::None
+                }
+                (Escape::Csi, _) => {
+                    if self.csi.len() <= 131072 {
+                        self.csi.push(byte);
+                    }
+                    Escape::Csi
+                }
+                (Escape::Text, 0x07) | (Escape::TextEsc, _) => Escape::None,
+                (Escape::Text, 0x1b) => Escape::TextEsc,
+                (Escape::Text, _) => Escape::Text,
+                (Escape::Start | Escape::Intermediate, _) => Escape::None,
+                (Escape::None, 0x1b) => Escape::Start,
+                (Escape::None, _) => {
+                    stripped.push(byte);
+                    Escape::None
+                }
+            };
+        }
+    }
+
+    /// @param upto: stripped offset. @param out: receives kept sequences at or before it.
+    fn take_escapes(&mut self, upto: usize, out: &mut Vec<u8>) {
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at > upto {
+                break;
+            }
+            if let Some((_, sequence)) = self.escapes.pop_front() {
+                out.extend_from_slice(&sequence);
+            }
+        }
+    }
+
+    /// @param before: stripped offset; sequences before it are dropped.
+    fn drop_escapes(&mut self, before: usize) {
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at >= before {
+                break;
+            }
+            self.escapes.pop_front();
+        }
+    }
+
+    /// @param bytes: the next output bytes, escape sequences already left out.
+    fn feed_stripped(&mut self, bytes: &[u8]) -> Vec<u8> {
         if matches!(self.state, State::Normal)
+            && self.escapes.is_empty()
             && self.pending.is_empty()
             && !has_alpha(bytes)
             && !bytes.contains(&b'-')
@@ -464,6 +549,7 @@ impl Redactor {
         if let State::Swallow(ok) = self.state {
             let n = count_run(bytes, ok);
             self.base += n;
+            self.drop_escapes(self.base);
             if n == bytes.len() {
                 if n > 0 {
                     self.prev = Some(b'0');
@@ -482,10 +568,12 @@ impl Redactor {
                     }
                     self.state = State::SwallowQuote(quote, escaped, tail_run(bytes, tail));
                     self.base += bytes.len();
+                    self.drop_escapes(self.base);
                     return out;
                 }
                 Some((_, resume)) => {
                     self.base += resume;
+                    self.drop_escapes(self.base);
                     if escaped {
                         out.push(b'\\');
                     }
@@ -515,13 +603,38 @@ impl Redactor {
             }
             State::Normal => self.scan(&mut out, true),
         }
+        self.take_escapes(usize::MAX, &mut out);
+        let mut params_ok = true;
+        for param in self.csi.get(2..).unwrap_or(&[]) {
+            params_ok = params_ok && (param.is_ascii_digit() || *param == b';');
+        }
+        if self.escape == Escape::Csi && self.csi.len() <= 131072 && params_ok {
+            out.extend_from_slice(&self.csi);
+        }
+        self.escape = Escape::None;
+        self.csi.clear();
         out
     }
 
     /// @param out: receives redacted bytes; @param to: pending bytes before this offset go out.
     fn emit(&mut self, out: &mut Vec<u8>, to: usize) {
+        let mut pos = 0;
+        while let Some(&(at, _)) = self.escapes.front() {
+            if at > self.base + to {
+                break;
+            }
+            let Some((at, sequence)) = self.escapes.pop_front() else { break };
+            let rel = at.saturating_sub(self.base).min(to);
+            if rel > pos {
+                out.extend_from_slice(&self.pending[pos..rel]);
+                pos = rel;
+            }
+            out.extend_from_slice(&sequence);
+        }
+        if to > pos {
+            out.extend_from_slice(&self.pending[pos..to]);
+        }
         if to > 0 {
-            out.extend_from_slice(&self.pending[..to]);
             self.prev = Some(self.pending[to - 1]);
         }
     }
@@ -530,11 +643,13 @@ impl Redactor {
     fn drain_pending(&mut self, n: usize) {
         self.pending.drain(..n);
         self.base += n;
+        self.drop_escapes(self.base);
     }
 
     fn clear_pending(&mut self) {
         self.base += self.pending.len();
         self.pending.clear();
+        self.drop_escapes(self.base);
     }
 
     /// @param out: receives redacted bytes; @param last: no more bytes will come.
@@ -621,6 +736,8 @@ impl Redactor {
             match key_marker(&self.pending[start..], b"end") {
                 Marker::Yes(end) => {
                     let line: Vec<u8> = self.pending[start..start + end].to_vec();
+                    self.drop_escapes(self.base + start);
+                    self.take_escapes(self.base + start, out);
                     self.drain_pending(start + end);
                     out.extend_from_slice(&line);
                     self.prev = line.last().copied();
@@ -3666,6 +3783,25 @@ mod tests {
     fn an_unended_private_key_body_is_redacted() {
         let out = redacted(&[b"-----BEGIN PRIVATE KEY-----\nMIIBfakefakefake1234567890\n"]);
         assert_eq!(out, "-----BEGIN PRIVATE KEY-----\n[redacted]\n");
+    }
+
+    #[test]
+    fn ansi_colour_does_not_hide_a_secret() {
+        let colored = "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"hunter2secret\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
+        let want =
+            "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[redacted]\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
+        assert_eq!(redacted(&[colored.as_bytes()]), want);
+        for split in 0..=colored.len() {
+            assert_eq!(redacted(&[&colored.as_bytes()[..split], &colored.as_bytes()[split..]]), want, "split {split}");
+        }
+        let pieces: Vec<&[u8]> = colored.as_bytes().chunks(1).collect();
+        assert_eq!(redacted(&pieces), want);
+        let split_key = "\x1b[31mpass\x1b[0mword=hunter2secret\n";
+        assert_eq!(redacted(&[split_key.as_bytes()]), "\x1b[31mpass\x1b[0mword=[redacted]\n");
+        let plain_color = "\x1b[31mhello\x1b[0m world\n";
+        assert_eq!(redacted(&[plain_color.as_bytes()]), plain_color);
+        let osc = "\x1b]0;password=hunter2secret\x07hello\n";
+        assert_eq!(redacted(&[osc.as_bytes()]), "hello\n");
     }
 
     #[test]

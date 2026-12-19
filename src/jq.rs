@@ -45,6 +45,10 @@ struct Options {
     raw_input: bool,
     /// `--seq`: application/json-seq input and output.
     seq: bool,
+    /// `-C`: colour JSON output even when stdout is not a terminal.
+    color_output: bool,
+    /// `-M`: never colour output; wins over `-C` in either order, as in jq.
+    monochrome_output: bool,
     /// `yq`: the inputs are YAML.
     yaml: bool,
     /// `yq -y`: the outputs are YAML.
@@ -64,6 +68,8 @@ struct Options {
 const OWN_DEFS: &str = r#"
 def halt_error($exit_code): __lajush_halt_error($exit_code);
 def halt_error: halt_error(5);
+def debug: __lajush_debug;
+def stderr: __lajush_stderr;
 def @csv: if type != "array" then error("\(type) (\(tojson)) cannot be csv-formatted, only an array can be") else
   map(if type == "string" then "\"" + (split("\"") | join("\"\"")) + "\""
       elif type == "number" or type == "boolean" then tostring
@@ -547,6 +553,147 @@ fn compact_json(v: &Val) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Colour styles in `JQ_COLORS` order: null, false, true, number, string, array, object, key.
+const DEFAULT_STYLES: [&str; 8] = ["0;90", "0;39", "0;39", "0;39", "0;32", "1;39", "1;39", "1;34"];
+
+/// @param env: `JQ_COLORS` value, if set. @returns styles and whether the value was rejected.
+fn color_styles(env: Option<&str>) -> ([String; 8], bool) {
+    let mut styles: [String; 8] = DEFAULT_STYLES.map(str::to_owned);
+    let env = match env {
+        Some(env) if !env.is_empty() => env,
+        _ => return (styles, false),
+    };
+    let mut fields: Vec<&str> = env.split(':').collect();
+    if fields.last() == Some(&"") {
+        fields.pop();
+    }
+    for (at, field) in fields.iter().take(8).enumerate() {
+        let mut field_ok = true;
+        for byte in field.bytes() {
+            field_ok = field_ok && (byte.is_ascii_digit() || byte == b';');
+        }
+        if !field_ok {
+            return (DEFAULT_STYLES.map(str::to_owned), true);
+        }
+        styles[at] = (*field).to_owned();
+    }
+    (styles, false)
+}
+
+/// @param out: coloured bytes. @param styles: colour styles. @param at: style index.
+fn style_start(out: &mut Vec<u8>, styles: &[String; 8], at: usize) {
+    out.extend_from_slice(b"\x1b[");
+    out.extend_from_slice(styles[at].as_bytes());
+    out.push(b'm');
+}
+
+/// @param json: plain JSON. @param at: token start. @returns the offset past the token.
+fn json_token_end(json: &[u8], at: usize) -> usize {
+    if json.get(at) == Some(&b'"') {
+        let mut i = at + 1;
+        while i < json.len() {
+            match json[i] {
+                b'\\' => i += 2,
+                b'"' => return i + 1,
+                _ => i += 1,
+            }
+        }
+        return json.len();
+    }
+    let mut i = at;
+    while i < json.len()
+        && json[i] != b','
+        && json[i] != b']'
+        && json[i] != b'}'
+        && json[i] != b' '
+        && json[i] != b'\t'
+        && json[i] != b'\n'
+        && json[i] != b'\r'
+    {
+        i += 1;
+    }
+    i
+}
+
+/// @param json: plain JSON. @param at: offset. @returns the offset past any whitespace.
+fn json_ws_end(json: &[u8], at: usize) -> usize {
+    let mut i = at;
+    while i < json.len() && (json[i] == b' ' || json[i] == b'\t' || json[i] == b'\n' || json[i] == b'\r') {
+        i += 1;
+    }
+    i
+}
+
+/// @param json: plain JSON. @param styles: colour styles. @returns JSON coloured as jq colours it.
+fn colorize(json: &[u8], styles: &[String; 8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len() + 64);
+    let mut stack: Vec<u8> = Vec::new();
+    let mut i = 0;
+    while i < json.len() {
+        let byte = json[i];
+        if byte == b'{' || byte == b'[' {
+            let close = if byte == b'{' { b'}' } else { b']' };
+            let at = if byte == b'{' { 6 } else { 5 };
+            let next = json_ws_end(json, i + 1);
+            style_start(&mut out, styles, at);
+            out.push(byte);
+            if json.get(next) == Some(&close) {
+                out.push(close);
+                i = next + 1;
+            } else {
+                stack.push(byte);
+                i += 1;
+            }
+            out.extend_from_slice(b"\x1b[0m");
+        } else if byte == b'}' || byte == b']' || byte == b',' || byte == b':' {
+            let at = if byte == b'}' || byte == b':' || stack.last() == Some(&b'{') { 6 } else { 5 };
+            style_start(&mut out, styles, at);
+            out.push(byte);
+            out.extend_from_slice(b"\x1b[0m");
+            if byte == b'}' || byte == b']' {
+                stack.pop();
+            }
+            i += 1;
+        } else if byte == b' ' || byte == b'\t' || byte == b'\n' || byte == b'\r' {
+            let next = json_ws_end(json, i);
+            out.extend_from_slice(&json[i..next]);
+            i = next;
+        } else {
+            let end = json_token_end(json, i);
+            let token = &json[i..end];
+            let key = stack.last() == Some(&b'{') && json.get(json_ws_end(json, end)) == Some(&b':');
+            let at = match token {
+                b"null" => 0,
+                b"false" => 1,
+                b"true" => 2,
+                _ if token.first() == Some(&b'"') => {
+                    if key {
+                        7
+                    } else {
+                        4
+                    }
+                }
+                _ => 3,
+            };
+            style_start(&mut out, styles, at);
+            match token {
+                b"NaN" => {
+                    style_start(&mut out, styles, 0);
+                    out.extend_from_slice(b"null\x1b[0m\x1b[0m");
+                }
+                b"Infinity" => out.extend_from_slice(b"1.7976931348623157e+308\x1b[0m"),
+                b"-Infinity" => out.extend_from_slice(b"-1.7976931348623157e+308\x1b[0m"),
+                _ => {
+                    out.extend_from_slice(token);
+                    out.extend_from_slice(b"\x1b[0m");
+                }
+            }
+            i = end;
+        }
+    }
+    out
+}
+
 /// @param v: a value. @returns its jq type name.
 fn type_name(v: &Val) -> &'static str {
     match v {
@@ -568,6 +715,37 @@ fn halt_status(code: f64) -> i32 {
 thread_local! {
     /// The value `halt_error` was called on, for `run_as` to print to stderr.
     static HALT_VALUE: std::cell::RefCell<Option<Val>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
+    /// Values `debug` (true) and `stderr` (false) were called on, in call order.
+    static SIDE_VALUES: std::cell::RefCell<Vec<(bool, Val)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// @param debug: whether the call was `debug`. @param value: the value called on.
+fn push_side(debug: bool, value: Val) {
+    // @param slot: side value queue.
+    let push = |slot: &std::cell::RefCell<Vec<(bool, Val)>>| slot.borrow_mut().push((debug, value));
+    SIDE_VALUES.with(push);
+}
+
+/// @returns the queued `debug` and `stderr` values, in call order.
+fn take_side() -> Vec<(bool, Val)> {
+    // @param slot: side value queue.
+    let take = |slot: &std::cell::RefCell<Vec<(bool, Val)>>| std::mem::take(&mut *slot.borrow_mut());
+    SIDE_VALUES.with(take)
+}
+
+/// @param cv: context and the value `debug` was called on.
+fn debug_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
+    push_side(true, cv.1.clone());
+    jaq_core::box_iter::box_once(Ok(cv.1))
+}
+
+/// @param cv: context and the value `stderr` was called on.
+fn stderr_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
+    push_side(false, cv.1.clone());
+    jaq_core::box_iter::box_once(Ok(cv.1))
 }
 
 /// @param value: the value `halt_error` was called on, or None to clear it.
@@ -1547,7 +1725,9 @@ fn parse(args: &[&str], yaml: bool, read: &mut dyn FnMut(&str) -> Result<Vec<u8>
             "--yaml-output" if yaml => o.yaml_output = true,
             "--tab" => (o.indent, o.compact) = (Some("\t".to_owned()), false),
             "--seq" => o.seq = true,
-            "--color-output" | "--monochrome-output" | "--stream-errors" => {}
+            "--color-output" => o.color_output = true,
+            "--monochrome-output" => o.monochrome_output = true,
+            "--stream-errors" => {}
             "--indent" => {
                 let text = args.get(i).ok_or_else(|| ParseError::Usage("--indent takes one parameter".to_owned()))?;
                 i += 1;
@@ -1625,7 +1805,8 @@ fn parse(args: &[&str], yaml: bool, read: &mut dyn FnMut(&str) -> Result<Vec<u8>
                         'R' => o.raw_input = true,
                         'y' if yaml => o.yaml_output = true,
                         'a' => o.ascii_output = true,
-                        'M' | 'C' => {}
+                        'C' => o.color_output = true,
+                        'M' => o.monochrome_output = true,
                         'f' => o.from_file = true,
                         _ => return Err(ParseError::Usage(format!("Unknown option {a}"))),
                     }
@@ -1904,6 +2085,8 @@ Options:\n\
   -a, --ascii-output        output strings by only ASCII characters\n\
       --unbuffered          flush output stream after each output\n\
       --seq                 parse input/output as application/json-seq\n\
+  -C, --color-output        colorize JSON output\n\
+  -M, --monochrome-output   disable colored output\n\
   -S, --sort-keys           sort keys of objects on output\n\
   -e, --exit-status         set the exit status from the last output\n\
   -f, --from-file FILE      read the filter from FILE\n\
@@ -1917,6 +2100,37 @@ Options:\n\
       --indent N            use N spaces for indentation\n\
   -V, --version             display version information and exit\n\
   -h, --help                display this help text and exit\n";
+
+/// @param io: streams. @param o: parsed options. @param color: colour `debug` output. @param styles: colour styles.
+fn drain_side(io: &mut Io, o: &Options, color: bool, styles: &[String; 8]) {
+    for (debug, value) in take_side() {
+        if debug {
+            let shown: Val = [Val::from("DEBUG:".to_owned()), value].into_iter().collect();
+            let shown = if color { shown } else { print_ready(shown) };
+            let pp =
+                jaq_json::write::Pp { indent: None, sort_keys: o.sort_keys, styles: jaq_json::write::Styles::default(), sep_space: false };
+            let mut json = Vec::new();
+            let _ = jaq_json::write::write(&mut json, &pp, 0, &shown);
+            if o.ascii_output {
+                json = ascii_escaped(&json);
+            }
+            if color {
+                json = colorize(&json, styles);
+            }
+            let _ = io.err.write_all(&json);
+            let _ = writeln!(io.err);
+        } else {
+            match value {
+                Val::TStr(text) | Val::BStr(text) => {
+                    let _ = io.err.write_all(&text);
+                }
+                other => {
+                    let _ = write!(io.err, "{}", compact_json(&print_ready(other)));
+                }
+            }
+        }
+    }
+}
 
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     run_as(io, args, false)
@@ -1962,6 +2176,15 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         }
         None => {}
     }
+    let (styles, bad_colors) = color_styles(io.env("JQ_COLORS").as_deref());
+    if bad_colors {
+        let _ = writeln!(io.err, "Failed to set $JQ_COLORS");
+    }
+    let no_color = match io.env("NO_COLOR") {
+        Some(value) => !value.is_empty(),
+        None => false,
+    };
+    let color = !o.monochrome_output && (o.color_output || (io.out_is_tty && !no_color));
     let code = if o.from_file {
         let file = o.filter.as_deref().unwrap_or(".");
         if file == "-" {
@@ -1992,7 +2215,11 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let code = loose_filter(&code);
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
-    let own_funs = [jaq_core::native::run::<data::JustLut<Val>>(("__lajush_halt_error", jaq_core::native::v(1), halt_error))];
+    let own_funs = [
+        jaq_core::native::run::<data::JustLut<Val>>(("__lajush_halt_error", jaq_core::native::v(1), halt_error)),
+        jaq_core::native::run::<data::JustLut<Val>>(("__lajush_debug", jaq_core::native::v(0), debug_value)),
+        jaq_core::native::run::<data::JustLut<Val>>(("__lajush_stderr", jaq_core::native::v(0), stderr_value)),
+    ];
     let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs()).chain(own_funs);
     let loader = Loader::new(defs);
     let arena = Arena::default();
@@ -2063,6 +2290,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     }
     vars.push(args_value(&o));
     set_halt_value(None);
+    let _ = take_side();
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
     let mut documents = 0;
@@ -2078,6 +2306,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 Ok(v) => v,
                 Err(exn) => match exn.get_err() {
                     Ok(e) => {
+                        drain_side(io, &o, color, &styles);
                         let _ = io.out.flush();
                         match e.into_val() {
                             Val::TStr(text) | Val::BStr(text) => {
@@ -2093,6 +2322,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                         break;
                     }
                     Err(exn) => {
+                        drain_side(io, &o, color, &styles);
                         let _ = io.out.flush();
                         if let Some(value) = take_halt_value() {
                             match value {
@@ -2112,8 +2342,10 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                     }
                 },
             };
+            drain_side(io, &o, color, &styles);
             last = Some(!matches!(v, Val::Null | Val::Bool(false)));
-            let v = print_ready(v);
+            let raw_string = matches!(v, Val::TStr(_));
+            let v = if color { v } else { print_ready(v) };
             let ending: &[u8] = if o.raw_output0 {
                 b"\0"
             } else if o.join {
@@ -2121,7 +2353,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             } else {
                 b"\n"
             };
-            let prefix: &[u8] = if o.seq && !o.yaml_output && !(o.raw_output && matches!(v, Val::TStr(_))) { b"\x1e" } else { b"" };
+            let prefix: &[u8] = if o.seq && !o.yaml_output && !(o.raw_output && raw_string) { b"\x1e" } else { b"" };
             let mut written = io.out.write_all(prefix);
             if written.is_ok() {
                 written = match (&v, o.raw_output && !o.ascii_output) {
@@ -2131,13 +2363,22 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                         let start = if documents > 1 { "---\n" } else { "" };
                         io.out.write_all(format!("{start}{}", crate::yaml::write(&v)).as_bytes())
                     }
-                    _ if o.ascii_output => {
+                    _ => {
                         let mut json = Vec::new();
-                        jaq_json::write::write(&mut json, &pp, 0, &v)
-                            .and_then(|()| io.out.write_all(&ascii_escaped(&json)))
-                            .and_then(|()| io.out.write_all(ending))
+                        let written = jaq_json::write::write(&mut json, &pp, 0, &v);
+                        match written {
+                            Ok(()) => {
+                                if o.ascii_output {
+                                    json = ascii_escaped(&json);
+                                }
+                                if color && !(o.raw_output && raw_string) {
+                                    json = colorize(&json, &styles);
+                                }
+                                io.out.write_all(&json).and_then(|()| io.out.write_all(ending))
+                            }
+                            Err(e) => Err(e),
+                        }
                     }
-                    _ => jaq_json::write::write(&mut io.out, &pp, 0, &v).and_then(|()| io.out.write_all(ending)),
                 };
             }
             let written = written.and_then(|()| if o.unbuffered { io.out.flush() } else { Ok(()) });
@@ -2145,6 +2386,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 return if broken_pipe(&e) { crate::builtin_io::BROKEN_PIPE_STATUS } else { 2 };
             }
         }
+        drain_side(io, &o, color, &styles);
         runtime = failed;
     }
     print_failures(io, &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
@@ -2499,8 +2741,39 @@ mod tests {
     }
 
     #[test]
+    fn color_options_and_styles_parse() {
+        assert!(parse(&["-C", "."]).unwrap().color_output);
+        assert!(parse(&["--monochrome-output", "."]).unwrap().monochrome_output);
+        let o = parse(&["-MC", "."]).unwrap();
+        assert!(o.color_output && o.monochrome_output);
+        let (styles, bad) = super::color_styles(Some("1:2:3:4:5:6:7:8:bad"));
+        assert!(!bad && styles[0] == "1" && styles[7] == "8");
+        let (styles, bad) = super::color_styles(Some("::"));
+        assert!(!bad && styles[0].is_empty() && styles[1].is_empty() && styles[2] == "0;39");
+        assert!(!super::color_styles(Some("38;2;255;255;255")).1);
+        assert!(!super::color_styles(Some(&"9".repeat(10000))).1);
+        assert!(super::color_styles(Some("bad")).1);
+        assert!(!super::color_styles(Some("")).1);
+    }
+
+    #[test]
+    fn colorize_matches_jq_placement() {
+        let (styles, _) = super::color_styles(None);
+        assert_eq!(super::colorize(b"null", &styles), b"\x1b[0;90mnull\x1b[0m");
+        assert_eq!(super::colorize(b"NaN", &styles), b"\x1b[0;39m\x1b[0;90mnull\x1b[0m\x1b[0m");
+        assert_eq!(
+            super::colorize(b"{\"a\":[1]}", &styles),
+            b"\x1b[1;39m{\x1b[0m\x1b[1;34m\"a\"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[1;39m[\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m]\x1b[0m\x1b[1;39m}\x1b[0m"
+        );
+        assert_eq!(
+            super::colorize(b"[\n  1,\n  2\n]", &styles),
+            b"\x1b[1;39m[\x1b[0m\n  \x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\n  \x1b[0;39m2\x1b[0m\n\x1b[1;39m]\x1b[0m"
+        );
+    }
+
+    #[test]
     fn own_formats_parse() {
         let defs = jaq_core::load::parse(super::OWN_DEFS, |p| p.defs()).expect("OWN_DEFS parse");
-        assert_eq!(defs.len(), 4);
+        assert_eq!(defs.len(), 6);
     }
 }

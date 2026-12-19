@@ -284,6 +284,91 @@ JQ_CASES = [
     ["jq", "--seq", "-c", "halt_error", "seqhaltnested.json"],
     ["jq", "--seq", "-c", "halt_error", "seqhaltbefore.json"],
     ["jq", "--seq", "-c", "halt_error", "seqhaltbefore2.json"],
+    ["jq", "-C", ".", "in.json"],
+    ["jq", "--color-output", "-c", ".", "in.json"],
+    ["jq", "-M", ".", "in.json"],
+    ["jq", "--monochrome-output", "-c", ".", "in.json"],
+    ["jq", "-C", "-M", "-n", "1"],
+    ["jq", "-M", "-C", "-n", "1"],
+    ["jq", "-CM", "-n", "1"],
+    ["jq", "-MC", "-n", "1"],
+    ["jq", "-cC", ".", "in.json"],
+    ["jq", "-Cc", ".", "in.json"],
+    ["jq", "-C", "-n", '[null,false,true,1.5,"x",[],{}]'],
+    ["jq", "-C", "-n", '{a:1,b:[true,null,"x",{c:2}]}'],
+    ["jq", "-c", "-C", "-n", '{a:1,b:[true,null]}'],
+    ["jq", "-C", "-n", '[[],{},[[]],{a:{}}]'],
+    ["jq", "-C", "-S", "-n", "{b:1,a:2}"],
+    ["jq", "-C", "--tab", "-n", "{a:[1]}"],
+    ["jq", "-C", "--indent", "4", "-n", "{a:[1]}"],
+    ["jq", "-C", "--indent", "0", "-n", "{a:[1]}"],
+    ["jq", "-C", "--indent", "-1", "-n", "{a:1}"],
+    ["jq", "-C", "-r", "-n", '"x",1,[1]'],
+    ["jq", "-C", "-j", "-n", '"x",1'],
+    ["jq", "-C", "--raw-output0", "-n", '"x",1'],
+    ["jq", "-C", "-a", ".", "uni.json"],
+    ["jq", "-C", "-a", "-r", "-n", '"x"'],
+    ["jq", "-C", "-a", "-j", "-n", '"x"'],
+    ["jq", "--seq", "-C", "-c", ".", "seq.json"],
+    ["jq", "--seq", "-C", "-r", ".", "seq.json"],
+    ["jq", "-C", "-s", "-c", ".", "vals.json"],
+    ["jq", "-C", "-R", "-c", ".", "txt.txt"],
+    ["jq", "-C", "-R", "-s", ".", "txt.txt"],
+    ["jq", "-C", "-e", "-n", "false"],
+    ["jq", "-C", "-n", "{a:1}|halt_error"],
+    ["jq", "-C", "-n", '"msg"|halt_error'],
+    ["jq", "-C", "-n", "null|halt_error"],
+    ["jq", "-C", "-n", "{a:1}|error"],
+    ["jq", "-C", ".", "bad.json"],
+    ["jq", "-C", "-n", "{a:1}|debug"],
+    ["jq", "-M", "-n", "1|debug"],
+    ["jq", "-n", "1|debug"],
+    ["jq", "-C", "-S", "-n", "{b:1,a:2}|debug"],
+    ["jq", "-C", "-a", "-n", '"é"|debug'],
+    ["jq", "-C", "-n", "nan|debug"],
+    ["jq", "-C", "-n", "{a:1}|stderr"],
+    ["jq", "-C", "-n", '"x"|stderr'],
+    ["jq", "-n", "{b:1,a:2}|stderr"],
+    ["jq", "-C", "-n", "nan"],
+    ["jq", "-C", "-n", "infinite"],
+    ["jq", "-C", "-n", "[nan,infinite,-infinite]"],
+    ["jq", "-C", "-n", "1,halt,2"],
+    ["jq", "-C", "-n", "1|debug,2|debug"],
+]
+JQ_ENV_CASES = [
+    ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", '{k:[null,false,true,1,"s"]}']),
+    ({"JQ_COLORS": "1;31"}, ["jq", "-C", "-n", "[null,true]"]),
+    ({"JQ_COLORS": "::"}, ["jq", "-C", "-n", "[null,false,true]"]),
+    ({"JQ_COLORS": "1::3"}, ["jq", "-C", "-n", "[null,false,true]"]),
+    ({"JQ_COLORS": ""}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "bad"}, ["jq", "-C", "-n", "1"]),
+    ({"JQ_COLORS": "bad"}, ["jq", "-n", "1"]),
+    ({"JQ_COLORS": "bad"}, ["jq", "-M", "-n", "1"]),
+    ({"JQ_COLORS": "1:2:3:4:5:6:7:8:bad"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9999999999999"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "38;5;196"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "38;2;255;255;255"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 32}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 33}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 100}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 1024}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 1025}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "bad"}, ["jq", "-C", "-n", "error"]),
+    ({"NO_COLOR": "1"}, ["jq", "-C", "-n", "1"]),
+    ({"NO_COLOR": "1"}, ["jq", "-n", "1"]),
+    ({"NO_COLOR": ""}, ["jq", "-C", "-n", "1"]),
+    ({"TERM": "dumb"}, ["jq", "-C", "-n", "1"]),
+    ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", "1|debug"]),
+]
+YQ_COLOR_CASES = [
+    (["yq", "-C", "-c", ".", "doc.yaml"], 0, b'\x1b[1;39m{\x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"name"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;32m"x"\x1b[0m\x1b[1;39m}\x1b[0m\n', b""),
+    (["yq", "-C", "-y", ".", "doc.yaml"], 0, b"a: 1\nname: x\n", b""),
+    (["yq", "-M", "-c", ".", "doc.yaml"], 0, b'{"a":1,"name":"x"}\n', b""),
+    (["yq", "-C", "-r", ".name", "doc.yaml"], 0, b"x\n", b""),
+    (["yq", "--seq", "-C", "-c", ".name", "doc.yaml"], 0, b'\x1e\x1b[0;32m"x"\x1b[0m\n', b""),
+]
+REDACT_CASES = [
+    (["jq", "-C", "-n", '{password:"hunter2secret"}'], 0, b'\x1b[1;39m{\x1b[0m\n  \x1b[1;34m"password"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m"[redacted]"\x1b[0m\n\x1b[1;39m}\x1b[0m\n', b""),
 ]
 YQ_SEQ_CASES = [
     (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
@@ -478,6 +563,23 @@ def compare(lajush, argv, cwd, stdin=b"", sort_lines=False, normalise_location=F
     return None
 
 
+def compare_env(lajush, env, argv, cwd):
+    """@param lajush: binary. @param env: environment. @param argv: native command. @param cwd: folder. @returns failure text or None."""
+    import os
+    native_env = dict(os.environ)
+    native_env.pop("JQ_COLORS", None)
+    native_env.pop("NO_COLOR", None)
+    native_env.update(env)
+    done = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=60, env=native_env)
+    native = done.returncode, done.stdout, done.stderr
+    prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
+    command = prefix + " " + " ".join(shlex.quote(word) for word in argv)
+    ours = run([lajush, "run", command], cwd)
+    if native != ours:
+        return f"{command}: native {native!r} vs lajush {ours!r}"
+    return None
+
+
 def check_exact(lajush, argv, cwd, status, stdout, stderr):
     """@param lajush: binary. @param argv: command. @param cwd: folder. @param status: wanted status. @param stdout: wanted stdout. @param stderr: wanted stderr. @returns failure text or None."""
     command = " ".join(shlex.quote(word) for word in argv)
@@ -547,6 +649,15 @@ def main(argv=None):
         failure = compare(lajush, ["jq", "-c", '.,error("x")', "plainrun.json"], cwd, normalise_location=True)
         if failure:
             failures.append(failure)
+        for env, argv in JQ_ENV_CASES:
+            if shutil.which("jq") is not None:
+                failure = compare_env(lajush, env, argv, cwd)
+                if failure:
+                    failures.append(failure)
+        for argv, status, stdout, stderr in YQ_COLOR_CASES + REDACT_CASES:
+            failure = check_exact(lajush, argv, cwd, status, stdout, stderr)
+            if failure:
+                failures.append(failure)
         for argv, status, stdout, stderr in YQ_SEQ_CASES:
             failure = check_exact(lajush, argv, cwd, status, stdout, stderr)
             if failure:

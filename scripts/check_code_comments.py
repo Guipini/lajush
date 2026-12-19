@@ -734,8 +734,8 @@ def check_block_comments(path, lines, changed, original=None):
     if canonical_suffix(path) == ".rs":
         joined = "\n".join(original or lines)
         for match in re.finditer(r'#\[(?:cfg_attr\([^]]*,\s*)?doc\s*=\s*(?:concat!\s*\((.*?)\)|r#"(.*?)"#|include_str!\s*\(\s*"([^"]+)"\s*\))', joined, re.S):
-            if match.group(3) or match.group(4):
-                name = match.group(3) or "".join(re.findall(r'"([^"]*)"', match.group(4)))
+            if match.group(3):
+                name = match.group(3)
                 target = (path.parent / name)
                 content = target.read_text(errors="ignore") if target.is_file() else ""
                 embedded = content.count("\n")

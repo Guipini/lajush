@@ -240,6 +240,8 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.rs", "struct S(fn(x: u8));\n")))
         self.assertEqual([], self.scan("sample.rs", "/// @param cb - value.\nfn f(cb: Box<dyn Fn(u8)>) {}\n"))
         self.assertIn("C001", self.codes(self.scan("sample.rs", "#[doc = \"Summary one.\"]\n#[doc = \"Summary two.\"]\n#[doc = \"Summary three.\"]\nfn run() {}\n")))
+        self.assertEqual([], self.scan("sample.rs", "#[doc = concat!(\"Summary.\")]\nfn run() {}\n"))
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "#[doc = concat!(\"one\\n\", \"two\\n\")]\nfn run() {}\n")))
         self.assertEqual([], self.scan("sample.rs", "/// @param _x - value.\nfn f(_x: u8) {}\n"))
         self.assertEqual([], self.scan("sample.js", "/** @param $x - value. */\nfunction f($x) {}\n"))
         self.assertEqual([], self.scan("sample.js", "/** @param {{a: {b: string}}} opts - value. */\nfunction f(opts) {}\n"))
