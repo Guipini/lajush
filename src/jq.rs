@@ -717,34 +717,119 @@ thread_local! {
     static HALT_VALUE: std::cell::RefCell<Option<Val>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Where `debug` and `stderr` write as the filter evaluates them, as in jq.
+struct SideSink {
+    /// The error writer, lent by `run_as` while the filter evaluates.
+    err: Option<Box<dyn Write>>,
+    sort_keys: bool,
+    ascii_output: bool,
+    color: bool,
+    styles: [String; 8],
+}
+
 thread_local! {
-    /// Values `debug` (true) and `stderr` (false) were called on, in call order.
-    static SIDE_VALUES: std::cell::RefCell<Vec<(bool, Val)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The side-effect sink of the filter now running on this thread.
+    static SIDE_SINK: std::cell::RefCell<Option<SideSink>> = const { std::cell::RefCell::new(None) };
+}
+
+/// @param sink: the sink to install, or None. @returns the sink it replaced.
+fn set_side_sink(sink: Option<SideSink>) -> Option<SideSink> {
+    // @param slot: side sink slot.
+    let set = |slot: &std::cell::RefCell<Option<SideSink>>| std::mem::replace(&mut *slot.borrow_mut(), sink);
+    SIDE_SINK.with(set)
+}
+
+/// Restores the side sink it replaced when dropped.
+struct SideGuard(Option<SideSink>);
+
+impl Drop for SideGuard {
+    fn drop(&mut self) {
+        set_side_sink(self.0.take());
+    }
+}
+
+/// @param io: streams whose error writer the sink borrows while evaluating.
+fn lend_err(io: &mut Io) {
+    // @param slot: side sink slot.
+    let lend = |slot: &std::cell::RefCell<Option<SideSink>>| {
+        if let Some(sink) = slot.borrow_mut().as_mut() {
+            sink.err = Some(std::mem::replace(&mut io.err, Box::new(std::io::sink())));
+        }
+    };
+    SIDE_SINK.with(lend);
+}
+
+/// @param io: streams whose error writer the sink gives back.
+fn reclaim_err(io: &mut Io) {
+    // @param slot: side sink slot.
+    let reclaim = |slot: &std::cell::RefCell<Option<SideSink>>| {
+        let mut slot = slot.borrow_mut();
+        if let Some(sink) = slot.as_mut()
+            && let Some(err) = sink.err.take()
+        {
+            io.err = err;
+        }
+    };
+    SIDE_SINK.with(reclaim);
+}
+
+impl SideSink {
+    /// @param debug: whether the call was `debug`. @param value: the value called on.
+    fn write(&mut self, debug: bool, value: &Val) {
+        let Some(err) = self.err.as_mut() else { return };
+        if debug {
+            let shown: Val = [Val::from("DEBUG:".to_owned()), value.clone()].into_iter().collect();
+            let shown = if self.color { shown } else { print_ready(shown) };
+            let pp = jaq_json::write::Pp {
+                indent: None,
+                sort_keys: self.sort_keys,
+                styles: jaq_json::write::Styles::default(),
+                sep_space: false,
+            };
+            let mut json = Vec::new();
+            let _ = jaq_json::write::write(&mut json, &pp, 0, &shown);
+            if self.ascii_output {
+                json = ascii_escaped(&json);
+            }
+            if self.color {
+                json = colorize(&json, &self.styles);
+            }
+            let _ = err.write_all(&json);
+            let _ = writeln!(err);
+        } else {
+            match value {
+                Val::TStr(text) | Val::BStr(text) => {
+                    let _ = err.write_all(text);
+                }
+                other => {
+                    let _ = write!(err, "{}", compact_json(&print_ready(other.clone())));
+                }
+            }
+        }
+        let _ = err.flush();
+    }
 }
 
 /// @param debug: whether the call was `debug`. @param value: the value called on.
-fn push_side(debug: bool, value: Val) {
-    // @param slot: side value queue.
-    let push = |slot: &std::cell::RefCell<Vec<(bool, Val)>>| slot.borrow_mut().push((debug, value));
-    SIDE_VALUES.with(push);
-}
-
-/// @returns the queued `debug` and `stderr` values, in call order.
-fn take_side() -> Vec<(bool, Val)> {
-    // @param slot: side value queue.
-    let take = |slot: &std::cell::RefCell<Vec<(bool, Val)>>| std::mem::take(&mut *slot.borrow_mut());
-    SIDE_VALUES.with(take)
+fn write_side(debug: bool, value: &Val) {
+    // @param slot: side sink slot.
+    let write = |slot: &std::cell::RefCell<Option<SideSink>>| {
+        if let Some(sink) = slot.borrow_mut().as_mut() {
+            sink.write(debug, value);
+        }
+    };
+    SIDE_SINK.with(write);
 }
 
 /// @param cv: context and the value `debug` was called on.
 fn debug_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
-    push_side(true, cv.1.clone());
+    write_side(true, &cv.1);
     jaq_core::box_iter::box_once(Ok(cv.1))
 }
 
 /// @param cv: context and the value `stderr` was called on.
 fn stderr_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
-    push_side(false, cv.1.clone());
+    write_side(false, &cv.1);
     jaq_core::box_iter::box_once(Ok(cv.1))
 }
 
@@ -2101,41 +2186,12 @@ Options:\n\
   -V, --version             display version information and exit\n\
   -h, --help                display this help text and exit\n";
 
-/// @param io: streams. @param o: parsed options. @param color: colour `debug` output. @param styles: colour styles.
-fn drain_side(io: &mut Io, o: &Options, color: bool, styles: &[String; 8]) {
-    for (debug, value) in take_side() {
-        if debug {
-            let shown: Val = [Val::from("DEBUG:".to_owned()), value].into_iter().collect();
-            let shown = if color { shown } else { print_ready(shown) };
-            let pp =
-                jaq_json::write::Pp { indent: None, sort_keys: o.sort_keys, styles: jaq_json::write::Styles::default(), sep_space: false };
-            let mut json = Vec::new();
-            let _ = jaq_json::write::write(&mut json, &pp, 0, &shown);
-            if o.ascii_output {
-                json = ascii_escaped(&json);
-            }
-            if color {
-                json = colorize(&json, styles);
-            }
-            let _ = io.err.write_all(&json);
-            let _ = writeln!(io.err);
-        } else {
-            match value {
-                Val::TStr(text) | Val::BStr(text) => {
-                    let _ = io.err.write_all(&text);
-                }
-                other => {
-                    let _ = write!(io.err, "{}", compact_json(&print_ready(other)));
-                }
-            }
-        }
-    }
-}
-
+/// @param io: streams. @param args: arguments.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     run_as(io, args, false)
 }
 
+/// @param io: streams. @param args: arguments.
 fn run_yq(io: &mut Io, args: &[&str]) -> u8 {
     run_as(io, args, true)
 }
@@ -2290,7 +2346,8 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     }
     vars.push(args_value(&o));
     set_halt_value(None);
-    let _ = take_side();
+    let sink = SideSink { err: None, sort_keys: o.sort_keys, ascii_output: o.ascii_output, color, styles: styles.clone() };
+    let _side_guard = SideGuard(set_side_sink(Some(sink)));
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
     let mut documents = 0;
@@ -2301,12 +2358,18 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         print_failures(io, &input_failures, &mut failure_at, at, &mut failure_status);
         let mut failed = false;
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new(vars.clone()));
-        for out in filter.id.run((ctx, input)) {
+        lend_err(io);
+        let mut outputs = filter.id.run((ctx, input));
+        reclaim_err(io);
+        loop {
+            lend_err(io);
+            let out = outputs.next();
+            reclaim_err(io);
+            let Some(out) = out else { break };
             let v = match out {
                 Ok(v) => v,
                 Err(exn) => match exn.get_err() {
                     Ok(e) => {
-                        drain_side(io, &o, color, &styles);
                         let _ = io.out.flush();
                         match e.into_val() {
                             Val::TStr(text) | Val::BStr(text) => {
@@ -2322,7 +2385,6 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                         break;
                     }
                     Err(exn) => {
-                        drain_side(io, &o, color, &styles);
                         let _ = io.out.flush();
                         if let Some(value) = take_halt_value() {
                             match value {
@@ -2342,7 +2404,6 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                     }
                 },
             };
-            drain_side(io, &o, color, &styles);
             last = Some(!matches!(v, Val::Null | Val::Bool(false)));
             let raw_string = matches!(v, Val::TStr(_));
             let v = if color { v } else { print_ready(v) };
@@ -2386,7 +2447,6 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 return if broken_pipe(&e) { crate::builtin_io::BROKEN_PIPE_STATUS } else { 2 };
             }
         }
-        drain_side(io, &o, color, &styles);
         runtime = failed;
     }
     print_failures(io, &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
@@ -2769,6 +2829,46 @@ mod tests {
             super::colorize(b"[\n  1,\n  2\n]", &styles),
             b"\x1b[1;39m[\x1b[0m\n  \x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\n  \x1b[0;39m2\x1b[0m\n\x1b[1;39m]\x1b[0m"
         );
+    }
+
+    #[test]
+    fn side_effects_write_at_once() {
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            /// @param bytes: bytes to append. @returns how many were written.
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let shared = Shared::default();
+        let (styles, _) = super::color_styles(None);
+        let sink = super::SideSink { err: Some(Box::new(shared.clone())), sort_keys: true, ascii_output: false, color: true, styles };
+        let guard = super::SideGuard(super::set_side_sink(Some(sink)));
+        super::write_side(true, &jaq_json::Val::from(1.0));
+        let written = shared.0.lock().unwrap().clone();
+        assert!(written.starts_with(b"\x1b[1;39m["), "{written:?}");
+        assert!(written.ends_with(b"\n"), "{written:?}");
+        super::write_side(false, &jaq_json::Val::from("x".to_owned()));
+        assert!(shared.0.lock().unwrap().ends_with(b"x"));
+        for n in 0..10_000 {
+            super::write_side(true, &jaq_json::Val::from(n as f64));
+        }
+        let written = shared.0.lock().unwrap().clone();
+        let mut lines = 0;
+        for byte in &written {
+            if *byte == b'\n' {
+                lines += 1;
+            }
+        }
+        assert_eq!(lines, 10_001);
+        drop(guard);
+        super::write_side(true, &jaq_json::Val::from(2.0));
+        assert_eq!(shared.0.lock().unwrap().len(), written.len());
     }
 
     #[test]

@@ -29,11 +29,18 @@ published version.
   and `-a`, and the `stderr` filter prints its input uncoloured,
   as in jq; `halt_error` and runtime errors stay uncoloured.
   `yq` colours its JSON output the same way and leaves YAML output
-  uncoloured. Secret redaction now reads through colour sequences
+  uncoloured. `debug` and `stderr` write to standard error as the
+  filter evaluates them, as in jq, so a generator that yields no
+  output streams its side effects instead of holding them in memory
+  until the next output, error or end of input. Secret redaction
+  now reads through colour sequences
   in command output, so a coloured secret-named value is redacted
   in the reply, the summary and the kept file, with the colour
   sequences around it kept and the output cap counting the bytes
-  actually returned; other escape sequences are left out of
+  actually returned; one colour sequence is kept only while its
+  `JQ_COLORS` field is at most 131,070 digits and semicolons, so a
+  longer field loses its colour sequence in redacted output, and
+  other escape sequences are left out of
   redacted output, as the cleaned output path already left them
   out, and `lajush run --cap 0` remains an explicit uncut,
   unredacted stream. Previously `-C` and `-M` were accepted and

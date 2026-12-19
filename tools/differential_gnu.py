@@ -1,7 +1,10 @@
 """@param argv: command-line arguments; see --help. Differential test vs native tools."""
 
 import argparse
+import os
 import re
+import select
+import signal
 import shlex
 import shutil
 import subprocess
@@ -334,6 +337,25 @@ JQ_CASES = [
     ["jq", "-C", "-n", "[nan,infinite,-infinite]"],
     ["jq", "-C", "-n", "1,halt,2"],
     ["jq", "-C", "-n", "1|debug,2|debug"],
+    ["jq", "-n", "(1|debug|empty),2"],
+    ["jq", "-n", "limit(3; range(20)|debug|empty),99"],
+    ["jq", "-n", "limit(0; 1|debug),99"],
+    ["jq", "-n", "first(range(100)|debug)"],
+    ["jq", "-n", "[limit(3; range(100)|debug)]"],
+    ["jq", "-n", 'try (1|debug|error("x")) catch .'],
+    ["jq", "-n", '(1|debug|error("x")),2'],
+    ["jq", "-n", "(1|debug),halt,2"],
+    ["jq", "-n", '"m"|debug|halt_error(3)'],
+    ["jq", "-n", '("a"|stderr),("b"|stderr),1'],
+    ["jq", "-C", "-n", '("x"|stderr),({a:1}|debug)'],
+    ["jq", "--seq", "-c", "-n", "1|debug,2"],
+    ["jq", "-r", "-n", '("s"|debug),("t"|stderr)'],
+    ["jq", "-e", "-n", "(false|debug)"],
+    ["jq", "-n", "foreach range(3) as $i (0; .+$i; debug)"],
+    ["jq", "-c", ".|debug", "vals.json"],
+    ["jq", "-s", "-c", ".[]|debug", "vals.json"],
+    ["jq", "-R", "-c", ".|debug", "txt.txt"],
+    ["jq", "-n", "(range(5)|stderr|empty),99"],
 ]
 JQ_ENV_CASES = [
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", '{k:[null,false,true,1,"s"]}']),
@@ -368,6 +390,8 @@ YQ_COLOR_CASES = [
     (["yq", "--seq", "-C", "-c", ".name", "doc.yaml"], 0, b'\x1e\x1b[0;32m"x"\x1b[0m\n', b""),
 ]
 REDACT_CASES = [
+    (["jq", "-n", '{password:"hunter2secret"}|stderr'], 0, b'{\n  "password": "[redacted]"\n}\n', b'{"password":"[redacted]"}'),
+    (["jq", "-n", '{password:"hunter2secret"}|debug'], 0, b'{\n  "password": "[redacted]"\n}\n', b'["DEBUG:",{"password":"[redacted]"}]\n'),
     (["jq", "-C", "-n", '{password:"hunter2secret"}'], 0, b'\x1b[1;39m{\x1b[0m\n  \x1b[1;34m"password"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m"[redacted]"\x1b[0m\n\x1b[1;39m}\x1b[0m\n', b""),
 ]
 YQ_SEQ_CASES = [
@@ -617,6 +641,54 @@ def check_many_seq_files(lajush, cwd):
     return None
 
 
+def check_side_effect_stream(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    command = "jq -n '(range(100)|debug|empty), (limit(1; repeat(0)|empty)), 99'"
+    proc = subprocess.Popen([lajush, "run", command], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        ready, _, _ = select.select([proc.stderr], [], [], 30)
+        if not ready:
+            return "jq debug stream: no side effect within 30s before a later output"
+        chunk = os.read(proc.stderr.fileno(), 4096)
+        if b"DEBUG" not in chunk:
+            return f"jq debug stream: first stderr chunk {chunk!r} holds no debug line"
+        if proc.poll() is not None:
+            return "jq debug stream: process ended before the side effect was read"
+        return None
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+
+
+def check_side_effect_large(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    filt = "'(limit(1; range(100000)|debug|empty), (range(50000)|stderr|empty), 99)'"
+    script = f"jq -n {filt} >side.out 2>side.err; echo status:$?; cksum side.out side.err"
+    native = run(["sh", "-c", script], cwd)
+    ours = run([lajush, "run", script], cwd)
+    if native != ours:
+        return f"jq side effects large: native {native!r} vs lajush {ours!r}"
+    return None
+
+
+def check_side_effect_merged(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    for script in [
+        "jq -n '1,(2|debug),3' 2>&1",
+        "jq --unbuffered -n '1,(2|debug),3' 2>&1",
+        "jq -n '\"a\",(\"b\"|stderr),\"c\"' 2>&1",
+        "jq -n '(1|debug),halt,2' 2>&1",
+    ]:
+        native = run(["sh", "-c", script], cwd)
+        ours = run([lajush, "run", script], cwd)
+        if native != ours:
+            return f"jq side effects merged {script}: native {native!r} vs lajush {ours!r}"
+    return None
+
+
 def check_shape(lajush, argv, cwd, needle):
     """@param lajush: binary. @param argv: command. @param cwd: folder. @param needle: expected word. @returns failure text or None."""
     command = " ".join(shlex.quote(word) for word in argv)
@@ -669,6 +741,10 @@ def main(argv=None):
             failure = check_many_seq_files(lajush, cwd)
             if failure:
                 failures.append(failure)
+            for check in (check_side_effect_stream, check_side_effect_large, check_side_effect_merged):
+                failure = check(lajush, cwd)
+                if failure:
+                    failures.append(failure)
         for case in VERSION_CASES:
             failure = check_shape(lajush, case, cwd, case[0])
             if failure:
