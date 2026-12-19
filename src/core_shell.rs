@@ -114,10 +114,8 @@ impl CoreSession {
         self.retired.retain(|engine| !(engine.shared.done.load(Ordering::Acquire) && !engine.shared.containment.has_live()));
     }
 
-    /// Runs `command` in `cwd` (the core's own when `None`), stopping
-    /// it after `timeout` (the configured one when `None`) or once
-    /// `cancel` is set, each output stream kept to `cap` bytes: the
-    /// worker session's contract, in this process.
+    /// @param command: command line; @param cwd: folder; @param timeout: limit.
+    /// @param cancel: stop flag; @param cap: output cap per stream.
     pub(crate) fn run_capped(
         &mut self,
         command: &str,
@@ -127,7 +125,9 @@ impl CoreSession {
         cap: usize,
     ) -> Outcome {
         let files = self.config.output_files.clone();
-        let (mut stdout, mut stderr) = (Capped::with_files(cap, &files), Capped::with_files(cap, &files));
+        let redact = self.config.redact_secrets;
+        let (mut stdout, mut stderr) =
+            (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),

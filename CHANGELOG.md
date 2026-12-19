@@ -8,6 +8,37 @@ published version.
 
 ### Added
 
+- Secret-shaped command output is redacted by default before it is
+  returned, summarised, kept in a complete-output file or echoed in a
+  `run_batch` command header, including a secret split across output
+  chunks. Covered shapes are the provider token prefixes listed in
+  `docs/security.md` (including generic `sk-`, `hf_`, `npm_` and
+  `ya29.`), private-key blocks including lower-case markers,
+  `Authorization` bearer, basic, token and `ApiKey` values, a Digest
+  `response` parameter and bare bearer/basic credential shapes,
+  passwords in URL userinfo including protocol-relative URLs, and
+  secret-named assignments (including backslash-escaped quoted
+  keys and values), XML element text and `--flag` values
+  including camelCase keys such as `accessToken`, `clientSecret` and
+  `passwordValue`, explicit password values including crypt-style
+  hashes, and `=>` and `:=` separators; the replacement is the fixed
+  marker `[redacted]`. Value scanning is bounded to a short prefix, a
+  decided long value is swallowed whole and URL authority scanning is
+  amortized across repeated triggers, so repeated assignment and URL
+  patterns stay linear. Ordinary output such as counters, hashes,
+  short values, type annotations, prose and spaced-separator code
+  references is unchanged; a trailing key-like word of at most 128
+  bytes, with a single backslash after it, may be held until the
+  next chunk or the end of the stream, because a later chunk could
+  complete it into a prefixed or
+  namespaced secret-named key, and is then released unchanged if it
+  does not.
+  `LAJUSH_REDACT_SECRETS=off` restores exact output, and
+  `lajush run --cap 0` remains an explicit uncut, unredacted stream.
+  This is a safety net against accidental exposure into an agent
+  context, not a guarantee: generic, encoded or otherwise uncovered
+  secret shapes can still pass, as `docs/security.md` states exactly.
+
 - A worker started for one call (`lajush run`) now spends its template
   shell on that call instead of cloning it first, and makes no copy
   for a next call that never comes. The session states the

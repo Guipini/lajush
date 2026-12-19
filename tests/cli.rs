@@ -664,16 +664,28 @@ fn run_true_twenty_times_all_succeed() {
     }
 }
 
-/// The config `lajush run` loads after forking its worker is the one the
-/// run uses: a small output cap from the environment must cap the output,
-/// not the placeholder's default. (Guards the eager fork: without the
-/// attach, the default cap would let this through whole.)
 #[test]
 fn run_uses_the_config_loaded_after_the_fork() {
     let out = lajush().env("LAJUSH_OUTPUT_CAP", "10").args(["run", "seq 1 20"]).output().expect("run lajush");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let stdout = text(&out.stdout);
     assert!(stdout.contains("bytes cut"), "output was not capped: {stdout}");
+}
+
+#[test]
+fn run_redacts_secret_shaped_output_by_default_and_not_when_turned_off() {
+    let github = format!("ghp_{}", "A1".repeat(18));
+    let command = format!("echo {github}");
+    let out = lajush().args(["run", &command]).output().expect("run lajush");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stdout), "[redacted]\n");
+    let out = lajush().env("LAJUSH_REDACT_SECRETS", "off").args(["run", &command]).output().expect("run lajush");
+    assert_eq!(text(&out.stdout), format!("{github}\n"));
+    let out = lajush().args(["run", "--cap", "0", &command]).output().expect("run lajush");
+    assert_eq!(text(&out.stdout), format!("{github}\n"));
+    let bad = lajush().env("LAJUSH_REDACT_SECRETS", "maybe").args(["run", "echo should-not-print"]).output().expect("run lajush");
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad.stderr));
+    assert!(text(&bad.stderr).contains("LAJUSH_REDACT_SECRETS"), "{}", text(&bad.stderr));
 }
 
 /// The eager fork's failure path: a broken config is only read after the

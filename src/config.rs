@@ -34,6 +34,9 @@ pub struct Config {
     /// sent as the lines that changed (`LAJUSH_DELTA`, `on` or `off`); it
     /// needs `same_min`.
     pub delta: bool,
+    /// Whether secret-shaped output is redacted before it is returned or
+    /// kept (`LAJUSH_REDACT_SECRETS`, `on` by default or `off`).
+    pub redact_secrets: bool,
     /// Whether `lajush mcp` relays to a core shared by the clients started
     /// the same way (`LAJUSH_SHARED`, `on` or `off`).
     pub shared: bool,
@@ -165,6 +168,7 @@ impl Default for Config {
             same_min: Some(1024),
             cache: true,
             delta: true,
+            redact_secrets: true,
             shared: false,
             relay: true,
             pipe: None,
@@ -211,7 +215,7 @@ impl Config {
             .map_err(|_| ConfigError(format!("LAJUSH_FRAME_LIMIT={frame_limit} is too large; the most is {}", u32::MAX)))
     }
 
-    /// Reads the settings through `lookup`, which returns a variable's value.
+    /// @param lookup: returns a variable's value.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let d = Self::default();
         let frame_limit = Self::frame_limit_from_lookup(&lookup)?;
@@ -232,30 +236,11 @@ impl Config {
                 Some(raw) if raw.trim() == "off" => None,
                 _ => Some(number(&lookup, "LAJUSH_SAME_MIN", d.same_min.unwrap_or(1024) as u64, 1, usize::MAX as u64)? as usize),
             },
-            cache: match lookup("LAJUSH_CACHE").as_deref().map(str::trim) {
-                None => d.cache,
-                Some("on") => true,
-                Some("off") => false,
-                Some(other) => return Err(ConfigError(format!("LAJUSH_CACHE={other} must be on or off"))),
-            },
-            delta: match lookup("LAJUSH_DELTA").as_deref().map(str::trim) {
-                None => d.delta,
-                Some("on") => true,
-                Some("off") => false,
-                Some(other) => return Err(ConfigError(format!("LAJUSH_DELTA={other} must be on or off"))),
-            },
-            shared: match lookup("LAJUSH_SHARED").as_deref().map(str::trim) {
-                None => d.shared,
-                Some("on") => true,
-                Some("off") => false,
-                Some(other) => return Err(ConfigError(format!("LAJUSH_SHARED={other} must be on or off"))),
-            },
-            relay: match lookup("LAJUSH_RELAY").as_deref().map(str::trim) {
-                None => d.relay,
-                Some("on") => true,
-                Some("off") => false,
-                Some(other) => return Err(ConfigError(format!("LAJUSH_RELAY={other} must be on or off"))),
-            },
+            cache: on_off(&lookup, "LAJUSH_CACHE", d.cache)?,
+            delta: on_off(&lookup, "LAJUSH_DELTA", d.delta)?,
+            redact_secrets: on_off(&lookup, "LAJUSH_REDACT_SECRETS", d.redact_secrets)?,
+            shared: on_off(&lookup, "LAJUSH_SHARED", d.shared)?,
+            relay: on_off(&lookup, "LAJUSH_RELAY", d.relay)?,
             pipe: match lookup("LAJUSH_PIPE") {
                 None => None,
                 Some(p) if is_pipe_name(&p) => Some(p),
@@ -267,6 +252,16 @@ impl Config {
             max_calls: number(&lookup, "LAJUSH_MAX_CALLS", d.max_calls as u64, 1, MAX_CALLS as u64)? as usize,
             max_shell_tasks: Self::max_shell_tasks_from_lookup(&lookup)?,
         })
+    }
+}
+
+/// @param lookup: variable reader; @param name: variable; @param default: value when unset.
+fn on_off(lookup: &impl Fn(&str) -> Option<String>, name: &str, default: bool) -> Result<bool, ConfigError> {
+    match lookup(name).as_deref().map(str::trim) {
+        None => Ok(default),
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(other) => Err(ConfigError(format!("{name}={other} must be on or off"))),
     }
 }
 
@@ -350,6 +345,7 @@ mod tests {
             ("LAJUSH_SAME_MIN", "1"),
             ("LAJUSH_CACHE", "off"),
             ("LAJUSH_DELTA", "off"),
+            ("LAJUSH_REDACT_SECRETS", "off"),
             ("LAJUSH_SHARED", "on"),
             ("LAJUSH_RELAY", "on"),
             ("LAJUSH_PIPE", GOOD_PIPE),
@@ -367,6 +363,7 @@ mod tests {
                 same_min: Some(1),
                 cache: false,
                 delta: false,
+                redact_secrets: false,
                 shared: true,
                 relay: true,
                 pipe: Some(GOOD_PIPE.into()),
@@ -466,6 +463,7 @@ mod tests {
             ("LAJUSH_SAME_MIN", ""),
             ("LAJUSH_CACHE", "maybe"),
             ("LAJUSH_DELTA", "maybe"),
+            ("LAJUSH_REDACT_SECRETS", "maybe"),
             ("LAJUSH_SHARED", "maybe"),
             ("LAJUSH_RELAY", "maybe"),
             ("LAJUSH_PIPE", "pipe"),
