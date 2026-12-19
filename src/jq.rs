@@ -1164,7 +1164,7 @@ mod tests {
         let many = super::parse_json_many(b"-.5 01 NaN -1e3");
         let mut text: Vec<String> = Vec::new();
         for v in many {
-            text.push(super::compact_json(&v.expect("value")));
+            text.push(super::compact_json(&super::print_ready(v.expect("value"), 0)));
         }
         assert_eq!(text, ["-0.5", "1", "null", "-1E+3"]);
         let many = super::parse_json_many(b"01 x");
@@ -1175,7 +1175,7 @@ mod tests {
         let o = super::parse(&["-n", "$ARGS.positional", "--jsonargs", "--", "-.5", "+1", "01", "NaN", "-1e3"], false).unwrap();
         let mut text: Vec<String> = Vec::new();
         for v in &o.positional {
-            text.push(super::compact_json(v));
+            text.push(super::compact_json(&super::print_ready(v.clone(), 0)));
         }
         assert_eq!(text, ["-0.5", "1", "1", "null", "-1E+3"]);
         assert!(super::parse(&["-n", "--argjson", "x", "1e", "$x"], false).is_err());
