@@ -8,6 +8,17 @@ published version.
 
 ### Added
 
+- The built-in `jq` (and `yq`) now follows jq for `--rawfile` and
+  `--slurpfile`: `$NAME` is the file's string contents, or an array
+  of the JSON values in the file, and both appear in `$ARGS.named`
+  alongside `--arg`/`--argjson`. Files are read in argument order,
+  a repeated name keeps its first value and its later file is not
+  read, `-` is a literal file name rather than standard input, and
+  an unreadable file or invalid JSON in a `--slurpfile` is jq's
+  `Bad JSON in ...` error with status 2. Previously both options
+  were unknown. The GNU differential test compares these cases
+  against native `jq`.
+
 - A worker started for one call (`lajush run`) now spends its template
   shell on that call instead of cloning it first, and makes no copy
   for a next call that never comes. The session states the
