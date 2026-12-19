@@ -2503,6 +2503,6 @@ mod tests {
     #[test]
     fn own_formats_parse() {
         let defs = jaq_core::load::parse(super::OWN_DEFS, |p| p.defs()).expect("OWN_DEFS parse");
-        assert_eq!(defs.len(), 2);
+        assert_eq!(defs.len(), 4);
     }
 }
