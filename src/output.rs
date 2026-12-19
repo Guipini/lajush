@@ -276,6 +276,12 @@ pub(crate) struct Redactor {
 impl Redactor {
     /// @param bytes: the next output bytes.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if matches!(self.state, State::Normal) && self.pending.is_empty() && !has_alpha(bytes) {
+            if let Some(last) = bytes.last() {
+                self.prev = Some(*last);
+            }
+            return bytes.to_vec();
+        }
         let mut out = Vec::new();
         let mut bytes = bytes;
         if let State::Swallow(ok) = self.state {
@@ -324,6 +330,13 @@ impl Redactor {
     fn scan(&mut self, out: &mut Vec<u8>, last: bool) {
         let mut i = 0;
         while i < self.pending.len() {
+            let stop = if last { self.pending.len() } else { self.pending.len().saturating_sub(80) };
+            if i < stop {
+                i = next_trigger(&self.pending, i).min(stop);
+                if i >= self.pending.len() {
+                    break;
+                }
+            }
             if !last && self.pending.len() - i <= 80 && potential_tail(&self.pending[i..]) {
                 self.emit(out, i);
                 self.pending.drain(..i);
@@ -796,6 +809,28 @@ fn label_bytes(bytes: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// @param bytes: one chunk of output.
+fn has_alpha(bytes: &[u8]) -> bool {
+    for b in bytes {
+        if b.is_ascii_alphabetic() {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param bytes: pending output; @param from: first offset to test.
+fn next_trigger(bytes: &[u8], from: usize) -> usize {
+    let mut i = from;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'-' | b'=' | b':' | b'a' | b'A' | b'b' | b'B' | b'g' | b'x' | b's' | b'r' => return i,
+            _ => i += 1,
+        }
+    }
+    i
 }
 
 /// @param b: one byte.
