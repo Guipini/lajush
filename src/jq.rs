@@ -19,6 +19,13 @@ enum Action {
     Help,
 }
 
+/// A usage error, or a `--rawfile` / `--slurpfile` file error.
+#[derive(Debug)]
+enum ParseError {
+    Usage(String),
+    BadJson(String),
+}
+
 #[derive(Default)]
 struct Options {
     null_input: bool,
@@ -42,7 +49,7 @@ struct Options {
     indent: Option<String>,
     action: Option<Action>,
     from_file: bool,
-    /// `--arg` / `--argjson` values, with their `$` names.
+    /// `--arg` / `--argjson` / `--rawfile` / `--slurpfile` values, with `$` names.
     vars: Vec<(String, Val)>,
     /// `--args` / `--jsonargs` values, for `$ARGS.positional`.
     positional: Vec<Val>,
@@ -804,8 +811,13 @@ fn parse_json_many(data: &[u8]) -> Vec<Result<Val, String>> {
     out
 }
 
-/// @param args: command-line arguments. @param yaml: `yq` mode.
-fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
+/// @param option: `--rawfile` or `--slurpfile`. @param name: variable name. @param file: file name. @param why: reason text.
+fn could_not_open(option: &str, name: &str, file: &str, why: &str) -> ParseError {
+    ParseError::BadJson(format!("Bad JSON in {option} {name} {file}: Could not open {file}: {why}"))
+}
+
+/// @param args: command-line arguments. @param yaml: `yq` mode. @param read: file reader, reason text on error.
+fn parse(args: &[&str], yaml: bool, read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Options, ParseError> {
     let mut o = Options { yaml, ..Options::default() };
     let mut i = 0;
     let mut options_end = false;
@@ -820,7 +832,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                 let value = if json {
                     match parse_json_single(a.as_bytes()) {
                         Ok(parsed) => parsed,
-                        Err(_) => return Err("invalid JSON text passed to --jsonargs".to_owned()),
+                        Err(_) => return Err(ParseError::Usage("invalid JSON text passed to --jsonargs".to_owned())),
                     }
                 } else {
                     Val::from(a.to_owned())
@@ -859,36 +871,57 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
             "--tab" => (o.indent, o.compact) = (Some("\t".to_owned()), false),
             "--color-output" | "--monochrome-output" | "--seq" | "--stream-errors" => {}
             "--indent" => {
-                let text = args.get(i).ok_or("--indent takes one parameter")?;
+                let text = args.get(i).ok_or_else(|| ParseError::Usage("--indent takes one parameter".to_owned()))?;
                 i += 1;
-                o.indent = Some(indent_text(text)?);
+                o.indent = Some(indent_text(text).map_err(ParseError::Usage)?);
                 o.compact = false;
             }
-            "--arg" | "--argjson" => {
+            "--arg" | "--argjson" | "--rawfile" | "--slurpfile" => {
                 let (Some(name), Some(value)) = (args.get(i), args.get(i + 1)) else {
-                    return Err(format!("{a} takes two parameters (e.g. {a} varname value)"));
+                    let what = if a.ends_with("file") { "varname filename" } else { "varname value" };
+                    return Err(ParseError::Usage(format!("{a} takes two parameters (e.g. {a} {what})")));
                 };
                 i += 2;
-                let name = format!("${name}");
+                let var = format!("${name}");
                 let mut seen = false;
                 for (existing, _) in &o.vars {
-                    if existing == &name {
+                    if existing == &var {
                         seen = true;
                     }
                 }
                 if !seen {
-                    let value = if a == "--arg" {
-                        Val::from((*value).to_owned())
-                    } else {
-                        match parse_json_single(value.as_bytes()) {
+                    let parsed = match a {
+                        "--arg" => Val::from((*value).to_owned()),
+                        "--argjson" => match parse_json_single(value.as_bytes()) {
                             Ok(parsed) => parsed,
-                            Err(_) => return Err("invalid JSON text passed to --argjson".to_owned()),
-                        }
+                            Err(_) => return Err(ParseError::Usage("invalid JSON text passed to --argjson".to_owned())),
+                        },
+                        "--rawfile" => match read(value) {
+                            Ok(data) => Val::from(String::from_utf8_lossy(&data).into_owned()),
+                            Err(why) => return Err(could_not_open("--rawfile", name, value, &why)),
+                        },
+                        _ => match read(value) {
+                            Ok(data) => {
+                                let mut values = Vec::new();
+                                for item in parse_json_many(&data) {
+                                    match item {
+                                        Ok(item) => values.push(item),
+                                        Err(e) => {
+                                            let why = parse_message(&e, &data, 0);
+                                            let why = why.strip_prefix("parse error: ").unwrap_or(&why);
+                                            return Err(ParseError::BadJson(format!("Bad JSON in --slurpfile {name} {value}: {why}")));
+                                        }
+                                    }
+                                }
+                                values.into_iter().collect()
+                            }
+                            Err(why) => return Err(could_not_open("--slurpfile", name, value, &why)),
+                        },
                     };
-                    o.vars.push((name, value));
+                    o.vars.push((var, parsed));
                 }
             }
-            _ if a.starts_with("--") => return Err(format!("Unknown option {a}")),
+            _ if a.starts_with("--") => return Err(ParseError::Usage(format!("Unknown option {a}"))),
             _ => {
                 if a[1..].contains('h') {
                     o.action = Some(Action::Help);
@@ -916,7 +949,7 @@ fn parse(args: &[&str], yaml: bool) -> Result<Options, String> {
                         'a' => o.ascii_output = true,
                         'M' | 'C' => {}
                         'f' => o.from_file = true,
-                        _ => return Err(format!("Unknown option {a}")),
+                        _ => return Err(ParseError::Usage(format!("Unknown option {a}"))),
                     }
                 }
             }
@@ -1059,6 +1092,24 @@ fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
     {
         offset = parsed;
     }
+    if error.contains("value expected") {
+        let mut end = offset.min(data.len());
+        while end < data.len() && !b" \t\r\n]},:".contains(&data[end]) {
+            end += 1;
+        }
+        if end > offset {
+            let (pos, eof) = if end == data.len() { (end, " at EOF") } else { (end + 1, "") };
+            let mut line = 1 + lines_before;
+            let mut column = pos;
+            for (index, byte) in data[..pos].iter().enumerate() {
+                if *byte == 10 {
+                    line += 1;
+                    column = pos - index - 1;
+                }
+            }
+            return format!("parse error: Invalid numeric literal{eof} at line {line}, column {column}");
+        }
+    }
     let upto = &data[..offset.min(data.len())];
     let mut line = 2 + lines_before;
     let mut column = offset;
@@ -1089,6 +1140,8 @@ Options:\n\
   -f, --from-file FILE      read the filter from FILE\n\
       --arg NAME VALUE      set $NAME to the string VALUE\n\
       --argjson NAME JSON   set $NAME to the JSON value\n\
+      --slurpfile NAME FILE set $NAME to an array of JSON values in FILE\n\
+      --rawfile NAME FILE   set $NAME to the string contents of FILE\n\
       --args                remaining arguments are positional strings\n\
       --jsonargs            remaining arguments are positional JSON\n\
       --tab                 use tabs for indentation\n\
@@ -1106,11 +1159,29 @@ fn run_yq(io: &mut Io, args: &[&str]) -> u8 {
 
 /// @param io: streams and files. @param args: arguments. @param yaml: `yq` mode.
 fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
-    let o = match parse(args, yaml) {
-        Ok(o) => o,
-        Err(message) => return usage(io, &message),
-    };
     let name = if yaml { "yq" } else { "jq" };
+    let parsed = {
+        // @param name: file to read for a variable; `-` is a literal file name.
+        let mut read = |name: &str| -> Result<Vec<u8>, String> {
+            let data = if name == "-" { std::fs::read(io.path(name)) } else { io.read_all(name) };
+            match data {
+                Ok(data) => Ok(data),
+                Err(e) => {
+                    let text = os_error_text(&e);
+                    Err(if text == "Is a directory" { "It's a directory".to_owned() } else { text })
+                }
+            }
+        };
+        parse(args, yaml, &mut read)
+    };
+    let o = match parsed {
+        Ok(o) => o,
+        Err(ParseError::Usage(message)) => return usage(io, &message),
+        Err(ParseError::BadJson(message)) => {
+            let _ = writeln!(io.err, "{name}: {message}");
+            return 2;
+        }
+    };
     match o.action {
         Some(Action::Version) => {
             let _ = writeln!(io.out, "{name} (lajush) {}", env!("CARGO_PKG_VERSION"));
@@ -1294,71 +1365,110 @@ fn shown(rest: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// @param args: arguments. @returns options parsed with no files present.
+    fn parse(args: &[&str]) -> Result<super::Options, super::ParseError> {
+        // @param name: file name.
+        let mut read = |name: &str| Err(name.to_owned());
+        super::parse(args, false, &mut read)
+    }
+
     #[test]
     fn version_help_and_filter_file_parse() {
-        assert_eq!(super::parse(&["--version"], false).unwrap().action, Some(super::Action::Version));
-        assert_eq!(super::parse(&["-V"], false).unwrap().action, Some(super::Action::Version));
-        assert_eq!(super::parse(&["--help"], false).unwrap().action, Some(super::Action::Help));
-        assert_eq!(super::parse(&["-hV"], false).unwrap().action, Some(super::Action::Help));
-        assert_eq!(super::parse(&["-xV"], false).unwrap().action, Some(super::Action::Version));
-        assert_eq!(super::parse(&["--version", "--bogus"], false).unwrap().action, Some(super::Action::Version));
-        assert!(super::parse(&["--bogus", "--version"], false).is_err());
-        let o = super::parse(&["-f", "f.jq", "in.json"], false).unwrap();
+        assert_eq!(parse(&["--version"]).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&["-V"]).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&["--help"]).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&["-hV"]).unwrap().action, Some(super::Action::Help));
+        assert_eq!(parse(&["-xV"]).unwrap().action, Some(super::Action::Version));
+        assert_eq!(parse(&["--version", "--bogus"]).unwrap().action, Some(super::Action::Version));
+        assert!(parse(&["--bogus", "--version"]).is_err());
+        let o = parse(&["-f", "f.jq", "in.json"]).unwrap();
         assert_eq!((o.from_file, o.filter.as_deref(), o.files), (true, Some("f.jq"), vec!["in.json".to_owned()]));
-        let o = super::parse(&[".", "-f", "f.jq", "in.json"], false).unwrap();
+        let o = parse(&[".", "-f", "f.jq", "in.json"]).unwrap();
         assert_eq!((o.from_file, o.filter.as_deref(), o.files), (true, Some("."), vec!["f.jq".to_owned(), "in.json".to_owned()]));
-        assert_eq!(super::parse(&["--indent", "-1", "."], false).unwrap().indent.as_deref(), Some("\t"));
-        assert!(super::parse(&["--indent", "8", "."], false).is_err());
-        assert!(super::parse(&["--indent", " 3", "."], false).is_err());
-        assert!(super::parse(&["--indent", "99999999999999999999999999", "."], false).is_err());
-        assert_eq!(super::parse(&["--indent", "0", "."], false).unwrap().indent.as_deref(), Some(""));
-        let o = super::parse(&["-rf", "f.jq", "in.json"], false).unwrap();
+        assert_eq!(parse(&["--indent", "-1", "."]).unwrap().indent.as_deref(), Some("\t"));
+        assert!(parse(&["--indent", "8", "."]).is_err());
+        assert!(parse(&["--indent", " 3", "."]).is_err());
+        assert!(parse(&["--indent", "99999999999999999999999999", "."]).is_err());
+        assert_eq!(parse(&["--indent", "0", "."]).unwrap().indent.as_deref(), Some(""));
+        let o = parse(&["-rf", "f.jq", "in.json"]).unwrap();
         assert!(o.raw_output && o.from_file && o.filter.as_deref() == Some("f.jq"));
-        assert!(super::parse(&["-fa.jq", "in.json"], false).is_err());
-        assert!(super::parse(&["-ff", "f.jq", "in.json"], false).unwrap().from_file);
-        assert!(super::parse(&["-f", "-f", "f.jq", "in.json"], false).unwrap().from_file);
+        assert!(parse(&["-fa.jq", "in.json"]).is_err());
+        assert!(parse(&["-ff", "f.jq", "in.json"]).unwrap().from_file);
+        assert!(parse(&["-f", "-f", "f.jq", "in.json"]).unwrap().from_file);
     }
 
     #[test]
     fn output_modes_parse_and_escape() {
-        let o = super::parse(&["--raw-output0", ".a"], false).unwrap();
+        let o = parse(&["--raw-output0", ".a"]).unwrap();
         assert!(o.raw_output && o.raw_output0 && !o.join);
-        let o = super::parse(&["-aj", ".a"], false).unwrap();
+        let o = parse(&["-aj", ".a"]).unwrap();
         assert!(o.ascii_output && o.raw_output && o.join && !o.raw_output0);
-        assert!(super::parse(&["--unbuffered", "."], false).unwrap().unbuffered);
+        assert!(parse(&["--unbuffered", "."]).unwrap().unbuffered);
         assert_eq!(super::ascii_escaped("{\"hé\":\"😀\"}".as_bytes()), b"{\"h\\u00e9\":\"\\ud83d\\ude00\"}");
         assert_eq!(super::ascii_escaped(b"plain"), b"plain");
     }
 
     #[test]
     fn args_and_jsonargs_parse() {
-        let o = super::parse(&["-n", "$ARGS", "--args", "a", "b"], false).unwrap();
+        let o = parse(&["-n", "$ARGS", "--args", "a", "b"]).unwrap();
         assert_eq!(o.positional.len(), 2);
         assert!(o.files.is_empty());
-        let o = super::parse(&["$ARGS.positional", "in.json", "--args", "z"], false).unwrap();
+        let o = parse(&["$ARGS.positional", "in.json", "--args", "z"]).unwrap();
         assert_eq!(o.files, vec!["in.json".to_owned()]);
         assert_eq!(o.positional.len(), 1);
-        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "1", "--args", "a"], false).unwrap();
+        let o = parse(&["-n", "$ARGS", "--jsonargs", "1", "--args", "a"]).unwrap();
         assert_eq!(o.positional.len(), 2);
-        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "notjson"], false).is_err());
-        let o = super::parse(&["-n", "--arg", "x", "1", "$ARGS", "--args", "a"], false).unwrap();
+        assert!(parse(&["-n", "$ARGS", "--jsonargs", "notjson"]).is_err());
+        let o = parse(&["-n", "--arg", "x", "1", "$ARGS", "--args", "a"]).unwrap();
         let text = format!("{:?}", super::args_value(&o));
         assert!(text.contains("positional") && text.contains("named"), "{text}");
-        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3"], false).unwrap();
+        let o = parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3"]).unwrap();
         assert_eq!(o.positional.len(), 3);
         assert!(o.files.is_empty());
-        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "-.5", "-9x"], false).unwrap();
+        let o = parse(&["-n", "$ARGS", "--args", "-1", "-.5", "-9x"]).unwrap();
         assert_eq!(o.positional.len(), 3);
-        let o = super::parse(&["-n", "-1"], false).unwrap();
+        let o = parse(&["-n", "-1"]).unwrap();
         assert_eq!(o.filter.as_deref(), Some("-1"));
-        let o = super::parse(&[".", "-1"], false).unwrap();
+        let o = parse(&[".", "-1"]).unwrap();
         assert_eq!(o.files, vec!["-1".to_owned()]);
-        let o = super::parse(&["-n", "$ARGS", "--args", "-1", "--arg", "y", "z", "-2"], false).unwrap();
+        let o = parse(&["-n", "$ARGS", "--args", "-1", "--arg", "y", "z", "-2"]).unwrap();
         assert_eq!(o.positional.len(), 2);
-        assert!(super::parse(&["-n", "$ARGS", "--args", "-1", "-x"], false).is_err());
-        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "-1x"], false).is_err());
-        let o = super::parse(&["-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"], false).unwrap();
+        assert!(parse(&["-n", "$ARGS", "--args", "-1", "-x"]).is_err());
+        assert!(parse(&["-n", "$ARGS", "--jsonargs", "-1x"]).is_err());
+        let o = parse(&["-n", "--arg", "x", "1", "--arg", "x", "2", "[$x,$ARGS]"]).unwrap();
         assert_eq!(o.vars.len(), 1);
+    }
+
+    #[test]
+    fn rawfile_and_slurpfile_parse() {
+        // @param name: file name.
+        let mut read = |name: &str| match name {
+            "raw.txt" => Ok(b"hi\n".to_vec()),
+            "vals.json" => Ok(b"1 {\"a\":2}".to_vec()),
+            "bad.json" => Ok(b"x\n".to_vec()),
+            _ => Err("No such file or directory".to_owned()),
+        };
+        let args = ["-n", "--rawfile", "x", "raw.txt", "--slurpfile", "y", "vals.json", "[$x,$y,$ARGS]"];
+        let o = super::parse(&args, false, &mut read).unwrap();
+        assert_eq!(o.vars.len(), 2);
+        assert_eq!(super::compact_json(&o.vars[0].1), "\"hi\\n\"");
+        assert_eq!(super::compact_json(&o.vars[1].1), "[1,{\"a\":2}]");
+        let o = super::parse(&["-n", "--arg", "x", "first", "--rawfile", "x", "missing", "$x"], false, &mut read).unwrap();
+        assert_eq!(o.vars.len(), 1);
+        match super::parse(&["-n", "--rawfile", "x", "missing", "$x"], false, &mut read) {
+            Err(super::ParseError::BadJson(m)) => {
+                assert_eq!(m, "Bad JSON in --rawfile x missing: Could not open missing: No such file or directory")
+            }
+            _ => panic!("rawfile missing"),
+        }
+        match super::parse(&["-n", "--slurpfile", "x", "bad.json", "$x"], false, &mut read) {
+            Err(super::ParseError::BadJson(m)) => {
+                assert!(m.starts_with("Bad JSON in --slurpfile x bad.json: Invalid numeric literal"), "{m}")
+            }
+            _ => panic!("slurpfile bad"),
+        }
+        assert!(super::parse(&["-n", "--rawfile", "x"], false, &mut read).is_err());
+        assert!(super::parse(&["-n", "--rawfile", "x", "missing", "--help"], false, &mut read).is_err());
     }
 
     #[test]
@@ -1452,9 +1562,9 @@ mod tests {
             }
             assert_eq!(errors, if input.starts_with('2') || input == "1-2" { 1 } else { 0 }, "{input}");
         }
-        assert!(super::parse(&["-n", "--argjson", "x", "1+.5", "$x"], false).is_err());
-        assert!(super::parse(&["-n", "--argjson", "x", "1NaN", "$x"], false).is_err());
-        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "--", "trueNaN"], false).is_err());
+        assert!(parse(&["-n", "--argjson", "x", "1+.5", "$x"]).is_err());
+        assert!(parse(&["-n", "--argjson", "x", "1NaN", "$x"]).is_err());
+        assert!(parse(&["-n", "$ARGS", "--jsonargs", "--", "trueNaN"]).is_err());
         let sentinel = super::sentinel(0);
         let input = format!("[{sentinel},NaN]");
         let value = super::parse_json_single(input.as_bytes()).expect("sentinel neighbour");
@@ -1474,16 +1584,16 @@ mod tests {
         }
         assert!(matches!(leaf, jaq_json::Val::Null));
         std::mem::forget(printed);
-        let o = super::parse(&["-n", "--argjson", "x", "-.5", "$x"], false).unwrap();
+        let o = parse(&["-n", "--argjson", "x", "-.5", "$x"]).unwrap();
         assert_eq!(super::compact_json(&o.vars[0].1), "-0.5");
-        let o = super::parse(&["-n", "$ARGS.positional", "--jsonargs", "--", "-.5", "+1", "01", "NaN", "-1e3"], false).unwrap();
+        let o = parse(&["-n", "$ARGS.positional", "--jsonargs", "--", "-.5", "+1", "01", "NaN", "-1e3"]).unwrap();
         let mut text: Vec<String> = Vec::new();
         for v in &o.positional {
             text.push(super::compact_json(&super::print_ready(v.clone())));
         }
         assert_eq!(text, ["-0.5", "1", "1", "null", "-1E+3"]);
-        assert!(super::parse(&["-n", "--argjson", "x", "1e", "$x"], false).is_err());
-        assert!(super::parse(&["-n", "$ARGS", "--jsonargs", "--", "0x10"], false).is_err());
+        assert!(parse(&["-n", "--argjson", "x", "1e", "$x"]).is_err());
+        assert!(parse(&["-n", "$ARGS", "--jsonargs", "--", "0x10"]).is_err());
         for (filter, want) in [
             (".5", "0.5"),
             ("-.5", "-0.5"),
