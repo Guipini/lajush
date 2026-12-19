@@ -679,7 +679,7 @@ def check_side_effect_merged(lajush, cwd):
     for script in [
         "jq -n '1,(2|debug),3' 2>&1",
         "jq --unbuffered -n '1,(2|debug),3' 2>&1",
-        "jq -n '\"a\",(\"b\"|stderr),\"c\" 2>&1",
+        "jq -n '\"a\",(\"b\"|stderr),\"c\"' 2>&1",
         "jq -n '(1|debug),halt,2' 2>&1",
     ]:
         native = run(["sh", "-c", script], cwd)
