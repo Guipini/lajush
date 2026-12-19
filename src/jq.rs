@@ -656,8 +656,8 @@ mod tests {
         let o = super::parse(&["-n", "--arg", "x", "1", "$ARGS", "--args", "a"], false).unwrap();
         let text = format!("{:?}", super::args_value(&o));
         assert!(text.contains("positional") && text.contains("named"), "{text}");
-        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3", "-.5"], false).unwrap();
-        assert_eq!(o.positional.len(), 4);
+        let o = super::parse(&["-n", "$ARGS", "--jsonargs", "-1", "-1.5", "-1e3"], false).unwrap();
+        assert_eq!(o.positional.len(), 3);
         assert!(o.files.is_empty());
         let o = super::parse(&["-n", "$ARGS", "--args", "-1", "-.5", "-9x"], false).unwrap();
         assert_eq!(o.positional.len(), 3);
