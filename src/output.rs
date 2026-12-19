@@ -508,8 +508,7 @@ impl Redactor {
 
     /// @param upto: stripped offset. @param out: receives kept sequences at or before it.
     fn take_escapes(&mut self, upto: usize, out: &mut Vec<u8>) {
-        loop {
-            let Some(&(at, _)) = self.escapes.front() else { break };
+        while let Some(&(at, _)) = self.escapes.front() {
             if at > upto {
                 break;
             }
@@ -521,8 +520,7 @@ impl Redactor {
 
     /// @param before: stripped offset; sequences before it are dropped.
     fn drop_escapes(&mut self, before: usize) {
-        loop {
-            let Some(&(at, _)) = self.escapes.front() else { break };
+        while let Some(&(at, _)) = self.escapes.front() {
             if at >= before {
                 break;
             }
@@ -621,8 +619,7 @@ impl Redactor {
     /// @param out: receives redacted bytes; @param to: pending bytes before this offset go out.
     fn emit(&mut self, out: &mut Vec<u8>, to: usize) {
         let mut pos = 0;
-        loop {
-            let Some(&(at, _)) = self.escapes.front() else { break };
+        while let Some(&(at, _)) = self.escapes.front() {
             if at > self.base + to {
                 break;
             }
@@ -3791,7 +3788,8 @@ mod tests {
     #[test]
     fn ansi_colour_does_not_hide_a_secret() {
         let colored = "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"hunter2secret\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
-        let want = "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[redacted]\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
+        let want =
+            "\x1b[1;39m{\x1b[0m\n  \x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"[redacted]\"\x1b[0m\n\x1b[1;39m}\x1b[0m\n";
         assert_eq!(redacted(&[colored.as_bytes()]), want);
         for split in 0..=colored.len() {
             assert_eq!(redacted(&[&colored.as_bytes()[..split], &colored.as_bytes()[split..]]), want, "split {split}");

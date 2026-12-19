@@ -601,7 +601,15 @@ fn json_token_end(json: &[u8], at: usize) -> usize {
         return json.len();
     }
     let mut i = at;
-    while i < json.len() && json[i] != b',' && json[i] != b']' && json[i] != b'}' && json[i] != b' ' && json[i] != b'\t' && json[i] != b'\n' && json[i] != b'\r' {
+    while i < json.len()
+        && json[i] != b','
+        && json[i] != b']'
+        && json[i] != b'}'
+        && json[i] != b' '
+        && json[i] != b'\t'
+        && json[i] != b'\n'
+        && json[i] != b'\r'
+    {
         i += 1;
     }
     i
@@ -659,7 +667,11 @@ fn colorize(json: &[u8], styles: &[String; 8]) -> Vec<u8> {
                 b"false" => 1,
                 b"true" => 2,
                 _ if token.first() == Some(&b'"') => {
-                    if key { 7 } else { 4 }
+                    if key {
+                        7
+                    } else {
+                        4
+                    }
                 }
                 _ => 3,
             };
@@ -2095,12 +2107,8 @@ fn drain_side(io: &mut Io, o: &Options, color: bool, styles: &[String; 8]) {
         if debug {
             let shown: Val = [Val::from("DEBUG:".to_owned()), value].into_iter().collect();
             let shown = if color { shown } else { print_ready(shown) };
-            let pp = jaq_json::write::Pp {
-                indent: None,
-                sort_keys: o.sort_keys,
-                styles: jaq_json::write::Styles::default(),
-                sep_space: false,
-            };
+            let pp =
+                jaq_json::write::Pp { indent: None, sort_keys: o.sort_keys, styles: jaq_json::write::Styles::default(), sep_space: false };
             let mut json = Vec::new();
             let _ = jaq_json::write::write(&mut json, &pp, 0, &shown);
             if o.ascii_output {
