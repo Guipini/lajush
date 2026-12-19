@@ -864,7 +864,7 @@ fn seq_hex(data: &[u8], at: usize) -> Option<u32> {
     let digits = data.get(at..at + 4)?;
     let mut value = 0u32;
     for digit in digits {
-        value = value * 16 + u32::from(char::from(*digit).to_digit(16)?);
+        value = value * 16 + char::from(*digit).to_digit(16)?;
     }
     Some(value)
 }
@@ -983,12 +983,7 @@ fn seq_scalar(token: &[u8]) -> SeqScalar {
 
 /// @param frame: innermost open container, if any. @returns whether a value there needs a separator first.
 fn seq_separator(frame: Option<SeqFrame>) -> bool {
-    match frame {
-        Some(SeqFrame::ArrSep) => true,
-        Some(SeqFrame::ObjSep) => true,
-        Some(SeqFrame::ObjColon(_)) => true,
-        _ => false,
-    }
+    matches!(frame, Some(SeqFrame::ArrSep)) || matches!(frame, Some(SeqFrame::ObjSep)) || matches!(frame, Some(SeqFrame::ObjColon(_)))
 }
 
 /// @param data: input bytes. @param stack: open containers. @param start: top-level value start.
@@ -1288,9 +1283,13 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                             Some(SeqFrame::ObjFirst) | Some(SeqFrame::ObjKey) => {
                                 seq_error(data, end + 1, "Object keys must be strings", true, &mut errors);
                             }
-                            Some(SeqFrame::ArrFirst)
-                            | Some(SeqFrame::ArrValue)
-                            | Some(SeqFrame::ObjValue) => {
+                            Some(SeqFrame::ArrFirst) => {
+                                seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
+                            }
+                            Some(SeqFrame::ArrValue) => {
+                                seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
+                            }
+                            Some(SeqFrame::ObjValue) => {
                                 seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
                             }
                             _ => {
@@ -1320,10 +1319,16 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                                 stack.pop();
                                 seq_place(data, &mut stack, &mut start, &mut values, &mut errors, end + 1, false);
                             }
-                            Some(SeqFrame::ArrFirst)
-                            | Some(SeqFrame::ArrValue)
-                            | Some(SeqFrame::ObjFirst)
-                            | Some(SeqFrame::ObjKey) => {
+                            Some(SeqFrame::ArrFirst) => {
+                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                            }
+                            Some(SeqFrame::ArrValue) => {
+                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                            }
+                            Some(SeqFrame::ObjFirst) => {
+                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                            }
+                            Some(SeqFrame::ObjKey) => {
                                 seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             _ => {
@@ -1888,11 +1893,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             } else {
                 b"\n"
             };
-            let prefix: &[u8] = if o.seq && !o.yaml_output && !(o.raw_output && matches!(v, Val::TStr(_))) {
-                b"\x1e"
-            } else {
-                b""
-            };
+            let prefix: &[u8] = if o.seq && !o.yaml_output && !(o.raw_output && matches!(v, Val::TStr(_))) { b"\x1e" } else { b"" };
             let mut written = io.out.write_all(prefix);
             if written.is_ok() {
                 written = match (&v, o.raw_output && !o.ascii_output) {
