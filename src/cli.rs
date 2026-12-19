@@ -852,6 +852,24 @@ mod tests {
     }
 
     #[test]
+    fn colored_secret_is_redacted_and_cap_counts_ansi_bytes() {
+        let files = files_in("cli_color_redact");
+        let text = "\x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"hunter2secret\"\x1b[0m\n";
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        cap.push(text.as_bytes());
+        let (out, error) = cap.finish();
+        assert!(error.is_none());
+        let out = String::from_utf8(out).unwrap();
+        assert!(!out.contains("hunter2secret") && out.contains("\"[redacted]\"") && out.contains("\x1b[1;34m"), "{out:?}");
+        let colored = format!("\x1b[31m{}\x1b[0m\n", "x".repeat(190));
+        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        cap.push(colored.as_bytes());
+        assert_eq!(cap.total, colored.len() as u64);
+        assert_eq!(cap.finish().0, colored.into_bytes());
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
     fn uncut_output_has_no_summary_and_is_unchanged() {
         let files = files_in("cli_summary_uncut");
         let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);

@@ -8,12 +8,15 @@ use std::path::PathBuf;
 
 use brush_core::commands::ExecutionContext;
 use brush_core::extensions::ShellExtensions;
+use brush_core::openfiles::OpenFiles;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text};
 
 /// What a command reads and writes.
 pub(crate) struct Io<'a> {
     pub out: BufWriter<Box<dyn Write>>,
+    /// Whether standard output is a terminal, for colour defaults.
+    pub out_is_tty: bool,
     pub err: Box<dyn Write>,
     stdin: Box<dyn Read>,
     open_device: &'a dyn Fn(&str) -> Option<Box<dyn Read>>,
@@ -81,6 +84,7 @@ pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, 
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let mut io = Io {
         out: BufWriter::with_capacity(64 * 1024, Box::new(context.stdout())),
+        out_is_tty: context.try_fd(OpenFiles::STDOUT_FD).is_some_and(|file| file.is_terminal()),
         err: Box::new(context.stderr()),
         stdin: Box::new(context.stdin()),
         open_device: &open_device,

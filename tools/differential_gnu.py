@@ -347,6 +347,10 @@ JQ_ENV_CASES = [
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8:bad"}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "9999999999999"}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "38;5;196"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "38;2;255;255;255"}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 32}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 33}, ["jq", "-C", "-n", "null"]),
+    ({"JQ_COLORS": "9" * 100}, ["jq", "-C", "-n", "null"]),
     ({"JQ_COLORS": "bad"}, ["jq", "-C", "-n", "error"]),
     ({"NO_COLOR": "1"}, ["jq", "-C", "-n", "1"]),
     ({"NO_COLOR": "1"}, ["jq", "-n", "1"]),
@@ -355,14 +359,14 @@ JQ_ENV_CASES = [
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", "1|debug"]),
 ]
 YQ_COLOR_CASES = [
-    (["yq", "-C", "-c", ".", "doc.yaml"], 0, b'\x1b[1;39m{\x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"name"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;32m"x"\x1b[0m\x1b[1;39m\x1b[1;39m}\x1b[0m\n', b""),
+    (["yq", "-C", "-c", ".", "doc.yaml"], 0, b'\x1b[1;39m{\x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"name"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;32m"x"\x1b[0m\x1b[1;39m}\x1b[0m\n', b""),
     (["yq", "-C", "-y", ".", "doc.yaml"], 0, b"a: 1\nname: x\n", b""),
     (["yq", "-M", "-c", ".", "doc.yaml"], 0, b'{"a":1,"name":"x"}\n', b""),
     (["yq", "-C", "-r", ".name", "doc.yaml"], 0, b"x\n", b""),
     (["yq", "--seq", "-C", "-c", ".name", "doc.yaml"], 0, b'\x1e\x1b[0;32m"x"\x1b[0m\n', b""),
 ]
 REDACT_CASES = [
-    (["jq", "-C", "-n", '{password:"hunter2secret"}'], 0, b'\x1b[1;39m{\n  \x1b[0m\x1b[1;34m"password"\x1b[0m\x1b[1;39m: \x1b[0m\x1b[0;32m"[REDACTED]"\x1b[0m\x1b[1;39m\n\x1b[1;39m}\x1b[0m\n', b""),
+    (["jq", "-C", "-n", '{password:"hunter2secret"}'], 0, b'\x1b[1;39m{\x1b[0m\n  \x1b[1;34m"password"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m"[redacted]"\x1b[0m\n\x1b[1;39m}\x1b[0m\n', b""),
 ]
 YQ_SEQ_CASES = [
     (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),

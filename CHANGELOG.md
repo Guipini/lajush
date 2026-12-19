@@ -8,6 +8,40 @@ published version.
 
 ### Added
 
+- The built-in `jq` (and `yq`) now follows jq for
+  `-C`/`--color-output` and `-M`/`--monochrome-output`: JSON output
+  is coloured byte for byte as current native jq colours it
+  (the placement jq 1.7 used differs), including
+  compact, pretty, tab and indent layouts, sorted keys, ASCII
+  output, raw and join output (a raw string is not coloured),
+  `--seq` prefixes, slurp and raw input, and NaN printed as a
+  doubly wrapped `null`. `-M` wins over `-C` in either order.
+  Without either option, output is coloured only when standard
+  output is a terminal and `NO_COLOR` is unset or empty, as in jq;
+  `TERM` does not change this. `JQ_COLORS` sets the eight styles
+  (null, false, true, number, string, array, object, key) with
+  jq's parsing: fields past the eighth are ignored, a field is digits
+  and semicolons within jq's length limit, and an invalid value
+  prints `Failed to set $JQ_COLORS` and the default styles are
+  used. `debug` now prints its compact `["DEBUG:", value]` line to
+  standard error, coloured when colour is on and following `-S`
+  and `-a`, and the `stderr` filter prints its input uncoloured,
+  as in jq; `halt_error` and runtime errors stay uncoloured.
+  `yq` colours its JSON output the same way and leaves YAML output
+  uncoloured. Secret redaction now reads through colour sequences
+  in command output, so a coloured secret-named value is redacted
+  in the reply, the summary and the kept file, with the colour
+  sequences around it kept and the output cap counting the bytes
+  actually returned; other escape sequences are left out of
+  redacted output, as the cleaned output path already left them
+  out, and `lajush run --cap 0` remains an explicit uncut,
+  unredacted stream. Previously `-C` and `-M` were accepted and
+  changed nothing, and `debug` and `stderr` printed nothing. Known
+  gaps: there is no `--stream`, and `--stream-errors` is accepted
+  and changes nothing yet. The GNU differential test compares
+  these cases, including `JQ_COLORS` and `NO_COLOR` environments,
+  against native `jq` and checks `yq` colour output exactly.
+
 - The built-in `jq` (and `yq`) now follows jq for `--seq`
   (application/json-seq): each JSON output is preceded by a record
   separator, except a raw string output, input before the first
