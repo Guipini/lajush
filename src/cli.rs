@@ -482,7 +482,19 @@ impl<W: Write> RawCap<W> {
     fn new(out: W, cap: usize, files: OutputFiles, redact: bool) -> Self {
         let half = cap / 2;
         let redact = redact.then(Redactor::default);
-        Self { out, cap, half, head: Vec::new(), held: VecDeque::new(), total: 0, files, kept: None, summary: None, redact, first_error: None }
+        Self {
+            out,
+            cap,
+            half,
+            head: Vec::new(),
+            held: VecDeque::new(),
+            total: 0,
+            files,
+            kept: None,
+            summary: None,
+            redact,
+            first_error: None,
+        }
     }
 
     /// @param bytes: the next output bytes.

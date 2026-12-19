@@ -590,11 +590,7 @@ impl Redactor {
             let then = if at_end { State::Swallow(auth_byte) } else { State::Normal };
             return Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then };
         }
-        if at_end && !last && run <= MAX_VALUE {
-            Hit::Maybe(start)
-        } else {
-            Hit::No
-        }
+        if at_end && !last && run <= MAX_VALUE { Hit::Maybe(start) } else { Hit::No }
     }
 
     /// @param i: position of the separator; @param last: no more bytes will come.
@@ -629,7 +625,7 @@ impl Redactor {
         }
         let from = i + 3;
         let mut end = from;
-        while end < self.pending.len() && end - from <= MAX_USERINFO && !url_delimiter(self.pending[end]) {
+        while end < self.pending.len() && end - from <= MAX_USERINFO && self.pending[end] != b'@' && !url_delimiter(self.pending[end]) {
             end += 1;
         }
         if end == self.pending.len() {
@@ -659,7 +655,10 @@ impl Redactor {
         if self.pending[i] == b'=' && self.pending.get(i + 1) == Some(&b'=') {
             return Hit::No;
         }
-        if self.pending[i] == b'=' && i > 0 && (self.pending[i - 1] == b'=' || self.pending[i - 1] == b'!' || self.pending[i - 1] == b'<' || self.pending[i - 1] == b'>') {
+        if self.pending[i] == b'='
+            && i > 0
+            && (self.pending[i - 1] == b'=' || self.pending[i - 1] == b'!' || self.pending[i - 1] == b'<' || self.pending[i - 1] == b'>')
+        {
             return Hit::No;
         }
         if self.pending[i] == b':' && self.pending.get(i + 1) == Some(&b':') {
@@ -696,11 +695,7 @@ impl Redactor {
             let then = if at_end { State::Swallow(value_byte) } else { State::Normal };
             return Hit::Yes { keep_until: pos, end: pos + run, extra: b"", then };
         }
-        if at_end && !last && run <= MAX_VALUE {
-            Hit::Maybe(key_start)
-        } else {
-            Hit::No
-        }
+        if at_end && !last && run <= MAX_VALUE { Hit::Maybe(key_start) } else { Hit::No }
     }
 }
 
@@ -805,7 +800,17 @@ fn label_bytes(bytes: &[u8]) -> bool {
 
 /// @param b: one byte.
 fn url_delimiter(b: u8) -> bool {
-    b == b' ' || b == b'\t' || b == b'\r' || b == b'\n' || b == b'/' || b == b'?' || b == b'#' || b == b'"' || b == b'\'' || b == b'<' || b == b'>'
+    b == b' '
+        || b == b'\t'
+        || b == b'\r'
+        || b == b'\n'
+        || b == b'/'
+        || b == b'?'
+        || b == b'#'
+        || b == b'"'
+        || b == b'\''
+        || b == b'<'
+        || b == b'>'
 }
 
 /// @param key: an assignment key.
@@ -945,7 +950,6 @@ fn dotted_name(value: &[u8]) -> bool {
     }
     true
 }
-
 
 /// One output stream, cleaned and capped at a fixed number of bytes.
 pub struct Capped {
@@ -2200,7 +2204,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&files.dir);
     }
 
-
     /// @param pieces: output pieces fed one by one.
     fn redacted(pieces: &[&[u8]]) -> String {
         let mut redact = Redactor::default();
@@ -2222,7 +2225,19 @@ mod tests {
             "a {github} b\n{fine}\n{aws}\n{stripe}\nAuthorization: Bearer abcDEF123456._-xyz\nAuthorization: Basic dXNlcjpwYXNzd29yZA==\nBearer abcDEF1234567890\npostgres://user:Passw0rd123@db.example/app\nAPI_KEY=Abc123456789xyz\n{{\"password\": \"Abc123456789\"}}\n-----BEGIN RSA PRIVATE KEY-----\nMIIBfakefakefake1234567890\n-----END RSA PRIVATE KEY-----\ndone\n"
         );
         let out = redacted(&[text.as_bytes()]);
-        for secret in [github.as_str(), fine.as_str(), aws.as_str(), stripe.as_str(), "abcDEF123456._-xyz", "dXNlcjpwYXNzd29yZA==", "abcDEF1234567890", "Passw0rd123", "Abc123456789xyz", "Abc123456789", "MIIBfakefakefake1234567890"] {
+        for secret in [
+            github.as_str(),
+            fine.as_str(),
+            aws.as_str(),
+            stripe.as_str(),
+            "abcDEF123456._-xyz",
+            "dXNlcjpwYXNzd29yZA==",
+            "abcDEF1234567890",
+            "Passw0rd123",
+            "Abc123456789xyz",
+            "Abc123456789",
+            "MIIBfakefakefake1234567890",
+        ] {
             assert!(!out.contains(secret), "{secret} leaked in {out}");
         }
         assert!(out.contains("a [redacted] b"), "{out}");

@@ -309,7 +309,8 @@ impl Session {
     ) -> Outcome {
         let files = self.config.output_files.clone();
         let redact = self.config.redact_secrets;
-        let (mut stdout, mut stderr) = (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
+        let (mut stdout, mut stderr) =
+            (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),
