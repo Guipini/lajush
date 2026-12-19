@@ -764,9 +764,7 @@ fn reclaim_err(io: &mut Io) {
     // @param slot: side sink slot.
     let reclaim = |slot: &std::cell::RefCell<Option<SideSink>>| {
         let mut slot = slot.borrow_mut();
-        if let Some(sink) = slot.as_mut()
-            && let Some(err) = sink.err.take()
-        {
+        if let Some(sink) = slot.as_mut() && let Some(err) = sink.err.take() {
             io.err = err;
         }
     };
@@ -780,12 +778,8 @@ impl SideSink {
         if debug {
             let shown: Val = [Val::from("DEBUG:".to_owned()), value.clone()].into_iter().collect();
             let shown = if self.color { shown } else { print_ready(shown) };
-            let pp = jaq_json::write::Pp {
-                indent: None,
-                sort_keys: self.sort_keys,
-                styles: jaq_json::write::Styles::default(),
-                sep_space: false,
-            };
+            let pp =
+                jaq_json::write::Pp { indent: None, sort_keys: self.sort_keys, styles: jaq_json::write::Styles::default(), sep_space: false };
             let mut json = Vec::new();
             let _ = jaq_json::write::write(&mut json, &pp, 0, &shown);
             if self.ascii_output {
@@ -2847,13 +2841,7 @@ mod tests {
         }
         let shared = Shared::default();
         let (styles, _) = super::color_styles(None);
-        let sink = super::SideSink {
-            err: Some(Box::new(shared.clone())),
-            sort_keys: true,
-            ascii_output: false,
-            color: true,
-            styles,
-        };
+        let sink = super::SideSink { err: Some(Box::new(shared.clone())), sort_keys: true, ascii_output: false, color: true, styles };
         let guard = super::SideGuard(super::set_side_sink(Some(sink)));
         super::write_side(true, &jaq_json::Val::from(1.0));
         let written = shared.0.lock().unwrap().clone();
