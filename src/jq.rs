@@ -764,10 +764,10 @@ fn reclaim_err(io: &mut Io) {
     // @param slot: side sink slot.
     let reclaim = |slot: &std::cell::RefCell<Option<SideSink>>| {
         let mut slot = slot.borrow_mut();
-        if let Some(sink) = slot.as_mut() {
-            if let Some(err) = sink.err.take() {
-                io.err = err;
-            }
+        if let Some(sink) = slot.as_mut()
+            && let Some(err) = sink.err.take()
+        {
+            io.err = err;
         }
     };
     SIDE_SINK.with(reclaim);
