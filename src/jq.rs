@@ -825,17 +825,12 @@ enum SeqFrame {
     ObjSep,
 }
 
-/// @param data: input bytes. @param pos: index just past the error. @param what: error text.
-/// @param resync: add jq's resync note. @param errors: errors to add to.
-fn seq_error(data: &[u8], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
-    let mut line = 1usize;
-    let mut column = pos;
-    for (index, byte) in data[..pos.min(data.len())].iter().enumerate() {
-        if *byte == 10 {
-            line += 1;
-            column = pos - index - 1;
-        }
-    }
+/// @param lines: newline indexes in the input. @param pos: index just past the error.
+/// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
+fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
+    let before = lines.partition_point(|index| *index < pos);
+    let line = before + 1;
+    let column = if before == 0 { pos } else { pos - lines[before - 1] - 1 };
     let note = if resync { " (need RS to resync)" } else { "" };
     errors.push((pos, format!("ignoring parse error: {what} at line {line}, column {column}{note}")));
 }
@@ -846,10 +841,17 @@ fn seq_reset(stack: &mut Vec<SeqFrame>, start: &mut Option<usize>) {
     *start = None;
 }
 
-/// @param data: input bytes. @param pos: index just past the error. @param what: error text.
+/// @param lines: newline indexes. @param pos: index just past the error. @param what: error text.
 /// @param stack: open containers. @param start: top-level value start. @param errors: errors to add to.
-fn seq_fail(data: &[u8], pos: usize, what: &str, stack: &mut Vec<SeqFrame>, start: &mut Option<usize>, errors: &mut Vec<(usize, String)>) {
-    seq_error(data, pos, what, true, errors);
+fn seq_fail(
+    lines: &[usize],
+    pos: usize,
+    what: &str,
+    stack: &mut Vec<SeqFrame>,
+    start: &mut Option<usize>,
+    errors: &mut Vec<(usize, String)>,
+) {
+    seq_error(lines, pos, what, true, errors);
     seq_reset(stack, start);
 }
 
@@ -966,6 +968,11 @@ enum SeqScalar {
 
 /// @param token: scalar token bytes. @returns how jq reads the token.
 fn seq_scalar(token: &[u8]) -> SeqScalar {
+    if let Some(nul) = token.iter().position(|byte| *byte == 0)
+        && seq_scalar(&token[..nul]) == SeqScalar::Number
+    {
+        return SeqScalar::Number;
+    }
     if token == b"true".as_slice() || token == b"false".as_slice() || token == b"null".as_slice() {
         return SeqScalar::Literal;
     }
@@ -986,13 +993,49 @@ fn seq_separator(frame: Option<SeqFrame>) -> bool {
     matches!(frame, Some(SeqFrame::ArrSep)) || matches!(frame, Some(SeqFrame::ObjSep)) || matches!(frame, Some(SeqFrame::ObjColon(_)))
 }
 
+/// @param span: value bytes. @returns the span with each NUL and the token tail after it removed, as jq reads a number there.
+fn seq_clean(span: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(span.len());
+    let mut i = 0;
+    let mut string = false;
+    let mut escaped = false;
+    while i < span.len() {
+        let byte = span[i];
+        if string {
+            out.push(byte);
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                string = false;
+            }
+            i += 1;
+        } else if byte == b'"' {
+            string = true;
+            out.push(byte);
+            i += 1;
+        } else if byte == 0 {
+            while i < span.len()
+                && !matches!(span[i], b' ' | b'\t' | b'\r' | b'\n' | 0x1e | b'[' | b']' | b'{' | b'}' | b',' | b':' | b'"')
+            {
+                i += 1;
+            }
+        } else {
+            out.push(byte);
+            i += 1;
+        }
+    }
+    out
+}
+
 /// @param data: input bytes. @param stack: open containers. @param start: top-level value start.
-/// @param values: values read. @param errors: errors read. @param end: value end index. @param key_string: value is a string.
+/// @param values: values read, by end index. @param errors: errors read. @param end: value end index. @param key_string: value is a string.
 fn seq_place(
     data: &[u8],
     stack: &mut [SeqFrame],
     start: &mut Option<usize>,
-    values: &mut Vec<Val>,
+    values: &mut Vec<(usize, Val)>,
     errors: &mut Vec<(usize, String)>,
     end: usize,
     key_string: bool,
@@ -1000,10 +1043,18 @@ fn seq_place(
     match stack.last_mut() {
         None => {
             if let Some(from) = start.take() {
-                match parse_json_single(&data[from..end]) {
-                    Ok(value) => values.push(value),
+                let span = &data[from..end];
+                let cleaned;
+                let span = if span.contains(&0) {
+                    cleaned = seq_clean(span);
+                    &cleaned[..]
+                } else {
+                    span
+                };
+                match parse_json_single(span) {
+                    Ok(value) => values.push((end, value)),
                     Err(error) => {
-                        let message = parse_message(&error, &data[from..end], 0);
+                        let message = parse_message(&error, span, 0);
                         let what = message.strip_prefix("parse error: ").unwrap_or(&message);
                         errors.push((end, format!("ignoring parse error: {what}")));
                     }
@@ -1024,9 +1075,15 @@ fn seq_place(
 }
 
 /// @param data: json-seq input bytes. @returns the values jq reads and its ignored parse errors, by stream position.
-fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
+fn seq_parse(data: &[u8]) -> (Vec<(usize, Val)>, Vec<(usize, String)>) {
     let mut values = Vec::new();
     let mut errors = Vec::new();
+    let mut lines = Vec::new();
+    for (index, byte) in data.iter().enumerate() {
+        if *byte == 10 {
+            lines.push(index);
+        }
+    }
     let mut first = None;
     for (index, byte) in data.iter().enumerate() {
         if *byte == 0x1e {
@@ -1035,7 +1092,7 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
         }
     }
     let Some(first) = first else {
-        seq_error(data, data.len(), "Unfinished abandoned text at EOF", false, &mut errors);
+        seq_error(&lines, data.len(), "Unfinished abandoned text at EOF", false, &mut errors);
         return (values, errors);
     };
     let mut i = first + 1;
@@ -1052,14 +1109,14 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
             0x1e => {
                 let before = data[i - 1];
                 if !stack.is_empty() && before != b' ' && before != b'\t' && before != b'\r' && before != b'\n' {
-                    seq_error(data, i + 1, "Truncated value", false, &mut errors);
+                    seq_error(&lines, i + 1, "Truncated value", false, &mut errors);
                 }
                 seq_reset(&mut stack, &mut start);
                 i += 1;
             }
             b'[' | b'{' => {
                 if seq_separator(top) {
-                    seq_fail(data, i + 1, "Expected separator between values", &mut stack, &mut start, &mut errors);
+                    seq_fail(&lines, i + 1, "Expected separator between values", &mut stack, &mut start, &mut errors);
                 } else {
                     if stack.is_empty() {
                         start = Some(i);
@@ -1075,10 +1132,10 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         seq_place(data, &mut stack, &mut start, &mut values, &mut errors, i + 1, false);
                     }
                     Some(SeqFrame::ArrValue) => {
-                        seq_fail(data, i + 1, "Expected another array element", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Expected another array element", &mut stack, &mut start, &mut errors);
                     }
                     _ => {
-                        seq_fail(data, i + 1, "Unmatched ']'", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Unmatched ']'", &mut stack, &mut start, &mut errors);
                     }
                 }
                 i += 1;
@@ -1090,13 +1147,13 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         seq_place(data, &mut stack, &mut start, &mut values, &mut errors, i + 1, false);
                     }
                     Some(SeqFrame::ObjKey) => {
-                        seq_fail(data, i + 1, "Expected another key-value pair", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Expected another key-value pair", &mut stack, &mut start, &mut errors);
                     }
                     Some(SeqFrame::ObjColon(_)) | Some(SeqFrame::ArrSep) => {
-                        seq_fail(data, i + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                     }
                     _ => {
-                        seq_fail(data, i + 1, "Unmatched '}'", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Unmatched '}'", &mut stack, &mut start, &mut errors);
                     }
                 }
                 i += 1;
@@ -1114,10 +1171,10 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         }
                     }
                     Some(SeqFrame::ObjColon(_)) => {
-                        seq_fail(data, i + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                     }
                     _ => {
-                        seq_fail(data, i + 1, "Expected value before ','", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Expected value before ','", &mut stack, &mut start, &mut errors);
                     }
                 }
                 i += 1;
@@ -1130,36 +1187,36 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         }
                     }
                     Some(SeqFrame::ObjColon(false)) => {
-                        seq_fail(data, i + 1, "Object keys must be strings", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Object keys must be strings", &mut stack, &mut start, &mut errors);
                     }
                     Some(SeqFrame::ArrSep) | Some(SeqFrame::ObjSep) => {
-                        seq_fail(data, i + 1, "':' not as part of an object", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "':' not as part of an object", &mut stack, &mut start, &mut errors);
                     }
                     _ => {
-                        seq_fail(data, i + 1, "Expected string key before ':'", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, i + 1, "Expected string key before ':'", &mut stack, &mut start, &mut errors);
                     }
                 }
                 i += 1;
             }
             b'"' => match seq_string(data, i) {
                 SeqString::Cut(at) if at < data.len() => {
-                    seq_error(data, at + 1, "Truncated value", false, &mut errors);
+                    seq_error(&lines, at + 1, "Truncated value", false, &mut errors);
                     seq_reset(&mut stack, &mut start);
                     i = at + 1;
                 }
                 SeqString::Cut(_) => {
-                    seq_error(data, data.len(), "Unfinished string at EOF", false, &mut errors);
+                    seq_error(&lines, data.len(), "Unfinished string at EOF", false, &mut errors);
                     seq_reset(&mut stack, &mut start);
                     i = data.len();
                 }
                 SeqString::Bad(end, what) => {
-                    seq_error(data, end, what, true, &mut errors);
+                    seq_error(&lines, end, what, true, &mut errors);
                     seq_reset(&mut stack, &mut start);
                     i = end;
                 }
                 SeqString::Ok(end) => {
                     if seq_separator(top) {
-                        seq_fail(data, end, "Expected separator between values", &mut stack, &mut start, &mut errors);
+                        seq_fail(&lines, end, "Expected separator between values", &mut stack, &mut start, &mut errors);
                     } else {
                         if stack.is_empty() {
                             start = Some(i);
@@ -1195,17 +1252,17 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                     let what = if kind == SeqScalar::BadLiteral { "Invalid literal" } else { "Invalid numeric literal" };
                     match data.get(end) {
                         None => {
-                            seq_error(data, data.len(), &format!("{what} at EOF"), false, &mut errors);
+                            seq_error(&lines, data.len(), &format!("{what} at EOF"), false, &mut errors);
                             seq_reset(&mut stack, &mut start);
                             i = data.len();
                         }
                         Some(0x1e) => {
-                            seq_error(data, end + 1, "Truncated value", false, &mut errors);
+                            seq_error(&lines, end + 1, "Truncated value", false, &mut errors);
                             seq_reset(&mut stack, &mut start);
                             i = end + 1;
                         }
                         Some(_) => {
-                            seq_error(data, end + 1, what, true, &mut errors);
+                            seq_error(&lines, end + 1, what, true, &mut errors);
                             seq_reset(&mut stack, &mut start);
                             i = end + 1;
                         }
@@ -1215,17 +1272,17 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                 if seq_separator(top) {
                     match data.get(end) {
                         None => {
-                            seq_error(data, data.len(), "Expected separator between values at EOF", false, &mut errors);
+                            seq_error(&lines, data.len(), "Expected separator between values at EOF", false, &mut errors);
                             seq_reset(&mut stack, &mut start);
                             i = data.len();
                         }
                         Some(0x1e) => {
-                            seq_error(data, end + 1, "Truncated value", false, &mut errors);
+                            seq_error(&lines, end + 1, "Truncated value", false, &mut errors);
                             seq_reset(&mut stack, &mut start);
                             i = end + 1;
                         }
                         Some(_) => {
-                            seq_fail(data, end + 1, "Expected separator between values", &mut stack, &mut start, &mut errors);
+                            seq_fail(&lines, end + 1, "Expected separator between values", &mut stack, &mut start, &mut errors);
                             i = end + 1;
                         }
                     }
@@ -1234,10 +1291,10 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                 match data.get(end) {
                     None => {
                         if !stack.is_empty() {
-                            seq_error(data, data.len(), "Unfinished JSON term at EOF", false, &mut errors);
+                            seq_error(&lines, data.len(), "Unfinished JSON term at EOF", false, &mut errors);
                         } else if kind == SeqScalar::Number {
                             let what = "Potentially truncated top-level numeric value at EOF";
-                            seq_error(data, data.len(), what, false, &mut errors);
+                            seq_error(&lines, data.len(), what, false, &mut errors);
                         } else {
                             start = Some(i);
                             seq_place(data, &mut stack, &mut start, &mut values, &mut errors, end, false);
@@ -1251,7 +1308,7 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                         } else {
                             "Truncated value"
                         };
-                        seq_error(data, end + 1, what, false, &mut errors);
+                        seq_error(&lines, end + 1, what, false, &mut errors);
                         seq_reset(&mut stack, &mut start);
                         i = end + 1;
                     }
@@ -1270,10 +1327,10 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                                 }
                             }
                             Some(SeqFrame::ObjFirst) | Some(SeqFrame::ObjKey) => {
-                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             _ => {
-                                seq_fail(data, end + 1, "Expected value before ','", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Expected value before ','", &mut stack, &mut start, &mut errors);
                             }
                         }
                         i = end + 1;
@@ -1281,19 +1338,19 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                     Some(b':') => {
                         match top {
                             Some(SeqFrame::ObjFirst) | Some(SeqFrame::ObjKey) => {
-                                seq_error(data, end + 1, "Object keys must be strings", true, &mut errors);
+                                seq_error(&lines, end + 1, "Object keys must be strings", true, &mut errors);
                             }
                             Some(SeqFrame::ArrFirst) => {
-                                seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
+                                seq_error(&lines, end + 1, "':' not as part of an object", true, &mut errors);
                             }
                             Some(SeqFrame::ArrValue) => {
-                                seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
+                                seq_error(&lines, end + 1, "':' not as part of an object", true, &mut errors);
                             }
                             Some(SeqFrame::ObjValue) => {
-                                seq_error(data, end + 1, "':' not as part of an object", true, &mut errors);
+                                seq_error(&lines, end + 1, "':' not as part of an object", true, &mut errors);
                             }
                             _ => {
-                                seq_error(data, end + 1, "Expected string key before ':'", true, &mut errors);
+                                seq_error(&lines, end + 1, "Expected string key before ':'", true, &mut errors);
                             }
                         }
                         seq_reset(&mut stack, &mut start);
@@ -1307,7 +1364,7 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                                 seq_place(data, &mut stack, &mut start, &mut values, &mut errors, end + 1, false);
                             }
                             _ => {
-                                seq_fail(data, end + 1, "Unmatched ']'", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Unmatched ']'", &mut stack, &mut start, &mut errors);
                             }
                         }
                         i = end + 1;
@@ -1320,19 +1377,19 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
                                 seq_place(data, &mut stack, &mut start, &mut values, &mut errors, end + 1, false);
                             }
                             Some(SeqFrame::ArrFirst) => {
-                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             Some(SeqFrame::ArrValue) => {
-                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             Some(SeqFrame::ObjFirst) => {
-                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             Some(SeqFrame::ObjKey) => {
-                                seq_fail(data, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Objects must consist of key:value pairs", &mut stack, &mut start, &mut errors);
                             }
                             _ => {
-                                seq_fail(data, end + 1, "Unmatched '}'", &mut stack, &mut start, &mut errors);
+                                seq_fail(&lines, end + 1, "Unmatched '}'", &mut stack, &mut start, &mut errors);
                             }
                         }
                         i = end + 1;
@@ -1349,7 +1406,7 @@ fn seq_parse(data: &[u8]) -> (Vec<Val>, Vec<(usize, String)>) {
         }
     }
     if !stack.is_empty() {
-        seq_error(data, data.len(), "Unfinished JSON term at EOF", false, &mut errors);
+        seq_error(&lines, data.len(), "Unfinished JSON term at EOF", false, &mut errors);
     }
     (values, errors)
 }
@@ -1518,6 +1575,21 @@ fn args_value(o: &Options) -> Val {
     Val::obj(args)
 }
 
+/// @param io: streams. @param failures: failures by preceding value count. @param at: next failure.
+/// @param upto: print failures preceding at most this many values. @param status: first failure status.
+fn print_failures(io: &mut Io, failures: &[(usize, String, u8)], at: &mut usize, upto: usize, status: &mut u8) {
+    while *at < failures.len() && failures[*at].0 <= upto {
+        let (_, message, code) = &failures[*at];
+        if *status == 0 {
+            *status = *code;
+        }
+        if !message.is_empty() {
+            let _ = writeln!(io.err, "jq: {message}");
+        }
+        *at += 1;
+    }
+}
+
 /// @param io: streams. @param message: error text.
 fn usage(io: &mut Io, message: &str) -> u8 {
     let _ = writeln!(io.err, "jq: {message}");
@@ -1527,11 +1599,12 @@ fn usage(io: &mut Io, message: &str) -> u8 {
 }
 
 /// @param io: streams and files. @param o: parsed options.
-fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
-    let mut failures: Vec<(String, u8)> = Vec::new();
-    let mut values = Vec::new();
+/// @returns values with their error locations, and failures by how many values precede them.
+fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Vec<(usize, String, u8)>) {
+    let mut failures: Vec<(usize, String, u8)> = Vec::new();
+    let mut values: Vec<(Val, String)> = Vec::new();
     if o.null_input {
-        return (vec![Val::Null], failures);
+        return (vec![(Val::Null, "<unknown>".to_owned())], failures);
     }
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
     let mut lines_before = 0usize;
@@ -1539,6 +1612,8 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     let seq_json = o.seq && !o.raw_input && !o.yaml;
     let mut stream: Vec<u8> = Vec::new();
     let mut marks: Vec<(usize, String, u8)> = Vec::new();
+    let mut segments: Vec<(usize, String)> = Vec::new();
+    let mut raw_last = "<unknown>".to_owned();
     for name in &names {
         let data = match io.read_all(name) {
             Ok(data) => data,
@@ -1554,30 +1629,36 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
                 if seq_json {
                     marks.push((stream.len(), message, 2));
                 } else {
-                    failures.push((message, 2));
+                    failures.push((values.len(), message, 2));
                 }
                 continue;
             }
         };
         if seq_json {
+            let shown = if name == "-" { "<stdin>".to_owned() } else { name.clone() };
+            segments.push((stream.len(), shown));
             stream.extend_from_slice(&data);
             continue;
         }
         if o.raw_input {
             let text = String::from_utf8_lossy(&data).into_owned();
+            let shown = if name == "-" { "<stdin>" } else { name.as_str() };
             if o.slurp {
+                raw_last = format!("{shown}:{}", text.lines().count());
                 raw_slurp.push_str(&text);
             } else {
-                values.extend(text.lines().map(|l| Val::from(l.to_owned())));
+                for (at, line) in text.lines().enumerate() {
+                    values.push((Val::from(line.to_owned()), format!("{shown}:{}", at + 1)));
+                }
             }
             continue;
         }
         if o.yaml {
             let text = String::from_utf8_lossy(&data);
             match crate::yaml::read(&text) {
-                Ok(read) => values.extend(read),
+                Ok(read) => values.extend(read.into_iter().map(|value| (value, "<unknown>".to_owned()))),
                 Err(e) => {
-                    failures.push((format!("{e} (while parsing {name})"), 2));
+                    failures.push((values.len(), format!("{e} (while parsing {name})"), 2));
                     break;
                 }
             }
@@ -1586,9 +1667,9 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
         let mut parse_failed = false;
         for v in parse_json_many(&data) {
             match v {
-                Ok(v) => values.push(v),
+                Ok(v) => values.push((v, "<unknown>".to_owned())),
                 Err(e) => {
-                    failures.push((parse_message(&e, &data, lines_before), 5));
+                    failures.push((values.len(), parse_message(&e, &data, lines_before), 5));
                     parse_failed = true;
                     break;
                 }
@@ -1608,33 +1689,57 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
     }
     if seq_json {
         let (read, errors) = seq_parse(&stream);
-        values.extend(read);
+        let mut lines = Vec::new();
+        for (index, byte) in stream.iter().enumerate() {
+            if *byte == 10 {
+                lines.push(index);
+            }
+        }
+        let mut ends = Vec::new();
+        for (end, value) in read {
+            ends.push(end);
+            let at = segments.partition_point(|(from, _)| *from < end).saturating_sub(1);
+            let (from, shown) = segments.get(at).map_or((0, "<stdin>"), |(from, shown)| (*from, shown.as_str()));
+            let line = lines.partition_point(|index| *index < end) - lines.partition_point(|index| *index < from) + 1;
+            values.push((value, format!("{shown}:{line}")));
+        }
         let mut m = 0;
         let mut e = 0;
         while m < marks.len() || e < errors.len() {
-            if e == errors.len() || (m < marks.len() && marks[m].0 <= errors[e].0) {
-                failures.push((marks[m].1.clone(), marks[m].2));
+            let (pos, message, code) = if e == errors.len() || (m < marks.len() && marks[m].0 <= errors[e].0) {
+                let mark = &marks[m];
                 m += 1;
+                (mark.0, mark.1.clone(), mark.2)
             } else {
-                failures.push((errors[e].1.clone(), 0));
+                let error = &errors[e];
                 e += 1;
-            }
+                (error.0, error.1.clone(), 0)
+            };
+            let before = ends.partition_point(|end| *end <= pos);
+            failures.push((before, message, code));
         }
     }
     if o.raw_input && o.slurp {
-        values.push(Val::from(raw_slurp));
+        values.push((Val::from(raw_slurp), raw_last));
+    }
+    if o.slurp {
+        for failure in &mut failures {
+            failure.0 = 0;
+        }
     }
     if o.slurp && !o.raw_input {
         let mut parse_code = false;
         for failure in &failures {
-            if failure.1 == 5 {
+            if failure.2 == 5 {
                 parse_code = true;
             }
         }
         if parse_code {
             return (Vec::new(), failures);
         }
-        return (vec![values.into_iter().collect()], failures);
+        let shown = values.last().map_or("<unknown>".to_owned(), |(_, shown)| shown.clone());
+        let slurped: Val = values.into_iter().map(|(value, _)| value).collect();
+        return (vec![(slurped, shown)], failures);
     }
     (values, failures)
 }
@@ -1867,7 +1972,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
     let mut documents = 0;
-    for input in values {
+    let mut failure_at = 0;
+    let mut failure_status = 0;
+    let mut runtime = false;
+    for (at, (input, shown)) in values.into_iter().enumerate() {
+        print_failures(io, &input_failures, &mut failure_at, at, &mut failure_status);
+        let mut failed = false;
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new(vars.clone()));
         for out in filter.id.run((ctx, input)) {
             let v = match out {
@@ -1875,8 +1985,9 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 Err(exn) => match exn.get_err() {
                     Ok(e) => {
                         let _ = io.out.flush();
-                        let _ = writeln!(io.err, "jq: error (at <unknown>): {e}");
-                        return 5;
+                        let _ = writeln!(io.err, "jq: error (at {shown}): {e}");
+                        failed = true;
+                        break;
                     }
                     Err(exn) => {
                         let _ = io.out.flush();
@@ -1917,20 +2028,14 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                 return if broken_pipe(&e) { crate::builtin_io::BROKEN_PIPE_STATUS } else { 2 };
             }
         }
+        runtime = failed;
     }
-    if !input_failures.is_empty() {
-        let mut status = 0;
-        for (message, code) in &input_failures {
-            if status == 0 {
-                status = *code;
-            }
-            if !message.is_empty() {
-                let _ = writeln!(io.err, "jq: {message}");
-            }
-        }
-        if status != 0 {
-            return status;
-        }
+    print_failures(io, &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
+    if failure_status != 0 {
+        return failure_status;
+    }
+    if runtime {
+        return 5;
     }
     match (o.exit_status, last) {
         (true, Some(false)) => 1,
@@ -1993,7 +2098,7 @@ mod tests {
     fn seq(data: &[u8]) -> (Vec<String>, Vec<String>) {
         let (values, errors) = super::seq_parse(data);
         let mut shown = Vec::new();
-        for value in &values {
+        for (_, value) in &values {
             shown.push(super::compact_json(value));
         }
         let mut messages = Vec::new();
@@ -2028,6 +2133,25 @@ mod tests {
         let (values, errors) = seq(b"\x1e{\"a\":");
         assert!(values.is_empty());
         assert_eq!(errors, ["ignoring parse error: Unfinished JSON term at EOF at line 1, column 6"]);
+    }
+
+    #[test]
+    fn seq_nul_after_number_and_many_errors() {
+        let (values, errors) = seq(b"\x1e1\x002\n\x1e[1\x00,2]\n\x1e1\x00 2\n");
+        assert_eq!(values, ["1", "[1,2]", "1", "2"]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let (values, errors) = seq(b"\x1etrue\x00false\n");
+        assert!(values.is_empty());
+        assert_eq!(errors, ["ignoring parse error: Invalid literal at line 2, column 0 (need RS to resync)"]);
+        let mut data = Vec::new();
+        for _ in 0..50_000 {
+            data.extend_from_slice(b"\x1ebad\n");
+        }
+        data.extend_from_slice(b"\x1e6\n");
+        let (values, errors) = seq(&data);
+        assert_eq!(values, ["6"]);
+        assert_eq!(errors.len(), 50_000);
+        assert_eq!(errors[49_999], "ignoring parse error: Invalid numeric literal at line 50001, column 0 (need RS to resync)");
     }
 
     #[test]

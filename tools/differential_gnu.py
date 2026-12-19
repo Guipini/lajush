@@ -1,6 +1,7 @@
 """@param argv: command-line arguments; see --help. Differential test vs native tools."""
 
 import argparse
+import re
 import shlex
 import shutil
 import subprocess
@@ -231,6 +232,21 @@ JQ_CASES = [
     ["jq", "--seq", "-c", ".", "in.json", "seq.json"],
     ["jq", "--seq", "-R", "-c", ".", "seq.json"],
     ["jq", "--seq", "-R", "-s", ".", "txt.txt"],
+    ["jq", "--seq", "-c", ".", "seqnul.json"],
+    ["jq", "--seq", "-c", '.,error("x")', "seqrun.json"],
+    ["jq", "--seq", "-c", '.,error("x")', "seqrun2.json"],
+    ["jq", "--seq", "-c", ".,halt", "seqrun.json"],
+    ["jq", "--seq", "-c", ".,halt", "seqrun2.json"],
+    ["jq", "--seq", "-c", 'if .==6 then error("x") else . end', "seqrun3.json"],
+]
+YQ_SEQ_CASES = [
+    (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
+    (["yq", "--seq", "-y", ".", "doc.yaml"], 0, b"a: 1\nname: x\n", b""),
+    (["yq", "--seq", "-r", ".name", "doc.yaml"], 0, b"x\n", b""),
+    (["yq", "--seq", "-c", ".name", "doc.yaml"], 0, b'\x1e"x"\n', b""),
+    (["yq", "--seq", "-R", "-c", ".", "txt.txt"], 0, b'\x1e"bye"\n\x1e"hello x"\n\x1e"hello y"\n', b""),
+    (["yq", "--seq", "-R", "-s", "-c", ".", "txt.txt"], 0, b'\x1e"bye\\nhello x\\nhello y\\n"\n', b""),
+    (["yq", "--seq", "-s", "-c", ".", "doc.yaml", "doc2.yaml"], 0, b'\x1e[{"a":1,"name":"x"},{"b":2}]\n', b""),
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -362,6 +378,14 @@ def fixtures(folder):
     Path(folder, "seqeof3.json").write_bytes(b'\x1etru')
     Path(folder, "seqeof4.json").write_bytes(b'\x1e1')
     Path(folder, "seqeof5.json").write_bytes(b'\x1etrue')
+    Path(folder, "seqnul.json").write_bytes(b"\x1e1\x002\n\x1e[1\x00,2]\n\x1e1\x00 2\n")
+    Path(folder, "seqrun.json").write_bytes(b"\x1ebad\n\x1e6\n")
+    Path(folder, "seqrun2.json").write_bytes(b"\x1e6\n\x1ebad\n")
+    Path(folder, "seqrun3.json").write_bytes(b"\x1e6\n\x1e7\n\x1ebad\n\x1e8\n")
+    Path(folder, "plainrun.json").write_bytes(b"6\n7\nbad\n8\n")
+    Path(folder, "seqmany.json").write_bytes(b"\x1ebad\n" * 250000 + b"\x1e6\n")
+    Path(folder, "doc.yaml").write_text("a: 1\nname: x\n")
+    Path(folder, "doc2.yaml").write_text("b: 2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
@@ -376,8 +400,8 @@ def normalised(data):
     return data.replace("‘".encode(), b"'").replace("’".encode(), b"'")
 
 
-def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
-    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @returns failure text or None."""
+def compare(lajush, argv, cwd, stdin=b"", sort_lines=False, normalise_location=False):
+    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @param normalise_location: fold the runtime error location. @returns failure text or None."""
     native = run(argv, cwd, stdin)
     command = " ".join(shlex.quote(word) for word in argv)
     ours = run([lajush, "run", command], cwd, stdin)
@@ -387,8 +411,30 @@ def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
     ours_out = b"\n".join(sorted(normalised(ours[1]).splitlines())) if sort_lines else normalised(ours[1])
     if native_out != ours_out:
         return f"{command}: stdout native {native[1]!r} vs lajush {ours[1]!r}"
-    if normalised(native[2]) != normalised(ours[2]):
+    native_err, ours_err = normalised(native[2]), normalised(ours[2])
+    if normalise_location:
+        native_err = re.sub(rb"error \(at [^)]*\):", b"error (at LOC):", native_err)
+        ours_err = re.sub(rb"error \(at [^)]*\):", b"error (at LOC):", ours_err)
+    if native_err != ours_err:
         return f"{command}: stderr native {native[2]!r} vs lajush {ours[2]!r}"
+    return None
+
+
+def check_exact(lajush, argv, cwd, status, stdout, stderr):
+    """@param lajush: binary. @param argv: command. @param cwd: folder. @param status: wanted status. @param stdout: wanted stdout. @param stderr: wanted stderr. @returns failure text or None."""
+    command = " ".join(shlex.quote(word) for word in argv)
+    ours = run([lajush, "run", command], cwd)
+    if ours != (status, stdout, stderr):
+        return f"{command}: wanted {(status, stdout, stderr)!r} vs lajush {ours!r}"
+    return None
+
+
+def check_many_seq_errors(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    native = run(["sh", "-c", "jq --seq -c . seqmany.json 2>native.err; echo status:$?; cksum < native.err"], cwd)
+    ours = run([lajush, "run", "jq --seq -c . seqmany.json 2>ours.err; echo status:$?; cksum < ours.err"], cwd)
+    if native != ours:
+        return f"jq --seq many errors: native {native!r} vs lajush {ours!r}"
     return None
 
 
@@ -421,6 +467,17 @@ def main(argv=None):
                 failure = compare(lajush, case, cwd, stdin, sort_lines=(tool == "rg"))
                 if failure:
                     failures.append(failure)
+        failure = compare(lajush, ["jq", "-c", '.,error("x")', "plainrun.json"], cwd, normalise_location=True)
+        if failure:
+            failures.append(failure)
+        for argv, status, stdout, stderr in YQ_SEQ_CASES:
+            failure = check_exact(lajush, argv, cwd, status, stdout, stderr)
+            if failure:
+                failures.append(failure)
+        if shutil.which("jq") is not None:
+            failure = check_many_seq_errors(lajush, cwd)
+            if failure:
+                failures.append(failure)
         for case in VERSION_CASES:
             failure = check_shape(lajush, case, cwd, case[0])
             if failure:
