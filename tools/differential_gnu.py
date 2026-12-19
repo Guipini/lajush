@@ -194,6 +194,43 @@ JQ_CASES = [
     ["jq", "-cn", "--rawfile", "-x", "txt.txt", "$ARGS"],
     ["jq", ".", "partial.json"],
     ["jq", "-n", "--slurpfile", "x", "token.json", "$x"],
+    ["jq", "--seq", "-n", "1,2"],
+    ["jq", "--seq", "-cn", '{a:[1,"x"],b:null}'],
+    ["jq", "--seq", "-r", "-n", '1,"a",[1],null'],
+    ["jq", "--seq", "-j", "-n", '"a",1,"b"'],
+    ["jq", "--seq", "--raw-output0", "-n", '1,"a"'],
+    ["jq", "--seq", "-acn", '"hé"'],
+    ["jq", "--seq", "-ar", "-n", '"a",1'],
+    ["jq", "--seq", "-Scn", "{b:1,a:2}"],
+    ["jq", "--seq", "--tab", "-n", "{a:[1]}"],
+    ["jq", "--seq", "--indent", "4", "-n", "{a:1}"],
+    ["jq", "--seq", "-n", "$ARGS", "--args", "x", "y"],
+    ["jq", "--seq", "-cn", "--rawfile", "x", "txt.txt", "--slurpfile", "y", "vals.json", "[$x,$y]"],
+    ["jq", "--seq", "-e", "-n", "false"],
+    ["jq", "--seq", "--seq", "-cn", "1"],
+    ["jq", "--seq", "-c", ".", "seq.json"],
+    ["jq", "--seq", ".", "seq.json"],
+    ["jq", "--seq", "-r", ".", "seq.json"],
+    ["jq", "--seq", "-s", "-c", ".", "seq.json"],
+    ["jq", "--seq", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "-c", ".", "empty.txt"],
+    ["jq", "--seq", "-e", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "-s", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "-c", ".", "seqtrunc.json"],
+    ["jq", "--seq", "-c", ".", "seqrec.json"],
+    ["jq", "--seq", "-c", ".", "seqesc.json"],
+    ["jq", "--seq", "-c", ".", "seqeof.json"],
+    ["jq", "--seq", "-c", ".", "seqeof2.json"],
+    ["jq", "--seq", "-c", ".", "seqeof3.json"],
+    ["jq", "--seq", "-c", ".", "seqeof4.json"],
+    ["jq", "--seq", "-c", ".", "seqeof5.json"],
+    ["jq", "--seq", "-c", ".", "seq.json", "seqbad.json"],
+    ["jq", "--seq", "-c", ".", "seq.json", "missing"],
+    ["jq", "--seq", "-c", ".", "seq.json", "in.json"],
+    ["jq", "--seq", "-c", ".", "in.json", "seq.json"],
+    ["jq", "--seq", "-R", "-c", ".", "seq.json"],
+    ["jq", "--seq", "-R", "-s", ".", "txt.txt"],
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -314,6 +351,17 @@ def fixtures(folder):
     Path(folder, "empty.txt").write_text("")
     Path(folder, "partial.json").write_text("1 2 garbage")
     Path(folder, "token.json").write_text("garbage more")
+    Path(folder, "seq.json").write_bytes(b'\x1e{"a":1}\n\x1e[1,"x"]\n\x1e"hi"\n\x1enull\n\x1etrue\n')
+    Path(folder, "seqplain.json").write_bytes(b'{"a":1}\n{"b":2}\n')
+    Path(folder, "seqbad.json").write_bytes(b'\x1e{"a":}\n\x1e2\n\x1ebad\nmore\n\x1e3\n')
+    Path(folder, "seqtrunc.json").write_bytes(b'\x1e[1,\n\x1e2\n\x1e"abc\n\x1e3\n\x1e1\x1e4\n')
+    Path(folder, "seqrec.json").write_bytes(b'\x1e1 2 bad 3\n\x1e} 4\n\x1e[1,,2]\n\x1e5\n')
+    Path(folder, "seqesc.json").write_bytes(b'\x1e"a\\x" 3\n\x1e{"a":1 "b":2}\n\x1e6\n')
+    Path(folder, "seqeof.json").write_bytes(b'\x1e{"a":')
+    Path(folder, "seqeof2.json").write_bytes(b'\x1e"abc')
+    Path(folder, "seqeof3.json").write_bytes(b'\x1etru')
+    Path(folder, "seqeof4.json").write_bytes(b'\x1e1')
+    Path(folder, "seqeof5.json").write_bytes(b'\x1etrue')
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
