@@ -15,7 +15,7 @@ Review date: 16 December 2026
 - Configuration: [Configuration](configuration.md).
 - Architecture: [Architecture](architecture.md).
 - Security model: [Security](security.md).
-- Binary size and memory budget proposal: [Binary budget](binary-budget.md).
+- Binary size and memory budget: [Binary budget](binary-budget.md).
 - Benchmark method and results: current v0.0.10 figures are in the project README and release notes; [Benchmark](benchmark.md) is the historical v0.0.1 record and [fastsh comparison](fastsh-comparison.md) is the historical v0.0.8 record.
 - Known limitations: project README, [Releases and updates](releases.md) and release notes.
 - Troubleshooting: [Troubleshooting](troubleshooting.md).

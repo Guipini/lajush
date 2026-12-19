@@ -1,10 +1,11 @@
 # Binary size and memory budget
 
-Status: proposal, pending owner decision. The CI ceilings below are
-provisional regression ceilings derived from measurement, not an
-approved product budget.
+Status: approved. The budget tiers below were approved by the owner
+on 20 December 2026 at the values proposed from the measured
+baseline; the CI ceilings are regression ceilings derived from that
+measurement.
 Owner role: Engineering with Testing
-Review date: 18 December 2026
+Review date: 20 December 2026
 
 ## Measured baseline (18 December 2026)
 
@@ -43,18 +44,19 @@ requires `GLIBC_2.43` (built on `ubuntu-latest`) and does not run
 on glibc 2.39 systems. Peak-RSS measurement of the smoke command
 therefore happens in CI, not on older developer machines.
 
-## Proposed budget (owner decision pending)
+## Approved budget (owner decision, 20 December 2026)
 
 | Tier | Linux binary | Meaning |
 | --- | ---: | --- |
-| Provisional CI ceiling | 28 MiB (29,360,128 bytes) | Measured size plus about 11% headroom; growth past this fails CI until the owner accepts it. |
-| Proposed target | 24 MiB | Below today's size; needs a deliberate reduction slice, for example revisiting `opt-level = "s"` (previously measured at 18,962,432 bytes, with no reproducible startup win) or pruning bundled commands. |
-| Proposed gzip ceiling | 12 MiB (12,582,912 bytes) | Download-size guard, about 12% above the measured gzip size. |
-| Proposed smoke peak RSS | 64 MiB (65,536 KiB) | Wide regression ceiling for `lajush run true`: first CI measurement median 17,448 KiB (runs 17,352 / 17,508 / 17,448 KiB, Linux `ru_maxrss`), so the ceiling is about 3.7x the median. |
+| CI ceiling, Linux binary | 28 MiB (29,360,128 bytes) | Measured size plus about 11% headroom; growth past this fails CI until the owner accepts it. |
+| Target, Linux binary | 24 MiB | Below today's size; needs a deliberate reduction slice, for example revisiting `opt-level = "s"` (previously measured at 18,962,432 bytes, with no reproducible startup win) or pruning bundled commands. |
+| Gzip ceiling | 12 MiB (12,582,912 bytes) | Download-size guard, about 12% above the measured gzip size. |
+| Smoke peak RSS ceiling | 64 MiB (65,536 KiB) | Wide regression ceiling for `lajush run true`: first CI measurement median 17,448 KiB (runs 17,352 / 17,508 / 17,448 KiB, Linux `ru_maxrss`), so the ceiling is about 3.7x the median. |
 
-No tier above is approved until the owner records a decision.
-Raising a ceiling in the same change that breaches it requires
-that decision to be stated in the pull request.
+All tiers above are approved as of 20 December 2026. The target is
+a reduction goal, not a CI gate; the three ceilings are enforced in
+CI. Raising a ceiling in the same change that breaches it requires
+a new owner decision stated in the pull request.
 
 ## CI gate
 
