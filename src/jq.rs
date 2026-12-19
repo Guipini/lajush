@@ -379,7 +379,13 @@ fn loose_json(data: &[u8]) -> Loose {
             }
             _ => {}
         }
-        let keyword = ["true", "false", "null"].iter().find(|word| data[i..].starts_with(word.as_bytes()));
+        let mut keyword: Option<&str> = None;
+        for word in ["true", "false", "null"] {
+            if data[i..].starts_with(word.as_bytes()) {
+                keyword = Some(word);
+                break;
+            }
+        }
         let next = data.get(i + 1);
         let candidate = byte.is_ascii_digit()
             || (byte == b'.' && digit_at(data, i + 1))
@@ -398,7 +404,9 @@ fn loose_json(data: &[u8]) -> Loose {
         }
         if adjacent && invalid.is_none() {
             let mut end = i;
-            while end < data.len() && (data[end].is_ascii_alphanumeric() || matches!(data[end], b'.' | b'+' | b'-' | b'_')) {
+            while end < data.len()
+                && (data[end].is_ascii_alphanumeric() || data[end] == b'.' || data[end] == b'+' || data[end] == b'-' || data[end] == b'_')
+            {
                 end += 1;
             }
             let what = if prev_keyword { "Invalid literal" } else { "Invalid numeric literal" };
@@ -459,12 +467,15 @@ fn loose_json(data: &[u8]) -> Loose {
     if rewrites.is_empty() {
         return Loose { bytes: data.to_vec(), specials, spans: Vec::new(), invalid };
     }
-    let taken: std::collections::HashSet<String> = rewrites
-        .iter()
-        .filter(|rewrite| rewrite.special.is_some())
-        .map(|rewrite| rewrite.text.clone())
-        .chain(specials.iter().map(|(_, written)| written.clone()))
-        .collect();
+    let mut taken: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rewrite in &rewrites {
+        if rewrite.special.is_some() {
+            taken.insert(rewrite.text.clone());
+        }
+    }
+    for (_, written) in &specials {
+        taken.insert(written.clone());
+    }
     let mut bytes = Vec::with_capacity(data.len());
     let mut spans = Vec::new();
     let mut from = 0;
@@ -522,8 +533,15 @@ fn compact_json(v: &Val) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// @param v: a value. @param f: replacement for a number leaf, if any. @returns v with number leaves replaced.
-fn map_numbers(v: Val, f: &mut dyn FnMut(&Val) -> Option<Val>) -> Val {
+/// How number leaves are replaced: sentinels filled back, or NaN and Infinity as jq prints them.
+enum NumberMap<'a> {
+    Fill(&'a std::collections::HashMap<&'a str, Special>),
+    Print,
+}
+
+/// @param v: a value. @param how: replacement rule for number leaves. @returns v with number leaves replaced.
+fn map_numbers(v: Val, how: &NumberMap) -> Val {
+    let mut buffer: Vec<u8> = Vec::new();
     enum Frame {
         Value(Val),
         Array(usize),
@@ -540,16 +558,45 @@ fn map_numbers(v: Val, f: &mut dyn FnMut(&Val) -> Option<Val>) -> Val {
                 }
             }
             Frame::Value(Val::Obj(map)) => {
-                let entries: Vec<(Val, Val)> = map.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
-                stack.push(Frame::Object(entries.iter().map(|(key, _)| key.clone()).collect()));
+                let mut entries: Vec<(Val, Val)> = Vec::new();
+                let mut keys: Vec<Val> = Vec::new();
+                for (key, value) in map.iter() {
+                    keys.push(key.clone());
+                    entries.push((key.clone(), value.clone()));
+                }
+                stack.push(Frame::Object(keys));
                 for (_, value) in entries.into_iter().rev() {
                     stack.push(Frame::Value(value));
                 }
             }
-            Frame::Value(other) => done.push(match f(&other) {
-                Some(replacement) => replacement,
-                None => other,
-            }),
+            Frame::Value(other) => {
+                let replacement = if matches!(other, Val::Num(_)) {
+                    buffer.clear();
+                    write_compact(&other, &mut buffer);
+                    match how {
+                        NumberMap::Fill(lookup) => match std::str::from_utf8(&buffer) {
+                            Ok(text) => match lookup.get(text) {
+                                Some(Special::Nan) => Some(Val::from(f64::NAN)),
+                                Some(Special::Inf(negative)) => Some(clamped(*negative)),
+                                None => None,
+                            },
+                            Err(_) => None,
+                        },
+                        NumberMap::Print => match buffer.as_slice() {
+                            b"NaN" => Some(Val::Null),
+                            b"Infinity" => Some(clamped(false)),
+                            b"-Infinity" => Some(clamped(true)),
+                            _ => None,
+                        },
+                    }
+                } else {
+                    None
+                };
+                done.push(match replacement {
+                    Some(replacement) => replacement,
+                    None => other,
+                });
+            }
             Frame::Array(count) => {
                 let items = done.split_off(done.len() - count);
                 done.push(items.into_iter().collect());
@@ -573,20 +620,11 @@ fn fill_specials(v: Val, specials: &[(Special, String)]) -> Val {
     if specials.is_empty() {
         return v;
     }
-    let lookup: std::collections::HashMap<&str, Special> = specials.iter().map(|(special, written)| (written.as_str(), *special)).collect();
-    let mut buffer: Vec<u8> = Vec::new();
-    map_numbers(v, &mut |leaf| {
-        if !matches!(leaf, Val::Num(_)) {
-            return None;
-        }
-        buffer.clear();
-        write_compact(leaf, &mut buffer);
-        match std::str::from_utf8(&buffer).ok().and_then(|text| lookup.get(text)) {
-            Some(Special::Nan) => Some(Val::from(f64::NAN)),
-            Some(Special::Inf(negative)) => Some(clamped(*negative)),
-            None => None,
-        }
-    })
+    let mut lookup: std::collections::HashMap<&str, Special> = std::collections::HashMap::new();
+    for (special, written) in specials {
+        lookup.insert(written.as_str(), *special);
+    }
+    map_numbers(v, &NumberMap::Fill(&lookup))
 }
 
 /// @param negative: sign. @returns the largest finite number, as jq prints Infinity.
@@ -606,11 +644,15 @@ fn print_ready(v: Val) -> Val {
     while let Some(value) = stack.pop() {
         match value {
             Val::Arr(items) => stack.extend(items.iter()),
-            Val::Obj(map) => stack.extend(map.iter().map(|(_, value)| value)),
+            Val::Obj(map) => {
+                for (_, value) in map.iter() {
+                    stack.push(value);
+                }
+            }
             Val::Num(_) => {
                 buffer.clear();
                 write_compact(value, &mut buffer);
-                if matches!(buffer.as_slice(), b"NaN" | b"Infinity" | b"-Infinity") {
+                if buffer == b"NaN" || buffer == b"Infinity" || buffer == b"-Infinity" {
                     needed = true;
                     break;
                 }
@@ -621,19 +663,7 @@ fn print_ready(v: Val) -> Val {
     if !needed {
         return v;
     }
-    map_numbers(v, &mut |leaf| {
-        if !matches!(leaf, Val::Num(_)) {
-            return None;
-        }
-        buffer.clear();
-        write_compact(leaf, &mut buffer);
-        match buffer.as_slice() {
-            b"NaN" => Some(Val::Null),
-            b"Infinity" => Some(clamped(false)),
-            b"-Infinity" => Some(clamped(true)),
-            _ => None,
-        }
-    })
+    map_numbers(v, &NumberMap::Print)
 }
 
 /// @param code: a filter. @returns it with jq's loose number literals written as the strict lexer reads them.
@@ -746,9 +776,9 @@ fn parse_json_many(data: &[u8]) -> Vec<Result<Val, String>> {
     let (bytes, invalid) = match &loose.invalid {
         Some((truncate, error)) => {
             let mut shift: i64 = 0;
-            for (new_len, old_at, old_len) in loose.spans.iter().map(|(_, new_len, old_at, old_len)| (*new_len, *old_at, *old_len)) {
-                if old_at + old_len <= *truncate {
-                    shift += new_len as i64 - old_len as i64;
+            for (_, new_len, old_at, old_len) in &loose.spans {
+                if *old_at + *old_len <= *truncate {
+                    shift += *new_len as i64 - *old_len as i64;
                 }
             }
             let cut = (*truncate as i64 + shift).max(0) as usize;
@@ -1007,14 +1037,17 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<Val>, Vec<(String, u8)>) {
 fn parse_message(error: &str, data: &[u8], lines_before: usize) -> String {
     if let Some((head, what)) = error.split_once(": ")
         && what.starts_with("Invalid ")
-        && let Some(offset) = head.strip_prefix("byte offset ").and_then(|text| text.parse::<usize>().ok())
+        && let Some(offset) = head.strip_prefix("byte offset ").map(str::parse::<usize>).and_then(Result::ok)
     {
         let upto = &data[..offset.min(data.len())];
-        let line = 1 + lines_before + upto.iter().filter(|byte| **byte == 10).count();
-        let column = match upto.iter().rposition(|byte| *byte == 10) {
-            Some(at) => offset - at - 1,
-            None => offset,
-        };
+        let mut line = 1 + lines_before;
+        let mut column = offset;
+        for (at, byte) in upto.iter().enumerate() {
+            if *byte == 10 {
+                line += 1;
+                column = offset - at - 1;
+            }
+        }
         return format!("parse error: {what} at line {line}, column {column}");
     }
     let mut offset = 0usize;
@@ -1411,7 +1444,13 @@ mod tests {
                 }
             }
             assert_eq!(text, want, "{input}");
-            assert_eq!(many.iter().filter(|v| v.is_err()).count(), if input.starts_with('2') || input == "1-2" { 1 } else { 0 }, "{input}");
+            let mut errors = 0;
+            for v in &many {
+                if v.is_err() {
+                    errors += 1;
+                }
+            }
+            assert_eq!(errors, if input.starts_with('2') || input == "1-2" { 1 } else { 0 }, "{input}");
         }
         assert!(super::parse(&["-n", "--argjson", "x", "1+.5", "$x"], false).is_err());
         assert!(super::parse(&["-n", "--argjson", "x", "1NaN", "$x"], false).is_err());
