@@ -577,13 +577,15 @@ thread_local! {
 /// @param value: the value `halt_error` was called on, or None to clear it.
 fn set_halt_value(value: Option<Val>) {
     // @param slot: halt value slot.
-    HALT_VALUE.with(|slot| *slot.borrow_mut() = value);
+    let set = |slot: &std::cell::RefCell<Option<Val>>| *slot.borrow_mut() = value;
+    HALT_VALUE.with(set);
 }
 
 /// @returns the value `halt_error` was called on, if any.
 fn take_halt_value() -> Option<Val> {
     // @param slot: halt value slot.
-    HALT_VALUE.with(|slot| slot.borrow_mut().take())
+    let take = |slot: &std::cell::RefCell<Option<Val>>| slot.borrow_mut().take();
+    HALT_VALUE.with(take)
 }
 
 /// @param cv: context and the value `halt_error` was called on.
@@ -1992,7 +1994,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let code = loose_filter(&code);
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
-    let own_funs = [("__lajush_halt_error", jaq_core::native::v(1), jaq_core::native::run(halt_error))];
+    let own_funs = [jaq_core::native::run(("__lajush_halt_error", jaq_core::native::v(1), halt_error))];
     let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs()).chain(own_funs);
     let loader = Loader::new(defs);
     let arena = Arena::default();
