@@ -198,6 +198,20 @@ fn nothing_persists_between_requests() {
     assert_eq!(r.out(), format!("{first}[]\n"));
 }
 
+/// A second request after the one-request hint runs fresh; hint hidden.
+#[test]
+fn a_single_request_hint_still_serves_further_requests_fresh() {
+    let mut w = Worker::start(&[("LAJUSH_WORKER_SINGLE", "1")]);
+    let first = w.run(1, "cd ..; export LAJUSH_T=1; f() { :; }; echo \"[$LAJUSH_WORKER_SINGLE]\"; pwd");
+    assert_eq!(first.exit, 0, "{}", first.err());
+    assert!(first.out().starts_with("[]\n"), "hint hidden: {:?}", first.out());
+    let second = w.run(2, "pwd; echo \"[$LAJUSH_T]\"; type -t f; true");
+    assert_eq!(second.exit, 0, "{}", second.err());
+    assert_ne!(second.out(), first.out(), "cd and exports do not persist");
+    assert!(second.out().contains("[]\n"), "fresh shell: {:?}", second.out());
+    assert_eq!(w.run(3, "echo third").out(), "third\n");
+}
+
 #[test]
 fn exit_ends_the_request_not_the_worker() {
     let mut w = Worker::start(&[]);

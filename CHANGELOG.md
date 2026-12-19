@@ -8,6 +8,17 @@ published version.
 
 ### Added
 
+- A worker started for one call (`lajush run`) now spends its template
+  shell on that call instead of cloning it first, and makes no copy
+  for a next call that never comes. The session states the
+  expectation explicitly either way, so an inherited value cannot
+  decide it, and the worker removes the variable before any command
+  can see it. The expectation is a hint only: a further request
+  rebuilds the template and is served in a fresh shell as usual, so
+  containment, isolation between requests and the warm worker paths
+  are unchanged. Cold-path change only; no parity claim beyond the
+  measured CI lanes.
+
 - The built-in `jq` (and `yq`) now follows jq for `--args` and
   `--jsonargs`: the remaining non-option arguments are positional
   string or JSON values instead of files (options after them are
