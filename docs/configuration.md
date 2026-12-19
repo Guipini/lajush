@@ -26,7 +26,7 @@ placed in command lines, repository files or logs.
 | `LAJUSH_SAME_MIN` | Minimum repeated-output size for a same-output note; default 1024 bytes. Set to `off` to disable same-output and changed-output notes. |
 | `LAJUSH_DELTA` | Set to `off` to disable changed-line output; the changed notice remains. |
 | `LAJUSH_CACHE` | Set to `off` to disable the in-memory answer cache for eligible read-only pipelines. |
-| `LAJUSH_REDACT_SECRETS` | Secret-shaped output is redacted by default before it is returned, summarised or kept in a complete-output file (unreleased). Set to `off` for exact output. `lajush run --cap 0` is always uncut and unredacted. See [Security model](security.md) for the covered shapes and limits. |
+| `LAJUSH_REDACT_SECRETS` | Secret-shaped output and `run_batch` command headers are redacted by default before they are returned, summarised or kept in a complete-output file (unreleased). Set to `off` for exact output. `lajush run --cap 0` is always uncut and unredacted. See [Security model](security.md) for the covered shapes and limits. |
 
 ## Execution and MCP
 

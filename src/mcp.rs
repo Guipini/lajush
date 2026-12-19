@@ -1071,7 +1071,14 @@ impl Server {
         for (command, outcome) in batch.commands.iter().zip(&outcomes) {
             notes.push(outcome.as_ref().and_then(|o| self.same.note(command, batch.cwd.as_deref(), o)));
         }
-        let (text, is_error) = render_batch(&batch.commands, &outcomes, &slots, &notes, start.elapsed().as_millis());
+        let (text, is_error) = render_batch(
+            &batch.commands,
+            &outcomes,
+            &slots,
+            &notes,
+            start.elapsed().as_millis(),
+            self.core.config.redact_secrets,
+        );
         for (outcome, note) in outcomes.iter().zip(&notes) {
             self.core.stats.count(outcome.as_ref(), note.as_ref(), 0);
         }
@@ -1500,18 +1507,19 @@ pub(crate) fn next_slot(slots: &Mutex<Vec<Slot>>, changed: &Condvar, batch: &Bat
 }
 
 /// @param commands: batch commands. @param outcomes: per-command outcomes. @param slots: per-command slots.
-/// @param notes: per-command notes. @param ms: batch elapsed milliseconds.
+/// @param notes: per-command notes. @param ms: batch elapsed milliseconds. @param redact: redact command headers.
 pub(crate) fn render_batch(
     commands: &[String],
     outcomes: &[Option<Outcome>],
     slots: &[Slot],
     notes: &[Option<Note>],
     ms: u128,
+    redact: bool,
 ) -> (String, bool) {
     let mut text = String::new();
     let mut zero = 0;
     for (i, ((command, outcome), note)) in commands.iter().zip(outcomes).zip(notes).enumerate() {
-        text.push_str(&format!("[{}] {command}\n", i + 1));
+        text.push_str(&format!("[{}] {}\n", i + 1, output::redact_text(command, redact)));
         match (outcome, slots.get(i)) {
             (Some(outcome), _) => {
                 zero += usize::from(exited_zero(&outcome.status));
@@ -1581,11 +1589,17 @@ mod tests {
     fn a_batch_keeps_every_part_and_status() {
         let outcomes = [Some(outcome("x\n", "", Status::Done { exit: 0 })), None];
         let notes = [None, None];
-        let (text, error) = render_batch(&["a".into(), "b".into()], &outcomes, &[Slot::Ok, Slot::Ok], &notes, 9);
+        let (text, error) = render_batch(&["a".into(), "b".into()], &outcomes, &[Slot::Ok, Slot::Ok], &notes, 9, true);
         assert!(!error);
         let want = "[1] a\nx\n[exit 0]\n[2] b\n[not run: an earlier command failed]\n\
                     [batch: 2 commands, 1 exited 0 · 9 ms]";
         assert_eq!(text, want);
+        let outcomes = [Some(outcome("x\n", "", Status::Done { exit: 0 }))];
+        let notes = [None];
+        let (text, _) = render_batch(&["API_KEY=Abc123456789xyz env".into()], &outcomes, &[Slot::Ok], &notes, 9, true);
+        assert!(text.starts_with("[1] API_KEY=[redacted] env\n"), "{text}");
+        let (text, _) = render_batch(&["API_KEY=Abc123456789xyz env".into()], &outcomes, &[Slot::Ok], &notes, 9, false);
+        assert!(text.starts_with("[1] API_KEY=Abc123456789xyz env\n"), "{text}");
     }
 
     fn args(value: Value) -> Result<RunArgs, String> {

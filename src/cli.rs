@@ -706,7 +706,7 @@ pub fn run_batch(args: &[&str]) -> u8 {
     let outcomes = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let slots = slots.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let notes: Vec<_> = (0..count).map(|_| None).collect();
-    let (text, _) = render_batch(&commands, &outcomes, &slots, &notes, start.elapsed().as_millis());
+    let (text, _) = render_batch(&commands, &outcomes, &slots, &notes, start.elapsed().as_millis(), config.redact_secrets);
     let written = print_stdout_line("lajush", &text);
     if written != 0 {
         return written;

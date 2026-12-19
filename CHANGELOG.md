@@ -9,19 +9,26 @@ published version.
 ### Added
 
 - Secret-shaped command output is redacted by default before it is
-  returned, summarised or kept in a complete-output file, including a
-  secret split across output chunks. Covered shapes are provider token
-  prefixes (GitHub, GitLab, AWS, Slack, Stripe, Anthropic and OpenAI
-  project keys, Google API keys), private-key blocks, `Authorization`
-  bearer, basic and token values, passwords in URL userinfo, and
-  secret-named assignments with a credential-shaped value; the
-  replacement is the fixed marker `[redacted]`. Ordinary output such as
-  counters, hashes, short values and prose is unchanged.
+  returned, summarised, kept in a complete-output file or echoed in a
+  `run_batch` command header, including a secret split across output
+  chunks. Covered shapes are the provider token prefixes listed in
+  `docs/security.md` (including generic `sk-`, `hf_`, `npm_` and
+  `ya29.`), private-key blocks including lower-case markers,
+  `Authorization` bearer, basic and token values and bare bearer/basic
+  credential shapes, passwords in URL userinfo including
+  protocol-relative URLs, and secret-named assignments including
+  camelCase keys such as `accessToken` and `clientSecret` and
+  explicit password values; the replacement is the fixed marker
+  `[redacted]`. Value scanning is bounded to a short prefix and a
+  decided long value is swallowed whole, so repeated assignment
+  patterns stay linear. Ordinary output such as counters, hashes,
+  short values, type annotations and prose is unchanged, and an
+  ordinary trailing word is released without waiting for more output.
   `LAJUSH_REDACT_SECRETS=off` restores exact output, and
   `lajush run --cap 0` remains an explicit uncut, unredacted stream.
   This is a safety net against accidental exposure into an agent
   context, not a guarantee: generic, encoded or otherwise uncovered
-  secret shapes can still pass, as `docs/security.md` states.
+  secret shapes can still pass, as `docs/security.md` states exactly.
 
 - A worker started for one call (`lajush run`) now spends its template
   shell on that call instead of cloning it first, and makes no copy

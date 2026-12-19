@@ -1,8 +1,8 @@
 # MCP reference
 
-Status: current for v0.0.10
+Status: current for v0.0.10, except the unreleased secret redaction noted under Concurrency and output
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 19 December 2026
 
 ## Transports
 
@@ -46,7 +46,10 @@ line, of earlier commands it waits for; when one of them did not exit 0 it
 is not run, and only the order changes. At most `LAJUSH_MAX_CALLS` commands
 run at once (one per logical processor by default); the rest wait their
 turn. Results retain input order, each part headed `[n] command` with its
-output and status, and end with a `[batch: ...]` summary. The call is an
+output and status, and end with a `[batch: ...]` summary. Unreleased:
+secret-shaped values in the echoed command header are redacted by
+default, as command output is; `LAJUSH_REDACT_SECRETS=off` restores the
+exact header. The call is an
 error only when no command exited 0. The summary carries the batch elapsed time; a part's exit status omits that command's own elapsed time.
 
 ## Linux: the warm MCP path is the fast path
@@ -72,7 +75,7 @@ to `dev`, so these numbers are checked rather than assumed.
 
 ## Concurrency and output
 
-Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Output cutting preserves the beginning and end of long streams, removes colour codes and overwritten carriage-return text, redacts secret-shaped output by default (`LAJUSH_REDACT_SECRETS=off` restores exact output, unreleased), and names a file containing the complete output as returned when truncation occurs. Cut replies can include a summary of files and error or warning lines. Repeated and changed output can be reported by reference or as changed lines; see [Configuration](configuration.md) for the controls and retention limits. Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
+Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Output cutting preserves the beginning and end of long streams, removes colour codes and overwritten carriage-return text, redacts secret-shaped output and `run_batch` command headers by default (`LAJUSH_REDACT_SECRETS=off` restores exact output, unreleased), and names a file containing the complete output as returned when truncation occurs. Cut replies can include a summary of files and error or warning lines. Repeated and changed output can be reported by reference or as changed lines; see [Configuration](configuration.md) for the controls and retention limits. Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
 
 ## Isolation limitation
 
