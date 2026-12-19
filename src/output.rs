@@ -691,19 +691,22 @@ impl Redactor {
 
     /// @param i: position of the separator; @param last: no more bytes will come.
     fn assignment_or_url(&self, i: usize, last: bool) -> Hit {
-        if self.pending[i] == b':' {
-            let rest = &self.pending[i + 1..];
-            if rest.starts_with(b"//") {
-                return self.url(i, last);
+        match self.assignment(i, last) {
+            Hit::No if self.pending[i] == b':' => {
+                let rest = &self.pending[i + 1..];
+                if rest.starts_with(b"//") {
+                    return self.url(i, last);
+                }
+                if rest.is_empty() {
+                    return self.url(i, last);
+                }
+                if rest == b"/" {
+                    return self.url(i, last);
+                }
+                Hit::No
             }
-            if rest.is_empty() {
-                return self.url(i, last);
-            }
-            if rest == b"/" {
-                return self.url(i, last);
-            }
+            hit => hit,
         }
-        self.assignment(i, last)
     }
 
     /// @param i: position of the `:` in `://`; @param last: no more bytes will come.
@@ -867,11 +870,11 @@ impl Redactor {
         if self.pending.get(pos) == Some(&b'\\') && matches!(self.pending.get(pos + 1), Some(b'"' | b'\'')) {
             pos += 1;
         }
-        if let Some(&q) = self.pending.get(pos) {
-            if q == b'"' || q == b'\'' {
-                quote = Some(q);
-                pos += 1;
-            }
+        if let Some(&q) = self.pending.get(pos)
+            && (q == b'"' || q == b'\'')
+        {
+            quote = Some(q);
+            pos += 1;
         }
         if let Some(q) = quote {
             return self.quoted_value(key_start, pos, q, explicit, last);
@@ -891,11 +894,10 @@ impl Redactor {
     /// @param key_start: match start for holding; @param pos: first value byte; @param quote: closing quote; @param explicit: password-named key; @param last: no more bytes will come.
     fn quoted_value(&self, key_start: usize, pos: usize, quote: u8, explicit: bool, last: bool) -> Hit {
         let limit = (pos + MAX_USERINFO).min(self.pending.len());
-        let closing = match find_quote(&self.pending[pos..limit], quote) {
-            Some(at) => Some(pos + at),
-            None => None,
+        let (closing, value_end) = match find_quote(&self.pending[pos..limit], quote) {
+            Some(at) => (Some(pos + at), pos + at),
+            None => (None, limit),
         };
-        let value_end = closing.unwrap_or(limit);
         let run = (value_end - pos).min(MAX_DECIDE + 1);
         let value = &self.pending[pos..pos + run];
         let truncated = value_end - pos > MAX_DECIDE;
@@ -1382,7 +1384,7 @@ fn secret_key_normalized(normalized: &[u8]) -> Option<bool> {
             if normalized == *keyword {
                 return Some(explicit);
             }
-            if normalized.len() > keyword.len() && normalized.ends_with(*keyword) {
+            if normalized.len() > keyword.len() && normalized.ends_with(keyword) {
                 let before = normalized[normalized.len() - keyword.len() - 1];
                 const BARE: &[&[u8]] = &[
                     b"password",
@@ -2975,7 +2977,7 @@ mod tests {
         let npm = format!("npm_{}", "b2".repeat(12));
         let google = format!("ya29.{}", "c3-".repeat(10));
         let generic = format!("sk-{}", "d4".repeat(18));
-        let embedded = format!("x-{}", format!("ghp_{}", "E5".repeat(18)));
+        let embedded = format!("x-ghp_{}", "E5".repeat(18));
         let text = format!(
             "{{\"accessToken\": \"Abc123456789xyz\", \"clientSecret\": \"Def4567890abc\", \"authToken\": \"Ghi7890123def\", \"refreshToken\": \"Jkl0123456ghi\", \"privateKey\": \"Mno3456789jkl\"}}\n{{\"password\": \"correcthorsebattery\"}}\npassword=P@ssw0rd!\npwd=Ab1!xy\nPASSWORD_HASH=abcdef1234567890\nBasic dXNlcjpwYXNz\n{hf}\n{npm}\n{google}\n{generic}\n{embedded}\nhttps://user:p@ssw0rd@db.example/app\nhttps://user:pa/ssw0rd@db.example/app\n//user:Passw0rd123@db.example/app\nhttps://user:Passw0rd123@db.example\n-----begin rsa private key-----\nMIIBfakefakefake1234567890\n-----end rsa private key-----\n{{\\\"password\\\": \\\"Abc123456789\\\"}}\n\"password\": \"correct horse battery\"\n"
         );
