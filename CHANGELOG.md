@@ -356,6 +356,17 @@ published version.
 
 ### Changed
 
+- A worker now reads only the settings it uses
+  (`LAJUSH_FRAME_LIMIT`, `LAJUSH_DRAIN_MS` and
+  `LAJUSH_MAX_SHELL_TASKS`, with the same validation and defaults)
+  instead of the whole configuration, so worker start no longer pays
+  for settings only the caller uses, such as the output folder and
+  the processor count behind `LAJUSH_MAX_CALLS`. The CLI and server
+  still validate the whole configuration before a request runs, so a
+  bad value elsewhere is still the same error; containment, request
+  isolation and the warm worker paths are unchanged. Cold-path
+  change only, unreleased and absent from v0.0.10.
+
 - The binary no longer carries two datetime stacks: the direct `jiff`
   and `parse_datetime` dependencies now match the versions already in
   the tree through brush-core, jaq-std and uucore (`jiff` 0.2.46,

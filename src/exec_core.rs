@@ -20,11 +20,10 @@ use std::io::{PipeReader, PipeWriter, Read};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use brush_core::openfiles::{OpenFile, OpenFiles};
 
-use crate::config::Config;
 use crate::engine::Shell;
 use crate::session::Stream;
 
@@ -150,17 +149,11 @@ fn others_running(others: &Others<'_>, spawner: &crate::spawner::ShellTaskSpawne
     }
 }
 
-/// Runs one command and returns how it ended. The output goes to the
-/// readers' sink as it comes; the note in the outcome goes after it.
-///
-/// A command that cannot be set up (its pipes or input, or its working
-/// directory) ends with status 1 and the reason as the note, as it always
-/// has in the worker. A shell failure ends with status 2 and the failure
-/// as the note, after the drain wait, so the command's own output is
-/// never overtaken by it.
+/// Runs one command; setup failure is status 1, shell failure status 2 after the drain wait.
+/// @param prepared: shell/streams. @param drain: drain wait. @param readers: readers. @param spawner: admission. @param call: command.
 pub async fn run_one(
     prepared: Result<Prepared, String>,
-    config: &Config,
+    drain: Duration,
     readers: &Readers,
     spawner: &crate::spawner::ShellTaskSpawner,
     call: Call<'_>,
@@ -194,7 +187,7 @@ pub async fn run_one(
     drop(params);
     drop(shell);
 
-    let deadline = Instant::now() + config.drain;
+    let deadline = Instant::now() + drain;
     let mut pipes_closed = 0;
     while pipes_closed < 2 && closed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok() {
         pipes_closed += 1;
