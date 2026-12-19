@@ -18,10 +18,13 @@ published version.
   is prefixed; `yq` reads YAML as before and prefixes its JSON
   output (YAML output and a raw string are not prefixed). A filter
   runtime error is reported and the remaining inputs still run, as
-  in jq, `halt` stops at once, and a `--seq` parse error is printed
-  in input order around them. Previously `--seq` was accepted and
-  changed nothing. Known gaps: `--stream-errors` is accepted and
-  changes nothing yet (jq emits stream-error values with `--stream`
+  in jq, `halt` stops at once, `halt_error` prints its input to
+  standard error as jq does (a string as it is, null not at all,
+  any other value as compact JSON) and stops with the given
+  status, and a `--seq` parse error is printed in input order
+  around them. Previously `--seq` was accepted and
+  changed nothing, and `halt_error` printed nothing. Known gaps:
+  `--stream-errors` is accepted and changes nothing yet (jq emits stream-error values with `--stream`
   or `--seq`), `--seq` does not reproduce jq's parsing depth limit,
   a byte that is not UTF-8 inside a `--seq` string is kept as that
   byte where jq writes U+FFFD, a lone low surrogate escape in a
@@ -29,7 +32,8 @@ published version.
   file in the middle of a `--seq` file list does not silently drop
   the values after it as jq can. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,
-  and compares 250,000 `--seq` parse errors by checksum.
+  and compares 250,000 `--seq` parse errors and 1,000,000 `--seq`
+  values across 1,000 files by checksum.
 
 - The built-in `jq` (and `yq`) now follows jq for `--rawfile` and
   `--slurpfile`: `$NAME` is the file's string contents, or an array

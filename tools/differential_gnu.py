@@ -239,6 +239,25 @@ JQ_CASES = [
     ["jq", "--seq", "-c", ".,halt", "seqrun2.json"],
     ["jq", "--seq", "-c", 'if .==6 then error("x") else . end', "seqrun3.json"],
     ["jq", "--seq", "-c", "error(1)", "seqrun.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error(3)", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltstr.json"],
+    ["jq", "--seq", "-c", "halt_error", "seq.json"],
+    ["jq", "--seq", "-c", ".,halt_error", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqrun.json"],
+    ["jq", "--seq", "-c", 'halt_error("x")', "seqrun3.json"],
+    ["jq", "-n", "6|halt_error"],
+    ["jq", "-n", '"msg"|halt_error(0)'],
+    ["jq", "-n", "null|halt_error"],
+    ["jq", "-n", "{a:1}|halt_error"],
+    ["jq", "-n", '[1,"x"]|halt_error(3)'],
+    ["jq", "-n", "true|halt_error"],
+    ["jq", "-n", "6|halt_error(300)"],
+    ["jq", "-n", "6|halt_error(-1)"],
+    ["jq", "-n", "6|halt_error(2.9)"],
+    ["jq", "-n", '6|halt_error("x")'],
+    ["jq", "-n", "try (6|halt_error) catch ."],
+    ["jq", "-c", ".,halt_error", "plainrun.json"],
 ]
 YQ_SEQ_CASES = [
     (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
@@ -248,6 +267,8 @@ YQ_SEQ_CASES = [
     (["yq", "--seq", "-R", "-c", ".", "txt.txt"], 0, b'\x1e"bye"\n\x1e"hello x"\n\x1e"hello y"\n', b""),
     (["yq", "--seq", "-R", "-s", "-c", ".", "txt.txt"], 0, b'\x1e"bye\\nhello x\\nhello y\\n"\n', b""),
     (["yq", "--seq", "-s", "-c", ".", "doc.yaml", "doc2.yaml"], 0, b'\x1e[{"a":1,"name":"x"},{"b":2}]\n', b""),
+    (["yq", "--seq", "-c", "halt_error", "doc.yaml"], 5, b"", b'{"a":1,"name":"x"}\n'),
+    (["yq", "--seq", "-c", ".name|halt_error", "doc.yaml"], 5, b"", b"x"),
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -385,6 +406,7 @@ def fixtures(folder):
     Path(folder, "seqrun3.json").write_bytes(b"\x1e6\n\x1e7\n\x1ebad\n\x1e8\n")
     Path(folder, "plainrun.json").write_bytes(b"6\n7\nbad\n8\n")
     Path(folder, "seqmany.json").write_bytes(b"\x1ebad\n" * 250000 + b"\x1e6\n")
+    Path(folder, "seqhaltstr.json").write_bytes(b'\x1e"msg"\n\x1ebad\n')
     Path(folder, "doc.yaml").write_text("a: 1\nname: x\n")
     Path(folder, "doc2.yaml").write_text("b: 2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
@@ -439,6 +461,25 @@ def check_many_seq_errors(lajush, cwd):
     return None
 
 
+def check_many_seq_files(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    folder = Path(cwd, "seqfiles")
+    folder.mkdir()
+    names = []
+    for at in range(1000):
+        name = f"seqfiles/f{at:04d}.json"
+        names.append(name)
+        first = at * 1000
+        Path(cwd, name).write_bytes(b"".join(b"\x1e%d\n" % (first + n) for n in range(1000)))
+    files = " ".join(names)
+    filt = "'if .==999999 then error(\"x\") else . end'"
+    native = run(["sh", "-c", f"jq --seq -c {filt} {files} >native.out 2>native.err; echo status:$?; cksum < native.out; cksum < native.err; cat native.err"], cwd)
+    ours = run([lajush, "run", f"jq --seq -c {filt} {files} >ours.out 2>ours.err; echo status:$?; cksum < ours.out; cksum < ours.err; cat ours.err"], cwd)
+    if native != ours:
+        return f"jq --seq many files: native {native!r} vs lajush {ours!r}"
+    return None
+
+
 def check_shape(lajush, argv, cwd, needle):
     """@param lajush: binary. @param argv: command. @param cwd: folder. @param needle: expected word. @returns failure text or None."""
     command = " ".join(shlex.quote(word) for word in argv)
@@ -477,6 +518,9 @@ def main(argv=None):
                 failures.append(failure)
         if shutil.which("jq") is not None:
             failure = check_many_seq_errors(lajush, cwd)
+            if failure:
+                failures.append(failure)
+            failure = check_many_seq_files(lajush, cwd)
             if failure:
                 failures.append(failure)
         for case in VERSION_CASES:

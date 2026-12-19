@@ -6,6 +6,7 @@ use std::io::Write;
 use jaq_core::load::{Arena, File, Loader};
 use jaq_core::{Compiler, Ctx, Vars, data};
 use jaq_json::Val;
+use jaq_std::ValT as _;
 
 use crate::builtin_io::os_error_text;
 use crate::tool::{Io, broken_pipe, tool};
@@ -59,8 +60,10 @@ struct Options {
     files: Vec<String>,
 }
 
-/// Formats jq 1.7 has and jaq does not: `@csv` and `@tsv`, as jq makes them.
+/// Formats jq 1.7 has and jaq does not, and `halt_error` through a native filter below.
 const OWN_DEFS: &str = r#"
+def halt_error($exit_code): __lajush_halt_error($exit_code);
+def halt_error: halt_error(5);
 def @csv: if type != "array" then error("\(type) (\(tojson)) cannot be csv-formatted, only an array can be") else
   map(if type == "string" then "\"" + (split("\"") | join("\"\"")) + "\""
       elif type == "number" or type == "boolean" then tostring
@@ -542,6 +545,56 @@ fn compact_json(v: &Val) -> String {
     let mut out = Vec::new();
     write_compact(v, &mut out);
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// @param v: a value. @returns its jq type name.
+fn type_name(v: &Val) -> &'static str {
+    match v {
+        Val::Null => "null",
+        Val::Bool(_) => "boolean",
+        Val::Num(_) => "number",
+        Val::TStr(_) => "string",
+        Val::BStr(_) => "string",
+        Val::Arr(_) => "array",
+        Val::Obj(_) => "object",
+    }
+}
+
+/// @param code: a `halt_error` exit code. @returns the process status jq exits with.
+fn halt_status(code: f64) -> i32 {
+    if code.is_finite() && code >= 1.0 && code < 2_147_483_648.0 {
+        (code as i64 % 256) as i32
+    } else {
+        0
+    }
+}
+
+thread_local! {
+    /// The value `halt_error` was called on, for `run_as` to print to stderr.
+    static HALT_VALUE: std::cell::RefCell<Option<Val>> = const { std::cell::RefCell::new(None) };
+}
+
+/// @param value: the value `halt_error` was called on, or None to clear it.
+fn set_halt_value(value: Option<Val>) {
+    // @param slot: halt value slot.
+    HALT_VALUE.with(|slot| *slot.borrow_mut() = value);
+}
+
+/// @returns the value `halt_error` was called on, if any.
+fn take_halt_value() -> Option<Val> {
+    // @param slot: halt value slot.
+    HALT_VALUE.with(|slot| slot.borrow_mut().take())
+}
+
+/// @param cv: context and the value `halt_error` was called on.
+fn halt_error(mut cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
+    let code = cv.0.pop_var();
+    let Some(code) = code.as_f64() else {
+        let message = format!("{} ({}) halt_error/1: number required", type_name(&cv.1), compact_json(&print_ready(cv.1.clone())));
+        return jaq_core::box_iter::box_once(Err(jaq_core::Exn::from(jaq_core::Error::str(message))));
+    };
+    set_halt_value(Some(cv.1));
+    jaq_core::box_iter::box_once(Err(jaq_core::Exn::halt(halt_status(code))))
 }
 
 /// How number leaves are replaced: sentinels filled back, or NaN and Infinity as jq prints them.
@@ -1724,15 +1777,15 @@ fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Failures) {
             }
         }
         let mut ends = Vec::new();
+        let mut segment_at = 0;
+        let mut from = 0;
+        let mut shown = "<stdin>";
         for (end, value) in read {
             ends.push(end);
-            let mut from = 0;
-            let mut shown = "<stdin>";
-            for (segment_from, segment_shown) in &segments {
-                if *segment_from < end {
-                    from = *segment_from;
-                    shown = segment_shown.as_str();
-                }
+            while segment_at < segments.len() && segments[segment_at].0 < end {
+                from = segments[segment_at].0;
+                shown = segments[segment_at].1.as_str();
+                segment_at += 1;
             }
             let line = sorted_before(&lines, end) - sorted_before(&lines, from) + 1;
             values.push((value, format!("{shown}:{line}")));
@@ -1939,7 +1992,8 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     let code = loose_filter(&code);
     let own = jaq_core::load::parse(OWN_DEFS, |p| p.defs()).unwrap_or_default();
     let defs = jaq_core::defs().chain(jaq_std::defs()).chain(jaq_json::defs()).chain(own);
-    let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs());
+    let own_funs = [("__lajush_halt_error", jaq_core::native::v(1), jaq_core::native::run(halt_error))];
+    let funs = jaq_core::funs().chain(jaq_std::funs()).chain(jaq_json::funs()).chain(own_funs);
     let loader = Loader::new(defs);
     let arena = Arena::default();
     let modules = match loader.load(&arena, File { code: code.as_str(), path: () }) {
@@ -2008,6 +2062,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         }
     }
     vars.push(args_value(&o));
+    set_halt_value(None);
     let mut last: Option<bool> = None;
     // `yq -y`: a `---` line between documents.
     let mut documents = 0;
@@ -2039,6 +2094,20 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                     }
                     Err(exn) => {
                         let _ = io.out.flush();
+                        if let Some(value) = take_halt_value() {
+                            match print_ready(value) {
+                                Val::Null => {}
+                                Val::TStr(text) => {
+                                    let _ = io.err.write_all(&text);
+                                }
+                                Val::BStr(text) => {
+                                    let _ = io.err.write_all(&text);
+                                }
+                                other => {
+                                    let _ = writeln!(io.err, "{}", compact_json(&other));
+                                }
+                            }
+                        }
                         return exn.get_halt().map_or(5, |code| u8::try_from(code).unwrap_or(5));
                     }
                 },
@@ -2181,6 +2250,17 @@ mod tests {
         let (values, errors) = seq(b"\x1e{\"a\":");
         assert!(values.is_empty());
         assert_eq!(errors, ["ignoring parse error: Unfinished JSON term at EOF at line 1, column 6"]);
+    }
+
+    #[test]
+    fn halt_error_status_follows_jq() {
+        assert_eq!(super::halt_status(5.0), 5);
+        assert_eq!(super::halt_status(2.9), 2);
+        assert_eq!(super::halt_status(300.0), 44);
+        assert_eq!(super::halt_status(-1.0), 0);
+        assert_eq!(super::halt_status(f64::NAN), 0);
+        assert_eq!(super::halt_status(f64::INFINITY), 0);
+        assert_eq!(super::halt_status(2_147_483_648.0), 0);
     }
 
     #[test]
