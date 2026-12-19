@@ -1,6 +1,7 @@
 """@param argv: command-line arguments; see --help. Differential test vs native tools."""
 
 import argparse
+import re
 import shlex
 import shutil
 import subprocess
@@ -194,6 +195,109 @@ JQ_CASES = [
     ["jq", "-cn", "--rawfile", "-x", "txt.txt", "$ARGS"],
     ["jq", ".", "partial.json"],
     ["jq", "-n", "--slurpfile", "x", "token.json", "$x"],
+    ["jq", "--seq", "-n", "1,2"],
+    ["jq", "--seq", "-cn", '{a:[1,"x"],b:null}'],
+    ["jq", "--seq", "-r", "-n", '1,"a",[1],null'],
+    ["jq", "--seq", "-j", "-n", '"a",1,"b"'],
+    ["jq", "--seq", "--raw-output0", "-n", '1,"a"'],
+    ["jq", "--seq", "-acn", '"hé"'],
+    ["jq", "--seq", "-ar", "-n", '"a",1'],
+    ["jq", "--seq", "-Scn", "{b:1,a:2}"],
+    ["jq", "--seq", "--tab", "-n", "{a:[1]}"],
+    ["jq", "--seq", "--indent", "4", "-n", "{a:1}"],
+    ["jq", "--seq", "-n", "$ARGS", "--args", "x", "y"],
+    ["jq", "--seq", "-cn", "--rawfile", "x", "txt.txt", "--slurpfile", "y", "vals.json", "[$x,$y]"],
+    ["jq", "--seq", "-e", "-n", "false"],
+    ["jq", "--seq", "--seq", "-cn", "1"],
+    ["jq", "--seq", "-c", ".", "seq.json"],
+    ["jq", "--seq", ".", "seq.json"],
+    ["jq", "--seq", "-r", ".", "seq.json"],
+    ["jq", "--seq", "-s", "-c", ".", "seq.json"],
+    ["jq", "--seq", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "-c", ".", "empty.txt"],
+    ["jq", "--seq", "-e", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "-s", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "-c", ".", "seqtrunc.json"],
+    ["jq", "--seq", "-c", ".", "seqrec.json"],
+    ["jq", "--seq", "-c", ".", "seqesc.json"],
+    ["jq", "--seq", "-c", ".", "seqeof.json"],
+    ["jq", "--seq", "-c", ".", "seqeof2.json"],
+    ["jq", "--seq", "-c", ".", "seqeof3.json"],
+    ["jq", "--seq", "-c", ".", "seqeof4.json"],
+    ["jq", "--seq", "-c", ".", "seqeof5.json"],
+    ["jq", "--seq", "-c", ".", "seq.json", "seqbad.json"],
+    ["jq", "--seq", "-c", ".", "seq.json", "missing"],
+    ["jq", "--seq", "-c", ".", "seq.json", "in.json"],
+    ["jq", "--seq", "-c", ".", "in.json", "seq.json"],
+    ["jq", "--seq", "-R", "-c", ".", "seq.json"],
+    ["jq", "--seq", "-R", "-s", ".", "txt.txt"],
+    ["jq", "--seq", "-c", ".", "seqnul.json"],
+    ["jq", "--seq", "-c", '.,error("x")', "seqrun.json"],
+    ["jq", "--seq", "-c", '.,error("x")', "seqrun2.json"],
+    ["jq", "--seq", "-c", ".,halt", "seqrun.json"],
+    ["jq", "--seq", "-c", ".,halt", "seqrun2.json"],
+    ["jq", "--seq", "-c", 'if .==6 then error("x") else . end', "seqrun3.json"],
+    ["jq", "--seq", "-c", "error(1)", "seqrun.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error(3)", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltstr.json"],
+    ["jq", "--seq", "-c", "halt_error", "seq.json"],
+    ["jq", "--seq", "-c", ".,halt_error", "seqrun2.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqrun.json"],
+    ["jq", "--seq", "-c", 'halt_error("x")', "seqrun3.json"],
+    ["jq", "-n", "6|halt_error"],
+    ["jq", "-n", '"msg"|halt_error(0)'],
+    ["jq", "-n", "null|halt_error"],
+    ["jq", "-n", "{a:1}|halt_error"],
+    ["jq", "-n", '[1,"x"]|halt_error(3)'],
+    ["jq", "-n", "true|halt_error"],
+    ["jq", "-n", "6|halt_error(300)"],
+    ["jq", "-n", "6|halt_error(-1)"],
+    ["jq", "-n", "6|halt_error(2.9)"],
+    ["jq", "-n", '6|halt_error("x")'],
+    ["jq", "-n", "try (6|halt_error) catch ."],
+    ["jq", "-c", ".,halt_error", "plainrun.json"],
+    ["jq", "-n", "nan|halt_error"],
+    ["jq", "-n", "infinite|halt_error"],
+    ["jq", "-n", "(-infinite)|halt_error"],
+    ["jq", "-n", "[nan,infinite,(-infinite)]|halt_error"],
+    ["jq", "-n", "{a:nan,b:infinite}|halt_error"],
+    ["jq", "-n", "[1,[nan]]|halt_error"],
+    ["jq", "-n", "nan|halt_error(3)"],
+    ["jq", "-n", "infinite|halt_error(3)"],
+    ["jq", "-n", "6|halt_error(nan)"],
+    ["jq", "-n", "6|halt_error(infinite)"],
+    ["jq", "-n", "6|halt_error(-infinite)"],
+    ["jq", "-n", '"msg"|halt_error(nan)'],
+    ["jq", "-n", "null|halt_error(infinite)"],
+    ["jq", "-n", 'nan|halt_error("x")'],
+    ["jq", "-n", 'infinite|halt_error("x")'],
+    ["jq", "-n", '(-infinite)|halt_error("x")'],
+    ["jq", "-n", '"aaaaaaaaaaaa"|halt_error("x")'],
+    ["jq", "-n", '"aaaaaaaaaaaaa"|halt_error("x")'],
+    ["jq", "-n", "-S", "{b:nan,a:infinite}|halt_error"],
+    ["jq", "-n", "-a", '"é"|halt_error'],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnan.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltinf.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnull.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltnested.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltbefore.json"],
+    ["jq", "--seq", "-c", "halt_error", "seqhaltbefore2.json"],
+]
+YQ_SEQ_CASES = [
+    (["yq", "--seq", "-c", ".", "doc.yaml"], 0, b'\x1e{"a":1,"name":"x"}\n', b""),
+    (["yq", "--seq", "-y", ".", "doc.yaml"], 0, b"a: 1\nname: x\n", b""),
+    (["yq", "--seq", "-r", ".name", "doc.yaml"], 0, b"x\n", b""),
+    (["yq", "--seq", "-c", ".name", "doc.yaml"], 0, b'\x1e"x"\n', b""),
+    (["yq", "--seq", "-R", "-c", ".", "txt.txt"], 0, b'\x1e"bye"\n\x1e"hello x"\n\x1e"hello y"\n', b""),
+    (["yq", "--seq", "-R", "-s", "-c", ".", "txt.txt"], 0, b'\x1e"bye\\nhello x\\nhello y\\n"\n', b""),
+    (["yq", "--seq", "-s", "-c", ".", "doc.yaml", "doc2.yaml"], 0, b'\x1e[{"a":1,"name":"x"},{"b":2}]\n', b""),
+    (["yq", "--seq", "-c", "halt_error", "doc.yaml"], 5, b"", b'{"a":1,"name":"x"}\n'),
+    (["yq", "--seq", "-c", ".name|halt_error", "doc.yaml"], 5, b"", b"x"),
+    (["yq", "--seq", "-c", "nan|halt_error", "doc.yaml"], 5, b"", b"null\n"),
+    (["yq", "--seq", "-c", "infinite|halt_error", "doc.yaml"], 5, b"", b"1.7976931348623157e+308\n"),
+    (["yq", "--seq", "-c", "null|halt_error", "doc.yaml"], 5, b"", b""),
 ]
 RG_CASES = [
     ["rg", "--max-depth", "1", "hello", "tree"],
@@ -314,6 +418,32 @@ def fixtures(folder):
     Path(folder, "empty.txt").write_text("")
     Path(folder, "partial.json").write_text("1 2 garbage")
     Path(folder, "token.json").write_text("garbage more")
+    Path(folder, "seq.json").write_bytes(b'\x1e{"a":1}\n\x1e[1,"x"]\n\x1e"hi"\n\x1enull\n\x1etrue\n')
+    Path(folder, "seqplain.json").write_bytes(b'{"a":1}\n{"b":2}\n')
+    Path(folder, "seqbad.json").write_bytes(b'\x1e{"a":}\n\x1e2\n\x1ebad\nmore\n\x1e3\n')
+    Path(folder, "seqtrunc.json").write_bytes(b'\x1e[1,\n\x1e2\n\x1e"abc\n\x1e3\n\x1e1\x1e4\n')
+    Path(folder, "seqrec.json").write_bytes(b'\x1e1 2 bad 3\n\x1e} 4\n\x1e[1,,2]\n\x1e5\n')
+    Path(folder, "seqesc.json").write_bytes(b'\x1e"a\\x" 3\n\x1e{"a":1 "b":2}\n\x1e6\n')
+    Path(folder, "seqeof.json").write_bytes(b'\x1e{"a":')
+    Path(folder, "seqeof2.json").write_bytes(b'\x1e"abc')
+    Path(folder, "seqeof3.json").write_bytes(b'\x1etru')
+    Path(folder, "seqeof4.json").write_bytes(b'\x1e1')
+    Path(folder, "seqeof5.json").write_bytes(b'\x1etrue')
+    Path(folder, "seqnul.json").write_bytes(b"\x1e1\x002\n\x1e[1\x00,2]\n\x1e1\x00 2\n")
+    Path(folder, "seqrun.json").write_bytes(b"\x1ebad\n\x1e6\n")
+    Path(folder, "seqrun2.json").write_bytes(b"\x1e6\n\x1ebad\n")
+    Path(folder, "seqrun3.json").write_bytes(b"\x1e6\n\x1e7\n\x1ebad\n\x1e8\n")
+    Path(folder, "plainrun.json").write_bytes(b"6\n7\nbad\n8\n")
+    Path(folder, "seqmany.json").write_bytes(b"\x1ebad\n" * 250000 + b"\x1e6\n")
+    Path(folder, "seqhaltstr.json").write_bytes(b'\x1e"msg"\n\x1ebad\n')
+    Path(folder, "seqhaltnan.json").write_bytes(b"\x1eNaN\n\x1ebad\n")
+    Path(folder, "seqhaltinf.json").write_bytes(b"\x1eInfinity\n")
+    Path(folder, "seqhaltnull.json").write_bytes(b"\x1enull\n\x1ebad\n")
+    Path(folder, "seqhaltnested.json").write_bytes(b"\x1e[NaN,Infinity]\n")
+    Path(folder, "seqhaltbefore.json").write_bytes(b"\x1ebad\n\x1eNaN\n")
+    Path(folder, "seqhaltbefore2.json").write_bytes(b"\x1ebad\n\x1eInfinity\n\x1ebad2\n")
+    Path(folder, "doc.yaml").write_text("a: 1\nname: x\n")
+    Path(folder, "doc2.yaml").write_text("b: 2\n")
     Path(folder, "uni.json").write_bytes('{"a":"héllo😀","b":[1,true,null]}\n'.encode())
 
 
@@ -328,8 +458,8 @@ def normalised(data):
     return data.replace("‘".encode(), b"'").replace("’".encode(), b"'")
 
 
-def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
-    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @returns failure text or None."""
+def compare(lajush, argv, cwd, stdin=b"", sort_lines=False, normalise_location=False):
+    """@param lajush: binary. @param argv: native command. @param cwd: folder. @param stdin: input. @param sort_lines: compare stdout as a line set. @param normalise_location: fold the runtime error location. @returns failure text or None."""
     native = run(argv, cwd, stdin)
     command = " ".join(shlex.quote(word) for word in argv)
     ours = run([lajush, "run", command], cwd, stdin)
@@ -339,8 +469,49 @@ def compare(lajush, argv, cwd, stdin=b"", sort_lines=False):
     ours_out = b"\n".join(sorted(normalised(ours[1]).splitlines())) if sort_lines else normalised(ours[1])
     if native_out != ours_out:
         return f"{command}: stdout native {native[1]!r} vs lajush {ours[1]!r}"
-    if normalised(native[2]) != normalised(ours[2]):
+    native_err, ours_err = normalised(native[2]), normalised(ours[2])
+    if normalise_location:
+        native_err = re.sub(rb"error \(at [^)]*\):", b"error (at LOC):", native_err)
+        ours_err = re.sub(rb"error \(at [^)]*\):", b"error (at LOC):", ours_err)
+    if native_err != ours_err:
         return f"{command}: stderr native {native[2]!r} vs lajush {ours[2]!r}"
+    return None
+
+
+def check_exact(lajush, argv, cwd, status, stdout, stderr):
+    """@param lajush: binary. @param argv: command. @param cwd: folder. @param status: wanted status. @param stdout: wanted stdout. @param stderr: wanted stderr. @returns failure text or None."""
+    command = " ".join(shlex.quote(word) for word in argv)
+    ours = run([lajush, "run", command], cwd)
+    if ours != (status, stdout, stderr):
+        return f"{command}: wanted {(status, stdout, stderr)!r} vs lajush {ours!r}"
+    return None
+
+
+def check_many_seq_errors(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    native = run(["sh", "-c", "jq --seq -c . seqmany.json 2>native.err; echo status:$?; cksum < native.err"], cwd)
+    ours = run([lajush, "run", "jq --seq -c . seqmany.json 2>ours.err; echo status:$?; cksum < ours.err"], cwd)
+    if native != ours:
+        return f"jq --seq many errors: native {native!r} vs lajush {ours!r}"
+    return None
+
+
+def check_many_seq_files(lajush, cwd):
+    """@param lajush: binary. @param cwd: folder. @returns failure text or None."""
+    folder = Path(cwd, "seqfiles")
+    folder.mkdir()
+    names = []
+    for at in range(1000):
+        name = f"seqfiles/f{at:04d}.json"
+        names.append(name)
+        first = at * 1000
+        Path(cwd, name).write_bytes(b"".join(b"\x1e%d\n" % (first + n) for n in range(1000)))
+    files = " ".join(names)
+    filt = "'if .==999999 then error(\"x\") else . end'"
+    native = run(["sh", "-c", f"jq --seq -c {filt} {files} >native.out 2>native.err; echo status:$?; cksum < native.out; cksum < native.err; cat native.err"], cwd)
+    ours = run([lajush, "run", f"jq --seq -c {filt} {files} >ours.out 2>ours.err; echo status:$?; cksum < ours.out; cksum < ours.err; cat ours.err"], cwd)
+    if native != ours:
+        return f"jq --seq many files: native {native!r} vs lajush {ours!r}"
     return None
 
 
@@ -373,6 +544,20 @@ def main(argv=None):
                 failure = compare(lajush, case, cwd, stdin, sort_lines=(tool == "rg"))
                 if failure:
                     failures.append(failure)
+        failure = compare(lajush, ["jq", "-c", '.,error("x")', "plainrun.json"], cwd, normalise_location=True)
+        if failure:
+            failures.append(failure)
+        for argv, status, stdout, stderr in YQ_SEQ_CASES:
+            failure = check_exact(lajush, argv, cwd, status, stdout, stderr)
+            if failure:
+                failures.append(failure)
+        if shutil.which("jq") is not None:
+            failure = check_many_seq_errors(lajush, cwd)
+            if failure:
+                failures.append(failure)
+            failure = check_many_seq_files(lajush, cwd)
+            if failure:
+                failures.append(failure)
         for case in VERSION_CASES:
             failure = check_shape(lajush, case, cwd, case[0])
             if failure:

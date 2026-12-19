@@ -8,6 +8,34 @@ published version.
 
 ### Added
 
+- The built-in `jq` (and `yq`) now follows jq for `--seq`
+  (application/json-seq): each JSON output is preceded by a record
+  separator, except a raw string output, input before the first
+  record separator is abandoned, and a parse error in the input is
+  reported as `ignoring parse error: ...` and parsing recovers from
+  it, with status 0 unless `-e` or a file error says otherwise.
+  With `-R` the input lines are read as before and only the output
+  is prefixed; `yq` reads YAML as before and prefixes its JSON
+  output (YAML output and a raw string are not prefixed). A filter
+  runtime error is reported and the remaining inputs still run, as
+  in jq, `halt` stops at once, `halt_error` prints its input to
+  standard error as jq does (a string as it is, null not at all,
+  any other value as compact JSON, so NaN prints as `null` and
+  Infinity clamped) and stops with the given
+  status, and a `--seq` parse error is printed in input order
+  around them. Previously `--seq` was accepted and
+  changed nothing, and `halt_error` printed nothing. Known gaps:
+  `--stream-errors` is accepted and changes nothing yet (jq emits stream-error values with `--stream`
+  or `--seq`), `--seq` does not reproduce jq's parsing depth limit,
+  a byte that is not UTF-8 inside a `--seq` string is kept as that
+  byte where jq writes U+FFFD, a lone low surrogate escape in a
+  `--seq` string is not turned into U+FFFD as jq does, and a missing
+  file in the middle of a `--seq` file list does not silently drop
+  the values after it as jq can. The GNU differential test compares
+  these cases against native `jq`, checks `yq --seq` output exactly,
+  and compares 250,000 `--seq` parse errors and 1,000,000 `--seq`
+  values across 1,000 files by checksum.
+
 - The built-in `jq` (and `yq`) now follows jq for `--rawfile` and
   `--slurpfile`: `$NAME` is the file's string contents, or an array
   of the JSON values in the file, and both appear in `$ARGS.named`
