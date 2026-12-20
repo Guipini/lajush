@@ -537,38 +537,49 @@ fn child_pids_checked(pid: u32) -> Option<Vec<u32>> {
 /// @param bytes: file contents. @param strict: fail on any bad field. @param children: pids found.
 fn parse_children(bytes: &[u8], strict: bool, children: &mut Vec<u32>) -> Option<()> {
     let start = children.len();
-    for field in bytes.split_ascii_whitespace() {
-        let mut pid: u32 = 0;
-        let mut valid = true;
-        for &byte in field {
-            match byte.checked_sub(b'0').filter(|digit| *digit < 10) {
-                Some(digit) => match pid.checked_mul(10).and_then(|p| p.checked_add(u32::from(digit))) {
-                    Some(next) => pid = next,
+    let mut pid: u32 = 0;
+    let mut in_field = false;
+    let mut valid = true;
+    let mut non_ascii = false;
+    for &byte in bytes.iter().chain(std::iter::once(&b' ')) {
+        if byte.is_ascii_whitespace() {
+            if in_field {
+                if valid {
+                    children.push(pid);
+                } else if strict {
+                    return None;
+                } else if non_ascii {
+                    children.truncate(start);
+                    return Some(());
+                }
+            }
+            pid = 0;
+            in_field = false;
+            valid = true;
+            non_ascii = false;
+        } else {
+            in_field = true;
+            non_ascii |= !byte.is_ascii();
+            match byte.checked_sub(b'0') {
+                Some(digit) if digit < 10 => match pid.checked_mul(10) {
+                    Some(next) => match next.checked_add(u32::from(digit)) {
+                        Some(next) => pid = next,
+                        None => valid = false,
+                    },
                     None => valid = false,
                 },
-                None => valid = false,
+                _ => valid = false,
             }
-        }
-        if valid {
-            children.push(pid);
-        } else if strict {
-            return None;
-        } else if !field.is_ascii() {
-            // Not UTF-8 text: the whole file is unreadable, as before.
-            children.truncate(start);
-            return Some(());
         }
     }
     Some(())
 }
 
-/// Children of `pid`; `strict` fails closed on any unreadable task list.
+/// Children of `pid`, reusing one path and buffer; `strict` fails closed on unreadable lists.
 /// @param pid: process whose children are listed. @param strict: fail on unreadable lists.
 fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
     use std::io::Read;
     let mut children = Vec::new();
-    // One path and one read buffer reused for every task: this walk is
-    // on the cold release path, where a file is read per thread.
     let mut path = format!("/proc/{pid}/task/");
     let base = path.len();
     let tasks = match std::fs::read_dir(&path) {
@@ -594,8 +605,12 @@ fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
         path.push_str(name);
         path.push_str("/children");
         bytes.clear();
-        let read = File::open(&path).and_then(|mut file| file.read_to_end(&mut bytes));
-        if read.is_err() {
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(_) if strict => return None,
+            Err(_) => continue,
+        };
+        if file.read_to_end(&mut bytes).is_err() {
             if strict {
                 return None;
             }
@@ -739,7 +754,7 @@ fn confirm_extras_gone(me: u32, worker: u32, extras: &[u32]) -> bool {
     }
 }
 
-/// Bounded passes over the worker tree and orphans; complete only on a settled pass within the cap.
+/// Bounded passes over the worker tree and orphans; a clean first pass plus clean own recheck also settles.
 /// @param me: subreaper pid. @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
@@ -834,8 +849,6 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         if proof_settled(pass, extras.len() != before, transient) {
             return (extras, true);
         }
-        // Clean first pass + clean own recheck settles: the stopped worker's
-        // only miss is an orphan reparented here mid-pass, which it names.
         if pass == 0
             && extras.is_empty()
             && !transient
@@ -851,7 +864,12 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
 /// @param own: own children now. @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 fn clean_recheck(own: &[u32], worker: u32, baseline: &[u32]) -> bool {
-    own.iter().all(|pid| *pid == worker || baseline.contains(pid))
+    for pid in own {
+        if *pid != worker && !baseline.contains(pid) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Resumes process `pid` stopped by [`bounded_extras`].
@@ -1428,8 +1446,6 @@ mod tests {
         assert!(!clean_recheck(&[200, 300], 200, &[]), "an orphan leftover");
     }
 
-    /// Children fields parse as pids; strict fails closed on a bad
-    /// field, loose skips it, and non-UTF-8 drops the whole file.
     #[test]
     fn children_fields_parse_or_fail_closed() {
         let mut found = vec![1];
