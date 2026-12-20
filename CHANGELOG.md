@@ -435,6 +435,19 @@ published version.
 
 ### Changed
 
+- On Linux, a clean `lajush run` release proof settles in one bounded
+  pass when that pass names no leftover and no death, followed by a
+  clean recheck of the CLI's own children: the worker is stopped
+  during the proof, so the only leftover a clean pass can have missed
+  is an orphan reparented to the CLI subreaper while the worker's
+  children were read, and the recheck names exactly that. Any
+  leftover, death, unreadable list or unclean recheck keeps the
+  previous bounded passes, the same pass cap and the same fail-closed
+  doubt. The children walk also reuses one path and read buffer
+  across a process's threads instead of allocating both per thread.
+  Containment semantics are unchanged; cold-path change only,
+  unreleased and absent from v0.0.10.
+
 - A worker now reads only the settings it uses
   (`LAJUSH_FRAME_LIMIT`, `LAJUSH_DRAIN_MS` and
   `LAJUSH_MAX_SHELL_TASKS`, with the same validation and defaults)
