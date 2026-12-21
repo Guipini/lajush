@@ -53,8 +53,15 @@ jobs:
             ${{ runner.os }}-rust-1.99.0-
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Install native ripgrep and jq 1.7.1 to compare with
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ripgrep
+          curl -fsSL -o "$RUNNER_TEMP/jq-1.7.1" https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-amd64
+          echo "5942c9b0934e510ee61eb3e30273f1b3fe2590df93933a93d7c58b81d19c8ff5  $RUNNER_TEMP/jq-1.7.1" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/jq-1.7.1"
       - name: GNU differential test
-        run: python3 tools/differential_gnu.py --lajush target/release/lajush
+        run: python3 tools/differential_gnu.py --lajush target/release/lajush --stream-jq "$RUNNER_TEMP/jq-1.7.1"
       - name: Linux benchmark gate
         run: |
           python3 tools/bench_linux.py --lajush target/release/lajush --out bench-linux-out

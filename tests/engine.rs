@@ -4505,8 +4505,8 @@ fn jq_answers_as_jq_does() {
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `jq --seq --stream-errors` stream values through the located input queue.
-/// Outside that mode nothing changes; `--stream` stays unknown in every combination.
+/// Stream values through the input queue: the records of a last line without a newline are kept, where
+/// jq 1.7 drops them. Outside `--seq --stream-errors` nothing changes, and `--stream` stays unknown.
 #[test]
 fn jq_stream_errors_input_queue() {
     let d = command_fixtures("jq_stream");
@@ -4612,6 +4612,37 @@ fn jq_stream_errors_input_queue() {
             format!("{rs}[\"a.json\",0,[[0],1]]\n{rs}[\"b.json\",1,[[1],2]]\n{rs}[\"b.json\",1,[[1]]]\n"),
             "",
             0,
+        ),
+        (
+            "printf '\\x1e{\"a\":nu\\x1e\"\\x1e1\\n' | jq --seq --stream-errors -c .".to_owned(),
+            format!("{rs}[\"Truncated value at line 1, column 9\",[\"a\"]]\n{rs}[[],1]\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\x1e[1,[]\\x1e2\\n' | jq --seq --stream-errors -c .".to_owned(),
+            format!("{rs}[[0],1]\n{rs}[[1],[]]\n{rs}[\"Truncated value at line 1, column 7\",[1]]\n{rs}[[],2]\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\x1e[1]' > a.json; printf '\\n\\x1e2\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json".to_owned(),
+            format!("{rs}[\"a.json\",0,[[0],1]]\n{rs}[\"b.json\",1,[[0]]]\n{rs}[\"b.json\",2,[[],2]]\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\x1e1\\n\\x1e[2]' | jq --seq --stream-errors -c .".to_owned(),
+            format!("{rs}[[],1]\n{rs}[[0],2]\n{rs}[[0]]\n"),
+            "",
+            0,
+        ),
+        ("jq --seq --stream-errors -n -c . missing.json".to_owned(), format!("{rs}null\n"), "", 0),
+        (
+            "jq --seq --stream-errors -n -c '[inputs]' missing.json".to_owned(),
+            format!("{rs}[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]\n"),
+            "jq: error: Could not open file missing.json: No such file or directory\n",
+            2,
         ),
         (
             "printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'".to_owned(),

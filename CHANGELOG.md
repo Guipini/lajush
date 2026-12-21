@@ -24,24 +24,30 @@ published version.
   (exhausting it resets the location to `null` / 0), the location
   is `null` / 0 before the first `input` under `-n` and otherwise
   the location last read, and `input` past the end is jq's `break`
-  runtime error. `--help` lists `--stream-errors`. Known gaps:
-  with `-n` in this mode all input is read before the filter
-  runs, so a missing file prints the record separator and `null`
-  to standard output and a could-not-open error to standard
-  error with status 2, even when the filter never reads input
-  (the order of the two streams when they are merged is not
-  guaranteed, as standard output is buffered), where jq prints
-  the record separator and `null` with status 0 and no error,
-  and standard input is read to end of file; there is no
-  `--stream` in any combination; `--stream-errors` without
-  `--seq`, with `-R`, or in `yq` is accepted and changes
-  nothing. In `--seq --stream-errors` without `-n`, a file-read
-  error lets the current filter (including explicit reads) finish
-  but stops the next top-level input; diagnostics and locations
-  follow the logical read order. Files are still buffered. The GNU differential test
-  compares stream cases against native jq
-  when it is jq 1.7 and logs a skip otherwise. Unreleased and
-  absent from v0.0.10.
+  runtime error. A file is opened when a read reaches it, as in jq,
+  so a missing file is reported only once something reads it and
+  `-n` with a filter that reads no input reports nothing; a
+  file-read error lets the current filter (including explicit
+  reads) finish but stops the next top-level input. `--help` lists
+  `--stream-errors`. The reader is jq 1.7's own state machine, so
+  error texts, their places and paths match for damaged input too.
+  One difference is kept on purpose: jq 1.7 drops the records in a
+  last line that has no newline, and lajush reads them, as it does
+  for plain `--seq`. Known gaps: files and standard input are read
+  whole before the filter runs; there is no `--stream` in any
+  combination; `--stream-errors` without `--seq`, with `-R`, or in
+  `yq` is accepted and changes nothing. The GNU differential test
+  compares fixed and generated stream cases (damaged records, byte
+  order marks, bytes that are not UTF-8, lines longer than jq's
+  buffer, missing files) against native jq when it is jq 1.7 and
+  logs a skip otherwise. Unreleased and absent from v0.0.10.
+
+- The built-in `rg --colors` names what is wrong with a spec (output
+  type, spec type, style, colour name, ansi256 number or RGB triple)
+  as ripgrep does, instead of one format message for all of them. The
+  GNU differential test in CI now installs ripgrep, so its `rg` cases
+  are compared there and no longer skipped. Unreleased and absent from
+  v0.0.10.
 
 - The built-in `jq --seq` now follows jq inside strings: a lone low
   surrogate escape and a byte sequence that is not UTF-8 are read as

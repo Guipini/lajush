@@ -19,9 +19,7 @@ pub(super) struct FileRead {
 
 pub(super) struct Parsed {
     pub(super) values: SeqValues,
-    pub(super) eof_error: bool,
     pub(super) before_eof: usize,
-    pub(super) lookahead: Vec<usize>,
     pub(super) pauses: Vec<(usize, usize)>,
 }
 
@@ -120,7 +118,7 @@ impl Reads<'_> {
 }
 
 /// @param data: concatenated readable bytes. @param names: file arguments. @param files: source ends and failed reads.
-/// @param marks: file errors. @param parsed: parser results and lookahead boundaries. @param slurp: collect the first input array.
+/// @param marks: file errors. @param parsed: parser results. @param slurp: collect the first input array.
 pub(super) fn locate(
     data: &[u8],
     names: &[String],
@@ -148,7 +146,6 @@ pub(super) fn locate(
     let mut failures = Vec::new();
     let mut consumed = 0;
     let mut slurped = slurp.then(Vec::<Val>::new);
-    let mut ahead = parsed.lookahead.into_iter().peekable();
     let mut events = parsed.values.into_iter().enumerate().peekable();
     let mut gaps = parsed.pauses.into_iter().peekable();
     let mut pauses = VecDeque::new();
@@ -162,11 +159,7 @@ pub(super) fn locate(
             let Some((_, pos)) = gaps.next() else { break };
             (None, pos, false)
         } else if let Some((number, (end, value))) = events.next() {
-            let lookahead = ahead.peek() == Some(&number);
-            if lookahead {
-                ahead.next();
-            }
-            (Some(value), end.saturating_add(usize::from(lookahead)).min(data.len()), number >= parsed.before_eof)
+            (Some(value), end, number >= parsed.before_eof)
         } else {
             break;
         };
@@ -190,7 +183,7 @@ pub(super) fn locate(
         } else if let Some(value) = value {
             values.push((value, reads.display()));
             reads.call_last = false;
-        } else if reads.call_last {
+        } else if reads.call_last && !marks.is_empty() {
             pauses.push_back(values.len());
             values.push((Val::Null, reads.display()));
             reads.call_last = false;
