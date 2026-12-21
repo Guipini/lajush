@@ -4748,6 +4748,108 @@ fn jq_stream_errors_input_queue() {
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
 }
 
+/// A file error stops the next top-level stream input, not a filter or a slurp already reading input.
+#[test]
+fn jq_stream_errors_file_failure_finishes_current_filter() {
+    let dir = command_fixtures("jq_stream_io");
+    let setup = r"printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; ";
+    let missing = "jq: error: Could not open file missing: No such file or directory\n";
+    let later = "jq: error: Could not open file later: No such file or directory\n";
+    let both = format!("{missing}{later}");
+    let halted = format!("{missing}[[],2]\n");
+    let eof_scalar = format!("{missing}[[],true]\n");
+    let cases = [
+        ("jq --seq --stream-errors -c . a missing b later", "\x1e[[],1]\n\x1e[[],2]\n", missing, 2),
+        ("jq --seq --stream-errors -c . missing b later", "\x1e[[],2]\n", missing, 2),
+        ("jq --seq --stream-errors -c '[.,input]' a missing b later", "\x1e[[[],1],[[],2]]\n", missing, 2),
+        ("jq --seq --stream-errors -c '[.,inputs]' a missing b later", "\x1e[[[],1],[[],2],[[],3]]\n", both.as_str(), 2),
+        ("jq --seq --stream-errors -s -c . a missing b later", "\x1e[[[],1],[[],2],[[],3]]\n", both.as_str(), 2),
+        ("jq --seq --stream-errors -c 'input|halt' a missing b", "", missing, 2),
+        ("jq --seq --stream-errors -c 'input|halt_error(7)' a missing b", "", halted.as_str(), 2),
+        ("jq --seq --stream-errors -c 'halt' a missing b", "", "", 0),
+        (": > empty; jq --seq --stream-errors -c halt empty missing", "", missing, 2),
+        (r#"printf '\x1e"a' > a; jq --seq --stream-errors -c halt a missing"#, "", missing, 2),
+        (r"printf '\x1etrue' > a; jq --seq --stream-errors -c 'halt_error(7)' a missing", "", eof_scalar.as_str(), 2),
+        (r"printf '\x1e[]' > a; jq --seq --stream-errors -c halt a missing", "", "", 0),
+        (r#"printf '\x1e"s"' > a; jq --seq --stream-errors -c halt a missing"#, "", "", 0),
+        (r"printf '\x1e[1,' > a; printf '2]\n' > b; jq --seq --stream-errors -c . a missing b", "\x1e[[0],1]\n\x1e[[1],2]\n", missing, 2),
+    ];
+    let mut scripts = Vec::new();
+    for (cmd, ..) in &cases {
+        scripts.push(format!("{setup}{cmd}"));
+    }
+    let mut rows = Vec::new();
+    for (script, (_, out, err, code)) in scripts.iter().zip(cases) {
+        rows.push((script.as_str(), out, err, code));
+    }
+    let bad = outcomes_differ(&dir, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+}
+
+/// Buffered close events, scalar lookahead, and explicit EOF reads observe jq 1.7's file and line.
+#[test]
+fn jq_stream_errors_read_boundaries_and_locations() {
+    let dir = command_fixtures("jq_stream_refill");
+    let missing = "jq: error: Could not open file missing: No such file or directory\n";
+    let missing_close = format!("{missing}[[0]]\n");
+    let missing_true = format!("{missing}[[],true]\n");
+    let uncaught = format!("{missing}jq: error (at missing:0): break\n");
+    let eof = "\x1e[\"break\",\"missing\",0]\n";
+    let repeated = format!("{eof}{eof}");
+    let base = r#"printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; "#;
+    let rows = [
+        (r"printf '\x1e[1]' | jq --seq --stream-errors -c . - missing b later", "\x1e[[0],1]\n\x1e[[0]]\n", missing, 2),
+        (r"printf '\x1e[1]\n' | jq --seq --stream-errors -c . - missing b later", "\x1e[[0],1]\n\x1e[[0]]\n\x1e[[],2]\n", missing, 2),
+        (r"printf '\x1e[1]' | jq --seq --stream-errors -c 'input|halt_error(7)' - missing missing2 b", "", missing_close.as_str(), 2),
+        (
+            r"printf '\x1e[1]' | jq --seq --stream-errors -c '[.,input_filename,input_line_number]' - missing b",
+            "\x1e[[[0],1],\"<stdin>\",0]\n\x1e[[[0]],\"missing\",0]\n",
+            missing,
+            2,
+        ),
+        (r"printf '\x1etrue' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj", "", missing_true.as_str(), 2),
+        (r"printf '\x1etrue ' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj", "", "[[],true]\n", 7),
+        ("jq --seq --stream-errors -c input a missing", "", uncaught.as_str(), 2),
+        ("jq --seq --stream-errors -c 'try input catch [.,input_filename,input_line_number]' a missing", eof, missing, 2),
+        (
+            "jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing",
+            repeated.as_str(),
+            missing,
+            2,
+        ),
+        ("jq --seq --stream-errors -s -c '[.,input_filename,input_line_number]' a missing", "\x1e[[[[],1]],\"missing\",0]\n", missing, 2),
+        ("jq --seq --stream-errors -s -c 'try input catch [.,input_filename,input_line_number]' a missing", eof, missing, 2),
+        (r"printf '\x1e{}' | jq --seq --stream-errors -c . a missing -", "\x1e[[],1]\n", missing, 2),
+        (r"printf '\x1e{}\n' | jq --seq --stream-errors -c . a missing -", "\x1e[[],1]\n\x1e[[],{}]\n", missing, 2),
+        (
+            r"printf '\x1e{}' | jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing -",
+            "\x1e[\"break\",\"<stdin>\",0]\n\x1e[[],{}]\n",
+            missing,
+            2,
+        ),
+        (
+            r"printf '\x1e{}\n' | jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing -",
+            "\x1e[[],{}]\n\x1e[\"break\",\"<stdin>\",1]\n",
+            missing,
+            2,
+        ),
+        #[cfg(unix)]
+        (r"printf '\x1e[1]' | jq --seq --stream-errors -c 'input|halt_error(7)' - . b", "", "[[0]]\n", 2),
+        #[cfg(unix)]
+        (r"printf '\x1e1\n' | jq --seq --stream-errors -c 'input|halt_error(7)' - . b", "", "jq: error: Is a directory\n[[],2]\n", 2),
+    ];
+    let mut scripts = Vec::new();
+    for (cmd, ..) in &rows {
+        scripts.push(format!("{base}{cmd}"));
+    }
+    let mut cases = Vec::new();
+    for (script, (_, stdout, stderr, status)) in scripts.iter().zip(rows) {
+        cases.push((script.as_str(), stdout, stderr, status));
+    }
+    let bad = outcomes_differ(&dir, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
 /// `yq` is jq over YAML (as kislyuk's yq is): each YAML document is one
 /// input, the output is JSON as jq writes it, and `-y` writes YAML instead,
 /// a `---` line between outputs, strings quoted where YAML (1.1 too, so

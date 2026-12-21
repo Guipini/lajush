@@ -1,6 +1,8 @@
 //! `jq`: filters JSON as jq does, with the jaq crates (see
 //! `docs/commands.md` for the options and exit statuses).
 
+mod stream_reads;
+
 use std::io::Write;
 
 use jaq_core::load::{Arena, File, Loader};
@@ -870,6 +872,14 @@ struct QueuedInput {
     line: usize,
 }
 
+/// File errors for a streaming top-level invocation, in the order its reads encounter them.
+struct StreamFileErrors {
+    tail: stream_reads::Tail,
+    items: Failures,
+    next: usize,
+    status: u8,
+}
+
 /// Located inputs not yet consumed, the location last read, and the end location.
 struct InputQueue {
     waiting: std::collections::VecDeque<QueuedInput>,
@@ -880,6 +890,7 @@ struct InputQueue {
     end_line: usize,
     end_seen: bool,
     slurp: bool,
+    file_errors: Option<Box<StreamFileErrors>>,
 }
 
 thread_local! {
@@ -929,8 +940,34 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
     let pop = |slot: &std::cell::RefCell<Option<InputQueue>>| {
         let mut slot = slot.borrow_mut();
         let queue = slot.as_mut()?;
+        if let Some(errors) = queue.file_errors.as_mut() {
+            let index = match queue.waiting.front() {
+                Some(item) => item.index,
+                None => queue.total.saturating_add(usize::from(queue.end_seen)),
+            };
+            if matches!(errors.items.get(errors.next), Some((position, _, _)) if *position <= index) {
+                // @param sink: diagnostic sink for this filter.
+                let report = |sink: &mut Option<SideSink>| {
+                    if let Some(sink) = sink
+                        && let Some(err) = sink.err.as_mut()
+                    {
+                        print_failures(err.as_mut(), &errors.items, &mut errors.next, index, &mut errors.status);
+                    }
+                };
+                SIDE_SINK.with_borrow_mut(report);
+            }
+        }
         let Some(next) = queue.waiting.pop_front() else {
-            if queue.slurp || queue.end_seen {
+            if let Some(errors) = queue.file_errors.as_ref() {
+                if queue.end_seen {
+                    queue.filename = errors.tail.repeat.0.clone();
+                    queue.line = errors.tail.repeat.1;
+                } else {
+                    queue.filename = queue.end_filename.clone();
+                    queue.line = queue.end_line;
+                    queue.end_seen = true;
+                }
+            } else if queue.slurp || queue.end_seen {
                 queue.filename = None;
                 queue.line = 0;
             } else {
@@ -942,6 +979,12 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
         };
         queue.filename = next.filename.clone();
         queue.line = next.line;
+        if let Some(errors) = queue.file_errors.as_mut()
+            && errors.tail.pauses.front() == Some(&next.index)
+        {
+            errors.tail.pauses.pop_front();
+            return None;
+        }
         let shown = match &next.filename {
             Some(name) => format!("{name}:{}", next.line),
             None => "<unknown>".to_owned(),
@@ -949,6 +992,16 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
         Some((next.index, next.value, shown))
     };
     INPUT_QUEUE.with(pop)
+}
+
+/// @returns the status of file errors actually encountered by the streaming filter.
+fn queued_file_status() -> u8 {
+    // @param queue: current filter input queue.
+    let status = |queue: &Option<InputQueue>| match queue {
+        Some(InputQueue { file_errors: Some(errors), .. }) => errors.status,
+        _ => 0,
+    };
+    INPUT_QUEUE.with_borrow(status)
 }
 
 /// @returns the next queued value for `input` / `inputs`, recording its location.
@@ -2098,6 +2151,9 @@ struct StreamPending {
 /// Stream generator state: events by end index, open frames and pending leaf.
 struct StreamGen {
     events: SeqValues,
+    lookahead: Option<Vec<usize>>,
+    pauses: Vec<(usize, usize)>,
+    resync: bool,
     frames: Vec<StreamFrame>,
     pending: Option<StreamPending>,
     lines: Vec<usize>,
@@ -2158,6 +2214,9 @@ fn stream_expect(machine: &StreamGen) -> StreamExpect {
 /// @param resync: add jq's resync note. @param path: error path.
 fn stream_error(machine: &mut StreamGen, pos: usize, what: &str, resync: bool, path: Vec<Val>) {
     let message = seq_message(&machine.lines, pos, what, resync);
+    if resync {
+        machine.resync = true;
+    }
     machine.events.push((pos, vec![Val::from(message), stream_path(&path)].into_iter().collect()));
 }
 
@@ -2172,11 +2231,14 @@ fn stream_emit(machine: &mut StreamGen, path: Vec<Val>, value: Val, pos: usize) 
     }
 }
 
-/// @param machine: generator. @param pos: end index for a pending top-level leaf.
-fn stream_flush_top(machine: &mut StreamGen, pos: usize) {
+/// @param machine: generator. @param pos: end index for a pending top-level leaf. @param ahead: an additional byte triggered this value.
+fn stream_flush_top(machine: &mut StreamGen, pos: usize, ahead: bool) {
     if machine.frames.is_empty()
         && let Some(pending) = machine.pending.take()
     {
+        if ahead && let Some(indices) = machine.lookahead.as_mut() {
+            indices.push(machine.events.len());
+        }
         stream_emit(machine, pending.path, pending.value, pos);
     }
 }
@@ -2207,15 +2269,25 @@ fn stream_close(machine: &mut StreamGen, pos: usize) {
     }
 }
 
-/// @param data: json-seq input bytes. @returns stream events by end index, and whether EOF itself errored.
-fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
+/// @param data: json-seq input bytes. @param track_reads: record lookahead triggers for recovering file-read order.
+fn seq_stream_parse(data: &[u8], track_reads: bool) -> stream_reads::Parsed {
     let mut lines = Vec::new();
     for (index, byte) in data.iter().enumerate() {
         if *byte == 10 {
             lines.push(index);
         }
     }
-    let mut machine = StreamGen { events: Vec::new(), frames: Vec::new(), pending: None, lines, eof_error: false, last_scalar_null: false };
+    let mut machine = StreamGen {
+        events: Vec::new(),
+        lookahead: track_reads.then(Vec::new),
+        pauses: Vec::new(),
+        resync: false,
+        frames: Vec::new(),
+        pending: None,
+        lines,
+        eof_error: false,
+        last_scalar_null: false,
+    };
     let mut first = None;
     for (index, byte) in data.iter().enumerate() {
         if *byte == 0x1e {
@@ -2226,8 +2298,9 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
     let Some(first) = first else {
         machine.eof_error = true;
         stream_error(&mut machine, data.len(), "Unfinished abandoned text at EOF", false, Vec::new());
-        return (machine.events, machine.eof_error);
+        return stream_reads::Parsed { values: machine.events, eof_error: true, before_eof: 0, lookahead: Vec::new(), pauses: Vec::new() };
     };
+    let mut before_eof = None;
     let mut i = first + 1;
     while i < data.len() {
         let byte = data[i];
@@ -2237,7 +2310,12 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
         }
         if byte == 0x1e {
             if machine.frames.is_empty() {
-                stream_flush_top(&mut machine, i + 1);
+                let count = machine.events.len();
+                stream_flush_top(&mut machine, i + 1, false);
+                if track_reads && !machine.resync && machine.events.len() == count {
+                    machine.pauses.push((count, i + 1));
+                }
+                machine.resync = false;
             } else {
                 let path = stream_slot(&machine);
                 stream_error(&mut machine, i + 1, "Truncated value", false, path);
@@ -2270,7 +2348,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                     stream_reset(&mut machine);
                 }
                 _ => {
-                    stream_flush_top(&mut machine, i);
+                    stream_flush_top(&mut machine, i, true);
                     let path = stream_slot(&machine);
                     let path = if machine.frames.is_empty() { Vec::new() } else { path };
                     machine.frames.push(StreamFrame {
@@ -2405,6 +2483,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                     i = at + 1;
                 }
                 SeqString::Cut(_) => {
+                    before_eof = Some(machine.events.len());
                     machine.eof_error = true;
                     let path = stream_slot(&machine);
                     stream_error(&mut machine, data.len(), "Unfinished string at EOF", false, path);
@@ -2412,7 +2491,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                     i = data.len();
                 }
                 SeqString::Bad(end, what) => {
-                    stream_flush_top(&mut machine, i);
+                    stream_flush_top(&mut machine, i, true);
                     let path = stream_slot(&machine);
                     stream_error(&mut machine, end, what, true, path);
                     stream_reset(&mut machine);
@@ -2420,7 +2499,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                 }
                 SeqString::Ok(end) => {
                     let Some(value) = stream_leaf(&data[i..end]) else {
-                        stream_flush_top(&mut machine, i);
+                        stream_flush_top(&mut machine, i, true);
                         let path = stream_slot(&machine);
                         stream_error(&mut machine, end, "Invalid numeric literal", true, path);
                         stream_reset(&mut machine);
@@ -2441,7 +2520,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                             }
                         }
                         StreamExpect::Top => {
-                            stream_flush_top(&mut machine, i);
+                            stream_flush_top(&mut machine, i, true);
                             stream_emit(&mut machine, Vec::new(), value, end);
                         }
                         StreamExpect::Value => {
@@ -2472,8 +2551,11 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
         }
         machine.last_scalar_null = token == b"null";
         let term = data.get(end).copied();
+        if term.is_none() {
+            before_eof = Some(machine.events.len());
+        }
         if kind == SeqScalar::BadLiteral || kind == SeqScalar::BadNumeric {
-            stream_flush_top(&mut machine, i);
+            stream_flush_top(&mut machine, i, true);
             let what = if kind == SeqScalar::BadLiteral { "Invalid literal" } else { "Invalid numeric literal" };
             let path = stream_slot(&machine);
             match term {
@@ -2515,7 +2597,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
             continue;
         }
         let Some(value) = stream_leaf(token) else {
-            stream_flush_top(&mut machine, i);
+            stream_flush_top(&mut machine, i, true);
             let path = stream_slot(&machine);
             stream_error(&mut machine, end + 1, "Invalid numeric literal", true, path);
             stream_reset(&mut machine);
@@ -2531,7 +2613,7 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
                 }
             }
             StreamExpect::Top => {
-                stream_flush_top(&mut machine, i);
+                stream_flush_top(&mut machine, i, true);
                 if matches!(term, Some(32 | 9 | 13 | 10)) {
                     stream_emit(&mut machine, Vec::new(), value, end + 1);
                 } else {
@@ -2548,15 +2630,22 @@ fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
         }
         i = end;
     }
+    let before_eof = before_eof.unwrap_or(machine.events.len());
     if machine.frames.is_empty() {
-        stream_flush_top(&mut machine, data.len());
+        stream_flush_top(&mut machine, data.len(), false);
     } else {
         machine.eof_error = true;
         let path = stream_slot(&machine);
         stream_error(&mut machine, data.len(), "Unfinished JSON term at EOF", false, path);
         stream_reset(&mut machine);
     }
-    (machine.events, machine.eof_error)
+    stream_reads::Parsed {
+        values: machine.events,
+        eof_error: machine.eof_error,
+        before_eof,
+        lookahead: machine.lookahead.unwrap_or_default(),
+        pauses: machine.pauses,
+    }
 }
 
 /// @param option: `--rawfile` or `--slurpfile`. @param name: variable name. @param file: file name. @param why: reason text.
@@ -2726,16 +2815,16 @@ fn args_value(o: &Options) -> Val {
     Val::obj(args)
 }
 
-/// @param io: streams. @param failures: failures by preceding value count. @param at: next failure.
+/// @param err: diagnostic writer. @param failures: failures by preceding value count. @param at: next failure.
 /// @param upto: print failures preceding at most this many values. @param status: first failure status.
-fn print_failures(io: &mut Io, failures: &Failures, at: &mut usize, upto: usize, status: &mut u8) {
+fn print_failures(err: &mut dyn Write, failures: &Failures, at: &mut usize, upto: usize, status: &mut u8) {
     while *at < failures.len() && failures[*at].0 <= upto {
         let (_, message, code) = &failures[*at];
         if *status == 0 {
             *status = *code;
         }
         if !message.is_empty() {
-            let _ = writeln!(io.err, "jq: {message}");
+            let _ = writeln!(err, "jq: {message}");
         }
         *at += 1;
     }
@@ -2774,15 +2863,17 @@ fn stream_location(data: &[u8], segments: &[(usize, String)], end: usize, fallba
     format!("{shown}:{}", line + usize::from(future))
 }
 
-/// Located values, failures by preceding count, and the end location past the last value.
-type LocatedInputs = (Vec<(Val, String)>, Failures, (Option<String>, usize));
+/// An input filename and its current line.
+type InputEnd = (Option<String>, usize);
+/// Located values, failures by logical read, first EOF location and optional stream-read continuation state.
+type LocatedInputs = (Vec<(Val, String)>, Failures, InputEnd, Option<stream_reads::Tail>);
 
 /// @param io: streams and files. @param o: parsed options. @returns located inputs.
 fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let mut failures: Failures = Vec::new();
     let mut values: Vec<(Val, String)> = Vec::new();
     if o.null_input && !stream_mode(o) {
-        return (vec![(Val::Null, "<unknown>".to_owned())], failures, (None, 0));
+        return (vec![(Val::Null, "<unknown>".to_owned())], failures, (None, 0), None);
     }
     let mut end = (None, 0);
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
@@ -2791,6 +2882,8 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let seq_json = o.seq && !o.raw_input && !o.yaml;
     let mut stream: Vec<u8> = Vec::new();
     let mut marks: Vec<(usize, String, u8)> = Vec::new();
+    let track_reads = stream_mode(o) && !o.null_input;
+    let mut file_reads = Vec::new();
     let mut segments: Vec<(usize, String)> = Vec::new();
     let mut raw_last = "<unknown>".to_owned();
     for (name_at, name) in names.iter().enumerate() {
@@ -2808,6 +2901,9 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
                     format!("error: Could not open file {name}: {text}")
                 };
                 if seq_json {
+                    if track_reads {
+                        file_reads.push(stream_reads::FileRead { end: stream.len(), error: Some((marks.len(), text == "Is a directory")) });
+                    }
                     marks.push((stream.len(), message, 2));
                 } else {
                     failures.push((values.len(), message, 2));
@@ -2821,6 +2917,9 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             end = (Some(shown.clone()), 0);
             segments.push((stream.len(), shown));
             stream.extend_from_slice(&data);
+            if track_reads {
+                file_reads.push(stream_reads::FileRead { end: stream.len(), error: None });
+            }
             continue;
         }
         if o.raw_input {
@@ -2877,8 +2976,12 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     if seq_json {
         let streaming = stream_mode(o);
         let (read, errors, eof_error) = if streaming {
-            let (read, eof_error) = seq_stream_parse(&stream);
-            (read, Vec::new(), eof_error)
+            let model = track_reads && !marks.is_empty();
+            let parsed = seq_stream_parse(&stream, model);
+            if model {
+                return stream_reads::locate(&stream, &names, &file_reads, &marks, parsed, o.slurp);
+            }
+            (parsed.values, Vec::new(), parsed.eof_error)
         } else {
             let (read, errors) = seq_parse(&stream);
             (read, errors, false)
@@ -2959,7 +3062,7 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             }
         }
         if parse_code {
-            return (Vec::new(), failures, end);
+            return (Vec::new(), failures, end, None);
         }
         let mut shown = "<unknown>".to_owned();
         let mut items = Vec::new();
@@ -2968,9 +3071,9 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             items.push(value);
         }
         let slurped: Val = items.into_iter().collect();
-        return (vec![(slurped, shown)], failures, end);
+        return (vec![(slurped, shown)], failures, end, None);
     }
-    (values, failures, end)
+    (values, failures, end, None)
 }
 
 /// @param error: jaq parse error. @param data: input bytes. @param lines_before: newlines in earlier files.
@@ -3208,7 +3311,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let (values, input_failures, end) = inputs(io, &o);
+    let (values, mut input_failures, end, tail) = inputs(io, &o);
     let flat = o.compact;
     let pp = jaq_json::write::Pp {
         indent: if flat { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
@@ -3239,7 +3342,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         let (filename, line) = split_location(&shown);
         waiting.push_back(QueuedInput { index, value, filename, line });
     }
+    let track_file_reads = tail.is_some();
     let queue = InputQueue {
+        file_errors: match tail {
+            Some(tail) => Some(Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail })),
+            None => None,
+        },
         waiting,
         total,
         filename: None,
@@ -3257,11 +3365,19 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             Some((0, Val::Null, "<unknown>".to_owned()))
         } else if o.null_input && stream {
             None
+        } else if track_file_reads {
+            if queued_file_status() != 0 {
+                break;
+            }
+            lend_err(io);
+            let value = pop_queued_current();
+            reclaim_err(io);
+            value
         } else {
             pop_queued_current()
         };
         let Some((at, input, shown)) = current else { break };
-        print_failures(io, &input_failures, &mut failure_at, at, &mut failure_status);
+        print_failures(io.err.as_mut(), &input_failures, &mut failure_at, at, &mut failure_status);
         let mut failed = false;
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new(vars.clone()));
         lend_err(io);
@@ -3305,6 +3421,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                                 other => {
                                     let _ = writeln!(io.err, "{}", compact_json(&print_ready(other)));
                                 }
+                            }
+                        }
+                        if track_file_reads {
+                            let status = queued_file_status();
+                            if status != 0 {
+                                return status;
                             }
                         }
                         return exn.get_halt().map_or(5, |code| u8::try_from(code).unwrap_or(5));
@@ -3357,10 +3479,16 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         runtime = failed;
         let next = queued_next_index();
         if next > 0 {
-            print_failures(io, &input_failures, &mut failure_at, next - 1, &mut failure_status);
+            print_failures(io.err.as_mut(), &input_failures, &mut failure_at, next - 1, &mut failure_status);
         }
     }
-    print_failures(io, &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
+    print_failures(io.err.as_mut(), &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
+    if track_file_reads {
+        let status = queued_file_status();
+        if status != 0 {
+            return status;
+        }
+    }
     if failure_status != 0 {
         return failure_status;
     }
@@ -3836,7 +3964,7 @@ mod tests {
 
     /// @param data: json-seq input. @returns compact stream events and the EOF-error flag.
     fn stream(data: &[u8]) -> (Vec<String>, bool) {
-        let (events, eof_error) = super::seq_stream_parse(data);
+        let super::stream_reads::Parsed { values: events, eof_error, .. } = super::seq_stream_parse(data, false);
         let mut shown = Vec::new();
         for (_, event) in &events {
             shown.push(super::compact_json(event));
@@ -3926,7 +4054,7 @@ mod tests {
         data.push(b'1');
         data.extend(std::iter::repeat_n(b']', 1000));
         data.push(b'\n');
-        let (events, eof_error) = super::seq_stream_parse(&data);
+        let super::stream_reads::Parsed { values: events, eof_error, .. } = super::seq_stream_parse(&data, false);
         assert_eq!(events.len(), 1001);
         assert!(!eof_error);
         let (events, _) = stream(b"\x1e01\n\x1e-.5\n\x1eNaN\n\x1e\"\\udc00\"\n\x1e{\"\xff\":1}\n");
@@ -3942,6 +4070,7 @@ mod tests {
             waiting.push_back(super::QueuedInput { index, value, filename, line });
         }
         let queue = super::InputQueue {
+            file_errors: None,
             waiting,
             total: 3,
             filename: None,
@@ -3977,6 +4106,7 @@ mod tests {
         let (filename, line) = super::split_location("<stdin>:2");
         waiting.push_back(super::QueuedInput { index: 0, value: jaq_json::Val::from(1usize), filename, line });
         let queue = super::InputQueue {
+            file_errors: None,
             waiting,
             total: 1,
             filename: None,
@@ -4004,7 +4134,17 @@ mod tests {
             let (filename, line) = super::split_location(shown);
             let mut waiting = std::collections::VecDeque::new();
             waiting.push_back(super::QueuedInput { index: 0, value: jaq_json::Val::from(7usize), filename, line });
-            super::InputQueue { waiting, total: 1, filename: None, line: 0, end_filename: None, end_line: 0, end_seen: false, slurp: false }
+            super::InputQueue {
+                file_errors: None,
+                waiting,
+                total: 1,
+                filename: None,
+                line: 0,
+                end_filename: None,
+                end_line: 0,
+                end_seen: false,
+                slurp: false,
+            }
         }
         let guard = super::InputQueueGuard(super::set_input_queue(Some(one("a.json:2"))));
         assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(7usize)));

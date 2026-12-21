@@ -35,9 +35,11 @@ published version.
   and standard input is read to end of file; there is no
   `--stream` in any combination; `--stream-errors` without
   `--seq`, with `-R`, or in `yq` is accepted and changes
-  nothing; and a missing file inside an open container does not
-  suppress the closing stream value as jq 1.7 does. The GNU
-  differential test compares stream cases against native jq
+  nothing. In `--seq --stream-errors` without `-n`, a file-read
+  error lets the current filter (including explicit reads) finish
+  but stops the next top-level input; diagnostics and locations
+  follow the logical read order. Files are still buffered. The GNU differential test
+  compares stream cases against native jq
   when it is jq 1.7 and logs a skip otherwise. Unreleased and
   absent from v0.0.10.
 
