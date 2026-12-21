@@ -2750,13 +2750,8 @@ mod tests {
             ]
         );
         assert!(errors.is_empty(), "{errors:?}");
-        let (values, errors) = seq(
-            b"\x1e\"\xf0\\u0041\"\n\x1e\"\xf0\\u0800\"\n\x1e\"\xf0\\ud83d\\ude00\"\n\x1e\"\xe2\\\\\"\n",
-        );
-        assert_eq!(
-            values,
-            ["\"\u{fffd}\"", "\"\u{fffd}\u{800}\"", "\"\u{fffd}\u{1f600}\"", "\"\u{fffd}\""]
-        );
+        let (values, errors) = seq(b"\x1e\"\xf0\\u0041\"\n\x1e\"\xf0\\u0800\"\n\x1e\"\xf0\\ud83d\\ude00\"\n\x1e\"\xe2\\\\\"\n");
+        assert_eq!(values, ["\"\u{fffd}\"", "\"\u{fffd}\u{800}\"", "\"\u{fffd}\u{1f600}\"", "\"\u{fffd}\""]);
         assert!(errors.is_empty(), "{errors:?}");
     }
 
