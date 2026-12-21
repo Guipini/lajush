@@ -42,6 +42,12 @@ class CodeCommentGateTests(unittest.TestCase):
         text = "/// One.\n/// Two.\n/// Three.\nfn run() {}\n"
         self.assertIn("C001", self.codes(self.scan("sample.rs", text)))
 
+    def test_doc_blocks_separated_by_code_are_not_one_block(self):
+        text = "/// One.\n/// Two.\n#[test]\nfn first() {}\n/// Three.\n/// Four.\n#[test]\nfn second() {}\n"
+        self.assertNotIn("C001", self.codes(self.scan("sample.rs", text)))
+        text = "/// One.\n#[allow(dead_code)]\n/// Two.\n#[allow(dead_code)]\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", text)))
+
     def test_javascript_param(self):
         text = "/** @param {string} input - Source. @param {number} limit - Maximum. */\nfunction take(input, limit) { return input; }\n"
         self.assertEqual([], self.scan("sample.js", text))

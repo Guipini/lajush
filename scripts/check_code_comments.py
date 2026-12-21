@@ -574,11 +574,12 @@ def check_line_comments(path, lines, changed):
                     break
             elif re.match(r"\s*(#\[|@\w+)", lines[end + 1]):
                 probe = end + 1
-                while probe < len(lines) and (re.match(r"\s*(#\[|@\w+|\w+\s*[,)]|\])", lines[probe]) or (probe > end + 1 and not comment_only(probe))):
-                    if lines[probe].strip().endswith(")]"):
-                        probe += 1
-                        break
+                depth = 0
+                while probe < len(lines):
+                    depth += lines[probe].count("[") - lines[probe].count("]")
                     probe += 1
+                    if depth <= 0:
+                        break
                 if probe < len(lines) and comment_only(probe):
                     end = probe
                     comment_count += 1
