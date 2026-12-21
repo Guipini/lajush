@@ -4504,7 +4504,6 @@ fn jq_answers_as_jq_does() {
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-
 /// `jq --seq --stream-errors` stage 1: located input queue carrying `--seq` values.
 /// Outside that mode nothing changes; `--stream` stays unknown in every combination.
 #[test]
@@ -4516,7 +4515,9 @@ fn jq_stream_errors_input_queue() {
     let cases: Vec<(String, String, &str, i32)> = vec![
         (format!("{three}jq --seq --stream-errors -c '[.,input]'"), format!("{rs}[1,2]\n"), "jq: error (at <stdin>:3): break\n", 5),
         (
-            format!("{two}jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'"),
+            format!(
+                "{two}jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'"
+            ),
             format!("{rs}[null,0,1,\"<stdin>\",1,[2]]\n"),
             "",
             0,
@@ -4536,14 +4537,11 @@ fn jq_stream_errors_input_queue() {
             "jq: error (at <stdin>:1): break\n",
             5,
         ),
+        (format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"), format!("{rs}2\n"), "jq: error (at <stdin>:2): x\n", 5),
         (
-            format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"),
-            format!("{rs}2\n"),
-            "jq: error (at <stdin>:2): x\n",
-            5,
-        ),
-        (
-            format!("{two}jq --seq --stream-errors -n -c '[inputs]'; {two}jq --seq --stream-errors -n -c '[input_filename,input_line_number]'"),
+            format!(
+                "{two}jq --seq --stream-errors -n -c '[inputs]'; {two}jq --seq --stream-errors -n -c '[input_filename,input_line_number]'"
+            ),
             format!("{rs}[1,2]\n{rs}[null,0]\n"),
             "",
             0,
