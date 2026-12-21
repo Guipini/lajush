@@ -992,10 +992,15 @@ fn input_filename_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs
     jaq_core::box_iter::box_once(Ok(value))
 }
 
+/// @param line: a line number. @returns it as an integer JSON number, as jq prints it.
+fn line_value(line: usize) -> Val {
+    Val::from(line)
+}
+
 /// @param cv: context and the value `input_line_number` was called on.
 fn input_line_number_value(cv: jaq_core::Cv<data::JustLut<Val>>) -> jaq_core::ValXs<Val> {
     let _ = cv;
-    jaq_core::box_iter::box_once(Ok(Val::from(queued_location().1 as f64)))
+    jaq_core::box_iter::box_once(Ok(line_value(queued_location().1)))
 }
 
 /// How number leaves are replaced: sentinels filled back, or NaN and Infinity as jq prints them.
@@ -3231,7 +3236,7 @@ mod tests {
         let mut waiting = std::collections::VecDeque::new();
         for (index, shown) in ["<stdin>:1", "a.json:2", "<unknown>"].into_iter().enumerate() {
             let (filename, line) = super::split_location(shown);
-            let value = jaq_json::Val::from(index as f64);
+            let value = jaq_json::Val::from(index);
             waiting.push_back(super::QueuedInput { index, value, filename, line });
         }
         let queue = super::InputQueue { waiting, total: 3, filename: None, line: 0 };
@@ -3239,17 +3244,19 @@ mod tests {
         assert_eq!(super::queued_location(), (None, 0));
         assert_eq!(super::queued_shown(), "<unknown>");
         assert_eq!(super::queued_next_index(), 0);
-        assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(0.0)));
+        assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(0usize)));
         assert_eq!(super::queued_location(), (Some("<stdin>".to_owned()), 1));
         assert_eq!(super::queued_next_index(), 1);
         let rest: Vec<_> = std::iter::from_fn(super::take_queued_input).collect();
-        assert_eq!(rest, [jaq_json::Val::from(1.0), jaq_json::Val::from(2.0)]);
+        assert_eq!(rest, [jaq_json::Val::from(1usize), jaq_json::Val::from(2usize)]);
         assert_eq!(super::queued_location(), (None, 0));
         assert_eq!(super::queued_next_index(), 3);
         assert_eq!(super::take_queued_input(), None);
         drop(guard);
         assert_eq!(super::take_queued_input(), None);
         assert_eq!(super::split_location("b.json:12"), (Some("b.json".to_owned()), 12));
+        assert_eq!(super::compact_json(&super::line_value(0)), "0");
+        assert_eq!(super::compact_json(&super::line_value(1)), "1");
     }
 
     #[test]
