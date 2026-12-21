@@ -4509,7 +4509,7 @@ fn jq_answers_as_jq_does() {
 /// Outside that mode nothing changes; `--stream` stays unknown in every combination.
 #[test]
 fn jq_stream_errors_input_queue() {
-    let d = command_fixtures("jq");
+    let d = command_fixtures("jq_stream");
     let rs = "\u{1e}";
     let three = "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | ";
     let two = "printf '\\x1e1\\n\\x1e2\\n' | ";
