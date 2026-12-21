@@ -8,22 +8,6 @@ published version.
 
 ### Added
 
-- The built-in `jq --seq --stream-errors` now reads its inputs
-  through a located queue and provides jq's `input`, `inputs`,
-  `input_filename` and `input_line_number` in that mode: without
-  `-n` the first value is the filter input and the rest wait for
-  `input` / `inputs`, with `-n` the filter input is `null` and the
-  whole queue waits, `-s` slurps the queue into the filter input,
-  the location is `null` / 0 before the first `input` under `-n`
-  and otherwise the location last read, and `input` past the end
-  is jq's `break` runtime error. `--help` lists
-  `--stream-errors`. Known gaps: the `[path, leaf]`, `[path]` and
-  `[error, path]` stream values jq emits in this mode are not
-  emitted yet (the queue still carries the `--seq` values), there
-  is no `--stream` in any combination, and `--stream-errors`
-  without `--seq`, with `-R`, or in `yq` is accepted and changes
-  nothing. Unreleased and absent from v0.0.10.
-
 - The built-in `jq --seq` now follows jq inside strings: a lone low
   surrogate escape and a byte sequence that is not UTF-8 are read as
   U+FFFD, with jq's replacement boundaries (one replacement for a
@@ -69,8 +53,8 @@ published version.
   out, and `lajush run --cap 0` remains an explicit uncut,
   unredacted stream. Previously `-C` and `-M` were accepted and
   changed nothing, and `debug` and `stderr` printed nothing. Known
-  gaps: there is no `--stream`, and `--stream-errors` stream
-  values are not emitted yet (see above). The GNU differential test compares
+  gaps: there is no `--stream`, and `--stream-errors` is accepted
+  and changes nothing yet. The GNU differential test compares
   these cases, including `JQ_COLORS` and `NO_COLOR` environments,
   against native `jq` and checks `yq` colour output exactly.
 
@@ -91,8 +75,8 @@ published version.
   status, and a `--seq` parse error is printed in input order
   around them. Previously `--seq` was accepted and
   changed nothing, and `halt_error` printed nothing. Known gaps:
-  `--stream-errors` stream values are not emitted yet (see
-  above), `--seq` does not reproduce jq's parsing depth limit and a missing
+  `--stream-errors` is accepted and changes nothing yet (jq emits stream-error values with `--stream`
+  or `--seq`), `--seq` does not reproduce jq's parsing depth limit and a missing
   file in the middle of a `--seq` file list does not silently drop
   the values after it as jq can. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,

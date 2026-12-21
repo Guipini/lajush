@@ -4505,6 +4505,73 @@ fn jq_answers_as_jq_does() {
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+
+/// `jq --seq --stream-errors` stage 1: the located input queue behind
+/// `input`, `inputs`, `input_filename` and `input_line_number`, carrying
+/// the `--seq` values until the stream generator lands. Outside that
+/// mode nothing changes: the filters stay undefined and `--stream`
+/// stays unknown in every combination.
+#[test]
+fn jq_stream_errors_input_queue() {
+    let d = command_fixtures("jq");
+    let rs = "\u{1e}";
+    let three = "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | ";
+    let two = "printf '\\x1e1\\n\\x1e2\\n' | ";
+    let cases: Vec<(String, String, &str, i32)> = vec![
+        (format!("{three}jq --seq --stream-errors -c '[.,input]'"), format!("{rs}[1,2]\n"), "jq: error (at <stdin>:3): break\n", 5),
+        (
+            format!("{two}jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'"),
+            format!("{rs}[null,0,1,\"<stdin>\",1,[2]]\n"),
+            "",
+            0,
+        ),
+        (format!("{three}jq --seq --stream-errors -n -c 'limit(2;inputs)'"), format!("{rs}1\n{rs}2\n"), "", 0),
+        (
+            format!("{two}jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'"),
+            format!("{rs}[[1,2],[],\"<stdin>\",2]\n"),
+            "",
+            0,
+        ),
+        (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,1,2]\n"), "", 0),
+        (
+            "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'".to_owned(),
+            format!("{rs}1\n"),
+            "jq: error (at <stdin>:1): break\n",
+            5,
+        ),
+        (
+            format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"),
+            format!("{rs}2\n"),
+            "jq: error (at <stdin>:2): x\n",
+            5,
+        ),
+        (
+            format!("{two}jq --seq --stream-errors -n -c '[inputs]'; {two}jq --seq --stream-errors -n -c '[input_filename,input_line_number]'"),
+            format!("{rs}[1,2]\n{rs}[null,0]\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\x1e1\\n' | jq --seq -n -c 'input'".to_owned(),
+            String::new(),
+            "jq: error: filter input is not defined\njq: 1 compile error\n",
+            3,
+        ),
+        ("printf '1\\n2\\n' | jq --stream-errors -c .".to_owned(), "1\n2\n".to_owned(), "", 0),
+        (
+            "printf '\\x1e1\\n' | jq --stream --seq --stream-errors -c .".to_owned(),
+            String::new(),
+            "jq: Unknown option --stream\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.org\n",
+            2,
+        ),
+        ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
+        ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
+    ];
+    let rows: Vec<(&str, &str, &str, i32)> = cases.iter().map(|(c, out, err, code)| (c.as_str(), out.as_str(), *err, *code)).collect();
+    let bad = outcomes_differ(&d, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+}
+
 /// `yq` is jq over YAML (as kislyuk's yq is): each YAML document is one
 /// input, the output is JSON as jq writes it, and `-y` writes YAML instead,
 /// a `---` line between outputs, strings quoted where YAML (1.1 too, so
