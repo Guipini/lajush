@@ -4529,6 +4529,7 @@ fn jq_stream_errors_input_queue() {
             0,
         ),
         (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,1,2]\n"), "", 0),
+        (format!("{two}jq --seq --stream-errors -n -c '.'"), format!("{rs}null\n"), "", 0),
         (
             "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'".to_owned(),
             format!("{rs}1\n"),

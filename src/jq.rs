@@ -2654,6 +2654,8 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         let current = if null_pending {
             null_pending = false;
             Some((0, Val::Null, "<unknown>".to_owned()))
+        } else if o.null_input && stream {
+            None
         } else {
             pop_queued_current()
         };
