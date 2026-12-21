@@ -5,6 +5,7 @@ import copy
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bench_linux as bench
@@ -37,6 +38,35 @@ class BenchLinux(unittest.TestCase):
         summary = bench.summarise([[1.0, 2.0, 100.0], [3.0, 4.0, 5.0], [9.0, 9.0, 9.0]])
         self.assertEqual(summary["p50_ms"], 4.0)
         self.assertEqual(summary["samples"], 9)
+
+    def test_cold_measurement_rejects_bad_results_from_either_tool(self):
+        for failing in ("lajush", "bash"):
+            for code, out, err in ((1, b"hello\n", b""), (0, b"jello\n", b""),
+                                   (0, b"hello\n", b"unexpected warning\n"),
+                                   (0, b"", b"")):
+                with self.subTest(tool=failing, code=code, out=out, err=err):
+                    def run(argv, **kwargs):
+                        """@param argv: command arguments. @param kwargs: subprocess options."""
+                        status, stdout, stderr = ((code, out, err) if argv[0] == failing
+                                                   else (0, b"hello\n", b""))
+                        return bench.subprocess.CompletedProcess(argv, status, stdout, stderr)
+                    with mock.patch.object(bench.subprocess, "run", side_effect=run):
+                        with self.assertRaisesRegex(RuntimeError, "invalid benchmark sample"):
+                            bench.cold_lane("lajush", "echo hello", ".", 1, 1,
+                                            expected_stdout=b"hello\n")
+
+    def test_cold_pairs_rotate_across_rounds_and_remain_in_their_own_buckets(self):
+        seen = []
+        def sample(argv, cwd, *, expected_stdout):
+            """@param argv: command arguments. @param cwd: folder. @param expected_stdout: fixture oracle."""
+            self.assertEqual(expected_stdout, b"")
+            seen.append(argv[0])
+            return (2.0 if argv[0] == "lajush" else 3.0, 0, 0)
+        with mock.patch.object(bench, "timed", side_effect=sample):
+            ours, native = bench.cold_lane("lajush", "true", ".", 2, 3, expected_stdout=b"")
+        self.assertEqual(seen, ["lajush", "bash", "bash", "lajush"] * 3)
+        self.assertEqual((ours["p50_ms"], native["p50_ms"]), (2.0, 3.0))
+        self.assertEqual((ours["samples"], native["samples"]), (6, 6))
 
     def test_good_report_passes_gate(self):
         self.assertEqual(bench.evaluate(copy.deepcopy(GOOD)), [])
