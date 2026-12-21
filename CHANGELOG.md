@@ -558,6 +558,14 @@ published version.
 
 ### Fixed
 
+- A `trap ... EXIT` handler now runs when the command ends, in
+  `lajush run`, the MCP `run` and `run_batch` tools, a script given to
+  the bash mode on standard input, and a command started by awk or sed.
+  Before, only `bash -c` and a script file ran it, so
+  `d=$(mktemp -d); trap 'rm -rf "$d"' EXIT` left its directory behind.
+  An `exit` inside the handler sets the status, as in bash. A command
+  that is timed out or cancelled is killed and runs no handler. `$0` is
+  `bash` in these commands; it was empty.
 - A command that timed out or was cancelled under `lajush mcp` could
   still run its next step: ending the program it was waiting for woke
   its shell before the shell looked at the stop. `sleep 5; rm -r out`

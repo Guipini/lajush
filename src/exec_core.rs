@@ -177,14 +177,12 @@ pub async fn run_one(
     readers.read(Job { pipe: out_r, id, stdout: true, closed: closed_tx.clone() });
     readers.read(Job { pipe: err_r, id, stdout: false, closed: closed_tx });
 
-    let params = shell.default_exec_params();
     let command = crate::winpath::normalize(command);
-    let (exit, note) = match shell.run_string(command.as_ref(), &brush_core::SourceInfo::default(), &params).await {
+    let (exit, note) = match shell.run_dash_c_command(command.as_ref()).await {
         Ok(result) => (u8::from(result.exit_code), None),
         Err(e) => (2, Some(format!("lajush: {e}\n"))),
     };
     // Drop this command's ends of the pipes so the readers can see them close.
-    drop(params);
     drop(shell);
 
     let deadline = Instant::now() + drain;

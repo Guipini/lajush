@@ -175,6 +175,22 @@ fn a_script_comes_from_a_file_or_standard_input() {
     assert_eq!((o.code, o.stdout.as_str()), (Some(0), "pq\n"), "stderr: {}", o.stderr);
 }
 
+#[test]
+fn the_exit_trap_runs_however_the_script_is_given() {
+    let d = fresh_dir("exit_trap");
+    for (script, code, stdout) in [
+        ("trap 'echo bye:$?' EXIT\necho hi\n", 0, "hi\nbye:0\n"),
+        ("trap 'echo bye:$?' EXIT\nexit 4\n", 4, "bye:4\n"),
+        ("trap 'exit 7' EXIT\nexit 4\n", 7, ""),
+    ] {
+        std::fs::write(d.join("t.sh"), script).unwrap();
+        for (args, stdin) in [(vec!["-c", script], None), (vec!["t.sh"], None), (vec![], Some(script))] {
+            let o = bash(&d, &args, stdin);
+            assert_eq!((o.code, o.stdout.as_str()), (Some(code), stdout), "{args:?} stderr: {}", o.stderr);
+        }
+    }
+}
+
 /// The shape of a coding agent's tool call: source the shell snapshot by its MSYS path, run
 /// the command, and leave the working directory in a file named by its MSYS path.
 #[cfg(windows)]

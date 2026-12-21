@@ -154,7 +154,8 @@ struct Streams {
     stderr: Option<OpenFile>,
 }
 
-/// The body of [`run`] and [`spawn`], on its own thread and runtime.
+/// The body of [`run`] and [`spawn`], on its own thread and runtime; returns the status and the captured output.
+/// @param vars: its whole environment; @param cwd: working directory; @param streams: its standard streams; @param command: what `sh -c` would run.
 async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: Streams, command: String) -> Result<(u8, Vec<u8>), String> {
     let mut shell = crate::engine::new_shell().await.map_err(|e| e.to_string())?;
     let inherited: Vec<String> = shell.env().iter_exported().map(|(name, _)| name.clone()).collect();
@@ -207,14 +208,12 @@ async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: St
     let mut files = vec![(OpenFiles::STDIN_FD, stdin), (OpenFiles::STDOUT_FD, stdout)];
     files.extend(streams.stderr.map(|e| (OpenFiles::STDERR_FD, e)));
     shell.replace_open_files(files.into_iter());
-    let params = shell.default_exec_params();
-    let status = match shell.run_string(&command, &brush_core::SourceInfo::default(), &params).await {
+    let status = match shell.run_dash_c_command(&command).await {
         Ok(result) => result.exit_code.into(),
         Err(_) => 127,
     };
     // The pipes' last copies go with the shell, so the reader sees the end
     // and the writer stops.
-    drop(params);
     drop(shell);
     if let Some(feeder) = feeder {
         let _ = feeder.join();
