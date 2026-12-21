@@ -2743,9 +2743,9 @@ mod tests {
                 "\"\u{fffd}\"",
                 "\"\u{fffd}\"",
                 "\"\u{fffd}\"",
-                "\"\u{fffd}\nab\"",
+                "\"\u{fffd}\\nab\"",
                 "\"\u{fffd}\u{e9}\"",
-                "\"\u{fffd}\n\"",
+                "\"\u{fffd}\\n\"",
                 "\"\u{fffd}\u{fffd}\""
             ]
         );
