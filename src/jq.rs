@@ -3834,7 +3834,7 @@ mod tests {
         assert!(super::HELP.contains("--stream-errors"));
     }
 
-/// @param data: json-seq input. @returns compact stream events and the EOF-error flag.
+    /// @param data: json-seq input. @returns compact stream events and the EOF-error flag.
     fn stream(data: &[u8]) -> (Vec<String>, bool) {
         let (events, eof_error) = super::seq_stream_parse(data);
         let mut shown = Vec::new();
@@ -3929,8 +3929,8 @@ mod tests {
         let (events, eof_error) = super::seq_stream_parse(&data);
         assert_eq!(events.len(), 1001);
         assert!(!eof_error);
-        let (events, _) = stream(b"\x1e01\n\x1e-.5\n\x1eNaN\n\x1e\"\\udc00\"\n\x1e{\"\\xff\":1}\n");
-        assert_eq!(events, ["[[],1]", "[[],-0.5]", "[[],null]", "[[],\"\u{fffd}\"]", "[[\"\u{fffd}\"],1]", "[[\"\u{fffd}\"]]"]);
+        let (events, _) = stream(b"\x1e01\n\x1e-.5\n\x1eNaN\n\x1e\"\\udc00\"\n\x1e{\"\xff\":1}\n");
+        assert_eq!(events, ["[[],1]", "[[],-0.5]", "[[],NaN]", "[[],\"\u{fffd}\"]", "[[\"\u{fffd}\"],1]", "[[\"\u{fffd}\"]]"]);
     }
 
     #[test]

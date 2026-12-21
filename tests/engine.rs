@@ -4576,13 +4576,13 @@ fn jq_stream_errors_input_queue() {
         ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
         ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
         (
-            "printf '\\\\x1e{\"a\":[1,2]}\\\\n\\\\x1e[]\\\\n' | jq --seq --stream-errors -c .".to_owned(),
+            "printf '\\x1e{\"a\":[1,2]}\\n\\x1e[]\\n' | jq --seq --stream-errors -c .".to_owned(),
             format!("{rs}[[\"a\",0],1]\\n{rs}[[\"a\",1],2]\\n{rs}[[\"a\",1]]\\n{rs}[[\"a\"]]\\n{rs}[[],[]]\\n"),
             "",
             0,
         ),
         (
-            "printf '\\\\x1e{\"a\":[1,n]}\\\\n\\\\x1e2\\\\n' | jq --seq --stream-errors -c .".to_owned(),
+            "printf '\\x1e{\"a\":[1,n]}\\n\\x1e2\\n' | jq --seq --stream-errors -c .".to_owned(),
             format!(
                 "{rs}[[\"a\",0],1]\\n{rs}[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]\\n{rs}[\"Unmatched '}}' at the top-level at line 1, column 12 (need RS to resync)\",[]]\\n{rs}[[],2]\\n"
             ),
@@ -4590,25 +4590,25 @@ fn jq_stream_errors_input_queue() {
             0,
         ),
         (
-            "printf '\\\\x1e[1,\\\\n\\\\x1e2\\\\n' | jq --seq --stream-errors -s -c .".to_owned(),
+            "printf '\\x1e[1,\\n\\x1e2\\n' | jq --seq --stream-errors -s -c .".to_owned(),
             format!("{rs}[[[0],1],[\"Truncated value at line 2, column 1\",[1]],[[],2]]\\n"),
             "",
             0,
         ),
         (
-            "printf '\\\\x1e1\\\\n' | jq --seq --stream-errors -r -c 'if .[1]==1 then \"x\" else . end'".to_owned(),
+            "printf '\\x1e1\\n' | jq --seq --stream-errors -r -c 'if .[1]==1 then \"x\" else . end'".to_owned(),
             "x\\n".to_owned(),
             "",
             0,
         ),
         (
-            "printf '\\\\x1e1\\\\n' > a.json; printf '\\\\x1e2\\\\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json".to_owned(),
+            "printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json".to_owned(),
             format!("{rs}[[],1]\\n{rs}[[],2]\\n"),
             "jq: error: Could not open file missing.json: No such file or directory\\n",
             2,
         ),
         (
-            "printf '\\\\x1e[1,' > a.json; printf '2]\\\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json".to_owned(),
+            "printf '\\x1e[1,' > a.json; printf '2]\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json".to_owned(),
             format!("{rs}[\"a.json\",0,[[0],1]]\\n{rs}[\"b.json\",1,[[1],2]]\\n{rs}[\"b.json\",1,[[1]]]\\n"),
             "",
             0,
@@ -4711,7 +4711,8 @@ fn jq_stream_errors_input_queue() {
         let mut cases = cases;
         cases.extend([
             (
-                "mkdir -p d; printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json d b.json".to_owned(),
+                "mkdir -p d; printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json d b.json"
+                    .to_owned(),
                 format!("{rs}[[],1]\n{rs}[[],2]\n"),
                 "jq: error: Is a directory\n",
                 2,
@@ -4725,14 +4726,14 @@ fn jq_stream_errors_input_queue() {
             (
                 "printf '\\x1e3\\n' > 'x:9.json'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'"
                     .to_owned(),
-                format!("{rs}[[[[],3]],\"x:9.json\",1]\n"),
+                format!("{rs}[[[],3],\"x:9.json\",1]\n"),
                 "",
                 0,
             ),
             (
                 "printf '\\x1e4\\n' > '<unknown>'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' '<unknown>'"
                     .to_owned(),
-                format!("{rs}[[[[],4]],\"<unknown>\",1]\n"),
+                format!("{rs}[[[],4],\"<unknown>\",1]\n"),
                 "",
                 0,
             ),
