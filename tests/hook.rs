@@ -295,8 +295,8 @@ fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
     let mut child =
         Command::new(EXE).arg("hook").arg("grok").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(EVENT.as_bytes()).unwrap();
-    stdin.flush().unwrap();
+    let _ = stdin.write_all(EVENT.as_bytes());
+    let _ = stdin.flush();
     // stdin stays open: `stdin` is kept alive until the process exits.
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -323,17 +323,16 @@ fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
     }
 }
 
-/// `hook pi` with stdin left open answers at once: a client with no hook
-/// needs no payload, so the answer must not wait for stdin EOF — or even
-/// for the payload grace period.
+/// `hook pi` with stdin left open answers at once: a client with no hook needs
+/// no payload, so the answer must not wait for stdin EOF or the grace period.
 #[test]
 fn a_hook_for_a_client_with_no_hook_exits_while_stdin_is_open() {
     use std::io::BufRead;
     let mut child =
         Command::new(EXE).arg("hook").arg("pi").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(EVENT.as_bytes()).unwrap();
-    stdin.flush().unwrap();
+    let _ = stdin.write_all(EVENT.as_bytes());
+    let _ = stdin.flush();
     // stdin stays open: `stdin` is kept alive until the process exits.
     let stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
