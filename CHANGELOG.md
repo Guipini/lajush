@@ -566,6 +566,13 @@ published version.
   An `exit` inside the handler sets the status, as in bash. A command
   that is timed out or cancelled is killed and runs no handler. `$0` is
   `bash` in these commands; it was empty.
+- A command that timed out or was cancelled under `lajush mcp` could
+  still run its next step: ending the program it was waiting for woke
+  its shell before the shell looked at the stop. `sleep 5; rm -r out`
+  could run the `rm` after the reply said "timed out". Measured on
+  Linux with a 150 ms timeout: 79 of 100 calls before, none of 200
+  now. `lajush run` was not affected; the single-process runner that
+  tests force off Windows had the same fault and is fixed too.
 
 - Continuous integration no longer runs the same commit twice for a
   pull-request branch push: `ci` and `seamless-repeat` push triggers

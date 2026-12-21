@@ -453,6 +453,22 @@ fn background_work_ends_with_the_run() {
     assert!(out.elapsed < Duration::from_secs(10), "{:?}", out.elapsed);
 }
 
+/// Ending a timed-out command's program must not send its shell on to the next step, on either backend.
+#[test]
+fn a_timed_out_command_runs_no_next_step() {
+    let dir = std::env::temp_dir().join(format!("lajush_parity_next_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for single in [false, true] {
+        for _ in 0..12 {
+            let args = ["--timeout-ms", "500", "--cwd", dir.to_str().unwrap(), "sleep 30; echo > late"];
+            assert_eq!(run_backend(single, &args, None, &[]).code, Some(124), "single={single}");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!dir.join("late").exists(), "single={single}: the next step ran");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A command that ends its own shell: 137 and the `died` line on both
 /// backends. Windows-only: lajush's `kill` builtin is what single-process
 /// intercepts there (see the module docs).

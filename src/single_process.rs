@@ -339,18 +339,13 @@ impl Containment {
         extras
     }
 
-    /// Ends everything the command left running, in an order that gives
-    /// no background task a window to run on: descendants are stopped
-    /// where they stand (they start nothing more, and a task waiting on
-    /// one does not wake), this process's other threads are stopped (a
-    /// background task cannot run its next command), and only then are
-    /// the descendants killed. The scan repeats while new descendants
-    /// appear — one spawning before its stop landed is caught by the
-    /// next look — bounded, as the worker's teardown was.
+    /// Ends everything the command left running. This process's other threads are parked first: the shell takes a stopped or killed descendant for a finished step and would run the next one.
+    /// The descendants are then stopped, scanned for again until none is new (bounded), and killed.
     #[cfg(not(windows))]
     fn end_tree(&self) {
         self.tracking.store(false, Ordering::Release);
         crate::startup_trace::mark("c2-end-tree");
+        crate::job::stop_other_threads(None);
         let until = Instant::now() + Duration::from_secs(2);
         let mut extras = self.extras();
         loop {
@@ -362,15 +357,6 @@ impl Containment {
             extras = now;
             if !grew || Instant::now() >= until {
                 break;
-            }
-        }
-        crate::job::stop_other_threads(None);
-        // Look once more with the threads parked: anything started
-        // while they were parking is in this scan and ends too, and
-        // nothing parked can start more after it.
-        for pid in self.extras() {
-            if !extras.contains(&pid) {
-                extras.push(pid);
             }
         }
         if let Ok(seen) = self.seen.try_lock() {
