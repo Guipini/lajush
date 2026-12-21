@@ -72,8 +72,8 @@ pub(crate) async fn new_core_shell(
     Ok(shell)
 }
 
-/// Like [`new_shell`], with `$0` set to `name` (if given) and the positional
-/// parameters to `args`.
+/// Like [`new_shell`], with a name and positional parameters.
+/// @param name: `$0`, `bash` when not given; @param args: `$1` and on.
 pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<Shell, brush_core::Error> {
     new_named_shell_with_spawner(name, args, crate::spawner::ShellTaskSpawner::default()).await
 }
@@ -87,6 +87,8 @@ pub async fn new_named_shell_with_spawner(
     build_shell(name, args, spawner, crate::psub::Launcher::default()).await
 }
 
+/// Builds a shell with every built-in command registered.
+/// @param name: `$0`, `bash` when not given; @param args: `$1` and on; @param spawner: admits its tasks; @param launcher: starts its programs.
 async fn build_shell(
     name: Option<String>,
     args: Vec<String>,
@@ -95,7 +97,7 @@ async fn build_shell(
 ) -> Result<Shell, brush_core::Error> {
     let mut shell = brush_core::Shell::builder_with_extensions::<Extensions>()
         .default_builtins(brush_builtins::BuiltinSet::BashMode)
-        .maybe_shell_name(name)
+        .shell_name(name.unwrap_or_else(|| "bash".to_owned()))
         .shell_args(args)
         .task_spawner(spawner)
         .process_launcher(launcher)
@@ -180,14 +182,8 @@ async fn build_shell(
     Ok(shell)
 }
 
-/// Runs `command` with this process's standard streams and working directory;
-/// returns its exit status. Unquoted Windows paths are kept as written (see
-/// [`crate::winpath`]).
-///
-/// No timeout and no cleanup of leftover child processes, and a command that
-/// ends its own shell ends this process with it: run it in a worker (see
-/// [`crate::session`]) when the command must not be able to do either, as
-/// `lajush run` does.
+/// Runs a command in this process as `bash -c` does and returns its status: no timeout, no cleanup of leftovers, and it can end the process ([`crate::session`] contains one).
+/// @param command: the command line; unquoted Windows paths are kept as written (see [`crate::winpath`]).
 pub fn run(command: &str) -> u8 {
     let cap = match crate::config::Config::max_shell_tasks_from_env() {
         Ok(cap) => cap,
@@ -212,9 +208,8 @@ pub fn run(command: &str) -> u8 {
                 return 1;
             }
         };
-        let params = shell.default_exec_params();
         let command = crate::winpath::normalize(command);
-        match shell.run_string(command.as_ref(), &brush_core::SourceInfo::default(), &params).await {
+        match shell.run_dash_c_command(command.as_ref()).await {
             Ok(result) => result.exit_code.into(),
             Err(e) => {
                 eprintln!("lajush: {e}");

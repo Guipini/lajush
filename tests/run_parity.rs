@@ -180,6 +180,33 @@ fn basic_commands_and_exit_statuses_match() {
     assert_eq!((out.code, text(&out.stdout), text(&out.stderr)), (Some(3), "out-ok\n".into(), "error: something failed\n".into()));
 }
 
+/// `run` ends as `bash -c` does: the EXIT trap runs once, last, and only an `exit` in it changes the status.
+#[test]
+fn the_exit_trap_runs_when_the_command_ends() {
+    for (command, code, stdout) in [
+        ("trap 'echo bye:$?' EXIT; echo hi", 0, "hi\nbye:0\n"),
+        ("trap 'echo bye:$?' EXIT; exit 3", 3, "bye:3\n"),
+        ("trap 'echo bye:$?' EXIT; false", 1, "bye:1\n"),
+        ("trap 'exit 7' EXIT; exit 3", 7, ""),
+        ("trap false EXIT; true", 0, ""),
+        ("set -e; trap 'echo bye:$?' EXIT; false; echo no", 1, "bye:1\n"),
+        ("trap 'echo bye' EXIT; trap - EXIT; echo hi", 0, "hi\n"),
+        ("trap 'echo bye' EXIT; (echo sub); x=$(echo cap); echo $x | cat", 0, "sub\ncap\nbye\n"),
+        ("trap 'echo bye' EXIT; printf 'a\\nb\\n' | xargs -n1 echo", 0, "a\nb\nbye\n"),
+        ("d=$(mktemp -d); trap 'rm -rf \"$d\"; [ -e \"$d\" ] || echo gone' EXIT; echo x > \"$d/f\"; cat \"$d/f\"", 0, "x\ngone\n"),
+        ("awk 'BEGIN { system(\"trap \\\"echo bye\\\" EXIT; echo hi\") }'", 0, "hi\nbye\n"),
+    ] {
+        let out = parity(&[command], None, &[]);
+        assert_eq!((out.code, text(&out.stdout)), (Some(code), stdout.into()), "{command}: {}", text(&out.stderr));
+    }
+}
+
+#[test]
+fn the_shell_is_named_bash() {
+    let out = parity(&["echo \"$0 $#\""], None, &[]);
+    assert_eq!((out.code, text(&out.stdout)), (Some(0), "bash 0\n".into()), "{}", text(&out.stderr));
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn single_process_teardown_does_not_wait_out_the_freeze_bound() {

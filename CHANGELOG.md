@@ -552,6 +552,15 @@ published version.
 
 ### Fixed
 
+- A `trap ... EXIT` handler now runs when the command ends, in
+  `lajush run`, the MCP `run` and `run_batch` tools, a script given to
+  the bash mode on standard input, and a command started by awk or sed.
+  Before, only `bash -c` and a script file ran it, so
+  `d=$(mktemp -d); trap 'rm -rf "$d"' EXIT` left its directory behind.
+  An `exit` inside the handler sets the status, as in bash. A command
+  that is timed out or cancelled is killed and runs no handler. `$0` is
+  `bash` in these commands; it was empty.
+
 - Continuous integration no longer runs the same commit twice for a
   pull-request branch push: `ci` and `seamless-repeat` push triggers
   are scoped to `dev`, pull-request triggers are scoped to the `dev`
