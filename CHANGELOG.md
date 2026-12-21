@@ -8,6 +8,14 @@ published version.
 
 ### Added
 
+- The built-in `jq --seq` now follows jq inside strings: a lone low
+  surrogate escape and a byte sequence that is not UTF-8 are read as
+  U+FFFD, with jq's replacement boundaries (one replacement for a
+  complete but invalid sequence, and a sequence cut short by the end
+  of the string replaced whole). Previously both were kept as read.
+  The GNU differential test compares these cases against native
+  `jq`. Unreleased and absent from v0.0.10.
+
 - The built-in `jq` (and `yq`) now follows jq for
   `-C`/`--color-output` and `-M`/`--monochrome-output`: JSON output
   is coloured byte for byte as current native jq colours it
@@ -68,10 +76,7 @@ published version.
   around them. Previously `--seq` was accepted and
   changed nothing, and `halt_error` printed nothing. Known gaps:
   `--stream-errors` is accepted and changes nothing yet (jq emits stream-error values with `--stream`
-  or `--seq`), `--seq` does not reproduce jq's parsing depth limit,
-  a byte that is not UTF-8 inside a `--seq` string is kept as that
-  byte where jq writes U+FFFD, a lone low surrogate escape in a
-  `--seq` string is not turned into U+FFFD as jq does, and a missing
+  or `--seq`), `--seq` does not reproduce jq's parsing depth limit and a missing
   file in the middle of a `--seq` file list does not silently drop
   the values after it as jq can. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,

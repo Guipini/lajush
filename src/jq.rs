@@ -1335,28 +1335,164 @@ fn seq_separator(frame: Option<SeqFrame>) -> bool {
     matches!(frame, Some(SeqFrame::ArrSep)) || matches!(frame, Some(SeqFrame::ObjSep)) || matches!(frame, Some(SeqFrame::ObjColon(_)))
 }
 
-/// @param span: value bytes. @returns the span with each NUL and the token tail after it removed, as jq reads a number there.
+/// @param span: value bytes. @returns whether cleaning could change the span.
+fn seq_needs_clean(span: &[u8]) -> bool {
+    for byte in span {
+        if *byte == 0 || *byte >= 0x80 {
+            return true;
+        }
+    }
+    for window in span.windows(6) {
+        if window[0] == b'\\' && window[1] == b'u' && matches!(seq_hex(window, 2), Some(value) if (0xdc00..0xe000).contains(&value)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param span: value bytes. @param at: lead byte index. @param width: sequence width.
+/// @returns whether every byte after the lead is a UTF-8 continuation byte.
+fn seq_continuations(span: &[u8], at: usize, width: usize) -> bool {
+    for next in &span[at + 1..at + width] {
+        if !(0x80..0xc0).contains(next) {
+            return false;
+        }
+    }
+    true
+}
+
+/// @param span: value bytes. @param at: lead byte index. @param end: string content end. @param width: sequence width.
+/// @returns whether the decoded string remainder from the lead byte is shorter than the sequence width.
+fn seq_truncated(span: &[u8], at: usize, end: usize, width: usize) -> bool {
+    let mut decoded = 0;
+    let mut i = at;
+    while i < end && decoded < width {
+        if span[i] == b'\\' && i + 1 < end {
+            if span[i + 1] == b'u' {
+                let value = match seq_hex(span, i + 2) {
+                    Some(value) if i + 6 <= end => value,
+                    _ => return false,
+                };
+                if (0xd800..0xdc00).contains(&value)
+                    && i + 12 <= end
+                    && span[i + 6] == b'\\'
+                    && span[i + 7] == b'u'
+                    && matches!(seq_hex(span, i + 8), Some(low) if (0xdc00..0xe000).contains(&low))
+                {
+                    decoded += 4;
+                    i += 12;
+                } else {
+                    decoded += match value {
+                        0..=0x7f => 1,
+                        0x80..=0x7ff => 2,
+                        _ => 3,
+                    };
+                    i += 6;
+                }
+            } else {
+                decoded += 1;
+                i += 2;
+            }
+        } else {
+            decoded += 1;
+            i += 1;
+        }
+    }
+    decoded < width
+}
+
+/// @param span: value bytes. @returns the span as jq reads it: a NUL token tail removed, and a lone
+/// low surrogate or a byte sequence that is not UTF-8 in a string replaced by U+FFFD.
 fn seq_clean(span: &[u8]) -> Vec<u8> {
+    const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
     let mut out = Vec::with_capacity(span.len());
     let mut i = 0;
-    let mut string = false;
-    let mut escaped = false;
     while i < span.len() {
         let byte = span[i];
-        if string {
-            out.push(byte);
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                string = false;
+        if byte == b'"' {
+            let mut end = i + 1;
+            while end < span.len() {
+                match span[end] {
+                    b'\\' => end += 2,
+                    b'"' => break,
+                    _ => end += 1,
+                }
             }
+            let end = end.min(span.len());
+            out.push(b'"');
             i += 1;
-        } else if byte == b'"' {
-            string = true;
-            out.push(byte);
-            i += 1;
+            while i < end {
+                let byte = span[i];
+                if byte == b'\\' {
+                    if span.get(i + 1) == Some(&b'u')
+                        && let Some(value) = seq_hex(span, i + 2)
+                    {
+                        if (0xd800..0xdc00).contains(&value)
+                            && span.get(i + 6) == Some(&b'\\')
+                            && span.get(i + 7) == Some(&b'u')
+                            && matches!(seq_hex(span, i + 8), Some(low) if (0xdc00..0xe000).contains(&low))
+                        {
+                            out.extend_from_slice(&span[i..i + 12]);
+                            i += 12;
+                            continue;
+                        }
+                        if (0xdc00..0xe000).contains(&value) {
+                            out.extend_from_slice(b"\\ufffd");
+                            i += 6;
+                            continue;
+                        }
+                    }
+                    let take = if i + 1 < end { 2 } else { 1 };
+                    out.extend_from_slice(&span[i..i + take]);
+                    i += take;
+                } else if byte < 0x80 {
+                    out.push(byte);
+                    i += 1;
+                } else {
+                    let width = match byte {
+                        0xc2..=0xdf => 2,
+                        0xe0..=0xef => 3,
+                        0xf0..=0xf4 => 4,
+                        _ => 0,
+                    };
+                    if width == 0 {
+                        out.extend_from_slice(REPLACEMENT);
+                        i += 1;
+                    } else if seq_truncated(span, i, end, width) {
+                        out.extend_from_slice(REPLACEMENT);
+                        i = end;
+                    } else if seq_continuations(span, i, width) {
+                        let mut point = u32::from(byte & (0x7f >> width));
+                        for next in &span[i + 1..i + width] {
+                            point = (point << 6) | u32::from(next & 0x3f);
+                        }
+                        let least = match width {
+                            2 => 0x80,
+                            3 => 0x800,
+                            _ => 0x10000,
+                        };
+                        if point >= least && point <= 0x10ffff && !(0xd800..0xe000).contains(&point) {
+                            out.extend_from_slice(&span[i..i + width]);
+                        } else {
+                            out.extend_from_slice(REPLACEMENT);
+                        }
+                        i += width;
+                    } else {
+                        let mut take = 1;
+                        while take < width && (0x80..0xc0).contains(&span[i + take]) {
+                            take += 1;
+                        }
+                        out.extend_from_slice(REPLACEMENT);
+                        i += take;
+                    }
+                }
+            }
+            if end < span.len() {
+                out.push(b'"');
+                i = end + 1;
+            } else {
+                i = end;
+            }
         } else if byte == 0 {
             while i < span.len() && !b" \t\r\n\x1e[]{},:\"".contains(&span[i]) {
                 i += 1;
@@ -1385,7 +1521,7 @@ fn seq_place(
             if let Some(from) = start.take() {
                 let span = &data[from..end];
                 let cleaned;
-                let span = if span.contains(&0) {
+                let span = if seq_needs_clean(span) {
                     cleaned = seq_clean(span);
                     &cleaned[..]
                 } else {
@@ -2582,6 +2718,41 @@ mod tests {
         assert_eq!(values, ["6"]);
         assert_eq!(errors.len(), 50_000);
         assert_eq!(errors[49_999], "ignoring parse error: Invalid numeric literal at line 50001, column 0 (need RS to resync)");
+    }
+
+    #[test]
+    fn seq_utf8_and_lone_low_surrogate_follow_jq() {
+        let (values, errors) = seq(b"\x1e\"\\udc00\"\n\x1e{\"k\\udfff\":1}\n\x1e\"\\ud83d\\ude00\"\n");
+        assert_eq!(values, ["\"\u{fffd}\"", "{\"k\u{fffd}\":1}", "\"\u{1f600}\""]);
+        assert!(errors.is_empty(), "{errors:?}");
+        let (values, errors) = seq(
+            b"\x1e\"a\xffb\"\n\x1e\"\xc3(\"\n\x1e\"\xed\xa0\x80\"\n\x1e\"\xc0\xaf\"\n\x1e\"\xe2\x82\"\n\x1e\"\xf0\x9f(\"\n\x1e\"\xc3\xa9\"\n",
+        );
+        assert_eq!(
+            values,
+            ["\"a\u{fffd}b\"", "\"\u{fffd}(\"", "\"\u{fffd}\"", "\"\u{fffd}\u{fffd}\"", "\"\u{fffd}\"", "\"\u{fffd}\"", "\"\u{e9}\""]
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let (values, errors) = seq(
+            b"\x1e\"\xe2\\n\"\n\x1e\"\xf0\x9f\\n\"\n\x1e\"\xf0\\u00e9\"\n\x1e\"\xf0\\na\"\n\x1e\"\xf0\\nab\"\n\x1e\"\xe2\\u00e9\"\n\x1e\"\xc2\\n\"\n\x1e\"\xf0\\udc00\"\n",
+        );
+        assert_eq!(
+            values,
+            [
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\\nab\"",
+                "\"\u{fffd}\u{e9}\"",
+                "\"\u{fffd}\\n\"",
+                "\"\u{fffd}\u{fffd}\""
+            ]
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let (values, errors) = seq(b"\x1e\"\xf0\\u0041\"\n\x1e\"\xf0\\u0800\"\n\x1e\"\xf0\\ud83d\\ude00\"\n\x1e\"\xe2\\\\\"\n");
+        assert_eq!(values, ["\"\u{fffd}\"", "\"\u{fffd}\u{800}\"", "\"\u{fffd}\u{1f600}\"", "\"\u{fffd}\""]);
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
