@@ -4506,11 +4506,8 @@ fn jq_answers_as_jq_does() {
 }
 
 
-/// `jq --seq --stream-errors` stage 1: the located input queue behind
-/// `input`, `inputs`, `input_filename` and `input_line_number`, carrying
-/// the `--seq` values until the stream generator lands. Outside that
-/// mode nothing changes: the filters stay undefined and `--stream`
-/// stays unknown in every combination.
+/// `jq --seq --stream-errors` stage 1: located input queue carrying `--seq` values.
+/// Outside that mode nothing changes; `--stream` stays unknown in every combination.
 #[test]
 fn jq_stream_errors_input_queue() {
     let d = command_fixtures("jq");
@@ -4567,6 +4564,7 @@ fn jq_stream_errors_input_queue() {
         ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
         ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
     ];
+    // @param c: command. @param out: stdout. @param err: stderr. @param code: exit status.
     let rows: Vec<(&str, &str, &str, i32)> = cases.iter().map(|(c, out, err, code)| (c.as_str(), out.as_str(), *err, *code)).collect();
     let bad = outcomes_differ(&d, &rows);
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));

@@ -2449,6 +2449,7 @@ Options:\n\
   -a, --ascii-output        output strings by only ASCII characters\n\
       --unbuffered          flush output stream after each output\n\
       --seq                 parse input/output as application/json-seq\n\
+      --stream-errors       with --seq, provide input, inputs and input location\n\
   -C, --color-output        colorize JSON output\n\
   -M, --monochrome-output   disable colored output\n\
   -S, --sort-keys           sort keys of objects on output\n\
@@ -3227,6 +3228,7 @@ mod tests {
         assert!(parse(&["--stream", "--stream-errors", "."]).is_err());
         let yaml = super::Options { seq: true, stream_errors: true, yaml: true, ..super::Options::default() };
         assert!(!super::stream_mode(&yaml));
+        assert!(super::HELP.contains("--stream-errors"));
     }
 
     #[test]
