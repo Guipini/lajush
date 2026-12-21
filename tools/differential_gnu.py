@@ -236,6 +236,7 @@ JQ_CASES = [
     ["jq", "--seq", "-R", "-c", ".", "seq.json"],
     ["jq", "--seq", "-R", "-s", ".", "txt.txt"],
     ["jq", "--seq", "-c", ".", "seqnul.json"],
+    ["jq", "--seq", "-c", ".", "sequtf8.json"],
     ["jq", "--seq", "-c", '.,error("x")', "seqrun.json"],
     ["jq", "--seq", "-c", '.,error("x")', "seqrun2.json"],
     ["jq", "--seq", "-c", ".,halt", "seqrun.json"],
@@ -539,6 +540,7 @@ def fixtures(folder):
     Path(folder, "seqeof4.json").write_bytes(b'\x1e1')
     Path(folder, "seqeof5.json").write_bytes(b'\x1etrue')
     Path(folder, "seqnul.json").write_bytes(b"\x1e1\x002\n\x1e[1\x00,2]\n\x1e1\x00 2\n")
+    Path(folder, "sequtf8.json").write_bytes(b'\x1e"\\udc00"\n\x1e{"k\\udfff":1}\n\x1e"a\xffb"\n\x1e"\xc3("\n\x1e"\xed\xa0\x80"\n\x1e"\xc0\xaf"\n\x1e"\xe2\x82"\n\x1e"\xf0\x9f("\n')
     Path(folder, "seqrun.json").write_bytes(b"\x1ebad\n\x1e6\n")
     Path(folder, "seqrun2.json").write_bytes(b"\x1e6\n\x1ebad\n")
     Path(folder, "seqrun3.json").write_bytes(b"\x1e6\n\x1e7\n\x1ebad\n\x1e8\n")
