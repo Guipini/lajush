@@ -3343,8 +3343,10 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         waiting.push_back(QueuedInput { index, value, filename, line });
     }
     let track_file_reads = tail.is_some();
+    // @param tail: terminal location and pending pauses in the stream.
+    let make_file_errors = |tail| Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail });
     let queue = InputQueue {
-        file_errors: tail.map(|tail| Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail })),
+        file_errors: tail.map(make_file_errors),
         waiting,
         total,
         filename: None,
