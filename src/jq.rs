@@ -1,6 +1,9 @@
 //! `jq`: filters JSON as jq does, with the jaq crates (see
 //! `docs/commands.md` for the options and exit statuses).
 
+mod stream_parse;
+mod stream_reads;
+
 use std::io::Write;
 
 use jaq_core::load::{Arena, File, Loader};
@@ -870,6 +873,14 @@ struct QueuedInput {
     line: usize,
 }
 
+/// File errors for a streaming top-level invocation, in the order its reads encounter them.
+struct StreamFileErrors {
+    tail: stream_reads::Tail,
+    items: Failures,
+    next: usize,
+    status: u8,
+}
+
 /// Located inputs not yet consumed, the location last read, and the end location.
 struct InputQueue {
     waiting: std::collections::VecDeque<QueuedInput>,
@@ -880,6 +891,7 @@ struct InputQueue {
     end_line: usize,
     end_seen: bool,
     slurp: bool,
+    file_errors: Option<Box<StreamFileErrors>>,
 }
 
 thread_local! {
@@ -929,8 +941,34 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
     let pop = |slot: &std::cell::RefCell<Option<InputQueue>>| {
         let mut slot = slot.borrow_mut();
         let queue = slot.as_mut()?;
+        if let Some(errors) = queue.file_errors.as_mut() {
+            let index = match queue.waiting.front() {
+                Some(item) => item.index,
+                None => queue.total.saturating_add(usize::from(queue.end_seen)),
+            };
+            if matches!(errors.items.get(errors.next), Some((position, _, _)) if *position <= index) {
+                // @param sink: diagnostic sink for this filter.
+                let report = |sink: &mut Option<SideSink>| {
+                    if let Some(sink) = sink
+                        && let Some(err) = sink.err.as_mut()
+                    {
+                        print_failures(err.as_mut(), &errors.items, &mut errors.next, index, &mut errors.status);
+                    }
+                };
+                SIDE_SINK.with_borrow_mut(report);
+            }
+        }
         let Some(next) = queue.waiting.pop_front() else {
-            if queue.slurp || queue.end_seen {
+            if let Some(errors) = queue.file_errors.as_ref() {
+                if queue.end_seen {
+                    queue.filename = errors.tail.repeat.0.clone();
+                    queue.line = errors.tail.repeat.1;
+                } else {
+                    queue.filename = queue.end_filename.clone();
+                    queue.line = queue.end_line;
+                    queue.end_seen = true;
+                }
+            } else if queue.slurp || queue.end_seen {
                 queue.filename = None;
                 queue.line = 0;
             } else {
@@ -942,6 +980,12 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
         };
         queue.filename = next.filename.clone();
         queue.line = next.line;
+        if let Some(errors) = queue.file_errors.as_mut()
+            && errors.tail.pauses.front() == Some(&next.index)
+        {
+            errors.tail.pauses.pop_front();
+            return None;
+        }
         let shown = match &next.filename {
             Some(name) => format!("{name}:{}", next.line),
             None => "<unknown>".to_owned(),
@@ -949,6 +993,16 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
         Some((next.index, next.value, shown))
     };
     INPUT_QUEUE.with(pop)
+}
+
+/// @returns the status of file errors actually encountered by the streaming filter.
+fn queued_file_status() -> u8 {
+    // @param queue: current filter input queue.
+    let status = |queue: &Option<InputQueue>| match queue {
+        Some(InputQueue { file_errors: Some(errors), .. }) => errors.status,
+        _ => 0,
+    };
+    INPUT_QUEUE.with_borrow(status)
 }
 
 /// @returns the next queued value for `input` / `inputs`, recording its location.
@@ -1325,13 +1379,19 @@ fn sorted_before(sorted: &[usize], bound: usize) -> usize {
 }
 
 /// @param lines: newline indexes in the input. @param pos: index just past the error.
-/// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
-fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
+/// @param what: error text. @param resync: add jq's resync note. @returns the error text with its place.
+fn seq_message(lines: &[usize], pos: usize, what: &str, resync: bool) -> String {
     let before = sorted_before(lines, pos);
     let line = before + 1;
     let column = if before == 0 { pos } else { pos - lines[before - 1] - 1 };
     let note = if resync { " (need RS to resync)" } else { "" };
-    errors.push((pos, format!("ignoring parse error: {what} at line {line}, column {column}{note}")));
+    format!("{what} at line {line}, column {column}{note}")
+}
+
+/// @param lines: newline indexes in the input. @param pos: index just past the error.
+/// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
+fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
+    errors.push((pos, format!("ignoring parse error: {}", seq_message(lines, pos, what, resync))));
 }
 
 /// @param stack: open containers. @param start: top-level value start.
@@ -2218,16 +2278,16 @@ fn args_value(o: &Options) -> Val {
     Val::obj(args)
 }
 
-/// @param io: streams. @param failures: failures by preceding value count. @param at: next failure.
+/// @param err: diagnostic writer. @param failures: failures by preceding value count. @param at: next failure.
 /// @param upto: print failures preceding at most this many values. @param status: first failure status.
-fn print_failures(io: &mut Io, failures: &Failures, at: &mut usize, upto: usize, status: &mut u8) {
+fn print_failures(err: &mut dyn Write, failures: &Failures, at: &mut usize, upto: usize, status: &mut u8) {
     while *at < failures.len() && failures[*at].0 <= upto {
         let (_, message, code) = &failures[*at];
         if *status == 0 {
             *status = *code;
         }
         if !message.is_empty() {
-            let _ = writeln!(io.err, "jq: {message}");
+            let _ = writeln!(err, "jq: {message}");
         }
         *at += 1;
     }
@@ -2241,15 +2301,17 @@ fn usage(io: &mut Io, message: &str) -> u8 {
     2
 }
 
-/// Located values, failures by preceding count, and the end location past the last value.
-type LocatedInputs = (Vec<(Val, String)>, Failures, (Option<String>, usize));
+/// An input filename and its current line.
+type InputEnd = (Option<String>, usize);
+/// Located values, failures by logical read, first EOF location and optional stream-read continuation state.
+type LocatedInputs = (Vec<(Val, String)>, Failures, InputEnd, Option<stream_reads::Tail>);
 
 /// @param io: streams and files. @param o: parsed options. @returns located inputs.
 fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let mut failures: Failures = Vec::new();
     let mut values: Vec<(Val, String)> = Vec::new();
     if o.null_input && !stream_mode(o) {
-        return (vec![(Val::Null, "<unknown>".to_owned())], failures, (None, 0));
+        return (vec![(Val::Null, "<unknown>".to_owned())], failures, (None, 0), None);
     }
     let mut end = (None, 0);
     let names: Vec<String> = if o.files.is_empty() { vec!["-".to_owned()] } else { o.files.clone() };
@@ -2258,21 +2320,28 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let seq_json = o.seq && !o.raw_input && !o.yaml;
     let mut stream: Vec<u8> = Vec::new();
     let mut marks: Vec<(usize, String, u8)> = Vec::new();
+    let track_reads = stream_mode(o);
+    let mut file_reads = Vec::new();
     let mut segments: Vec<(usize, String)> = Vec::new();
     let mut raw_last = "<unknown>".to_owned();
-    for name in &names {
+    for (name_at, name) in names.iter().enumerate() {
         let data = match io.read_all(name) {
             Ok(data) => data,
             Err(e) => {
                 let text = os_error_text(&e);
                 let message = if name == "-" && o.files.is_empty() {
                     format!("<stdin>: {text}")
+                } else if text == "Is a directory" && seq_json && name_at + 1 == names.len() {
+                    String::new()
                 } else if text == "Is a directory" {
                     "error: Is a directory".to_owned()
                 } else {
                     format!("error: Could not open file {name}: {text}")
                 };
                 if seq_json {
+                    if track_reads {
+                        file_reads.push(stream_reads::FileRead { end: stream.len(), error: Some((marks.len(), text == "Is a directory")) });
+                    }
                     marks.push((stream.len(), message, 2));
                 } else {
                     failures.push((values.len(), message, 2));
@@ -2286,6 +2355,9 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             end = (Some(shown.clone()), 0);
             segments.push((stream.len(), shown));
             stream.extend_from_slice(&data);
+            if track_reads {
+                file_reads.push(stream_reads::FileRead { end: stream.len(), error: None });
+            }
             continue;
         }
         if o.raw_input {
@@ -2340,25 +2412,29 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
         }
     }
     if seq_json {
-        let (read, errors) = seq_parse(&stream);
         let mut lines = Vec::new();
         for (index, byte) in stream.iter().enumerate() {
             if *byte == 10 {
                 lines.push(index);
             }
         }
+        if stream_mode(o) {
+            let parsed = stream_parse::parse(&stream, &lines);
+            return stream_reads::locate(&stream, &names, &file_reads, &marks, parsed, o.slurp);
+        }
+        let (read, errors) = seq_parse(&stream);
         let mut ends = Vec::new();
         let mut segment_at = 0;
         let mut from = 0;
         let mut shown = "<stdin>";
-        for (end, value) in read {
-            ends.push(end);
-            while segment_at < segments.len() && segments[segment_at].0 < end {
+        for (at, value) in read {
+            ends.push(at);
+            while segment_at < segments.len() && segments[segment_at].0 < at {
                 from = segments[segment_at].0;
                 shown = segments[segment_at].1.as_str();
                 segment_at += 1;
             }
-            let line = sorted_before(&lines, end) - sorted_before(&lines, from) + 1;
+            let line = sorted_before(&lines, at) - sorted_before(&lines, from) + 1;
             values.push((value, format!("{shown}:{line}")));
         }
         if let Some((_, shown)) = values.last()
@@ -2376,9 +2452,6 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             } else {
                 let error = &errors[e];
                 e += 1;
-                if stream_mode(o) {
-                    continue;
-                }
                 (error.0, error.1.clone(), 0)
             };
             let before = sorted_before(&ends, pos + 1);
@@ -2401,7 +2474,7 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             }
         }
         if parse_code {
-            return (Vec::new(), failures, end);
+            return (Vec::new(), failures, end, None);
         }
         let mut shown = "<unknown>".to_owned();
         let mut items = Vec::new();
@@ -2410,9 +2483,9 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             items.push(value);
         }
         let slurped: Val = items.into_iter().collect();
-        return (vec![(slurped, shown)], failures, end);
+        return (vec![(slurped, shown)], failures, end, None);
     }
-    (values, failures, end)
+    (values, failures, end, None)
 }
 
 /// @param error: jaq parse error. @param data: input bytes. @param lines_before: newlines in earlier files.
@@ -2483,7 +2556,7 @@ Options:\n\
   -a, --ascii-output        output strings by only ASCII characters\n\
       --unbuffered          flush output stream after each output\n\
       --seq                 parse input/output as application/json-seq\n\
-      --stream-errors       with --seq, provide input, inputs and input location\n\
+      --stream-errors       with --seq, read stream values and errors as inputs\n\
   -C, --color-output        colorize JSON output\n\
   -M, --monochrome-output   disable colored output\n\
   -S, --sort-keys           sort keys of objects on output\n\
@@ -2650,7 +2723,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             return 3;
         }
     };
-    let (values, input_failures, end) = inputs(io, &o);
+    let (values, mut input_failures, end, tail) = inputs(io, &o);
     let flat = o.compact;
     let pp = jaq_json::write::Pp {
         indent: if flat { None } else { Some(o.indent.clone().unwrap_or_else(|| "  ".to_owned())) },
@@ -2681,7 +2754,11 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         let (filename, line) = split_location(&shown);
         waiting.push_back(QueuedInput { index, value, filename, line });
     }
+    let track_file_reads = tail.is_some();
+    // @param tail: terminal location and pending pauses in the stream.
+    let make_file_errors = |tail| Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail });
     let queue = InputQueue {
+        file_errors: tail.map(make_file_errors),
         waiting,
         total,
         filename: None,
@@ -2699,11 +2776,19 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
             Some((0, Val::Null, "<unknown>".to_owned()))
         } else if o.null_input && stream {
             None
+        } else if track_file_reads {
+            if queued_file_status() != 0 {
+                break;
+            }
+            lend_err(io);
+            let value = pop_queued_current();
+            reclaim_err(io);
+            value
         } else {
             pop_queued_current()
         };
         let Some((at, input, shown)) = current else { break };
-        print_failures(io, &input_failures, &mut failure_at, at, &mut failure_status);
+        print_failures(io.err.as_mut(), &input_failures, &mut failure_at, at, &mut failure_status);
         let mut failed = false;
         let ctx = Ctx::<data::JustLut<Val>>::new(&filter.lut, Vars::new(vars.clone()));
         lend_err(io);
@@ -2747,6 +2832,12 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
                                 other => {
                                     let _ = writeln!(io.err, "{}", compact_json(&print_ready(other)));
                                 }
+                            }
+                        }
+                        if track_file_reads {
+                            let status = queued_file_status();
+                            if status != 0 {
+                                return status;
                             }
                         }
                         return exn.get_halt().map_or(5, |code| u8::try_from(code).unwrap_or(5));
@@ -2799,10 +2890,16 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
         runtime = failed;
         let next = queued_next_index();
         if next > 0 {
-            print_failures(io, &input_failures, &mut failure_at, next - 1, &mut failure_status);
+            print_failures(io.err.as_mut(), &input_failures, &mut failure_at, next - 1, &mut failure_status);
         }
     }
-    print_failures(io, &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
+    print_failures(io.err.as_mut(), &input_failures, &mut failure_at, usize::MAX, &mut failure_status);
+    if track_file_reads {
+        let status = queued_file_status();
+        if status != 0 {
+            return status;
+        }
+    }
     if failure_status != 0 {
         return failure_status;
     }
@@ -3276,6 +3373,105 @@ mod tests {
         assert!(super::HELP.contains("--stream-errors"));
     }
 
+    /// @param data: json-seq input. @returns compact stream events.
+    fn stream(data: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        for (index, byte) in data.iter().enumerate() {
+            if *byte == b'\n' {
+                lines.push(index);
+            }
+        }
+        let mut shown = Vec::new();
+        for (_, event) in &super::stream_parse::parse(data, &lines).values {
+            shown.push(super::compact_json(event));
+        }
+        shown
+    }
+
+    #[test]
+    fn stream_parse_emits_leaves_closers_and_errors() {
+        let events = stream(b"\x1e{\"a\":[1,2]}\n\x1e[]\n\x1e{\"a\":{}}\n");
+        assert_eq!(events, ["[[\"a\",0],1]", "[[\"a\",1],2]", "[[\"a\",1]]", "[[\"a\"]]", "[[],[]]", "[[\"a\"],{}]", "[[\"a\"]]"]);
+        let events = stream(b"\x1e[[1],[2]]\n\x1e{\"a\":1,\"a\":2}\n");
+        assert_eq!(events, ["[[0,0],1]", "[[0,0]]", "[[1,0],2]", "[[1,0]]", "[[1]]", "[[\"a\"],1]", "[[\"a\"],2]", "[[\"a\"]]"]);
+        let events = stream(b"\x1e{\"a\":[1,n]}\n\x1e2\n");
+        assert_eq!(
+            events,
+            [
+                "[[\"a\",0],1]",
+                "[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]",
+                "[\"Unmatched '}' at the top-level at line 1, column 12 (need RS to resync)\",[]]",
+                "[[],2]"
+            ]
+        );
+        let events = stream(b"");
+        assert_eq!(events, ["[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]"]);
+        let events = stream(b"\x1e[1,");
+        assert_eq!(events, ["[[0],1]", "[\"Unfinished JSON term at EOF at line 1, column 4\",[1]]"]);
+        let events = stream(b"\x1e[1,\n\x1e2\n");
+        assert_eq!(events, ["[[0],1]", "[\"Truncated value at line 2, column 1\",[1]]", "[[],2]"]);
+    }
+
+    #[test]
+    fn stream_parse_pending_leaf_and_frame_matrix() {
+        let events = stream(b"\x1e[1}\n\x1e[1 }\n\x1e{\"a\":1:2}\n\x1e{\"a\":\"x\":2}\n");
+        assert_eq!(
+            events,
+            [
+                "[\"Unmatched '}' in the middle of an array at line 1, column 4 (need RS to resync)\",[0]]",
+                "[\"Unmatched '}' in the middle of an array at line 2, column 5 (need RS to resync)\",[0]]",
+                "[\"Object keys must be strings at line 3, column 8 (need RS to resync)\",[\"a\"]]",
+                "[\"Unmatched '}' at the top-level at line 3, column 10 (need RS to resync)\",[]]",
+                "[[\"x\"],2]",
+                "[[\"x\"]]"
+            ]
+        );
+        let events = stream(b"\x1e{[1]}\n\x1e{\"a\":1,[1]}\n\x1e{\"a\":}\n\x1e[1,}\n\x1e{\"a\":1,]\n");
+        assert_eq!(
+            events,
+            [
+                "[\"Expected string key after '{', not '[' at line 1, column 3 (need RS to resync)\",[null]]",
+                "[\"Unmatched ']' at the top-level at line 1, column 5 (need RS to resync)\",[]]",
+                "[\"Unmatched '}' at the top-level at line 1, column 6 (need RS to resync)\",[]]",
+                "[[\"a\"],1]",
+                "[\"Expected string key after ',' in object, not '[' at line 2, column 9 (need RS to resync)\",[null]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 11 (need RS to resync)\",[]]",
+                "[\"Unmatched '}' at the top-level at line 2, column 12 (need RS to resync)\",[]]",
+                "[\"Missing value in key:value pair at line 3, column 7 (need RS to resync)\",[\"a\"]]",
+                "[[0],1]",
+                "[\"Expected another key:value pair at line 4, column 5 (need RS to resync)\",[1]]",
+                "[[\"a\"],1]",
+                "[\"Expected another array element at line 5, column 9 (need RS to resync)\",[null]]"
+            ]
+        );
+        let events = stream(b"\x1e[[1] [2]]\n\x1e[1 [2]]\n");
+        assert_eq!(
+            events,
+            [
+                "[[0,0],1]",
+                "[[0,0]]",
+                "[[0,0],2]",
+                "[[0,0]]",
+                "[[0]]",
+                "[\"Expected a separator between values at line 2, column 5 (need RS to resync)\",[0]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 7 (need RS to resync)\",[]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 8 (need RS to resync)\",[]]"
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_parse_deep_and_loose_leaves() {
+        let mut data = vec![0x1e];
+        data.extend(std::iter::repeat_n(b'[', 1000));
+        data.push(b'1');
+        data.extend(std::iter::repeat_n(b']', 1000));
+        data.push(b'\n');
+        assert_eq!(stream(&data).len(), 1001);
+        let events = stream(b"\x1e01\n\x1e-.5\n\x1eNaN\n\x1e\"\\udc00\"\n\x1e{\"\xff\":1}\n");
+        assert_eq!(events, ["[[],1]", "[[],-0.5]", "[[],NaN]", "[[],\"\u{fffd}\"]", "[[\"\u{fffd}\"],1]", "[[\"\u{fffd}\"]]"]);
+    }
+
     #[test]
     fn input_queue_takes_located_values_in_order() {
         let mut waiting = std::collections::VecDeque::new();
@@ -3285,6 +3481,7 @@ mod tests {
             waiting.push_back(super::QueuedInput { index, value, filename, line });
         }
         let queue = super::InputQueue {
+            file_errors: None,
             waiting,
             total: 3,
             filename: None,
@@ -3320,6 +3517,7 @@ mod tests {
         let (filename, line) = super::split_location("<stdin>:2");
         waiting.push_back(super::QueuedInput { index: 0, value: jaq_json::Val::from(1usize), filename, line });
         let queue = super::InputQueue {
+            file_errors: None,
             waiting,
             total: 1,
             filename: None,
@@ -3347,7 +3545,17 @@ mod tests {
             let (filename, line) = super::split_location(shown);
             let mut waiting = std::collections::VecDeque::new();
             waiting.push_back(super::QueuedInput { index: 0, value: jaq_json::Val::from(7usize), filename, line });
-            super::InputQueue { waiting, total: 1, filename: None, line: 0, end_filename: None, end_line: 0, end_seen: false, slurp: false }
+            super::InputQueue {
+                file_errors: None,
+                waiting,
+                total: 1,
+                filename: None,
+                line: 0,
+                end_filename: None,
+                end_line: 0,
+                end_seen: false,
+                slurp: false,
+            }
         }
         let guard = super::InputQueueGuard(super::set_input_queue(Some(one("a.json:2"))));
         assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(7usize)));

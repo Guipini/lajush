@@ -2,6 +2,7 @@
 
 import argparse
 import os
+import random
 import re
 import select
 import signal
@@ -358,6 +359,29 @@ JQ_CASES = [
     ["jq", "-R", "-c", ".|debug", "txt.txt"],
     ["jq", "-n", "(range(5)|stderr|empty),99"],
 ]
+JQ_STREAM_CASES = [
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json"],
+    ["jq", "--seq", "--stream-errors", ".", "seq.json"],
+    ["jq", "--seq", "--stream-errors", "-s", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqtrunc.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqrec.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqesc.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof2.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof3.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof4.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "empty.txt"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqnul.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "sequtf8.json"],
+    ["jq", "--seq", "--stream-errors", "-n", "-c", "[inputs]", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", "[input_filename,input_line_number,.]", "seq.json", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "missing", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "tree", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "tree"],
+    ["jq", "--seq", "--stream-errors", "-c", 'if (.[0]|type)=="string" then error("x") else . end', "seqbad.json"],
+]
 JQ_ENV_CASES = [
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", '{k:[null,false,true,1,"s"]}']),
     ({"JQ_COLORS": "1;31"}, ["jq", "-C", "-n", "[null,true]"]),
@@ -454,6 +478,18 @@ RG_CASES = [
     ["rg", "-m1", "hello", "treebin"],
     ["rg", "-c", "-q", "hello", "txt.txt"],
     ["rg", "--colors", "path:fg:boguscolor", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:300", "hello", "txt.txt"],
+    ["rg", "--colors", "path:bg:0xgg", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:1,2", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:1,2,300", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg:", "hello", "txt.txt"],
+    ["rg", "--colors", "path:style:loud", "hello", "txt.txt"],
+    ["rg", "--colors", "file:fg:red", "hello", "txt.txt"],
+    ["rg", "--colors", "path:ink:red", "hello", "txt.txt"],
+    ["rg", "--colors", "path", "hello", "txt.txt"],
+    ["rg", "--colors", "path:fg", "hello", "txt.txt"],
+    ["rg", "--colors", "path:NONE", "hello", "txt.txt"],
+    ["rg", "--colors", "PATH:FG:Red", "hello", "txt.txt"],
     ["rg", "--c", "hello", "txt.txt"],
     ["rg", "-q", "-c", "hello", "missing"],
 ]
@@ -589,14 +625,13 @@ def compare(lajush, argv, cwd, stdin=b"", sort_lines=False, normalise_location=F
     return None
 
 
-def compare_env(lajush, env, argv, cwd):
-    """@param lajush: binary. @param env: environment. @param argv: native command. @param cwd: folder. @returns failure text or None."""
-    import os
+def compare_env(lajush, env, argv, cwd, native_tool=None):
+    """@param lajush: binary. @param env: environment. @param argv: native command. @param cwd: folder. @param native_tool: binary to run natively in place of argv[0]. @returns failure text or None."""
     native_env = dict(os.environ)
     native_env.pop("JQ_COLORS", None)
     native_env.pop("NO_COLOR", None)
     native_env.update(env)
-    done = subprocess.run(argv, cwd=cwd, capture_output=True, timeout=60, env=native_env)
+    done = subprocess.run([native_tool or argv[0], *argv[1:]], cwd=cwd, capture_output=True, timeout=60, env=native_env)
     native = done.returncode, done.stdout, done.stderr
     prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
     command = prefix + " " + " ".join(shlex.quote(word) for word in argv)
@@ -604,6 +639,59 @@ def compare_env(lajush, env, argv, cwd):
     if native != ours:
         return f"{command}: native {native!r} vs lajush {ours!r}"
     return None
+
+
+STREAM_TOKENS = [
+    b"\x1e", b"\x1e", b"[", b"]", b"{", b"}", b",", b":", b" ", b"\n", b"\t", b'"a"', b'"b"', b'""', b"1", b"-2.5", b"01",
+    b"null", b"true", b"false", b"nan", b"n", b"nu", b'"x', b'"nu', b'"\\u00e9"', b'"\\udc00"', b'"\\u12\\"34"', b'"\\q"',
+    b"\xef\xbb\xbf", b"\xc3", b"\xed\xa0\x80", b"x" * 4200, b" " * 4095,
+]
+STREAM_FILTERS = [
+    ["."], ["-n", "."], ["-n", "[inputs]"], ["-s", "."], ["[.,input_line_number,input_filename]"], ["[.,input]"],
+    ["-n", "[inputs,input_line_number,input_filename]"], ["-n", "[input,input_line_number,input]"],
+    ["-s", "[.,inputs,input_line_number,input_filename]"], ["-n", "-s", "[inputs,input_line_number]"],
+]
+
+
+def stream_value(source, depth=0):
+    """@param source: random source. @param depth: nesting so far. @returns JSON text, duplicate keys included."""
+    roll = source.random()
+    if depth > 3 or roll < 0.45:
+        return source.choice([b"1", b'"s"', b"null", b"true", b"-3e2", b'""'])
+    items = [stream_value(source, depth + 1) for _ in range(source.randrange(4))]
+    if roll < 0.72:
+        return b"[" + b",".join(items) + b"]"
+    return b"{" + b",".join(source.choice([b'"a"', b'"b"']) + b":" + item for item in items) + b"}"
+
+
+def stream_input(source):
+    """@param source: random source. @returns records with up to two edits, or loose tokens."""
+    if source.random() < 0.5:
+        return b"\x1e" * source.randrange(2) + b"".join(source.choice(STREAM_TOKENS) for _ in range(source.randrange(1, 16)))
+    text = b"".join(b"\x1e" + stream_value(source) + source.choice([b"\n", b" \n", b""]) for _ in range(source.randrange(1, 5)))
+    for _ in range(source.randrange(3)):
+        at = source.randrange(len(text) + 1)
+        text = text[:at] + source.choice([b"", source.choice(STREAM_TOKENS)]) + text[at + source.randrange(2):]
+    return text
+
+
+def check_generated_streams(lajush, cwd, stream_jq, count=300):
+    """@param lajush: binary. @param cwd: folder. @param stream_jq: native jq 1.7. @param count: generated inputs; jq 1.7 drops a last line without a newline, so each ends with one. @returns failure texts."""
+    source = random.Random(1719)
+    failures = []
+    names = ["gen0.json", "gen1.json"]
+    for index in range(count):
+        files = names[:source.choice([1, 1, 1, 2])]
+        for name in files:
+            Path(cwd, name).write_bytes(stream_input(source) + (b"\n" if name == files[-1] else b""))
+        if index % 5 == 0:
+            files.insert(source.randrange(len(files) + 1), "missing.json")
+        argv = ["jq", "--seq", "--stream-errors", "-c", *source.choice(STREAM_FILTERS), *files]
+        failure = compare_env(lajush, {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, argv, cwd, stream_jq)
+        if failure:
+            inputs = [Path(cwd, name).read_bytes() for name in files if name in names]
+            failures.append(f"generated stream {index} {inputs!r}: {failure}")
+    return failures
 
 
 def check_exact(lajush, argv, cwd, status, stdout, stderr):
@@ -704,6 +792,7 @@ def main(argv=None):
     """@param argv: arguments or None for sys.argv. @returns exit status."""
     parser = argparse.ArgumentParser(description="Differential test against native grep/jq/rg/awk")
     parser.add_argument("--lajush", required=True)
+    parser.add_argument("--stream-jq", help="native jq 1.7 for the --seq --stream-errors cases, when the jq on PATH is newer")
     args = parser.parse_args(argv)
     lajush = str(Path(args.lajush).resolve())
     failures = []
@@ -723,6 +812,19 @@ def main(argv=None):
         failure = compare(lajush, ["jq", "-c", '.,error("x")', "plainrun.json"], cwd, normalise_location=True)
         if failure:
             failures.append(failure)
+        stream_jq = str(Path(args.stream_jq).resolve()) if args.stream_jq else shutil.which("jq")
+        if stream_jq is not None:
+            version = run([stream_jq, "--version"], cwd)[1].decode().strip()
+            if version in ("jq-1.7", "jq-1.7.1"):
+                for argv in JQ_STREAM_CASES:
+                    failure = compare_env(lajush, {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, argv, cwd, stream_jq)
+                    if failure:
+                        failures.append(failure)
+                failures.extend(check_generated_streams(lajush, cwd, stream_jq))
+            elif args.stream_jq:
+                failures.append(f"--stream-jq {stream_jq} is {version or 'unknown'}, not jq 1.7")
+            else:
+                print(f"SKIP jq stream differential: native {version or 'unknown'} is not jq 1.7")
         for env, argv in JQ_ENV_CASES:
             if shutil.which("jq") is not None:
                 failure = compare_env(lajush, env, argv, cwd)

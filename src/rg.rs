@@ -420,6 +420,58 @@ enum Case {
     Smart,
 }
 
+/// @param code: one number of an ansi256 or RGB colour. @returns whether it fits in a byte, decimal or `0x` hex.
+fn color_byte(code: &str) -> bool {
+    match code.strip_prefix("0x") {
+        Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
+        None => code.parse::<u8>().is_ok(),
+    }
+}
+
+/// @param color: colour of a `--colors` spec. @returns ripgrep's reason to refuse it, if any.
+fn color_error(color: &str) -> Option<String> {
+    if matches!(color.to_lowercase().as_str(), "black" | "blue" | "green" | "red" | "cyan" | "magenta" | "yellow" | "white") {
+        return None;
+    }
+    let codes: Vec<&str> = color.split(',').collect();
+    if (codes.len() == 1 || codes.len() == 3) && codes.iter().copied().all(color_byte) {
+        return None;
+    }
+    if codes.len() > 1 {
+        return Some(format!("unrecognized RGB color triple, should be '[0-255],[0-255],[0-255]' (or a hex triple), but is '{color}'"));
+    }
+    if color.as_bytes().iter().all(u8::is_ascii_hexdigit) {
+        return Some(format!("unrecognized ansi256 color number, should be '[0-255]' (or a hex number), but is '{color}'"));
+    }
+    Some(format!("unrecognized color name '{color}'. Choose from: black, blue, green, red, cyan, magenta, yellow, white"))
+}
+
+/// @param spec: a `--colors` value. @returns ripgrep's reason to refuse it, if any.
+fn color_spec_error(spec: &str) -> Option<String> {
+    let parts: Vec<&str> = spec.split(':').collect();
+    let format = || Some(format!("invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."));
+    let (output, kind, value) = match parts[..] {
+        [output, kind] => (output, kind, None),
+        [output, kind, value] => (output, kind, Some(value)),
+        _ => return format(),
+    };
+    if !matches!(output.to_lowercase().as_str(), "path" | "line" | "column" | "match") {
+        return Some(format!("unrecognized output type '{output}'. Choose from: path, line, column, match."));
+    }
+    match (kind.to_lowercase().as_str(), value) {
+        ("none", _) => None,
+        ("fg" | "bg" | "style", None) => format(),
+        ("fg" | "bg", Some(color)) => color_error(color),
+        ("style", Some(style)) => match style.to_lowercase().as_str() {
+            "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense" => None,
+            _ => Some(format!(
+                "unrecognized style attribute '{style}'. Choose from: nobold, bold, nointense, intense, nounderline, underline."
+            )),
+        },
+        _ => Some(format!("unrecognized spec type '{kind}'. Choose from: fg, bg, style, none.")),
+    }
+}
+
 /// @param args: command-line arguments.
 fn parse(args: &[String]) -> Result<Options, String> {
     let mut o = Options {
@@ -652,50 +704,8 @@ fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--colors" => {
                 let spec = value()?;
-                let parts: Vec<&str> = spec.split(':').collect();
-                /// @param v: colour name or number.
-                fn colour(v: &str) -> bool {
-                    if matches!(v, "black" | "red" | "green" | "yellow" | "blue" | "magenta" | "cyan" | "white") {
-                        return true;
-                    }
-                    if v.parse::<u8>().is_ok() {
-                        return true;
-                    }
-                    match v.strip_prefix("0x") {
-                        Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
-                        None => false,
-                    }
-                }
-                /// @param v: red,green,blue values.
-                fn rgb(v: &str) -> bool {
-                    let mut n = 0;
-                    for part in v.split(',') {
-                        n += 1;
-                        let hex_ok = match part.strip_prefix("0x") {
-                            Some(hex) => u8::from_str_radix(hex, 16).is_ok(),
-                            None => false,
-                        };
-                        if !(part.parse::<u8>().is_ok() || hex_ok) {
-                            return false;
-                        }
-                    }
-                    n == 3
-                }
-                let valid = (parts.len() >= 2 && parts[1].eq_ignore_ascii_case("none") || parts.len() == 3)
-                    && matches!(parts[0].to_ascii_lowercase().as_str(), "path" | "line" | "column" | "match")
-                    && (parts[1].eq_ignore_ascii_case("none")
-                        || match parts[1].to_ascii_lowercase().as_str() {
-                            "fg" | "bg" => colour(parts[2]) || rgb(parts[2]),
-                            "style" => matches!(
-                                parts[2].to_ascii_lowercase().as_str(),
-                                "bold" | "nobold" | "underline" | "nounderline" | "intense" | "nointense"
-                            ),
-                            _ => false,
-                        });
-                if !valid {
-                    return Err(format!(
-                        "error parsing flag --colors: invalid color spec format: '{spec}'. Valid format is '(path|line|column|match):(fg|bg|style):(value)'."
-                    ));
+                if let Some(why) = color_spec_error(&spec) {
+                    return Err(format!("error parsing flag --colors: {why}"));
                 }
             }
             "--no-hidden" => o.hidden = false,
