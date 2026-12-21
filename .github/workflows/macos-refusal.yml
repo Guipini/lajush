@@ -4,8 +4,7 @@
 # non-blocking for the ci workflow because macOS arm64 hosted runners
 # were capacity-cancelled while queued on 15 Dec 2026; a genuine
 # failure here is still a failure (no continue-on-error), and native
-# verification stays outstanding until a run completes. Dispatch this workflow
-# manually while hosted macOS runner capacity is unavailable for routine PRs.
+# verification stays outstanding until a run completes.
 name: macos-refusal
 
 on:
