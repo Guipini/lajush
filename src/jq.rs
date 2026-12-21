@@ -932,10 +932,8 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
 
 /// @returns the next queued value for `input` / `inputs`, recording its location.
 fn take_queued_input() -> Option<Val> {
-    match pop_queued_current() {
-        Some((_, value, _)) => Some(value),
-        None => None,
-    }
+    // @param current: queued index, value and shown location.
+    pop_queued_current().map(|current| current.1)
 }
 
 /// @returns the filename and line last read, or None and 0 before any input.
@@ -960,10 +958,10 @@ fn queued_shown() -> String {
 fn queued_next_index() -> usize {
     // @param slot: input queue slot.
     let read = |slot: &std::cell::RefCell<Option<InputQueue>>| match &*slot.borrow() {
-        Some(queue) => match queue.waiting.front() {
-            Some(next) => next.index,
-            None => queue.total,
-        },
+        Some(queue) => {
+            // @param next: next queued input.
+            queue.waiting.front().map_or(queue.total, |next| next.index)
+        }
         None => 0,
     };
     INPUT_QUEUE.with(read)
