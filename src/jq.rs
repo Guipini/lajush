@@ -1343,10 +1343,7 @@ fn seq_needs_clean(span: &[u8]) -> bool {
         }
     }
     for window in span.windows(6) {
-        if window[0] == b'\\'
-            && window[1] == b'u'
-            && matches!(seq_hex(window, 2), Some(value) if (0xdc00..0xe000).contains(&value))
-        {
+        if window[0] == b'\\' && window[1] == b'u' && matches!(seq_hex(window, 2), Some(value) if (0xdc00..0xe000).contains(&value)) {
             return true;
         }
     }
@@ -1434,10 +1431,7 @@ fn seq_clean(span: &[u8]) -> Vec<u8> {
                             3 => 0x800,
                             _ => 0x10000,
                         };
-                        if point >= least
-                            && point <= 0x10ffff
-                            && !(0xd800..0xe000).contains(&point)
-                        {
+                        if point >= least && point <= 0x10ffff && !(0xd800..0xe000).contains(&point) {
                             out.extend_from_slice(&span[i..i + width]);
                         } else {
                             out.extend_from_slice(REPLACEMENT);
@@ -2696,15 +2690,7 @@ mod tests {
         );
         assert_eq!(
             values,
-            [
-                "\"a\u{fffd}b\"",
-                "\"\u{fffd}(\"",
-                "\"\u{fffd}\"",
-                "\"\u{fffd}\u{fffd}\"",
-                "\"\u{fffd}\"",
-                "\"\u{fffd}\"",
-                "\"\u{e9}\""
-            ]
+            ["\"a\u{fffd}b\"", "\"\u{fffd}(\"", "\"\u{fffd}\"", "\"\u{fffd}\u{fffd}\"", "\"\u{fffd}\"", "\"\u{fffd}\"", "\"\u{e9}\""]
         );
         assert!(errors.is_empty(), "{errors:?}");
     }
