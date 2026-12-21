@@ -37,26 +37,39 @@ def summarise(rounds):
     }
 
 
-def timed(argv, cwd, env=None):
-    """@param argv: command. @param cwd: folder. @param env: environment or None. @returns (ms, bytes, status)."""
+def timed(argv, cwd, env=None, *, expected_stdout=None):
+    """@param argv: command. @param cwd: folder. @param env: environment or None.
+    @param expected_stdout: fixture oracle or None. @returns (ms, stdout byte count, status)."""
     start = time.perf_counter()
     done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, timeout=60)
-    return (time.perf_counter() - start) * 1000, len(done.stdout), done.returncode
+    elapsed_ms = (time.perf_counter() - start) * 1000
+    if done.returncode != 0 or (expected_stdout is not None and
+                                (done.stdout != expected_stdout or done.stderr)):
+        raise RuntimeError(
+            f"invalid benchmark sample for {argv!r}: exit={done.returncode}, "
+            f"stdout={done.stdout[:120]!r}, stderr={done.stderr[:120]!r}, "
+            f"expected_stdout={expected_stdout!r}")
+    return elapsed_ms, len(done.stdout), done.returncode
 
 
+AWK_ROWS = 2000
 AWK_COMMAND = "awk '{s += $1} END {print s}' awk-data.txt"
 TRACE_STAGES = ("main", "shim-done", "cli-session", "worker-ready",
                 "session-request-sent", "session-done-received", "session-release-done")
 
 
-def cold_lane(lajush, command, cwd, rounds, samples):
-    """@param lajush: binary. @param command: shell line. @param cwd: folder. @param rounds: rounds. @param samples: per round. @returns (lajush, native) summaries."""
+def cold_lane(lajush, command, cwd, rounds, samples, *, expected_stdout):
+    """@param lajush: binary. @param command: shell line. @param cwd: folder. @param rounds: rounds.
+    @param samples: per round. @param expected_stdout: fixture oracle. @returns (lajush, native) summaries."""
     lajush_rounds, native_rounds = [], []
-    for _ in range(rounds):
+    for round_no in range(rounds):
         lajush_samples, native_samples = [], []
-        for _ in range(samples):
-            lajush_samples.append(timed([lajush, "run", command], cwd)[0])
-            native_samples.append(timed(["bash", "-c", command], cwd)[0])
+        pair = (([lajush, "run", command], lajush_samples),
+                (["bash", "-c", command], native_samples))
+        for sample_no in range(samples):
+            order = pair if (round_no * samples + sample_no) % 2 == 0 else pair[::-1]
+            for argv, bucket in order:
+                bucket.append(timed(argv, cwd, expected_stdout=expected_stdout)[0])
         lajush_rounds.append(lajush_samples)
         native_rounds.append(native_samples)
     return summarise(lajush_rounds), summarise(native_rounds)
@@ -332,13 +345,17 @@ def main(argv=None):
     args = parser.parse_args(argv)
     lajush = str(Path(args.lajush).resolve())
     with tempfile.TemporaryDirectory() as cwd:
-        Path(cwd, "awk-data.txt").write_text("".join(f"{i} x\n" for i in range(1, 2001)))
+        Path(cwd, "awk-data.txt").write_text("".join(f"{i} x\n" for i in range(1, AWK_ROWS + 1)))
         for _ in range(3):
             timed([lajush, "run", "true"], cwd)
             timed(["bash", "-c", "true"], cwd)
-        cold_true = cold_lane(lajush, "true", cwd, args.rounds, args.cold_samples)
-        cold_echo = cold_lane(lajush, "echo hello", cwd, args.rounds, args.cold_samples)
-        cold_awk = cold_lane(lajush, AWK_COMMAND, cwd, args.rounds, args.cold_samples)
+        cold_true = cold_lane(lajush, "true", cwd, args.rounds, args.cold_samples,
+                              expected_stdout=b"")
+        cold_echo = cold_lane(lajush, "echo hello", cwd, args.rounds, args.cold_samples,
+                              expected_stdout=b"hello\n")
+        awk_total = AWK_ROWS * (AWK_ROWS + 1) // 2
+        cold_awk = cold_lane(lajush, AWK_COMMAND, cwd, args.rounds, args.cold_samples,
+                             expected_stdout=f"{awk_total}\n".encode("ascii"))
         mcp = Mcp(lajush, cwd)
         try:
             warm_true = mcp_lane(mcp, "true", args.rounds, args.warm_samples)

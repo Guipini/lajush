@@ -67,7 +67,9 @@ jobs:
         env:
           BENCH_N: ${{ github.event_name == 'pull_request' && '100' || '1000' }}
         run: |
-          python tools/bench_fastsh.py --lajush target/release/lajush.exe --fastsh fastsh/fastsh-windows-x86_64.exe --n $env:BENCH_N --batch 25 --out bench-out --lajush-sha ${{ github.event.pull_request.head.sha || github.sha }}
+          $testedSha = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -ne 0 -or $testedSha -notmatch '^[0-9a-f]{40}$') { throw 'Cannot establish the LajuSH checkout SHA' }
+          python tools/bench_fastsh.py --lajush target/release/lajush.exe --fastsh fastsh/fastsh-windows-x86_64.exe --n $env:BENCH_N --batch 25 --out bench-out --lajush-sha $testedSha
           $code = $LASTEXITCODE
           Get-Content bench-out/bench-summary.md | Add-Content $env:GITHUB_STEP_SUMMARY
           exit $code

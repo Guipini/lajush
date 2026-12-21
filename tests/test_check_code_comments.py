@@ -42,6 +42,16 @@ class CodeCommentGateTests(unittest.TestCase):
         text = "/// One.\n/// Two.\n/// Three.\nfn run() {}\n"
         self.assertIn("C001", self.codes(self.scan("sample.rs", text)))
 
+    def test_documented_tests_are_separate_blocks(self):
+        text = "/// One.\n/// Two.\n#[test]\nfn first() {}\n\n/// Three.\n/// Four.\n#[test]\nfn second() {}\n"
+        self.assertNotIn("C001", self.codes(self.scan("sample.rs", text, {8})))
+        split = "/// One.\n#[test]\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", split)))
+        blank = "/// One.\n#[test]\n\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", blank)))
+        multiline = "/// One.\n#[cfg_attr(\n    test,\n    allow(dead_code)\n)]\n/// Two.\n/// Three.\nfn run() {}\n"
+        self.assertIn("C001", self.codes(self.scan("sample.rs", multiline)))
+
     def test_javascript_param(self):
         text = "/** @param {string} input - Source. @param {number} limit - Maximum. */\nfunction take(input, limit) { return input; }\n"
         self.assertEqual([], self.scan("sample.js", text))
@@ -240,6 +250,8 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertIn("C003", self.codes(self.scan("sample.rs", "struct S(fn(x: u8));\n")))
         self.assertEqual([], self.scan("sample.rs", "/// @param cb - value.\nfn f(cb: Box<dyn Fn(u8)>) {}\n"))
         self.assertIn("C001", self.codes(self.scan("sample.rs", "#[doc = \"Summary one.\"]\n#[doc = \"Summary two.\"]\n#[doc = \"Summary three.\"]\nfn run() {}\n")))
+        self.assertEqual([], self.scan("sample.rs", "#[doc = concat!(\"Summary.\")]\nfn run() {}\n"))
+        self.assertIn("C001", self.codes(self.scan("sample.rs", "#[doc = concat!(\"one\\n\", \"two\\n\")]\nfn run() {}\n")))
         self.assertEqual([], self.scan("sample.rs", "/// @param _x - value.\nfn f(_x: u8) {}\n"))
         self.assertEqual([], self.scan("sample.js", "/** @param $x - value. */\nfunction f($x) {}\n"))
         self.assertEqual([], self.scan("sample.js", "/** @param {{a: {b: string}}} opts - value. */\nfunction f(opts) {}\n"))

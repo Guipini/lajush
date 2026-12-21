@@ -114,10 +114,8 @@ impl CoreSession {
         self.retired.retain(|engine| !(engine.shared.done.load(Ordering::Acquire) && !engine.shared.containment.has_live()));
     }
 
-    /// Runs `command` in `cwd` (the core's own when `None`), stopping
-    /// it after `timeout` (the configured one when `None`) or once
-    /// `cancel` is set, each output stream kept to `cap` bytes: the
-    /// worker session's contract, in this process.
+    /// @param command: command line; @param cwd: folder; @param timeout: limit.
+    /// @param cancel: stop flag; @param cap: output cap per stream.
     pub(crate) fn run_capped(
         &mut self,
         command: &str,
@@ -127,7 +125,9 @@ impl CoreSession {
         cap: usize,
     ) -> Outcome {
         let files = self.config.output_files.clone();
-        let (mut stdout, mut stderr) = (Capped::with_files(cap, &files), Capped::with_files(cap, &files));
+        let redact = self.config.redact_secrets;
+        let (mut stdout, mut stderr) =
+            (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),
@@ -439,16 +439,8 @@ fn install_panic_hook() {
     });
 }
 
-/// The engine thread: builds the runtime, template shell and readers,
-/// says it is ready, then runs requests until they end or it is
-/// stopped. The request loop itself runs on the runtime: a
-/// current-thread runtime only drives its timers, child waits and
-/// background tasks while it is being polled, so blocking the thread
-/// on a channel between calls would leave background work asleep and
-/// finished programs unreaped (zombies beside an idle pooled
-/// session). A stop ends it sooner: the runtime is shut down without
-/// waiting for tasks that cannot be dropped (a busy loop keeps its
-/// thread, lowered).
+/// Engine thread: builds runtime, shell and readers, then runs requests on the runtime until stopped.
+/// @param config: settings. @param shared: shared state. @param requests: request stream. @param events: event stream.
 fn engine_main(
     config: Config,
     shared: Arc<Shared>,
@@ -505,7 +497,7 @@ fn engine_main(
                     // by its child's death at the same moment must not
                     // run its next step.
                     () = wait_to_stop(&shared_loop.stop, &request.cancel, request.deadline) => None,
-                    outcome = crate::exec_core::run_one(prepared, &config, &readers, &spawner, call) => Some(outcome),
+                    outcome = crate::exec_core::run_one(prepared, config.drain, &readers, &spawner, call) => Some(outcome),
                 };
                 match outcome {
                     Some(outcome) => {

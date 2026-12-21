@@ -533,33 +533,90 @@ fn child_pids_checked(pid: u32) -> Option<Vec<u32>> {
     collect_children(pid, true)
 }
 
-/// Children of `pid`; `strict` fails closed on any unreadable task list.
+/// Appends the pids in one `children` file's `bytes`; `None` fails closed.
+/// @param bytes: file contents. @param strict: fail on any bad field. @param children: pids found.
+fn parse_children(bytes: &[u8], strict: bool, children: &mut Vec<u32>) -> Option<()> {
+    let start = children.len();
+    let mut pid: u32 = 0;
+    let mut in_field = false;
+    let mut valid = true;
+    let mut non_ascii = false;
+    for &byte in bytes.iter().chain(std::iter::once(&b' ')) {
+        if byte.is_ascii_whitespace() {
+            if in_field {
+                if valid {
+                    children.push(pid);
+                } else if strict {
+                    return None;
+                } else if non_ascii {
+                    children.truncate(start);
+                    return Some(());
+                }
+            }
+            pid = 0;
+            in_field = false;
+            valid = true;
+            non_ascii = false;
+        } else {
+            in_field = true;
+            non_ascii |= !byte.is_ascii();
+            match byte.checked_sub(b'0') {
+                Some(digit) if digit < 10 => match pid.checked_mul(10) {
+                    Some(next) => match next.checked_add(u32::from(digit)) {
+                        Some(next) => pid = next,
+                        None => valid = false,
+                    },
+                    None => valid = false,
+                },
+                _ => valid = false,
+            }
+        }
+    }
+    Some(())
+}
+
+/// Children of `pid`, reusing one path and buffer; `strict` fails closed on unreadable lists.
 /// @param pid: process whose children are listed. @param strict: fail on unreadable lists.
 fn collect_children(pid: u32, strict: bool) -> Option<Vec<u32>> {
+    use std::io::Read;
     let mut children = Vec::new();
-    let tasks = match std::fs::read_dir(format!("/proc/{pid}/task")) {
+    let mut path = format!("/proc/{pid}/task/");
+    let base = path.len();
+    let tasks = match std::fs::read_dir(&path) {
         Ok(tasks) => tasks,
         Err(_) if strict => return None,
         Err(_) => return Some(children),
     };
+    let mut bytes = Vec::new();
     for task in tasks {
         let task = match task {
             Ok(task) => task,
             Err(_) if strict => return None,
             Err(_) => continue,
         };
-        let text = match std::fs::read_to_string(task.path().join("children")) {
-            Ok(text) => text,
+        let name = task.file_name();
+        let Some(name) = name.to_str() else {
+            if strict {
+                return None;
+            }
+            continue;
+        };
+        path.truncate(base);
+        path.push_str(name);
+        path.push_str("/children");
+        bytes.clear();
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
             Err(_) if strict => return None,
             Err(_) => continue,
         };
-        for field in text.split_whitespace() {
-            match field.parse::<u32>() {
-                Ok(child) => children.push(child),
-                Err(_) if strict => return None,
-                Err(_) => {}
+        if file.read_to_end(&mut bytes).is_err() {
+            if strict {
+                return None;
             }
+            continue;
         }
+        parse_children(&bytes, strict, &mut children)?;
     }
     Some(children)
 }
@@ -697,7 +754,7 @@ fn confirm_extras_gone(me: u32, worker: u32, extras: &[u32]) -> bool {
     }
 }
 
-/// Bounded passes over the worker tree and orphans; complete only on a settled pass within the cap.
+/// Bounded passes over the worker tree and orphans; a clean first pass plus clean own recheck also settles.
 /// @param me: subreaper pid. @param worker: worker pid. @param baseline: own children to ignore.
 #[cfg(target_os = "linux")]
 fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
@@ -792,8 +849,27 @@ fn bounded_passes(me: u32, worker: u32, baseline: &[u32]) -> (Vec<u32>, bool) {
         if proof_settled(pass, extras.len() != before, transient) {
             return (extras, true);
         }
+        if pass == 0
+            && extras.is_empty()
+            && !transient
+            && matches!(child_pids_checked(me), Some(own) if clean_recheck(&own, worker, baseline))
+        {
+            return (extras, true);
+        }
     }
     (extras, false)
+}
+
+/// Whether a recheck of own children names nothing but the worker and baseline.
+/// @param own: own children now. @param worker: worker pid. @param baseline: own children to ignore.
+#[cfg(target_os = "linux")]
+fn clean_recheck(own: &[u32], worker: u32, baseline: &[u32]) -> bool {
+    for pid in own {
+        if *pid != worker && !baseline.contains(pid) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Resumes process `pid` stopped by [`bounded_extras`].
@@ -1357,6 +1433,32 @@ mod tests {
         assert!(proof_settled(1, false, false), "a quiet later pass settles");
         assert!(!proof_settled(3, true, false), "growth at the cap does not settle");
         assert!(!proof_settled(3, false, true), "a death at the cap does not settle");
+    }
+
+    /// A clean recheck names only the worker and baseline children;
+    /// any other own child is a leftover the proof must not settle on.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_clean_recheck_names_only_worker_and_baseline() {
+        assert!(clean_recheck(&[200], 200, &[]), "worker alone");
+        assert!(clean_recheck(&[200, 300], 200, &[300]), "baseline ignored");
+        assert!(clean_recheck(&[], 200, &[]), "worker already gone");
+        assert!(!clean_recheck(&[200, 300], 200, &[]), "an orphan leftover");
+    }
+
+    #[test]
+    fn children_fields_parse_or_fail_closed() {
+        let mut found = vec![1];
+        assert_eq!(parse_children(b" 20 300\n", true, &mut found), Some(()));
+        assert_eq!(found, vec![1, 20, 300]);
+        assert_eq!(parse_children(b"", true, &mut found), Some(()), "no children");
+        assert_eq!(parse_children(b"20 x", true, &mut found), None, "strict bad field");
+        assert_eq!(parse_children(b"4294967296", true, &mut found), None, "strict overflow");
+        let mut loose = Vec::new();
+        assert_eq!(parse_children(b"20 x 30", false, &mut loose), Some(()));
+        assert_eq!(loose, vec![20, 30], "loose skips the bad field");
+        assert_eq!(parse_children(b"20 \xff 30", false, &mut loose), Some(()));
+        assert_eq!(loose, vec![20, 30], "non-UTF-8 drops that file only");
     }
 
     /// Only this process's zombie orphans are reapable here, by exact
