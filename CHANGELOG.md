@@ -6,6 +6,14 @@ published version.
 
 ## Unreleased
 
+### Removed
+
+- The native macOS refusal CI leg (`macos-refusal` workflow) is removed.
+  macOS remains not supported, with no macOS release asset and the
+  installer refusing there; it is not built or tested on a macOS runner
+  and is not a release gate. The refusal branch is still proved on Linux
+  with `uname` stubbed to Darwin.
+
 ### Added
 
 - The built-in `jq --seq` now follows jq inside strings: a lone low

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end test for the one-line installers (install.sh / install.ps1).
-Usage: installer_test.py --binary <path> | --expect-refusal | --expect-refusal-stubbed"""
+Usage: installer_test.py --binary <path> | --expect-refusal-stubbed"""
 
 import argparse
 import hashlib
@@ -424,7 +424,6 @@ def check_pinned_route():
         "code-comment-gate.yml": {"code-comments": 10},
         "f20-2.yml": {"windows-startup": 30},
         "format.yml": {"format": 15},
-        "macos-refusal.yml": {"refusal": 15},
         "oracle.yml": {"goldens": 30},
         "pages.yml": {"build": 10, "deploy": 10},
         "profile.yml": {"linux": 60},
@@ -455,7 +454,6 @@ def check_pinned_route():
                                   "pull-requests": "read"},
         "f20-2.yml": read_only,
         "format.yml": read_only,
-        "macos-refusal.yml": read_only,
         "oracle.yml": read_only,
         "pages.yml": read_only,
         "profile.yml": read_only,
@@ -492,8 +490,6 @@ def check_pinned_route():
                                   "pull_request_review": None},
         "f20-2.yml": {"pull_request": ("dev",), "push": ("dev",)},
         "format.yml": {"workflow_dispatch": None},
-        "macos-refusal.yml": {"workflow_dispatch": None,
-                              "pull_request": ("dev",)},
         "oracle.yml": {"workflow_dispatch": None},
         "pages.yml": {"push": ("dev",),
                       "workflow_dispatch": None},
@@ -850,7 +846,6 @@ def check_pinned_route():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary")
-    parser.add_argument("--expect-refusal", action="store_true")
     parser.add_argument("--expect-refusal-stubbed", action="store_true")
     args = parser.parse_args()
 
@@ -865,8 +860,7 @@ def main():
               ("Linux", "aarch64"): "lajush-linux-aarch64",
               ("Linux", "arm64"): "lajush-linux-aarch64"}
     asset = assets.get((platform.system(), machine))
-    if asset is None and not (args.expect_refusal
-                              or args.expect_refusal_stubbed):
+    if asset is None and not args.expect_refusal_stubbed:
         check("fixture asset matches the native architecture", False,
               f"{platform.system()} {machine}")
         asset = "lajush.exe" if windows else "lajush-linux-x86_64"
@@ -932,19 +926,17 @@ def main():
 
         check_pinned_route()
 
-        if args.expect_refusal or args.expect_refusal_stubbed:
-            extra = None
-            if args.expect_refusal_stubbed:
-                stub = td / "stub-bin"
-                stub.mkdir()
-                uname = stub / "uname"
-                uname.write_text("#!/bin/sh\n"
-                                 "case \"$1\" in -s) echo Darwin;; "
-                                 "-m) echo arm64;; *) echo Darwin;; esac\n")
-                uname.chmod(0o755)
-                extra = {"PATH": str(stub) + os.pathsep + env["PATH"]}
+        if args.expect_refusal_stubbed:
+            stub = td / "stub-bin"
+            stub.mkdir()
+            uname = stub / "uname"
+            uname.write_text("#!/bin/sh\n"
+                             "case \"$1\" in -s) echo Darwin;; "
+                             "-m) echo arm64;; *) echo Darwin;; esac\n")
+            uname.chmod(0o755)
+            extra = {"PATH": str(stub) + os.pathsep + env["PATH"]}
             result = run_installer("install", extra)
-            check("macOS refusal exit (stubbed)" if args.expect_refusal_stubbed else "macOS refusal exit", result.returncode != 0, result.stdout + result.stderr)
+            check("macOS refusal exit (stubbed)", result.returncode != 0, result.stdout + result.stderr)
             check(
                 "macOS refusal message",
                 "macOS is not supported" in (result.stdout + result.stderr),
