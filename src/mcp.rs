@@ -1027,37 +1027,39 @@ impl Server {
         let slots = Mutex::new(vec![Slot::Waiting; count]);
         let changed = Condvar::new();
         let outcomes: Mutex<Vec<Option<Outcome>>> = Mutex::new((0..count).map(|_| None).collect());
-        std::thread::scope(|scope| {
-            for _ in 0..=extra {
-                scope.spawn(|| {
-                    while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
-                        let started = Instant::now();
-                        let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            #[cfg(test)]
-                            if batch.commands[i] == "__panic" {
-                                panic!("test panic in a batch slot");
-                            }
-                            self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
-                        })) {
-                            Ok(outcome) => outcome,
-                            Err(_) => Outcome {
-                                stdout: String::new(),
-                                stderr: String::new(),
-                                stdout_file: None,
-                                stderr_file: None,
-                                status: Status::Error("the command panicked; the session continues".into()),
-                                elapsed: started.elapsed(),
-                                cached: false,
-                                made: 0,
-                            },
-                        };
-                        let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
-                        outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
-                        slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
-                        changed.notify_all();
+        let run_slots = || {
+            while let Some(i) = next_slot(&slots, &changed, &batch, flag) {
+                let started = Instant::now();
+                let outcome = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    #[cfg(test)]
+                    if batch.commands[i] == "__panic" {
+                        panic!("test panic in a batch slot");
                     }
-                });
+                    self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
+                })) {
+                    Ok(outcome) => outcome,
+                    Err(_) => Outcome {
+                        stdout: String::new(),
+                        stderr: String::new(),
+                        stdout_file: None,
+                        stderr_file: None,
+                        status: Status::Error("the command panicked; the session continues".into()),
+                        elapsed: started.elapsed(),
+                        cached: false,
+                        made: 0,
+                    },
+                };
+                let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
+                outcomes.lock().unwrap_or_else(PoisonError::into_inner)[i] = Some(outcome);
+                slots.lock().unwrap_or_else(PoisonError::into_inner)[i] = done;
+                changed.notify_all();
             }
+        };
+        std::thread::scope(|scope| {
+            for _ in 0..extra {
+                scope.spawn(&run_slots);
+            }
+            run_slots();
         });
         drop(_places);
         let cancelled = self.end(flag);
