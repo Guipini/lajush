@@ -930,15 +930,10 @@ fn pop_queued_current() -> Option<(usize, Val, String)> {
         let mut slot = slot.borrow_mut();
         let queue = slot.as_mut()?;
         let Some(next) = queue.waiting.pop_front() else {
-            if queue.slurp {
-                queue.filename = None;
-                queue.line = 0;
-            } else if queue.end_seen {
+            if queue.slurp || queue.end_seen {
                 queue.filename = None;
                 queue.line = 0;
             } else {
-                // A read past the end still locates at the end, as jq's `break` does:
-                // `<stdin>:0` or `<file>:0` when no value was ever read.
                 queue.end_seen = true;
                 queue.filename = queue.end_filename.clone();
                 queue.line = queue.end_line;
@@ -2246,10 +2241,11 @@ fn usage(io: &mut Io, message: &str) -> u8 {
     2
 }
 
-/// @param io: streams and files. @param o: parsed options.
-/// @returns values with their error locations, failures by how many values precede them,
-/// and the end location a read past the last value reports.
-fn inputs(io: &mut Io, o: &Options) -> (Vec<(Val, String)>, Failures, (Option<String>, usize)) {
+/// Located values, failures by preceding count, and the end location past the last value.
+type LocatedInputs = (Vec<(Val, String)>, Failures, (Option<String>, usize));
+
+/// @param io: streams and files. @param o: parsed options. @returns located inputs.
+fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let mut failures: Failures = Vec::new();
     let mut values: Vec<(Val, String)> = Vec::new();
     if o.null_input && !stream_mode(o) {
@@ -3307,11 +3303,9 @@ mod tests {
         assert_eq!(super::queued_next_index(), 1);
         let rest: Vec<_> = std::iter::from_fn(super::take_queued_input).collect();
         assert_eq!(rest, [jaq_json::Val::from(1usize), jaq_json::Val::from(2usize)]);
-        // Reading past the end locates at the end (`b.json:0`), as jq's `break` does.
         assert_eq!(super::queued_location(), (Some("b.json".to_owned()), 0));
         assert_eq!(super::queued_shown(), "b.json:0");
         assert_eq!(super::queued_next_index(), 3);
-        // A second read past the end loses the location again, as in jq.
         assert_eq!(super::take_queued_input(), None);
         assert_eq!(super::queued_location(), (None, 0));
         drop(guard);
@@ -3355,7 +3349,6 @@ mod tests {
             waiting.push_back(super::QueuedInput { index: 0, value: jaq_json::Val::from(7usize), filename, line });
             super::InputQueue { waiting, total: 1, filename: None, line: 0, end_filename: None, end_line: 0, end_seen: false, slurp: false }
         }
-        // Sequential installs in one process: no location or value leaks across.
         let guard = super::InputQueueGuard(super::set_input_queue(Some(one("a.json:2"))));
         assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(7usize)));
         assert_eq!(super::queued_location(), (Some("a.json".to_owned()), 2));
@@ -3364,14 +3357,12 @@ mod tests {
         assert_eq!(super::take_queued_input(), None);
         let guard = super::InputQueueGuard(super::set_input_queue(Some(one("b.json:3"))));
         assert_eq!(super::queued_location(), (None, 0));
-        // Nested guard replaces, then restores the outer queue whole.
         let inner = super::InputQueueGuard(super::set_input_queue(Some(one("c.json:4"))));
         assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(7usize)));
         assert_eq!(super::queued_location(), (Some("c.json".to_owned()), 4));
         drop(inner);
         assert_eq!(super::queued_location(), (None, 0));
         assert_eq!(super::queued_next_index(), 0);
-        // Unwind through a guard restores the queue it replaced.
         let caught = std::panic::catch_unwind(|| {
             let _inner = super::InputQueueGuard(super::set_input_queue(Some(one("d.json:5"))));
             assert_eq!(super::take_queued_input(), Some(jaq_json::Val::from(7usize)));

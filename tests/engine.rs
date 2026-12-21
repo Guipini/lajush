@@ -4530,8 +4530,6 @@ fn jq_stream_errors_input_queue() {
             "",
             0,
         ),
-        // Native jq-1.7 pin: `-n -s` filter input is null, `input`/`inputs` yield one slurped array,
-        // and exhausting that queue resets the location to null / 0 (`<unknown>` for `break`).
         (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,[1,2]]\n"), "", 0),
         (
             format!("{two}jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'"),
@@ -4546,20 +4544,6 @@ fn jq_stream_errors_input_queue() {
             0,
         ),
         (format!("{two}jq --seq --stream-errors -n -s -c '[input,input]'"), String::new(), "jq: error (at <unknown>): break\n", 5),
-        (
-            "printf '\\x1e3\\n' > 'x:9.json'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'"
-                .to_owned(),
-            format!("{rs}[3,\"x:9.json\",1]\n"),
-            "",
-            0,
-        ),
-        (
-            "printf '\\x1e4\\n' > '<unknown>'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' '<unknown>'"
-                .to_owned(),
-            format!("{rs}[4,\"<unknown>\",1]\n"),
-            "",
-            0,
-        ),
         (format!("{two}jq --seq --stream-errors -n -c '.'"), format!("{rs}null\n"), "", 0),
         (
             "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'".to_owned(),
@@ -4591,10 +4575,6 @@ fn jq_stream_errors_input_queue() {
         ),
         ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
         ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
-        // Empty queue: `-n` location is null / 0 before any read, and `input` past
-        // the end breaks at the end location (native jq-1.7 pin: `<stdin>:0` for
-        // empty stdin, `<file>:0` for an empty file); `-n -s` yields one empty
-        // slurp array, `-s` filters that array.
         (
             "printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'".to_owned(),
             format!("{rs}[null,0]\n"),
@@ -4622,7 +4602,6 @@ fn jq_stream_errors_input_queue() {
             0,
         ),
         (format!("{two}jq --seq --stream-errors -s -c 'input'"), String::new(), "jq: error (at <unknown>): break\n", 5),
-        // Location follows `input` across a file boundary in one invocation.
         (
             "printf '\\x1e1\\n\\x1e2\\n' > a.json; printf '\\x1e3\\n' > b.json; jq --seq --stream-errors -n -c '[input,input_filename,input_line_number,input,input_filename,input_line_number,input,input_filename,input_line_number]' a.json b.json"
                 .to_owned(),
@@ -4630,15 +4609,6 @@ fn jq_stream_errors_input_queue() {
             "",
             0,
         ),
-        // §4.2(d) parse-failure ordering: a parse failure between values that
-        // `input` / `inputs` consume. Stream mode: the failure is an
-        // `[error, path]` value not yet emitted, so no `ignoring parse error`
-        // reaches stderr and the values around it keep their order; a runtime
-        // error after crossing it is the only stderr line, located at the
-        // value last read. Non-stream `--seq`: the same input reports the
-        // failure on stderr in input order (merged `2>&1` shows it ahead of
-        // the buffered stdout, as native jq-1.7 does on a pipe). Plain mode:
-        // the failure stops the input, values after it never run.
         (
             "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[inputs]'".to_owned(),
             format!("{rs}[1,2]\n"),
@@ -4669,7 +4639,6 @@ fn jq_stream_errors_input_queue() {
             "jq: parse error: Invalid numeric literal at line 3, column 0\n",
             5,
         ),
-        // Native funs exist only in stream mode: compile error elsewhere.
         (
             "printf '1\\n' | jq --stream-errors -n -c 'input'".to_owned(),
             String::new(),
@@ -4688,13 +4657,33 @@ fn jq_stream_errors_input_queue() {
             "jq: error: filter input is not defined\njq: 1 compile error\n",
             3,
         ),
-        // Queue-all-modes regression (§4.4): plain, `-n`, `-s`, `--seq` only, `-R -s`.
         ("printf '1\\n2\\n' | jq -c .".to_owned(), "1\n2\n".to_owned(), "", 0),
         ("printf '' | jq -n -c .".to_owned(), "null\n".to_owned(), "", 0),
         ("printf '1\\n2\\n' | jq -s -c .".to_owned(), "[1,2]\n".to_owned(), "", 0),
         (format!("{two}jq --seq -c ."), format!("{rs}1\n{rs}2\n"), "", 0),
         ("printf 'a\\nb\\n' | jq -R -s -c .".to_owned(), "\"a\\nb\\n\"\n".to_owned(), "", 0),
     ];
+    #[cfg(not(windows))]
+    let cases = {
+        let mut cases = cases;
+        cases.extend([
+            (
+                "printf '\\x1e3\\n' > 'x:9.json'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'"
+                    .to_owned(),
+                format!("{rs}[3,\"x:9.json\",1]\n"),
+                "",
+                0,
+            ),
+            (
+                "printf '\\x1e4\\n' > '<unknown>'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' '<unknown>'"
+                    .to_owned(),
+                format!("{rs}[4,\"<unknown>\",1]\n"),
+                "",
+                0,
+            ),
+        ]);
+        cases
+    };
     let mut rows: Vec<(&str, &str, &str, i32)> = Vec::new();
     for (c, out, err, code) in &cases {
         rows.push((c.as_str(), out.as_str(), err, *code));
