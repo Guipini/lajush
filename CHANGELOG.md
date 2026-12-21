@@ -45,7 +45,7 @@ published version.
 - The built-in `rg --colors` names what is wrong with a spec (output
   type, spec type, style, colour name, ansi256 number or RGB triple)
   as ripgrep does, instead of one format message for all of them. The
-  GNU differential test in CI now installs ripgrep, so its `rg` cases
+  GNU differential test in CI now uses ripgrep 14.1.0, so its `rg` cases
   are compared there and no longer skipped. Unreleased and absent from
   v0.0.10.
 
