@@ -94,7 +94,11 @@ installed, comparing status, stdout and stderr), then measures with
 
 - cold CLI: `lajush run true`, `lajush run echo hello` and an `awk`
   sum over 2,000 lines, each a new process, against `bash -c` with
-  the same command (native `awk` for the awk lane);
+  the same command (native `awk` for the awk lane). Each cold pair alternates
+  which tool goes first. Both must exit zero, produce no stderr and return the
+  exact fixture stdout: empty for `true`, `hello` plus LF for echo, or the sum
+  2001000 plus LF for awk. Validation is outside the timer; a mismatch aborts
+  the gate instead of being scored as fast;
 - fault injection: timeout and background containment (no late
   marker file), a bad configuration value, a broken output pipe,
   mixed `run_batch` statuses, a `--after` dependency that must not
