@@ -8,6 +8,18 @@ published version.
 
 ### Added
 
+- `lajush install` sets up eleven more clients, 22 in all: Gemini CLI
+  (`gemini`), Qwen Code (`qwen`), GitHub Copilot CLI (`copilot-cli`),
+  Droid (`droid`), Kiro (`kiro`), Qoder (`qoder`), Kilo Code (`kilo`),
+  Kimi Code (`kimi`), Cline CLI (`cline`), Amp (`amp`) and Zed (`zed`).
+  Each gets the server and the rule in the files its own documentation
+  names, and the first six a hook that denies their own shell tool.
+  Gemini CLI, Qwen Code and Copilot CLI were run from the files install
+  wrote: each refused its own shell with lajush's reason and ran `run`.
+  `docs/clients.md` lists every file.
+- The shell tool of `gemini` and `qwen` is also taken out of the tool
+  list, as it already was for claude-code. In Qwen Code each model
+  request is 5 KB smaller for it (40,663 to 35,521 bytes).
 - The built-in `jq --seq --stream-errors` now follows jq 1.7: input
   is read as stream values (`[path, leaf]`, `[path]` and
   `[error, path]`) over the file list as one continuous stream,
@@ -480,6 +492,9 @@ published version.
 
 ### Changed
 
+- `lajush install` and `lajush uninstall` name the clients that are not
+  installed here on one line, not one line each. A client you name that
+  is not here is still an error with the folder looked for.
 - The native macOS installer-refusal check runs on manual dispatch while
   hosted runner capacity is limited. The Linux PR job still checks refusal
   by stubbing `uname` to report Darwin; macOS remains unsupported.
@@ -558,6 +573,12 @@ published version.
 
 ### Fixed
 
+- Pi shows the model lajush's tools from the start (`"exposure":
+  "direct"`). By default Pi lists an MCP server's tools only to scripts
+  the model writes, so `run` was out of sight. Run `lajush install pi`
+  again to update the entry.
+- `lajush uninstall` deletes a folder inside a client's own folder that
+  it leaves empty, such as `~/.claude/rules` or `~/.grok/hooks`.
 - A `trap ... EXIT` handler now runs when the command ends, in
   `lajush run`, the MCP `run` and `run_batch` tools, a script given to
   the bash mode on standard input, and a command started by awk or sed.

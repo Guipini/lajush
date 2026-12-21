@@ -94,12 +94,24 @@ pub struct Places {
     pi_moved: Option<&'static str>,
     /// Whether XDG_CONFIG_HOME is set, which moves OpenCode's folder.
     xdg_config_home: bool,
+    kilo: PathBuf,
+    gemini: PathBuf,
+    qwen: PathBuf,
+    copilot: PathBuf,
+    factory: PathBuf,
+    kiro: PathBuf,
+    kimi: PathBuf,
+    qoder: PathBuf,
+    cline: PathBuf,
+    /// The settings file CLINE_MCP_SETTINGS_PATH names, else the one in CLINE_DATA_DIR or Cline's `data`.
+    cline_settings: PathBuf,
+    amp: PathBuf,
+    zed: PathBuf,
 }
 
 impl Places {
-    /// Reads the environment through `lookup`. On Windows USERPROFILE and
-    /// APPDATA must be set; on Unix HOME, and the folder APPDATA stands for
-    /// is XDG_CONFIG_HOME, else `~/.config`.
+    /// @param lookup: reads a variable. On Windows USERPROFILE and APPDATA must be set.
+    /// On Unix HOME must be, and the folder APPDATA stands for is XDG_CONFIG_HOME, else `~/.config`.
     pub fn from_env(lookup: impl Fn(&str) -> Option<OsString>) -> Result<Self, String> {
         let get = |name: &str| lookup(name).filter(|v| !v.is_empty()).map(PathBuf::from);
         let need = |name: &str| get(name).ok_or_else(|| format!("{name} is not set, so the clients' folders cannot be found"));
@@ -111,7 +123,24 @@ impl Places {
             let config = get("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"));
             (home, config)
         };
+        // @param variable: the client's own variable for its folder. @param name: the folder in the home without it.
+        let folder = |variable: &str, name: &str| get(variable).unwrap_or_else(|| profile.join(name));
+        let config = folder("XDG_CONFIG_HOME", ".config");
+        let cline = folder("CLINE_DIR", ".cline");
+        let cline_data = get("CLINE_DATA_DIR").unwrap_or_else(|| cline.join("data"));
         Ok(Places {
+            kilo: config.join("kilo"),
+            gemini: get("GEMINI_CLI_HOME").unwrap_or_else(|| profile.clone()).join(".gemini"),
+            qwen: from_home(&profile, folder("QWEN_HOME", ".qwen")),
+            copilot: folder("COPILOT_HOME", ".copilot"),
+            factory: profile.join(".factory"),
+            kiro: profile.join(".kiro"),
+            kimi: folder("KIMI_CODE_HOME", ".kimi-code"),
+            qoder: folder("QODER_CONFIG_DIR", ".qoder"),
+            cline_settings: get("CLINE_MCP_SETTINGS_PATH").unwrap_or_else(|| cline_data.join("settings").join("cline_mcp_settings.json")),
+            cline,
+            amp: config.join("amp"),
+            zed: roaming.join(if cfg!(windows) { "Zed" } else { "zed" }),
             profile,
             roaming,
             claude_config_dir: get("CLAUDE_CONFIG_DIR"),
@@ -120,6 +149,14 @@ impl Places {
             pi_moved: ["PI_CODING_AGENT_DIR", "PI_CONFIG_DIR"].into_iter().find(|&name| get(name).is_some()),
             xdg_config_home: get("XDG_CONFIG_HOME").is_some(),
         })
+    }
+}
+
+/// @param profile: the home. @param dir: a folder Qwen Code's variable names, where a leading `~` is the home.
+fn from_home(profile: &Path, dir: PathBuf) -> PathBuf {
+    match dir.strip_prefix("~") {
+        Ok(rest) => profile.join(rest),
+        Err(_) => dir,
     }
 }
 
@@ -180,20 +217,22 @@ struct Hook {
     fits: fn(&str) -> Result<(), String>,
     /// Something the user should know once the hook is in.
     note: Option<&'static str>,
-    /// The client's own shell tools named in its `permissions.deny` beside
-    /// the hook, each with what tells its entry: a tool denied there is
-    /// taken out of the agent's tool list, so no call is spent on a denial.
+    /// The client's own shell tools, each taken out of the agent's tool list so no call is spent on a denial.
     deny: &'static [DenyTool],
 }
 
 /// Where Claude Code's settings list the tools it takes away.
-const DENY_PATH: &[&str] = &["permissions", "deny"];
+type Json = serde_json::Value;
 
-/// Claude Code's own shell tools, denied whole.
-/// A tool a client denies, with what tells its entry in the deny list.
-type DenyTool = (&'static str, fn(&serde_json::Value) -> bool);
-
-const CLAUDE_DENY: &[DenyTool] = &[("Bash", |v| v == "Bash"), ("PowerShell", |v| v == "PowerShell")];
+/// A tool a client leaves out of its tool list.
+struct DenyTool {
+    tool: &'static str,
+    /// Where the list is in the hook's file.
+    path: &'static [&'static str],
+    /// What tells the tool's entry in the list.
+    ours: fn(&Json) -> bool,
+    doc: &'static str,
+}
 
 /// The program's file name uninstall knows a hook by: `lajush.exe` on
 /// Windows, `lajush` on Unix.
@@ -254,6 +293,33 @@ fn cursor_version_1(text: &str) -> Result<(), String> {
     }
 }
 
+/// @param value: a hook. @returns whether it is Copilot CLI's and runs `lajush hook`.
+fn copilot_hook_is_ours(value: &serde_json::Value) -> bool {
+    value["args"][0] == "hook" && value["exec"].as_str().is_some_and(is_lajush_exe)
+}
+
+/// @param value: a hook. @returns whether it is Kiro's and runs `lajush hook`.
+fn kiro_hook_is_ours(value: &serde_json::Value) -> bool {
+    value["action"]["command"].as_str().is_some_and(line_is_ours)
+}
+
+/// @param _text: the hook's file, which takes lajush's hook whatever it holds.
+fn fits_any(_text: &str) -> Result<(), String> {
+    Ok(())
+}
+
+/// @param text: the hook's file. @returns an error while a switch there, which lajush leaves to the user, turns every hook off.
+fn hooks_not_disabled(text: &str) -> Result<(), String> {
+    let off = if jsonc::is_literal(text, &["disableAllHooks"], "true")? {
+        "`disableAllHooks` is true"
+    } else if jsonc::is_literal(text, &["hooksConfig", "enabled"], "false")? {
+        "`hooksConfig.enabled` is false"
+    } else {
+        return Ok(());
+    };
+    Err(format!("hooks are off ({off}); turn them on in its settings, then install again"))
+}
+
 /// Whether `value` is a hook group run with no shell (Claude Code's, or a
 /// ZCode `process` hook) that runs `lajush hook`, from wherever lajush was.
 fn claude_hook_is_ours(value: &serde_json::Value) -> bool {
@@ -312,6 +378,169 @@ fn pi_skip(places: &Places, mut place: Place) -> Place {
         place.skip = Some(format!("{name} is set and may move its folder; add lajush to its mcp.json by hand"));
     }
     place
+}
+
+/// Zed's longest limit on one tool call, in seconds.
+const ZED_LIMIT: u64 = 600;
+
+/// The settings file `parts` in the client's folder `home`, which shows that it is installed.
+macro_rules! place_at {
+    ($home:ident $(/ $part:literal)+) => {{
+        /// @param places: the folders.
+        fn place(places: &Places) -> Place {
+            Place::new(places.$home$(.join($part))+, vec![places.$home.clone()])
+        }
+        place
+    }};
+}
+
+/// The rule's file `parts` in the client's folder `home`, and the page that says it is read.
+macro_rules! rule_at {
+    ($home:ident $(/ $part:literal)+, $doc:literal) => {{
+        /// @param places: the folders.
+        fn rules(places: &Places) -> Result<Rules, String> {
+            Ok(Rules { file: places.$home$(.join($part))+, doc: $doc, home: places.$home.clone(), note: None })
+        }
+        rules
+    }};
+}
+
+/// The hook's file `parts` in the client's folder `home`.
+macro_rules! file_at {
+    ($home:ident $(/ $part:literal)+) => {{
+        /// @param places: the folders.
+        fn file(places: &Places) -> Result<(PathBuf, PathBuf), String> {
+            Ok((places.$home$(.join($part))+, places.$home.clone()))
+        }
+        file
+    }};
+}
+
+/// The server entry with a client's own settings after the program and its arguments.
+macro_rules! json_entry {
+    ($($key:literal = $value:tt $(* $times:literal)?),+) => {{
+        /// @param exe: this program's path.
+        fn fields(exe: &str) -> Vec<(&'static str, String)> {
+            let mut fields = json_fields(exe);
+            $(fields.push(($key, serde_json::json!($value $(* $times)?).to_string()));)+
+            fields
+        }
+        fields
+    }};
+}
+
+/// A hook group for the tools `matcher` names that runs `lajush hook <client>` as a command line.
+macro_rules! line_group {
+    ($matcher:literal, $client:literal) => {{
+        /// @param exe: this program's path.
+        fn entry(exe: &str) -> Option<Vec<(&'static str, String)>> {
+            let line = hook_command(exe, $client)?;
+            let group = serde_json::json!({"matcher": $matcher, "hooks": [{"type": "command", "command": line}]});
+            Some(vec![("item", group.to_string())])
+        }
+        entry
+    }};
+}
+
+/// As [`line_group`], run with no shell, so this program's path may hold any character.
+macro_rules! direct_group {
+    ($matcher:literal, $client:literal) => {{
+        /// @param exe: this program's path.
+        fn entry(exe: &str) -> Option<Vec<(&'static str, String)>> {
+            let hook = serde_json::json!({"type": "command", "command": exe, "args": ["hook", $client]});
+            Some(vec![("item", serde_json::json!({"matcher": $matcher, "hooks": [hook]}).to_string())])
+        }
+        entry
+    }};
+}
+
+/// A tool named in the list at `path`, which takes it out of the agent's tool list, and the page that says so.
+macro_rules! denied {
+    ($tool:literal in $path:expr, $doc:expr) => {{
+        /// @param item: an item of the list.
+        fn ours(item: &Json) -> bool {
+            item == $tool
+        }
+        DenyTool { tool: $tool, path: &$path, ours, doc: $doc }
+    }};
+}
+
+/// Claude Code's own shell tools, denied whole.
+const CLAUDE_DENY: &[DenyTool] = &[
+    denied!("Bash" in ["permissions", "deny"], "https://code.claude.com/docs/en/permissions"),
+    denied!("PowerShell" in ["permissions", "deny"], "https://code.claude.com/docs/en/permissions"),
+];
+
+/// @param exe: this program's path. @returns OpenCode's server entry, which Kilo Code reads too; `timeout` covers tool calls.
+fn opencode_fields(exe: &str) -> Vec<(&'static str, String)> {
+    let command = serde_json::json!([exe, "mcp"]).to_string();
+    vec![("type", json_string("local")), ("command", command), ("enabled", "true".to_owned()), ("timeout", (CALL_LIMIT * 1000).to_string())]
+}
+
+/// @param exe: this program's path. @returns Copilot CLI's hook, run with no shell; `matcher` must match the whole tool name.
+fn copilot_hook(exe: &str) -> Option<Vec<(&'static str, String)>> {
+    let hook = serde_json::json!({"type": "command", "matcher": "bash|powershell", "exec": exe, "args": ["hook", "copilot-cli"]});
+    Some(vec![("item", hook.to_string())])
+}
+
+/// @param exe: this program's path. @returns Kiro's hook, or `None` for a path a shell could read otherwise.
+fn kiro_hook(exe: &str) -> Option<Vec<(&'static str, String)>> {
+    let hook = serde_json::json!({
+        "name": "Shell commands go through lajush",
+        "trigger": "PreToolUse",
+        "matcher": "^execute_(bash|pwsh)$",
+        "action": {"type": "command", "command": hook_command(exe, "kiro")?},
+    });
+    Some(vec![("item", hook.to_string())])
+}
+
+/// @param places: the folders. @returns Kilo Code's settings file, left alone when both forms of it are there.
+fn kilo_place(places: &Places) -> Place {
+    let (json, jsonc) = (places.kilo.join("kilo.json"), places.kilo.join("kilo.jsonc"));
+    let both = json.exists() && jsonc.exists();
+    let mut place = Place::new(if json.exists() { json } else { jsonc }, vec![places.kilo.clone()]);
+    place.skip = both.then(|| {
+        let dir = places.kilo.display();
+        format!("{dir} has both kilo.json and kilo.jsonc, and the documentation does not say which Kilo Code reads; add lajush by hand")
+    });
+    place
+}
+
+/// @param places: the folders. @returns where OpenCode reads the rule.
+fn opencode_rules(places: &Places) -> Result<Rules, String> {
+    rules_beside_claude_md(places, "OpenCode", opencode_dir(places), "https://opencode.ai/docs/rules")
+}
+
+/// @param places: the folders. @returns where Kilo Code reads the rule.
+fn kilo_rules(places: &Places) -> Result<Rules, String> {
+    rules_beside_claude_md(places, "Kilo Code", places.kilo.clone(), "https://kilo.ai/docs/customize/agents-md")
+}
+
+/// @param places: the folders. @returns Gemini CLI's settings file; its folder is no sign of it, as Antigravity keeps files there.
+fn gemini_place(places: &Places) -> Place {
+    let settings = places.gemini.join("settings.json");
+    Place::new(settings.clone(), vec![settings, places.gemini.join("projects.json")])
+}
+
+/// @param places: the folders. @returns Cline's list of servers, which has a variable of its own.
+fn cline_place(places: &Places) -> Place {
+    Place::new(places.cline_settings.clone(), vec![places.cline.clone()])
+}
+
+/// @param places: the folders. @returns Amp's settings file: the one there, `settings.json` first.
+fn amp_place(places: &Places) -> Place {
+    let (json, jsonc) = (places.amp.join("settings.json"), places.amp.join("settings.jsonc"));
+    Place::new(if !json.exists() && jsonc.exists() { jsonc } else { json }, vec![places.amp.clone()])
+}
+
+/// @param places: the folders. @param client: its name. @param home: its folder. @param doc: the page on its rules.
+/// @returns `AGENTS.md` in `home`, for a client that reads `~/.claude/CLAUDE.md` only while it has none.
+fn rules_beside_claude_md(places: &Places, client: &str, home: PathBuf, doc: &'static str) -> Result<Rules, String> {
+    let claude_md = places.profile.join(".claude").join("CLAUDE.md");
+    if !home.join("AGENTS.md").exists() && claude_md.exists() {
+        return Err(format!("{client} reads {} while it has no AGENTS.md of its own, and making one would stop that", claude_md.display()));
+    }
+    rules_in(home, "AGENTS.md", doc)
 }
 
 /// Every client, in the order they are done.
@@ -517,11 +746,7 @@ const CLIENTS: &[Client] = &[
             let dir = p.profile.join(".pi");
             pi_skip(p, Place::new(dir.join("agent").join("mcp.json"), vec![dir]))
         },
-        fields: |exe| {
-            let mut fields = json_fields(exe);
-            fields.push(("timeout", CALL_LIMIT.to_string()));
-            fields
-        },
+        fields: json_entry!("timeout" = CALL_LIMIT, "exposure" = "direct"),
         rules: None,
         no_hook: Some("Pi's hooks are TypeScript extensions, and lajush writes none, so its own shell stays on"),
         hook: None,
@@ -619,29 +844,184 @@ const CLIENTS: &[Client] = &[
             }
             place
         },
-        // V1's `timeout`, in milliseconds, covers tool calls too.
-        fields: |exe| {
-            vec![
-                ("type", json_string("local")),
-                ("command", serde_json::json!([exe, "mcp"]).to_string()),
-                ("enabled", "true".to_owned()),
-                ("timeout", (CALL_LIMIT * 1000).to_string()),
-            ]
-        },
-        rules: Some(|p| {
-            let home = opencode_dir(p);
-            let claude_md = p.profile.join(".claude").join("CLAUDE.md");
-            if !home.join("AGENTS.md").exists() && claude_md.exists() {
-                return Err(format!(
-                    "OpenCode reads {} while it has no AGENTS.md of its own, and making one would stop that",
-                    claude_md.display()
-                ));
-            }
-            rules_in(home, "AGENTS.md", "https://opencode.ai/docs/rules")
-        }),
+        fields: opencode_fields,
+        rules: Some(opencode_rules),
         no_hook: Some(
             "OpenCode's hooks are plugins, and lajush writes none, so its own shell stays on; to turn it off, deny the shell in OpenCode's permissions (https://opencode.ai/docs/permissions)",
         ),
+        hook: None,
+    },
+    Client {
+        id: "kilo",
+        doc: "https://kilo.ai/docs/automate/mcp/using-in-kilo-code",
+        format: Format::Json(&["mcp"]),
+        place: kilo_place,
+        fields: opencode_fields,
+        rules: Some(kilo_rules),
+        no_hook: Some(
+            "Kilo Code's hooks are plugins, and lajush writes none, so its own shell stays on; to turn it off, set `permission.bash` to \"deny\" in its settings",
+        ),
+        hook: None,
+    },
+    Client {
+        id: "gemini",
+        doc: "https://geminicli.com/docs/tools/mcp-server/",
+        format: Format::Json(&["mcpServers"]),
+        place: gemini_place,
+        fields: json_entry!("timeout" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(gemini / "GEMINI.md", "https://geminicli.com/docs/cli/gemini-md/")),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(gemini / "settings.json"),
+            format: Format::Hook(&["hooks", "BeforeTool"], group_runs_lajush, "{\n}\n"),
+            entry: line_group!("^run_shell_command$", "gemini"),
+            readers: &[],
+            doc: "https://geminicli.com/docs/hooks/reference/",
+            fits: hooks_not_disabled,
+            note: None,
+            deny: &[denied!("run_shell_command" in ["tools", "exclude"], "https://geminicli.com/docs/reference/configuration/")],
+        }),
+    },
+    Client {
+        id: "qwen",
+        doc: "https://qwenlm.github.io/qwen-code-docs/en/users/features/mcp/",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(qwen / "settings.json"),
+        fields: json_entry!("alwaysLoadTools" = true, "timeout" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(qwen / "QWEN.md", "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/")),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(qwen / "settings.json"),
+            format: Format::Hook(&["hooks", "PreToolUse"], claude_hook_is_ours, "{\n}\n"),
+            entry: direct_group!("^run_shell_command$", "qwen"),
+            readers: &[],
+            doc: "https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/",
+            fits: hooks_not_disabled,
+            note: None,
+            deny: &[
+                denied!("run_shell_command" in ["tools", "disabled"], "https://qwenlm.github.io/qwen-code-docs/en/users/configuration/settings/"),
+            ],
+        }),
+    },
+    Client {
+        id: "copilot-cli",
+        doc: "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(copilot / "mcp-config.json"),
+        fields: json_entry!("type" = "local", "tools" = ["*"], "deferTools" = "never", "timeout" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(
+            copilot / "copilot-instructions.md",
+            "https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-custom-instructions"
+        )),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(copilot / "hooks" / "lajush.json"),
+            format: Format::Hook(&["hooks", "preToolUse"], copilot_hook_is_ours, "{\n  \"version\": 1\n}\n"),
+            entry: copilot_hook,
+            readers: &[],
+            doc: "https://docs.github.com/en/copilot/reference/hooks-configuration",
+            fits: fits_any,
+            note: None,
+            deny: &[],
+        }),
+    },
+    Client {
+        id: "droid",
+        doc: "https://docs.factory.com/harness/mcp",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(factory / "mcp.json"),
+        fields: json_entry!("type" = "stdio", "timeout" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(factory / "AGENTS.md", "https://docs.factory.com/harness/agents-md")),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(factory / "hooks.json"),
+            format: Format::Hook(&["PreToolUse"], group_runs_lajush, "{\n}\n"),
+            entry: line_group!("Execute", "droid"),
+            readers: &[],
+            doc: "https://docs.factory.com/harness/hooks",
+            fits: fits_any,
+            note: None,
+            deny: &[],
+        }),
+    },
+    Client {
+        id: "kiro",
+        doc: "https://kiro.dev/docs/mcp/configuration/",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(kiro / "settings" / "mcp.json"),
+        fields: json_entry!("requestTimeout" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(kiro / "steering" / "lajush.md", "https://kiro.dev/docs/steering/")),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(kiro / "hooks" / "lajush.json"),
+            format: Format::Hook(&["hooks"], kiro_hook_is_ours, "{\n  \"version\": \"v1\"\n}\n"),
+            entry: kiro_hook,
+            readers: &[],
+            doc: "https://kiro.dev/docs/hooks/types/",
+            fits: fits_any,
+            note: Some(" (Kiro CLI 3 reads it; the Kiro IDE reads hooks only in a workspace)"),
+            deny: &[],
+        }),
+    },
+    Client {
+        id: "kimi",
+        doc: "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(kimi / "mcp.json"),
+        fields: json_entry!("deferred" = false, "toolTimeoutMs" = CALL_LIMIT * 1000),
+        rules: Some(rule_at!(kimi / "AGENTS.md", "https://www.kimi.com/code/docs/en/kimi-code-cli/customization/agents.html")),
+        no_hook: Some("Kimi Code keeps its hooks as `[[hooks]]` in its config.toml, which lajush does not edit, so its own shell stays on"),
+        hook: None,
+    },
+    Client {
+        id: "qoder",
+        doc: "https://docs.qoder.com/cli/mcp-servers",
+        format: Format::Json(&["mcpServers"]),
+        place: place_at!(qoder / "settings.json"),
+        fields: json_fields,
+        rules: Some(rule_at!(qoder / "AGENTS.md", "https://docs.qoder.com/cli/memory")),
+        no_hook: None,
+        hook: Some(Hook {
+            at: file_at!(qoder / "settings.json"),
+            format: Format::Hook(&["hooks", "PreToolUse"], claude_hook_is_ours, "{\n}\n"),
+            entry: direct_group!("^Bash$", "qoder"),
+            readers: &[],
+            doc: "https://docs.qoder.com/cli/hooks",
+            fits: hooks_not_disabled,
+            note: None,
+            deny: &[],
+        }),
+    },
+    Client {
+        id: "cline",
+        doc: "https://docs.cline.bot/mcp/mcp-overview",
+        format: Format::Json(&["mcpServers"]),
+        place: cline_place,
+        fields: json_entry!("timeout" = CALL_LIMIT),
+        rules: Some(rule_at!(cline / "rules" / "lajush.md", "https://docs.cline.bot/customization/cline-rules")),
+        no_hook: Some("Cline's hooks are script files, and lajush writes none, so its own shell stays on"),
+        hook: None,
+    },
+    Client {
+        id: "amp",
+        doc: "https://ampcode.com/docs/customize/mcp",
+        format: Format::Json(&["amp.mcpServers"]),
+        place: amp_place,
+        fields: json_fields,
+        rules: Some(rule_at!(amp / "AGENTS.md", "https://ampcode.com/docs/customize/agents-md")),
+        no_hook: Some(
+            "Amp's hooks are plugins, and lajush writes none, so its own shell stays on; `amp.tools.disable` in its settings turns a tool off",
+        ),
+        hook: None,
+    },
+    Client {
+        id: "zed",
+        doc: "https://zed.dev/docs/ai/mcp",
+        format: Format::Json(&["context_servers"]),
+        place: place_at!(zed / "settings.json"),
+        fields: json_entry!("timeout" = ZED_LIMIT),
+        rules: Some(rule_at!(zed / "AGENTS.md", "https://zed.dev/docs/ai/instructions")),
+        no_hook: Some("Zed has no hooks, so its own terminal tool stays on; turn it off in the agent's profile"),
         hook: None,
     },
 ];
@@ -819,10 +1199,8 @@ fn server_on_disk(client: &Client, places: &Places) -> bool {
     matches!(read(&place.file), Ok(Some(text)) if has_entry(client.format, &text).unwrap_or(false))
 }
 
-/// Does `action` for one client: its server entry, then its rule. Also
-/// says whether the server entry is in (or, in a dry run, would be).
-/// On uninstall, `hooks_out` names the clients whose hook is out (or, in a
-/// dry run, would be).
+/// @param client: done here, server then rule. @param places: the folders. @param exe: this program's path. @param action: in or out.
+/// @param dry: only say it. @param named: asked for by name. @param hooks_out: clients whose hook is out. @returns whether the server is in.
 fn one(
     client: &Client,
     places: &Places,
@@ -838,8 +1216,7 @@ fn one(
     }
     if !found(&place) {
         let looked = place.marks.iter().map(|m| m.display().to_string()).collect::<Vec<_>>().join(" or ");
-        let why = format!("not installed here (no {looked})");
-        return (false, vec![if named { Err(why) } else { told(format!("skipped: {why}")) }]);
+        return (false, vec![Err(format!("not installed here (no {looked})"))]);
     }
     if action == Action::Uninstall
         && let Some(why) = hook_held(client.id, places, hooks_out)
@@ -870,6 +1247,34 @@ fn one(
         }
     }
     (server_in, done)
+}
+
+/// @param client: a client lajush's entries were taken out of. @param places: the folders.
+/// @returns nothing: the folders inside the client's own folder that this left empty are gone.
+fn drop_empty_folders(client: &Client, places: &Places) {
+    let place = (client.place)(places);
+    let mut files = vec![place.file.clone()];
+    if let Some(hook) = &client.hook
+        && let Ok((file, _)) = (hook.at)(places)
+    {
+        files.push(file);
+    }
+    if let Some(rules) = client.rules
+        && let Ok(rules) = rules(places)
+    {
+        files.push(rules.file);
+    }
+    for file in files {
+        for dir in file.ancestors().skip(1) {
+            let mut inside = false;
+            for mark in &place.marks {
+                inside |= dir != mark && dir.starts_with(mark);
+            }
+            if !inside || (dir.exists() && std::fs::remove_dir(dir).is_err()) {
+                break;
+            }
+        }
+    }
 }
 
 /// On uninstall: why client `id` keeps lajush's server, if a hook lajush put
@@ -910,10 +1315,8 @@ fn hook_held(id: &str, places: &Places, hooks_out: &[&str]) -> Option<String> {
     Some(format!("{files} {hold} lajush's hook for {list}, which {id} reads, so {id} keeps its server; run lajush uninstall {run} {id}"))
 }
 
-/// Does `action` to a client's hook, if it has one and is installed here.
-/// On install, `has_server` says whether a client's server entry is in: the
-/// hook goes in only beside its own client's server and those of the other
-/// clients installed here that read the same file.
+/// @param client: whose hook. @param places: the folders. @param exe: this program's path. @param action: in or out. @param dry: only say it.
+/// @param has_server: whether a client's server is in; the hook goes in only once it is for each client here that reads the file.
 fn hook(
     client: &Client,
     places: &Places,
@@ -1003,8 +1406,8 @@ fn hook(
             let mut done = hook_edit();
             if done.is_ok() {
                 // Each goes in first in the list: last first, to keep their order.
-                for &(tool, ours) in hook.deny.iter().rev() {
-                    join(&mut done, deny_edit(&file, tool, ours, action, dry));
+                for denied in hook.deny.iter().rev() {
+                    join(&mut done, deny_edit(&file, denied, action, dry));
                 }
             }
             done
@@ -1012,8 +1415,8 @@ fn hook(
         // The hook last: its edit settles that copy, once the denials are out.
         Action::Uninstall => {
             let mut denials = told(String::new());
-            for &(tool, ours) in hook.deny {
-                join(&mut denials, deny_edit(&file, tool, ours, action, dry));
+            for denied in hook.deny {
+                join(&mut denials, deny_edit(&file, denied, action, dry));
             }
             match denials {
                 Ok(Done(said, did)) => hook_edit().map(|Done(text, hook_did)| {
@@ -1030,26 +1433,19 @@ fn hook(
     Some(done)
 }
 
-/// Puts `tool` in (or takes it out of) the client's `permissions.deny` in
-/// `file`. Uninstall leaves one the file had before install.
-fn deny_edit(file: &Path, tool: &str, ours: fn(&serde_json::Value) -> bool, action: Action, dry: bool) -> Result<Done, String> {
-    let format = Format::Hook(DENY_PATH, ours, "{\n}\n");
+/// @param file: the hook's file. @param denied: the tool to put in its list there. @param action: in or out.
+/// @param dry: only say it. Uninstall leaves one the file had before install.
+fn deny_edit(file: &Path, denied: &DenyTool, action: Action, dry: bool) -> Result<Done, String> {
+    let &DenyTool { tool, path, ours, doc } = denied;
+    let format = Format::Hook(path, ours, "{\n}\n");
     if action == Action::Uninstall
         && let Ok(Some(before)) = read(&beside(file, ".lajush-backup"))
-        && jsonc::has_item(&before, DENY_PATH, ours).unwrap_or(false)
+        && jsonc::has_item(&before, path, ours).unwrap_or(false)
     {
         return told(String::new());
     }
     let what = format!("lajush's denial of {tool}");
-    edit(
-        file,
-        format,
-        &[("item", serde_json::json!(tool).to_string())],
-        (what.as_str(), "https://code.claude.com/docs/en/permissions"),
-        action,
-        dry,
-        false,
-    )
+    edit(file, format, &[("item", serde_json::json!(tool).to_string())], (what.as_str(), doc), action, dry, false)
 }
 
 /// Adds what `more` did or says to `done`: a failure wins, and a part that
@@ -1161,9 +1557,8 @@ fn edit(
     }
 }
 
-/// `lajush install` or `lajush uninstall` with `args` (`--dry-run`, client
-/// ids): returns the exit status (2 for a usage error, 1 if a client could
-/// not be done).
+/// @param action: install or uninstall. @param args: `--dry-run` and client ids.
+/// @returns the exit status: 2 for a usage error, 1 if a client could not be done.
 pub fn main(action: Action, args: &[&str]) -> u8 {
     let mut dry = false;
     let mut named: Vec<&str> = Vec::new();
@@ -1224,24 +1619,42 @@ pub fn main(action: Action, args: &[&str]) -> u8 {
     // Hooks come out before the servers the clients reading them need, and
     // go in after them.
     let mut hooks_out: Vec<&str> = Vec::new();
+    let mut taken_out: Vec<&str> = Vec::new();
     if action == Action::Uninstall {
         for client in &chosen {
             if let Some(result) = hook(client, &places, exe, action, dry, &|_| false) {
                 if result.is_ok() {
                     hooks_out.push(client.id);
                 }
+                if matches!(result, Ok(Done(_, true))) {
+                    taken_out.push(client.id);
+                }
                 show(client.id, result);
             }
         }
     }
     let mut server_in: Vec<&str> = Vec::new();
+    let mut absent: Vec<&str> = Vec::new();
     for client in &chosen {
+        let place = (client.place)(&places);
+        if named.is_empty() && place.skip.is_none() && !found(&place) {
+            absent.push(client.id);
+            continue;
+        }
         let (is_in, results) = one(client, &places, exe, action, dry, !named.is_empty(), &hooks_out);
         if is_in {
             server_in.push(client.id);
         }
         for result in results {
+            if action == Action::Uninstall && matches!(result, Ok(Done(_, true))) {
+                taken_out.push(client.id);
+            }
             show(client.id, result);
+        }
+    }
+    for client in &chosen {
+        if taken_out.contains(&client.id) {
+            drop_empty_folders(client, &places);
         }
     }
     if action == Action::Install {
@@ -1251,6 +1664,9 @@ pub fn main(action: Action, args: &[&str]) -> u8 {
                 show(client.id, result);
             }
         }
+    }
+    if !absent.is_empty() {
+        let _ = writeln!(std::io::stdout(), "not installed here: {}", absent.join(", "));
     }
     if changed {
         let _ = writeln!(std::io::stdout(), "Start the changed clients again to load the change.");

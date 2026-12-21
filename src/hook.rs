@@ -38,29 +38,33 @@ enum Deny {
     /// The reason on stderr, exit status 2 (Claude Code; also what the
     /// clients that read Claude Code's hooks take as a denial).
     Exit2,
-    /// `hookSpecificOutput.permissionDecision: "deny"` on stdout (Codex, ZCode).
+    /// `hookSpecificOutput.permissionDecision: "deny"` on stdout (Codex, ZCode, Qwen Code, Droid, Qoder, Kiro).
     PermissionDecision,
+    /// `permissionDecision: "deny"` at the top on stdout (Copilot CLI).
+    TopPermissionDecision,
     /// `permission: "deny"` on stdout (Cursor).
     Permission,
     /// `decision: "block"` on stdout (Devin).
     Block,
-    /// `decision: "deny"` on stdout (Grok, Antigravity).
+    /// `decision: "deny"` on stdout (Grok, Antigravity, Gemini CLI).
     Decision,
 }
 
+/// @param client: a client id. @returns how it reads a denial, or `None` if it has no hook.
 fn deny_for(client: &str) -> Option<Deny> {
     Some(match client {
         "claude-code" => Deny::Exit2,
-        "codex" | "zcode" => Deny::PermissionDecision,
+        "codex" | "zcode" | "qwen" | "droid" | "qoder" | "kiro" => Deny::PermissionDecision,
+        "copilot-cli" => Deny::TopPermissionDecision,
         "cursor" => Deny::Permission,
         "devin" => Deny::Block,
-        "grok" | "antigravity" => Deny::Decision,
+        "grok" | "antigravity" | "gemini" => Deny::Decision,
         _ => return None,
     })
 }
 
-/// Denies the shell call for `args[0]` (a client id) and returns the exit
-/// status. Never denies for a client it does not know.
+/// @param args: one client id, whose shell call is denied; never for a client it does not know.
+/// @returns the exit status.
 pub fn main(args: &[&str]) -> u8 {
     let [client] = args else {
         // Run by hand: say what it is instead of waiting for a payload.
@@ -98,6 +102,7 @@ pub fn main(args: &[&str]) -> u8 {
             "permissionDecision": "deny",
             "permissionDecisionReason": REASON,
         }}),
+        Deny::TopPermissionDecision => json!({"permissionDecision": "deny", "permissionDecisionReason": REASON}),
         Deny::Permission => json!({"permission": "deny", "user_message": REASON, "agent_message": REASON}),
         Deny::Block => json!({"decision": "block", "reason": REASON}),
         Deny::Decision => json!({"decision": "deny", "reason": REASON}),

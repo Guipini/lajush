@@ -25,7 +25,22 @@ fn copy_program(to: &Path) {
 const DAY: u64 = 24 * 60 * 60;
 
 /// Variables that move a client's folder; unset unless a test sets them.
-const MOVERS: [&str; 6] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "PI_CONFIG_DIR", "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME"];
+const MOVERS: [&str; 14] = [
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "GROK_HOME",
+    "PI_CONFIG_DIR",
+    "PI_CODING_AGENT_DIR",
+    "XDG_CONFIG_HOME",
+    "GEMINI_CLI_HOME",
+    "QWEN_HOME",
+    "COPILOT_HOME",
+    "KIMI_CODE_HOME",
+    "QODER_CONFIG_DIR",
+    "CLINE_DIR",
+    "CLINE_DATA_DIR",
+    "CLINE_MCP_SETTINGS_PATH",
+];
 
 /// A fresh, empty profile folder for one test. It is under the build folder,
 /// not the system temporary folder, whose path may hold 8.3 short names that
@@ -163,7 +178,7 @@ fn installs_in_every_client_found_and_makes_no_client_folder() {
     );
     assert_eq!(
         json_at(&home.join(".pi").join("agent").join("mcp.json"))["mcpServers"]["lajush"],
-        json!({"command": EXE, "args": ["mcp"], "timeout": DAY})
+        json!({"command": EXE, "args": ["mcp"], "timeout": DAY, "exposure": "direct"})
     );
     assert_eq!(std::fs::read_to_string(home.join(".codex").join("config.toml")).unwrap(), toml_table(EXE));
     assert_eq!(std::fs::read_to_string(home.join(".grok").join("config.toml")).unwrap(), toml_table(EXE));
@@ -790,7 +805,6 @@ fn run_line(line: &str) -> Value {
 
 #[test]
 fn the_grok_hook_goes_in_its_own_file_and_comes_out_byte_for_byte() {
-    // No file: lajush makes one, and takes it away again (its folder stays).
     let home = profile("hookgrok");
     mark(&home, &["grok"]);
     let out = run(&home, &["install"]);
@@ -805,11 +819,11 @@ fn the_grok_hook_goes_in_its_own_file_and_comes_out_byte_for_byte() {
     assert_eq!(run(&home, &["install"]).status.code(), Some(0));
     assert_eq!(tree(&home), installed, "a second install changes nothing");
     assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
-    assert!(!grok_hook(&home).exists());
-    assert!(home.join(".grok").join("hooks").is_dir(), "the folder install made stays (lajush cannot tell it from one of yours)");
+    assert!(home.join(".grok").is_dir() && !home.join(".grok").join("hooks").exists(), "the client's own folder stays");
 
     // A file of that name of the user's: its own group stays, and its bytes come back.
     let mine = "{\n  \"hooks\": {\n    \"PreToolUse\": [\n      {\"matcher\": \"Edit\", \"hooks\": [{\"type\": \"command\", \"command\": \"x\"}]}\n    ]\n  }\n}\n";
+    std::fs::create_dir_all(grok_hook(&home).parent().unwrap()).unwrap();
     std::fs::write(grok_hook(&home), mine).unwrap();
     assert_eq!(run(&home, &["install"]).status.code(), Some(0));
     let groups = json_at(&grok_hook(&home))["hooks"]["PreToolUse"].clone();
@@ -1226,5 +1240,358 @@ fn a_closed_output_pipe_is_no_panic() {
             command(Path::new(EXE), &home, &[action, "--dry-run"]).stdout(writer).stderr(std::process::Stdio::piped()).output().unwrap();
         assert_ne!(out.status.code(), Some(101), "{action}: {}", text(&out.stderr));
         assert!(!text(&out.stderr).contains("panicked"), "{action}: {}", text(&out.stderr));
+    }
+}
+
+/// A client that is told apart only by where its files go and what they say.
+struct Spot {
+    id: &'static str,
+    /// What is there when the client is installed: a folder, or a file with its text.
+    mark: (PathBuf, Option<&'static str>),
+    file: PathBuf,
+    /// Where lajush's server is in `file`, as a JSON pointer, and what it is.
+    server: (&'static str, Value),
+    rule: PathBuf,
+    /// The hook's file, its place there and its matcher.
+    hook: Option<(PathBuf, &'static str, &'static str)>,
+}
+
+/// @param home: the profile folder. @returns the clients whose entries differ only in what a [`Spot`] says.
+fn spots(home: &Path) -> Vec<Spot> {
+    // @param key: the client's name for its limit, in milliseconds.
+    let ms = |key: &str| {
+        let mut entry = json!({"command": EXE, "args": ["mcp"]});
+        entry[key] = json!(DAY * 1000);
+        entry
+    };
+    let plain = json!({"command": EXE, "args": ["mcp"]});
+    // @param entry: a server entry. @param more: the settings to add to it.
+    let with = |mut entry: Value, more: Value| {
+        entry.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        entry
+    };
+    let config = home.join(".config");
+    let gemini = home.join(".gemini");
+    let qwen = home.join(".qwen");
+    let copilot = home.join(".copilot");
+    let droid = home.join(".factory");
+    let kiro = home.join(".kiro");
+    let kimi = home.join(".kimi-code");
+    let qoder = home.join(".qoder");
+    let cline = home.join(".cline");
+    let zed = appdata(home).join(if cfg!(windows) { "Zed" } else { "zed" });
+    // @param dir: a client's own folder.
+    let folder = |dir: &Path| (dir.to_owned(), None);
+    vec![
+        Spot {
+            id: "kilo",
+            mark: folder(&config.join("kilo")),
+            file: config.join("kilo").join("kilo.jsonc"),
+            server: ("/mcp/lajush", opencode_entry(EXE)),
+            rule: config.join("kilo").join("AGENTS.md"),
+            hook: None,
+        },
+        Spot {
+            id: "gemini",
+            mark: (gemini.join("settings.json"), Some("{\n  \"ui\": {}\n}\n")),
+            file: gemini.join("settings.json"),
+            server: ("/mcpServers/lajush", ms("timeout")),
+            rule: gemini.join("GEMINI.md"),
+            hook: Some((gemini.join("settings.json"), "/hooks/BeforeTool/0", "^run_shell_command$")),
+        },
+        Spot {
+            id: "qwen",
+            mark: folder(&qwen),
+            file: qwen.join("settings.json"),
+            server: ("/mcpServers/lajush", with(ms("timeout"), json!({"alwaysLoadTools": true}))),
+            rule: qwen.join("QWEN.md"),
+            hook: Some((qwen.join("settings.json"), "/hooks/PreToolUse/0", "^run_shell_command$")),
+        },
+        Spot {
+            id: "copilot-cli",
+            mark: folder(&copilot),
+            file: copilot.join("mcp-config.json"),
+            server: ("/mcpServers/lajush", with(ms("timeout"), json!({"type": "local", "tools": ["*"], "deferTools": "never"}))),
+            rule: copilot.join("copilot-instructions.md"),
+            hook: Some((copilot.join("hooks").join("lajush.json"), "/hooks/preToolUse/0", "bash|powershell")),
+        },
+        Spot {
+            id: "droid",
+            mark: folder(&droid),
+            file: droid.join("mcp.json"),
+            server: ("/mcpServers/lajush", with(ms("timeout"), json!({"type": "stdio"}))),
+            rule: droid.join("AGENTS.md"),
+            hook: Some((droid.join("hooks.json"), "/PreToolUse/0", "Execute")),
+        },
+        Spot {
+            id: "kiro",
+            mark: folder(&kiro),
+            file: kiro.join("settings").join("mcp.json"),
+            server: ("/mcpServers/lajush", ms("requestTimeout")),
+            rule: kiro.join("steering").join("lajush.md"),
+            hook: Some((kiro.join("hooks").join("lajush.json"), "/hooks/0", "^execute_(bash|pwsh)$")),
+        },
+        Spot {
+            id: "kimi",
+            mark: folder(&kimi),
+            file: kimi.join("mcp.json"),
+            server: ("/mcpServers/lajush", with(ms("toolTimeoutMs"), json!({"deferred": false}))),
+            rule: kimi.join("AGENTS.md"),
+            hook: None,
+        },
+        Spot {
+            id: "qoder",
+            mark: folder(&qoder),
+            file: qoder.join("settings.json"),
+            server: ("/mcpServers/lajush", plain.clone()),
+            rule: qoder.join("AGENTS.md"),
+            hook: Some((qoder.join("settings.json"), "/hooks/PreToolUse/0", "^Bash$")),
+        },
+        Spot {
+            id: "cline",
+            mark: folder(&cline),
+            file: cline.join("data").join("settings").join("cline_mcp_settings.json"),
+            server: ("/mcpServers/lajush", with(plain.clone(), json!({"timeout": DAY}))),
+            rule: cline.join("rules").join("lajush.md"),
+            hook: None,
+        },
+        Spot {
+            id: "amp",
+            mark: folder(&config.join("amp")),
+            file: config.join("amp").join("settings.json"),
+            server: ("/amp.mcpServers/lajush", plain.clone()),
+            rule: config.join("amp").join("AGENTS.md"),
+            hook: None,
+        },
+        Spot {
+            id: "zed",
+            mark: folder(&zed),
+            file: zed.join("settings.json"),
+            server: ("/context_servers/lajush", with(plain, json!({"timeout": 600}))),
+            rule: zed.join("AGENTS.md"),
+            hook: None,
+        },
+    ]
+}
+
+/// @param spot: a client to make look installed.
+fn mark_spot(spot: &Spot) {
+    let (path, body) = &spot.mark;
+    std::fs::create_dir_all(if body.is_some() { path.parent().unwrap() } else { path }).unwrap();
+    if let Some(body) = body {
+        std::fs::write(path, body).unwrap();
+    }
+}
+
+/// @param hook: a hook as its client reads it. @returns what it said when run as the client would.
+fn run_hook(hook: &Value) -> Value {
+    if hook["args"].is_null() {
+        return run_line(hook["command"].as_str().unwrap());
+    }
+    let program = if hook["exec"].is_null() { &hook["command"] } else { &hook["exec"] };
+    let mut command = Command::new(program.as_str().unwrap());
+    for arg in hook["args"].as_array().unwrap() {
+        command.arg(arg.as_str().unwrap());
+    }
+    let out = command.stdin(std::process::Stdio::null()).output().unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn each_client_gets_its_server_rule_and_hook_and_gives_back_every_byte() {
+    for at in 0..spots(Path::new("")).len() {
+        let name = spots(Path::new("")).remove(at).id;
+        let home = profile(&format!("spot_{name}"));
+        let spot = spots(&home).remove(at);
+        mark_spot(&spot);
+        let before = tree(&home);
+        let out = run(&home, &["install"]);
+        let said = text(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{name}: {said}{}", text(&out.stderr));
+        for line in said.lines() {
+            let who = line.split(':').next().unwrap();
+            assert!(who == name || who == "not installed here" || who.starts_with("Start the changed"), "{name} alone: {said}");
+        }
+        let (pointer, entry) = &spot.server;
+        assert_eq!(json_at(&spot.file).pointer(pointer), Some(entry), "{name}");
+        assert!(has_rule(&spot.rule), "{name}: {} has the rule", spot.rule.display());
+        match &spot.hook {
+            None => assert!(said.contains("no hook: "), "{name} is told its shell stays on: {said}"),
+            Some((file, pointer, matcher)) => {
+                let all = json_at(file);
+                let group = all.pointer(pointer).unwrap_or(&Value::Null);
+                assert_eq!(group["matcher"], *matcher, "{name}: {all}");
+                let hook = match (&group["hooks"][0], &group["action"]) {
+                    (Value::Null, Value::Null) => group,
+                    (Value::Null, action) => action,
+                    (first, _) => first,
+                };
+                assert_eq!(hook["type"], "command", "{name}");
+                assert!(run_hook(hook).to_string().contains("\"deny\""), "{name}");
+            }
+        }
+        let installed = tree(&home);
+        assert_eq!(run(&home, &["install"]).status.code(), Some(0), "{name}");
+        assert_eq!(tree(&home), installed, "{name}: a second install changes nothing");
+        let out = run(&home, &["uninstall"]);
+        assert_eq!(out.status.code(), Some(0), "{name}: {}", text(&out.stderr));
+        assert_eq!(tree(&home), before, "{name}: uninstall gives back every byte");
+    }
+}
+
+#[test]
+fn each_client_s_own_settings_stay_and_uninstall_leaves_them() {
+    let home = profile("spots_mine");
+    let spots = spots(&home);
+    for spot in &spots {
+        mark_spot(spot);
+        let key = &spot.server.0[1..spot.server.0.rfind('/').unwrap()];
+        std::fs::create_dir_all(spot.file.parent().unwrap()).unwrap();
+        std::fs::write(&spot.file, format!("{{\r\n  \"mine\": 1,\r\n  \"{key}\": {{\"other\": {{\"command\": \"x\"}}}}\r\n}}\r\n"))
+            .unwrap();
+        std::fs::create_dir_all(spot.rule.parent().unwrap()).unwrap();
+        std::fs::write(&spot.rule, "# Mine\n").unwrap();
+    }
+    let before = tree(&home);
+    let out = run(&home, &["install"]);
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    for spot in &spots {
+        let now = json_at(&spot.file);
+        assert_eq!((&now["mine"], now.pointer(spot.server.0)), (&json!(1), Some(&spot.server.1)), "{}", spot.id);
+        assert!(std::fs::read_to_string(&spot.rule).unwrap().starts_with("# Mine\n") && has_rule(&spot.rule), "{}", spot.id);
+    }
+    let out = run(&home, &["uninstall"]);
+    assert_eq!(out.status.code(), Some(0), "{}{}", text(&out.stdout), text(&out.stderr));
+    assert_eq!(tree(&home), before);
+}
+
+#[test]
+fn antigravity_s_folder_is_no_sign_of_gemini_cli() {
+    let home = profile("geminishared");
+    mark(&home, &["antigravity"]);
+    let out = run(&home, &["install"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains("gemini: added"), "{}", text(&out.stdout));
+    assert!(!home.join(".gemini").join("settings.json").exists() && !home.join(".gemini").join("GEMINI.md").exists());
+}
+
+#[test]
+fn each_client_s_own_variable_moves_its_folder() {
+    for (variable, id, file) in [
+        ("GEMINI_CLI_HOME", "gemini", ".gemini/settings.json"),
+        ("QWEN_HOME", "qwen", "settings.json"),
+        ("COPILOT_HOME", "copilot-cli", "mcp-config.json"),
+        ("KIMI_CODE_HOME", "kimi", "mcp.json"),
+        ("QODER_CONFIG_DIR", "qoder", "settings.json"),
+        ("CLINE_DIR", "cline", "data/settings/cline_mcp_settings.json"),
+        ("XDG_CONFIG_HOME", "kilo", "kilo/kilo.jsonc"),
+        ("XDG_CONFIG_HOME", "amp", "amp/settings.json"),
+    ] {
+        let home = profile(&format!("spot_moved_{id}"));
+        let to = home.join("elsewhere");
+        for dir in ["kilo", "amp", ".gemini"] {
+            std::fs::create_dir_all(to.join(dir)).unwrap();
+        }
+        std::fs::write(to.join(".gemini").join("settings.json"), "{}").unwrap();
+        let out = command(Path::new(EXE), &home, &["install", id]).env(variable, &to).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{id}: {}", text(&out.stderr));
+        assert!(std::fs::read_to_string(to.join(file)).unwrap().contains("\"lajush\""), "{id}: {}", text(&out.stdout));
+        let out = command(Path::new(EXE), &home, &["uninstall", id]).env(variable, &to).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{id}: {}", text(&out.stderr));
+        assert!(!std::fs::read_to_string(to.join(file)).unwrap_or_default().contains("lajush"), "{id}");
+    }
+    let home = profile("spot_moved_file");
+    std::fs::create_dir_all(home.join(".cline")).unwrap();
+    for (variable, to, file) in [
+        ("CLINE_DATA_DIR", home.join("data"), home.join("data").join("settings").join("cline_mcp_settings.json")),
+        ("CLINE_MCP_SETTINGS_PATH", home.join("servers.json"), home.join("servers.json")),
+    ] {
+        let out = command(Path::new(EXE), &home, &["install", "cline"]).env(variable, &to).output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{variable}: {}", text(&out.stderr));
+        assert!(json_at(&file)["mcpServers"]["lajush"].is_object(), "{variable}");
+    }
+    let home = profile("spot_moved_tilde");
+    std::fs::create_dir_all(home.join("q")).unwrap();
+    let out = command(Path::new(EXE), &home, &["install", "qwen"]).env("QWEN_HOME", "~/q").output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(json_at(&home.join("q").join("settings.json"))["mcpServers"]["lajush"].is_object());
+}
+
+#[test]
+fn a_hook_is_left_out_where_the_client_s_hooks_are_off() {
+    for (id, folder) in [("gemini", ".gemini"), ("qwen", ".qwen"), ("qoder", ".qoder")] {
+        for (name, off) in
+            [("all", "{\n  // mine\n  \"disableAllHooks\": true,\n}\n"), ("enabled", "{\"hooksConfig\": {\"enabled\": false}}\n")]
+        {
+            let home = profile(&format!("spot_off_{id}_{name}"));
+            let file = home.join(folder).join("settings.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, off).unwrap();
+            let out = run(&home, &["install"]);
+            assert_eq!(out.status.code(), Some(0), "{id}: {}", text(&out.stderr));
+            let said = text(&out.stdout);
+            assert!(said.contains("hook left out") && said.contains("hooks are off"), "{id}: {said}");
+            let now = std::fs::read_to_string(&file).unwrap();
+            assert!(now.contains("\"lajush\"") && !now.contains("\"hooks\""), "{id}: {now}");
+            assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), off, "{id}");
+        }
+    }
+}
+
+#[test]
+fn the_shell_leaves_the_tool_list_of_gemini_and_qwen_unless_the_user_had_it_out() {
+    for (id, list) in [("gemini", "exclude"), ("qwen", "disabled")] {
+        let theirs = format!("{{\"tools\": {{\"{list}\": [\"run_shell_command\"]}}}}\n");
+        for mine in ["{}\n", &theirs] {
+            let home = profile(&format!("spot_list_{id}"));
+            let file = home.join(format!(".{id}")).join("settings.json");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, mine).unwrap();
+            assert_eq!(run(&home, &["install"]).status.code(), Some(0));
+            assert_eq!(json_at(&file)["tools"][list], json!(["run_shell_command"]), "{id}");
+            assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "{id}");
+        }
+    }
+}
+
+#[test]
+fn kilo_keeps_reading_claude_md_and_is_left_alone_with_both_its_files() {
+    let home = profile("spot_kilo");
+    let kilo = home.join(".config").join("kilo");
+    std::fs::create_dir_all(&kilo).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(home.join(".claude").join("CLAUDE.md"), "# Mine\n").unwrap();
+    std::fs::write(kilo.join("kilo.json"), "{}").unwrap();
+    let out = run(&home, &["install", "kilo"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let said = text(&out.stdout);
+    assert!(said.contains("rule left out") && said.contains("CLAUDE.md") && !kilo.join("AGENTS.md").exists(), "{said}");
+    assert_eq!(json_at(&kilo.join("kilo.json"))["mcp"]["lajush"], opencode_entry(EXE), "the file there is the one used");
+    assert_eq!(run(&home, &["uninstall", "kilo"]).status.code(), Some(0));
+    std::fs::write(kilo.join("kilo.jsonc"), "{}").unwrap();
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    let before = tree(&home);
+    let out = run(&home, &["install"]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("kilo: skipped") && tree(&home) == before, "{}", text(&out.stdout));
+}
+
+#[test]
+fn the_documentation_names_every_client() {
+    let out = command(Path::new(EXE), &profile("docs"), &["install", "nobody"]).output().unwrap();
+    let said = text(&out.stderr);
+    let mut ids: Vec<&str> = said.trim().rsplit_once("the clients are ").unwrap().1.split([',', ' ']).collect();
+    // @param word: a client id, or what stands between two of them.
+    let is_id = |word: &&str| !["", "and"].contains(word);
+    ids.retain(is_id);
+    assert_eq!(ids.len(), marks(Path::new("")).len() + spots(Path::new("")).len(), "every client is in one of the lists here: {ids:?}");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let table = std::fs::read_to_string(docs.join("clients.md")).unwrap();
+    let list = std::fs::read_to_string(docs.join("cli.md")).unwrap();
+    for id in ids {
+        assert!(table.contains(&format!("\n| `{id}` ")), "{id} has a row in docs/clients.md");
+        assert!(list.contains(&format!("`{id}`")), "{id} is in docs/cli.md");
     }
 }
