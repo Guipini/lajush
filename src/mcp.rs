@@ -1055,6 +1055,7 @@ impl Server {
                 changed.notify_all();
             }
         };
+        /* @param scope: joins the workers for the extra places before those places are returned. */
         std::thread::scope(|scope| {
             for _ in 0..extra {
                 scope.spawn(&run_slots);
