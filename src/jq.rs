@@ -1337,12 +1337,31 @@ fn seq_separator(frame: Option<SeqFrame>) -> bool {
 
 /// @param span: value bytes. @returns whether cleaning could change the span.
 fn seq_needs_clean(span: &[u8]) -> bool {
-    span.iter().any(|byte| *byte == 0 || *byte >= 0x80)
-        || span.windows(6).any(|window| {
-            window[0] == b'\\'
-                && window[1] == b'u'
-                && seq_hex(window, 2).is_some_and(|value| (0xdc00..0xe000).contains(&value))
-        })
+    for byte in span {
+        if *byte == 0 || *byte >= 0x80 {
+            return true;
+        }
+    }
+    for window in span.windows(6) {
+        if window[0] == b'\\'
+            && window[1] == b'u'
+            && matches!(seq_hex(window, 2), Some(value) if (0xdc00..0xe000).contains(&value))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// @param span: value bytes. @param at: lead byte index. @param width: sequence width.
+/// @returns whether every byte after the lead is a UTF-8 continuation byte.
+fn seq_continuations(span: &[u8], at: usize, width: usize) -> bool {
+    for next in &span[at + 1..at + width] {
+        if !(0x80..0xc0).contains(next) {
+            return false;
+        }
+    }
+    true
 }
 
 /// @param span: value bytes. @returns the span as jq reads it: a NUL token tail removed, and a lone
@@ -1374,8 +1393,7 @@ fn seq_clean(span: &[u8]) -> Vec<u8> {
                         if (0xd800..0xdc00).contains(&value)
                             && span.get(i + 6) == Some(&b'\\')
                             && span.get(i + 7) == Some(&b'u')
-                            && seq_hex(span, i + 8)
-                                .is_some_and(|low| (0xdc00..0xe000).contains(&low))
+                            && matches!(seq_hex(span, i + 8), Some(low) if (0xdc00..0xe000).contains(&low))
                         {
                             out.extend_from_slice(&span[i..i + 12]);
                             i += 12;
@@ -1406,10 +1424,7 @@ fn seq_clean(span: &[u8]) -> Vec<u8> {
                     } else if end - i < width {
                         out.extend_from_slice(REPLACEMENT);
                         i = end;
-                    } else if span[i + 1..i + width]
-                        .iter()
-                        .all(|next| (0x80..0xc0).contains(next))
-                    {
+                    } else if seq_continuations(span, i, width) {
                         let mut point = u32::from(byte & (0x7f >> width));
                         for next in &span[i + 1..i + width] {
                             point = (point << 6) | u32::from(next & 0x3f);
