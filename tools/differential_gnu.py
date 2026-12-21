@@ -358,6 +358,29 @@ JQ_CASES = [
     ["jq", "-R", "-c", ".|debug", "txt.txt"],
     ["jq", "-n", "(range(5)|stderr|empty),99"],
 ]
+JQ_STREAM_CASES = [
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json"],
+    ["jq", "--seq", "--stream-errors", ".", "seq.json"],
+    ["jq", "--seq", "--stream-errors", "-s", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqtrunc.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqrec.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqesc.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof2.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof3.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqeof4.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqplain.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "empty.txt"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seqnul.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "sequtf8.json"],
+    ["jq", "--seq", "--stream-errors", "-n", "-c", "[inputs]", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", "[input_filename,input_line_number,.]", "seq.json", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "missing", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "tree", "seqbad.json"],
+    ["jq", "--seq", "--stream-errors", "-c", ".", "tree"],
+    ["jq", "--seq", "--stream-errors", "-c", 'if (.[0]|type)=="string" then error("x") else . end', "seqbad.json"],
+]
 JQ_ENV_CASES = [
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", '{k:[null,false,true,1,"s"]}']),
     ({"JQ_COLORS": "1;31"}, ["jq", "-C", "-n", "[null,true]"]),
@@ -723,6 +746,15 @@ def main(argv=None):
         failure = compare(lajush, ["jq", "-c", '.,error("x")', "plainrun.json"], cwd, normalise_location=True)
         if failure:
             failures.append(failure)
+        if shutil.which("jq") is not None:
+            version = run(["jq", "--version"], cwd)[1].decode().strip()
+            if version == "jq-1.7":
+                for argv in JQ_STREAM_CASES:
+                    failure = compare_env(lajush, {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, argv, cwd)
+                    if failure:
+                        failures.append(failure)
+            else:
+                print(f"SKIP jq stream differential: native {version or 'unknown'} is not jq-1.7")
         for env, argv in JQ_ENV_CASES:
             if shutil.which("jq") is not None:
                 failure = compare_env(lajush, env, argv, cwd)

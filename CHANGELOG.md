@@ -8,39 +8,38 @@ published version.
 
 ### Added
 
-- The built-in `jq --seq --stream-errors` now reads its inputs
-  through a located queue and provides jq's `input`, `inputs`,
+- The built-in `jq --seq --stream-errors` now follows jq 1.7: input
+  is read as stream values (`[path, leaf]`, `[path]` and
+  `[error, path]`) over the file list as one continuous stream,
+  each output preceded by a record separator except raw string
+  output, and a parse error is a filter input instead of an
+  `ignoring parse error` warning. The values pass through a
+  located queue providing jq's `input`, `inputs`,
   `input_filename` and `input_line_number` in that mode: without
   `-n` the first value is the filter input and the rest wait for
   `input` / `inputs`, with `-n` the filter input is `null` and the
   whole queue waits, `-s` without `-n` slurps the queue into the
   filter input, with `-n -s` the filter input stays `null` and the
   first `input` / `inputs` yields the slurped queue as one array
-  (exhausting it resets the location to `null` / 0),
-  the location is `null` / 0 before the first `input` under `-n`
-  and otherwise the location last read, and `input` past the end
-  is jq's `break` runtime error. `--help` lists
-  `--stream-errors`. Known gaps: the `[path, leaf]`, `[path]` and
-  `[error, path]` stream values jq emits in this mode are not
-  emitted yet (the queue still carries the `--seq` values, and a
-  `--seq` parse error in that mode is not printed as an
-  `ignoring parse error` either), with `-n` in this mode all
-  input is read before the filter runs, so a missing file prints
-  the record separator and `null` to standard output and a
-  could-not-open error to standard error with status 2, even when
-  the filter never reads input (the order of the two streams when
-  they are merged is not guaranteed, as standard output is
-  buffered), where jq prints the
-  record separator and `null` with status 0 and no error, and
-  standard input is read to end of file,
-  `input` on an empty queue is a `break` error located at the
-  queue end (`<stdin>:0` or `<file>:0`) as a stage 1 queue
-  mapping, where jq's stream mode yields an
-  `Unfinished abandoned text at EOF` error value with status 0,
-  there is no `--stream` in any combination, and
-  `--stream-errors` without `--seq`, with `-R`, or in `yq` is
-  accepted and changes nothing. Unreleased and absent from
-  v0.0.10.
+  (exhausting it resets the location to `null` / 0), the location
+  is `null` / 0 before the first `input` under `-n` and otherwise
+  the location last read, and `input` past the end is jq's `break`
+  runtime error. `--help` lists `--stream-errors`. Known gaps:
+  with `-n` in this mode all input is read before the filter
+  runs, so a missing file prints the record separator and `null`
+  to standard output and a could-not-open error to standard
+  error with status 2, even when the filter never reads input
+  (the order of the two streams when they are merged is not
+  guaranteed, as standard output is buffered), where jq prints
+  the record separator and `null` with status 0 and no error,
+  and standard input is read to end of file; there is no
+  `--stream` in any combination; `--stream-errors` without
+  `--seq`, with `-R`, or in `yq` is accepted and changes
+  nothing; and a missing file inside an open container does not
+  suppress the closing stream value as jq 1.7 does. The GNU
+  differential test compares stream cases against native jq
+  when it is jq 1.7 and logs a skip otherwise. Unreleased and
+  absent from v0.0.10.
 
 - The built-in `jq --seq` now follows jq inside strings: a lone low
   surrogate escape and a byte sequence that is not UTF-8 are read as
@@ -87,9 +86,8 @@ published version.
   out, and `lajush run --cap 0` remains an explicit uncut,
   unredacted stream. Previously `-C` and `-M` were accepted and
   changed nothing, and `debug` and `stderr` printed nothing. Known
-  gaps: there is no `--stream`, and `--stream-errors` stream
-  values are not emitted yet (see above). The GNU differential test compares
-  these cases, including `JQ_COLORS` and `NO_COLOR` environments,
+  gaps: there is no `--stream` (see above). The GNU
+  differential test compares these cases, including `JQ_COLORS` and `NO_COLOR` environments,
   against native `jq` and checks `yq` colour output exactly.
 
 - The built-in `jq` (and `yq`) now follows jq for `--seq`
@@ -109,8 +107,8 @@ published version.
   status, and a `--seq` parse error is printed in input order
   around them. Previously `--seq` was accepted and
   changed nothing, and `halt_error` printed nothing. Known gaps:
-  `--stream-errors` stream values are not emitted yet (see
-  above), `--seq` does not reproduce jq's parsing depth limit and a missing
+  there is no `--stream` (see above for `--stream-errors`),
+  `--seq` does not reproduce jq's parsing depth limit and a missing
   file in the middle of a `--seq` file list does not silently drop
   the values after it as jq can. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,

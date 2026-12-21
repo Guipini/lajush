@@ -4505,7 +4505,7 @@ fn jq_answers_as_jq_does() {
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `jq --seq --stream-errors` stage 1: located input queue carrying `--seq` values.
+/// `jq --seq --stream-errors` stream values through the located input queue.
 /// Outside that mode nothing changes; `--stream` stays unknown in every combination.
 #[test]
 fn jq_stream_errors_input_queue() {
@@ -4514,32 +4514,32 @@ fn jq_stream_errors_input_queue() {
     let three = "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | ";
     let two = "printf '\\x1e1\\n\\x1e2\\n' | ";
     let cases: Vec<(String, String, &str, i32)> = vec![
-        (format!("{three}jq --seq --stream-errors -c '[.,input]'"), format!("{rs}[1,2]\n"), "jq: error (at <stdin>:3): break\n", 5),
+        (format!("{three}jq --seq --stream-errors -c '[.,input]'"), format!("{rs}[[[],1],[[],2]]\n"), "jq: error (at <stdin>:3): break\n", 5),
         (
             format!(
                 "{two}jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'"
             ),
-            format!("{rs}[null,0,1,\"<stdin>\",1,[2]]\n"),
+            format!("{rs}[null,0,[[],1],\"<stdin>\",1,[[[],2]]]\n"),
             "",
             0,
         ),
-        (format!("{three}jq --seq --stream-errors -n -c 'limit(2;inputs)'"), format!("{rs}1\n{rs}2\n"), "", 0),
+        (format!("{three}jq --seq --stream-errors -n -c 'limit(2;inputs)'"), format!("{rs}[[],1]\n{rs}[[],2]\n"), "", 0),
         (
             format!("{two}jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'"),
-            format!("{rs}[[1,2],[],null,0]\n"),
+            format!("{rs}[[[[],1],[[],2]],[],null,0]\n"),
             "",
             0,
         ),
-        (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,[1,2]]\n"), "", 0),
+        (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,[[[],1],[[],2]]]\n"), "", 0),
         (
             format!("{two}jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'"),
-            format!("{rs}[null,[[1,2]],null,0]\n"),
+            format!("{rs}[null,[[[[],1],[[],2]]],null,0]\n"),
             "",
             0,
         ),
         (
             format!("{two}jq --seq --stream-errors -n -s -c '[input,input_filename,input_line_number]'"),
-            format!("{rs}[[1,2],\"<stdin>\",2]\n"),
+            format!("{rs}[[[[],1],[[],2]],\"<stdin>\",2]\n"),
             "",
             0,
         ),
@@ -4547,16 +4547,16 @@ fn jq_stream_errors_input_queue() {
         (format!("{two}jq --seq --stream-errors -n -c '.'"), format!("{rs}null\n"), "", 0),
         (
             "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'".to_owned(),
-            format!("{rs}1\n"),
+            format!("{rs}[[],1]\n"),
             "jq: error (at <stdin>:1): break\n",
             5,
         ),
-        (format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"), format!("{rs}2\n"), "jq: error (at <stdin>:2): x\n", 5),
+        (format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"), format!("{rs}[[],2]\n"), "jq: error (at <stdin>:2): x\n", 5),
         (
             format!(
                 "{two}jq --seq --stream-errors -n -c '[inputs]'; {two}jq --seq --stream-errors -n -c '[input_filename,input_line_number]'"
             ),
-            format!("{rs}[1,2]\n{rs}[null,0]\n"),
+            format!("{rs}[[[],1],[[],2]]\n{rs}[null,0]\n"),
             "",
             0,
         ),
@@ -4576,28 +4576,71 @@ fn jq_stream_errors_input_queue() {
         ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
         ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
         (
+            "printf '\\\\x1e{\"a\":[1,2]}\\\\n\\\\x1e[]\\\\n' | jq --seq --stream-errors -c .".to_owned(),
+            format!("{rs}[[\"a\",0],1]\\n{rs}[[\"a\",1],2]\\n{rs}[[\"a\",1]]\\n{rs}[[\"a\"]]\\n{rs}[[],[]]\\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\\\x1e{\"a\":[1,n]}\\\\n\\\\x1e2\\\\n' | jq --seq --stream-errors -c .".to_owned(),
+            format!(
+                "{rs}[[\"a\",0],1]\\n{rs}[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]\\n{rs}[\"Unmatched '}}' at the top-level at line 1, column 12 (need RS to resync)\",[]]\\n{rs}[[],2]\\n"
+            ),
+            "",
+            0,
+        ),
+        (
+            "printf '\\\\x1e[1,\\\\n\\\\x1e2\\\\n' | jq --seq --stream-errors -s -c .".to_owned(),
+            format!("{rs}[[[0],1],[\"Truncated value at line 2, column 1\",[1]],[[],2]]\\n"),
+            "",
+            0,
+        ),
+        (
+            "printf '\\\\x1e1\\\\n' | jq --seq --stream-errors -r -c 'if .[1]==1 then \"x\" else . end'".to_owned(),
+            "x\\n".to_owned(),
+            "",
+            0,
+        ),
+        (
+            "printf '\\\\x1e1\\\\n' > a.json; printf '\\\\x1e2\\\\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json".to_owned(),
+            format!("{rs}[[],1]\\n{rs}[[],2]\\n"),
+            "jq: error: Could not open file missing.json: No such file or directory\\n",
+            2,
+        ),
+        (
+            "printf '\\\\x1e[1,' > a.json; printf '2]\\\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json".to_owned(),
+            format!("{rs}[\"a.json\",0,[[0],1]]\\n{rs}[\"b.json\",1,[[1],2]]\\n{rs}[\"b.json\",1,[[1]]]\\n"),
+            "",
+            0,
+        ),
+        (
             "printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'".to_owned(),
             format!("{rs}[null,0]\n"),
             "",
             0,
         ),
-        ("printf '' | jq --seq --stream-errors -n -c 'input'".to_owned(), String::new(), "jq: error (at <stdin>:0): break\n", 5),
+        (
+            "printf '' | jq --seq --stream-errors -n -c 'input'".to_owned(),
+            format!("{rs}[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]\n"),
+            "",
+            0,
+        ),
         (
             "printf '' > empty.json; jq --seq --stream-errors -n -c 'input' empty.json".to_owned(),
-            String::new(),
-            "jq: error (at empty.json:0): break\n",
-            5,
+            format!("{rs}[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]\n"),
+            "",
+            0,
         ),
-        ("printf '' | jq --seq --stream-errors -n -s -c '[.,inputs]'".to_owned(), format!("{rs}[null,[]]\n"), "", 0),
+        ("printf '' | jq --seq --stream-errors -n -s -c '[.,inputs]'".to_owned(), format!("{rs}[null,[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]]\n"), "", 0),
         (
             "printf '' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'".to_owned(),
-            format!("{rs}[null,[[]],null,0]\n"),
+            format!("{rs}[null,[[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]],null,0]\n"),
             "",
             0,
         ),
         (
             "printf '' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'".to_owned(),
-            format!("{rs}[[],[],null,0]\n"),
+            format!("{rs}[[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]],[],null,0]\n"),
             "",
             0,
         ),
@@ -4605,20 +4648,20 @@ fn jq_stream_errors_input_queue() {
         (
             "printf '\\x1e1\\n\\x1e2\\n' > a.json; printf '\\x1e3\\n' > b.json; jq --seq --stream-errors -n -c '[input,input_filename,input_line_number,input,input_filename,input_line_number,input,input_filename,input_line_number]' a.json b.json"
                 .to_owned(),
-            format!("{rs}[1,\"a.json\",1,2,\"a.json\",2,3,\"b.json\",1]\n"),
+            format!("{rs}[[[],1],\"a.json\",1,[[],2],\"a.json\",2,[[],3],\"b.json\",1]\n"),
             "",
             0,
         ),
         (
             "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[inputs]'".to_owned(),
-            format!("{rs}[1,2]\n"),
+            format!("{rs}[[[],1],[\"Invalid numeric literal at line 3, column 0 (need RS to resync)\",[]],[[],2]]\n"),
             "",
             0,
         ),
         (
             "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c 'input,input,error(\"x\")'".to_owned(),
-            format!("{rs}1\n{rs}2\n"),
-            "jq: error (at <stdin>:3): x\n",
+            format!("{rs}[[],1]\n{rs}[\"Invalid numeric literal at line 3, column 0 (need RS to resync)\",[]]\n"),
+            "jq: error (at <stdin>:2): x\n",
             5,
         ),
         (
@@ -4668,16 +4711,28 @@ fn jq_stream_errors_input_queue() {
         let mut cases = cases;
         cases.extend([
             (
+                "mkdir -p d; printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json d b.json".to_owned(),
+                format!("{rs}[[],1]\n{rs}[[],2]\n"),
+                "jq: error: Is a directory\n",
+                2,
+            ),
+            (
+                "mkdir -p d; jq --seq --stream-errors -c . d".to_owned(),
+                format!("{rs}[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]\n"),
+                "",
+                2,
+            ),
+            (
                 "printf '\\x1e3\\n' > 'x:9.json'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'"
                     .to_owned(),
-                format!("{rs}[3,\"x:9.json\",1]\n"),
+                format!("{rs}[[[[],3]],\"x:9.json\",1]\n"),
                 "",
                 0,
             ),
             (
                 "printf '\\x1e4\\n' > '<unknown>'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' '<unknown>'"
                     .to_owned(),
-                format!("{rs}[4,\"<unknown>\",1]\n"),
+                format!("{rs}[[[[],4]],\"<unknown>\",1]\n"),
                 "",
                 0,
             ),

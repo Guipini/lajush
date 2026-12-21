@@ -1325,13 +1325,19 @@ fn sorted_before(sorted: &[usize], bound: usize) -> usize {
 }
 
 /// @param lines: newline indexes in the input. @param pos: index just past the error.
-/// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
-fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
+/// @param what: error text. @param resync: add jq's resync note. @returns the error text with its place.
+fn seq_message(lines: &[usize], pos: usize, what: &str, resync: bool) -> String {
     let before = sorted_before(lines, pos);
     let line = before + 1;
     let column = if before == 0 { pos } else { pos - lines[before - 1] - 1 };
     let note = if resync { " (need RS to resync)" } else { "" };
-    errors.push((pos, format!("ignoring parse error: {what} at line {line}, column {column}{note}")));
+    format!("{what} at line {line}, column {column}{note}")
+}
+
+/// @param lines: newline indexes in the input. @param pos: index just past the error.
+/// @param what: error text. @param resync: add jq's resync note. @param errors: errors to add to.
+fn seq_error(lines: &[usize], pos: usize, what: &str, resync: bool, errors: &mut Vec<(usize, String)>) {
+    errors.push((pos, format!("ignoring parse error: {}", seq_message(lines, pos, what, resync))));
 }
 
 /// @param stack: open containers. @param start: top-level value start.
@@ -2051,6 +2057,508 @@ fn seq_parse(data: &[u8]) -> (SeqValues, Vec<(usize, String)>) {
     (values, errors)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum StreamState {
+    First,
+    AfterComma,
+    Colon,
+    ObjValue,
+    Sep,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StreamExpect {
+    Top,
+    Value,
+    Key,
+    Colon,
+    Sep,
+}
+
+/// One open container in stream mode, with its path and last leaf path.
+struct StreamFrame {
+    object: bool,
+    path: Vec<Val>,
+    state: StreamState,
+    index: usize,
+    key: Option<Val>,
+    pending_key: Option<Val>,
+    pending_key_string: bool,
+    nonempty: bool,
+    last_leaf: Vec<Val>,
+}
+
+/// A scalar or string leaf not yet confirmed by a separator or close.
+struct StreamPending {
+    value: Val,
+    path: Vec<Val>,
+    string: bool,
+}
+
+/// Stream generator state: events by end index, open frames and pending leaf.
+struct StreamGen {
+    events: SeqValues,
+    frames: Vec<StreamFrame>,
+    pending: Option<StreamPending>,
+    lines: Vec<usize>,
+    eof_error: bool,
+    last_scalar_null: bool,
+}
+
+/// @param path: path components. @returns the path as a JSON array value.
+fn stream_path(path: &[Val]) -> Val {
+    path.iter().cloned().collect()
+}
+
+/// @param span: scalar or string bytes. @returns the leaf value jq reads, if any.
+fn stream_leaf(span: &[u8]) -> Option<Val> {
+    let cleaned;
+    let span = if seq_needs_clean(span) {
+        cleaned = seq_clean(span);
+        &cleaned[..]
+    } else {
+        span
+    };
+    parse_json_single(span).ok()
+}
+
+/// @param gen: generator. @returns the path of the slot now being filled.
+fn stream_slot(gen: &StreamGen) -> Vec<Val> {
+    let Some(frame) = gen.frames.last() else { return Vec::new() };
+    let mut path = frame.path.clone();
+    if frame.object {
+        path.push(match frame.state {
+            StreamState::ObjValue | StreamState::Sep => frame.key.clone().unwrap_or(Val::Null),
+            _ => Val::Null,
+        });
+    } else {
+        path.push(Val::from(frame.index));
+    }
+    path
+}
+
+/// @param gen: generator. @returns what the next token must be.
+fn stream_expect(gen: &StreamGen) -> StreamExpect {
+    let Some(frame) = gen.frames.last() else { return StreamExpect::Top };
+    if frame.object {
+        match frame.state {
+            StreamState::First | StreamState::AfterComma => StreamExpect::Key,
+            StreamState::Colon => StreamExpect::Colon,
+            StreamState::ObjValue => StreamExpect::Value,
+            StreamState::Sep => StreamExpect::Sep,
+        }
+    } else if frame.state == StreamState::Sep {
+        StreamExpect::Sep
+    } else {
+        StreamExpect::Value
+    }
+}
+
+/// @param gen: generator. @param pos: index just past the error. @param what: error text.
+/// @param resync: add jq's resync note. @param path: error path.
+fn stream_error(gen: &mut StreamGen, pos: usize, what: &str, resync: bool, path: Vec<Val>) {
+    let message = seq_message(&gen.lines, pos, what, resync);
+    gen.events.push((pos, vec![Val::from(message), stream_path(&path)].into_iter().collect()));
+}
+
+/// @param gen: generator. @param path: leaf path. @param value: leaf value. @param pos: end index.
+fn stream_emit(gen: &mut StreamGen, path: Vec<Val>, value: Val, pos: usize) {
+    gen.events.push((pos, vec![stream_path(&path), value].into_iter().collect()));
+    for frame in &mut gen.frames {
+        frame.last_leaf = path.clone();
+    }
+    if let Some(frame) = gen.frames.last_mut() {
+        frame.nonempty = true;
+    }
+}
+
+/// @param gen: generator. @param pos: end index for a pending top-level leaf.
+fn stream_flush_top(gen: &mut StreamGen, pos: usize) {
+    if gen.frames.is_empty()
+        && let Some(pending) = gen.pending.take()
+    {
+        stream_emit(gen, pending.path, pending.value, pos);
+    }
+}
+
+/// @param gen: generator.
+fn stream_reset(gen: &mut StreamGen) {
+    gen.frames.clear();
+    gen.pending = None;
+}
+
+/// @param gen: generator. @param pos: index just past the closing bracket.
+fn stream_close(gen: &mut StreamGen, pos: usize) {
+    let Some(frame) = gen.frames.pop() else { return };
+    let last = if frame.nonempty {
+        let closer: Vec<Val> = frame.last_leaf.iter().take(frame.path.len() + 1).cloned().collect();
+        gen.events.push((pos, vec![stream_path(&closer)].into_iter().collect()));
+        frame.last_leaf.clone()
+    } else {
+        let empty: Val = if frame.object { Val::obj(jaq_json::Map::default()) } else { Vec::<Val>::new().into_iter().collect() };
+        gen.events.push((pos, vec![stream_path(&frame.path), empty].into_iter().collect()));
+        frame.path.clone()
+    };
+    gen.pending = None;
+    if let Some(parent) = gen.frames.last_mut() {
+        parent.state = StreamState::Sep;
+        parent.nonempty = true;
+        parent.last_leaf = last;
+    }
+}
+
+/// @param data: json-seq input bytes. @returns stream events by end index, and whether EOF itself errored.
+fn seq_stream_parse(data: &[u8]) -> (SeqValues, bool) {
+    let mut lines = Vec::new();
+    for (index, byte) in data.iter().enumerate() {
+        if *byte == 10 {
+            lines.push(index);
+        }
+    }
+    let mut gen = StreamGen { events: Vec::new(), frames: Vec::new(), pending: None, lines, eof_error: false, last_scalar_null: false };
+    let mut first = None;
+    for (index, byte) in data.iter().enumerate() {
+        if *byte == 0x1e {
+            first = Some(index);
+            break;
+        }
+    }
+    let Some(first) = first else {
+        gen.eof_error = true;
+        stream_error(&mut gen, data.len(), "Unfinished abandoned text at EOF", false, Vec::new());
+        return (gen.events, gen.eof_error);
+    };
+    let mut i = first + 1;
+    while i < data.len() {
+        let byte = data[i];
+        if byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n' {
+            i += 1;
+            continue;
+        }
+        if byte == 0x1e {
+            if gen.frames.is_empty() {
+                stream_flush_top(&mut gen, i + 1);
+            } else {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "Truncated value", false, path);
+                stream_reset(&mut gen);
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'[' || byte == b'{' {
+            let object = byte == b'{';
+            match stream_expect(&gen) {
+                StreamExpect::Key => {
+                    let after = match gen.frames.last() {
+                        Some(frame) if frame.state == StreamState::First => "'{'",
+                        _ => "',' in object",
+                    };
+                    let what = format!("Expected string key after {after}, not '{}'", char::from(byte));
+                    let path = stream_slot(&gen);
+                    stream_error(&mut gen, i + 1, &what, true, path);
+                    stream_reset(&mut gen);
+                }
+                StreamExpect::Colon => {
+                    let path = stream_slot(&gen);
+                    stream_error(&mut gen, i + 1, "Expected a separator between values", true, path);
+                    stream_reset(&mut gen);
+                }
+                StreamExpect::Sep if gen.pending.is_some() || object => {
+                    let path = stream_slot(&gen);
+                    stream_error(&mut gen, i + 1, "Expected a separator between values", true, path);
+                    stream_reset(&mut gen);
+                }
+                _ => {
+                    stream_flush_top(&mut gen, i);
+                    let path = stream_slot(&gen);
+                    let path = if gen.frames.is_empty() { Vec::new() } else { path };
+                    gen.frames.push(StreamFrame {
+                        object,
+                        path,
+                        state: StreamState::First,
+                        index: 0,
+                        key: None,
+                        pending_key: None,
+                        pending_key_string: false,
+                        nonempty: false,
+                        last_leaf: Vec::new(),
+                    });
+                }
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b']' || byte == b'}' {
+            let object = byte == b'}';
+            let Some(frame) = gen.frames.last() else {
+                let what = format!("Unmatched '{}' at the top-level", char::from(byte));
+                stream_error(&mut gen, i + 1, &what, true, Vec::new());
+                gen.pending = None;
+                i += 1;
+                continue;
+            };
+            let (same, state) = (frame.object == object, frame.state);
+            if same && state == StreamState::First {
+                stream_close(&mut gen, i + 1);
+            } else if same && state == StreamState::Sep {
+                if let Some(pending) = gen.pending.take() {
+                    stream_emit(&mut gen, pending.path, pending.value, i + 1);
+                }
+                stream_close(&mut gen, i + 1);
+            } else {
+                let what = match (object, frame.object, state) {
+                    (false, false, StreamState::AfterComma) => "Expected another array element",
+                    (true, true, StreamState::AfterComma) => "Expected another key:value pair",
+                    (true, true, StreamState::Colon) => "Objects must consist of key:value pairs",
+                    (true, true, StreamState::ObjValue) => "Missing value in key:value pair",
+                    (true, false, StreamState::AfterComma) => "Expected another key:value pair",
+                    (false, true, StreamState::AfterComma) => "Expected another array element",
+                    (true, false, _) => "Unmatched '}' in the middle of an array",
+                    _ => "Unmatched ']' in the middle of an object",
+                };
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, what, true, path);
+                stream_reset(&mut gen);
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b',' {
+            if gen.frames.is_empty() {
+                stream_error(&mut gen, i + 1, "Expected value before ','", true, Vec::new());
+                gen.pending = None;
+            } else if matches!(gen.frames.last(), Some(frame) if frame.state == StreamState::Sep) {
+                if let Some(pending) = gen.pending.take() {
+                    stream_emit(&mut gen, pending.path, pending.value, i + 1);
+                }
+                if let Some(frame) = gen.frames.last_mut() {
+                    if frame.object {
+                        frame.key = None;
+                        frame.state = StreamState::AfterComma;
+                    } else {
+                        frame.index += 1;
+                        frame.state = StreamState::AfterComma;
+                    }
+                }
+            } else if matches!(gen.frames.last(), Some(frame) if frame.object && frame.state == StreamState::Colon) {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "Objects must consist of key:value pairs", true, path);
+                stream_reset(&mut gen);
+            } else {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "Expected value before ','", true, path);
+                stream_reset(&mut gen);
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b':' {
+            if gen.frames.is_empty() {
+                stream_error(&mut gen, i + 1, "':' not as part of an object", true, Vec::new());
+                gen.pending = None;
+                i += 1;
+                continue;
+            }
+            let (object, state, key_string) = match gen.frames.last() {
+                Some(frame) => (frame.object, frame.state, frame.pending_key_string),
+                None => (false, StreamState::First, false),
+            };
+            if object && state == StreamState::Colon && key_string {
+                if let Some(frame) = gen.frames.last_mut() {
+                    frame.key = frame.pending_key.take();
+                    frame.state = StreamState::ObjValue;
+                }
+            } else if object && state == StreamState::Sep && matches!(gen.pending.as_ref(), Some(pending) if pending.string) {
+                if let Some(pending) = gen.pending.take()
+                    && let Some(frame) = gen.frames.last_mut()
+                {
+                    frame.key = Some(pending.value);
+                    frame.state = StreamState::ObjValue;
+                }
+            } else if object && (state == StreamState::Colon || (state == StreamState::Sep && gen.pending.is_some())) {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "Object keys must be strings", true, path);
+                stream_reset(&mut gen);
+            } else if object {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "Expected string key before ':'", true, path);
+                stream_reset(&mut gen);
+            } else {
+                let path = stream_slot(&gen);
+                stream_error(&mut gen, i + 1, "':' not as part of an object", true, path);
+                stream_reset(&mut gen);
+            }
+            i += 1;
+            continue;
+        }
+        if byte == b'"' {
+            match seq_string(data, i) {
+                SeqString::Cut(at) if at < data.len() => {
+                    if gen.frames.is_empty() {
+                        stream_error(&mut gen, at + 1, "Invalid numeric literal", false, Vec::new());
+                    } else {
+                        let path = stream_slot(&gen);
+                        stream_error(&mut gen, at + 1, "Truncated value", false, path);
+                    }
+                    stream_reset(&mut gen);
+                    i = at + 1;
+                }
+                SeqString::Cut(_) => {
+                    gen.eof_error = true;
+                    let path = stream_slot(&gen);
+                    stream_error(&mut gen, data.len(), "Unfinished string at EOF", false, path);
+                    stream_reset(&mut gen);
+                    i = data.len();
+                }
+                SeqString::Bad(end, what) => {
+                    stream_flush_top(&mut gen, i);
+                    let path = stream_slot(&gen);
+                    stream_error(&mut gen, end, what, true, path);
+                    stream_reset(&mut gen);
+                    i = end;
+                }
+                SeqString::Ok(end) => {
+                    let Some(value) = stream_leaf(&data[i..end]) else {
+                        stream_flush_top(&mut gen, i);
+                        let path = stream_slot(&gen);
+                        stream_error(&mut gen, end, "Invalid numeric literal", true, path);
+                        stream_reset(&mut gen);
+                        i = end;
+                        continue;
+                    };
+                    match stream_expect(&gen) {
+                        StreamExpect::Sep | StreamExpect::Colon => {
+                            let path = stream_slot(&gen);
+                            stream_error(&mut gen, end, "Expected separator between values", true, path);
+                            stream_reset(&mut gen);
+                        }
+                        StreamExpect::Key => {
+                            if let Some(frame) = gen.frames.last_mut() {
+                                frame.pending_key = Some(value);
+                                frame.pending_key_string = true;
+                                frame.state = StreamState::Colon;
+                            }
+                        }
+                        StreamExpect::Top => {
+                            stream_flush_top(&mut gen, i);
+                            stream_emit(&mut gen, Vec::new(), value, end);
+                        }
+                        StreamExpect::Value => {
+                            let path = stream_slot(&gen);
+                            gen.pending = Some(StreamPending { value, path, string: true });
+                            if let Some(frame) = gen.frames.last_mut() {
+                                frame.state = StreamState::Sep;
+                                        }
+                        }
+                    }
+                    i = end;
+                }
+            }
+            continue;
+        }
+        let mut end = i;
+        while end < data.len() {
+            let next = data[end];
+            if next == b' ' || next == b'\t' || next == b'\r' || next == b'\n' || next == 0x1e || b"[]{},:\"".contains(&next) {
+                break;
+            }
+            end += 1;
+        }
+        let token = &data[i..end];
+        let mut kind = seq_scalar(token);
+        if token == b"n" && gen.last_scalar_null {
+            kind = SeqScalar::BadLiteral;
+        }
+        gen.last_scalar_null = token == b"null";
+        let term = data.get(end).copied();
+        if kind == SeqScalar::BadLiteral || kind == SeqScalar::BadNumeric {
+            stream_flush_top(&mut gen, i);
+            let what = if kind == SeqScalar::BadLiteral { "Invalid literal" } else { "Invalid numeric literal" };
+            let path = stream_slot(&gen);
+            match term {
+                None => {
+                    gen.eof_error = true;
+                    stream_error(&mut gen, data.len(), &format!("{what} at EOF"), false, path);
+                    i = data.len();
+                }
+                Some(0x1e) => {
+                    stream_error(&mut gen, end + 1, what, false, path);
+                    i = end + 1;
+                }
+                Some(_) => {
+                    stream_error(&mut gen, end + 1, what, true, path);
+                    i = end + 1;
+                }
+            }
+            stream_reset(&mut gen);
+            continue;
+        }
+        if matches!(stream_expect(&gen), StreamExpect::Sep | StreamExpect::Colon) {
+            let path = stream_slot(&gen);
+            match term {
+                None => {
+                    gen.eof_error = true;
+                    stream_error(&mut gen, data.len(), "Expected separator between values at EOF", false, path);
+                    i = data.len();
+                }
+                Some(0x1e) => {
+                    stream_error(&mut gen, end + 1, "Truncated value", false, path);
+                    i = end + 1;
+                }
+                Some(_) => {
+                    stream_error(&mut gen, end + 1, "Expected separator between values", true, path);
+                    i = end + 1;
+                }
+            }
+            stream_reset(&mut gen);
+            continue;
+        }
+        let Some(value) = stream_leaf(token) else {
+            stream_flush_top(&mut gen, i);
+            let path = stream_slot(&gen);
+            stream_error(&mut gen, end + 1, "Invalid numeric literal", true, path);
+            stream_reset(&mut gen);
+            i = end + 1;
+            continue;
+        };
+        match stream_expect(&gen) {
+            StreamExpect::Key => {
+                if let Some(frame) = gen.frames.last_mut() {
+                    frame.pending_key = Some(value);
+                    frame.pending_key_string = false;
+                    frame.state = StreamState::Colon;
+                }
+            }
+            StreamExpect::Top => {
+                stream_flush_top(&mut gen, i);
+                if matches!(term, Some(b' ' | b'\t' | b'\r' | b'\n')) {
+                    stream_emit(&mut gen, Vec::new(), value, end + 1);
+                } else {
+                    gen.pending = Some(StreamPending { value, path: Vec::new(), string: false });
+                }
+            }
+            _ => {
+                let path = stream_slot(&gen);
+                gen.pending = Some(StreamPending { value, path, string: false });
+                if let Some(frame) = gen.frames.last_mut() {
+                    frame.state = StreamState::Sep;
+                }
+            }
+        }
+        i = end;
+    }
+    if gen.frames.is_empty() {
+        stream_flush_top(&mut gen, data.len());
+    } else {
+        gen.eof_error = true;
+        let path = stream_slot(&gen);
+        stream_error(&mut gen, data.len(), "Unfinished JSON term at EOF", false, path);
+        stream_reset(&mut gen);
+    }
+    (gen.events, gen.eof_error)
+}
+
 /// @param option: `--rawfile` or `--slurpfile`. @param name: variable name. @param file: file name. @param why: reason text.
 fn could_not_open(option: &str, name: &str, file: &str, why: &str) -> ParseError {
     ParseError::BadJson(format!("Bad JSON in {option} {name} {file}: Could not open {file}: {why}"))
@@ -2241,6 +2749,31 @@ fn usage(io: &mut Io, message: &str) -> u8 {
     2
 }
 
+/// @param data: concatenated stream bytes. @param segments: segment starts and names.
+/// @param end: event end index. @param fallback: name when no segment was read. @returns shown location.
+fn stream_location(data: &[u8], segments: &[(usize, String)], end: usize, fallback: &str) -> String {
+    let mut chosen = None;
+    for (at, segment) in segments.iter().enumerate() {
+        if segment.0 < end || (end == 0 && at == 0) {
+            chosen = Some(at);
+        }
+    }
+    let Some(at) = chosen else { return format!("{fallback}:0") };
+    let (from, shown) = &segments[at];
+    let upto = match segments.get(at + 1) {
+        Some(next) => next.0,
+        None => data.len(),
+    };
+    let mut line = 0;
+    for byte in &data[*from..end.min(upto)] {
+        if *byte == 10 {
+            line += 1;
+        }
+    }
+    let future = end > *from && end <= upto && data.get(end - 1) != Some(&10) && data[end.min(upto)..upto].contains(&10);
+    format!("{shown}:{}", line + usize::from(future))
+}
+
 /// Located values, failures by preceding count, and the end location past the last value.
 type LocatedInputs = (Vec<(Val, String)>, Failures, (Option<String>, usize));
 
@@ -2260,13 +2793,15 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
     let mut marks: Vec<(usize, String, u8)> = Vec::new();
     let mut segments: Vec<(usize, String)> = Vec::new();
     let mut raw_last = "<unknown>".to_owned();
-    for name in &names {
+    for (name_at, name) in names.iter().enumerate() {
         let data = match io.read_all(name) {
             Ok(data) => data,
             Err(e) => {
                 let text = os_error_text(&e);
                 let message = if name == "-" && o.files.is_empty() {
                     format!("<stdin>: {text}")
+                } else if text == "Is a directory" && seq_json && name_at + 1 == names.len() {
+                    String::new()
                 } else if text == "Is a directory" {
                     "error: Is a directory".to_owned()
                 } else {
@@ -2340,28 +2875,54 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
         }
     }
     if seq_json {
-        let (read, errors) = seq_parse(&stream);
+        let streaming = stream_mode(o);
+        let (read, errors, eof_error) = if streaming {
+            let (read, eof_error) = seq_stream_parse(&stream);
+            (read, Vec::new(), eof_error)
+        } else {
+            let (read, errors) = seq_parse(&stream);
+            (read, errors, false)
+        };
         let mut lines = Vec::new();
         for (index, byte) in stream.iter().enumerate() {
             if *byte == 10 {
                 lines.push(index);
             }
         }
+        let fallback = end.0.clone().unwrap_or_else(|| "<stdin>".to_owned());
         let mut ends = Vec::new();
         let mut segment_at = 0;
         let mut from = 0;
         let mut shown = "<stdin>";
-        for (end, value) in read {
-            ends.push(end);
-            while segment_at < segments.len() && segments[segment_at].0 < end {
+        for (at, value) in read {
+            ends.push(at);
+            if streaming {
+                values.push((value, stream_location(&stream, &segments, at, &fallback)));
+                continue;
+            }
+            while segment_at < segments.len() && segments[segment_at].0 < at {
                 from = segments[segment_at].0;
                 shown = segments[segment_at].1.as_str();
                 segment_at += 1;
             }
-            let line = sorted_before(&lines, end) - sorted_before(&lines, from) + 1;
+            let line = sorted_before(&lines, at) - sorted_before(&lines, from) + 1;
             values.push((value, format!("{shown}:{line}")));
         }
-        if let Some((_, shown)) = values.last()
+        if streaming {
+            end = if eof_error {
+                if segments.is_empty() && !o.files.is_empty() { (Some(fallback), 0) } else { (None, 0) }
+            } else if let Some((from, shown)) = segments.last() {
+                let mut line = 0;
+                for byte in &stream[*from..] {
+                    if *byte == 10 {
+                        line += 1;
+                    }
+                }
+                (Some(shown.clone()), line)
+            } else {
+                (Some(fallback), 0)
+            };
+        } else if let Some((_, shown)) = values.last()
             && end.0.as_deref() == split_location(shown).0.as_deref()
         {
             end = split_location(shown);
@@ -2376,9 +2937,6 @@ fn inputs(io: &mut Io, o: &Options) -> LocatedInputs {
             } else {
                 let error = &errors[e];
                 e += 1;
-                if stream_mode(o) {
-                    continue;
-                }
                 (error.0, error.1.clone(), 0)
             };
             let before = sorted_before(&ends, pos + 1);
@@ -2483,7 +3041,7 @@ Options:\n\
   -a, --ascii-output        output strings by only ASCII characters\n\
       --unbuffered          flush output stream after each output\n\
       --seq                 parse input/output as application/json-seq\n\
-      --stream-errors       with --seq, provide input, inputs and input location\n\
+      --stream-errors       with --seq, read stream values and errors as inputs\n\
   -C, --color-output        colorize JSON output\n\
   -M, --monochrome-output   disable colored output\n\
   -S, --sort-keys           sort keys of objects on output\n\
@@ -3274,6 +3832,105 @@ mod tests {
         let yaml = super::Options { seq: true, stream_errors: true, yaml: true, ..super::Options::default() };
         assert!(!super::stream_mode(&yaml));
         assert!(super::HELP.contains("--stream-errors"));
+    }
+
+/// @param data: json-seq input. @returns compact stream events and the EOF-error flag.
+    fn stream(data: &[u8]) -> (Vec<String>, bool) {
+        let (events, eof_error) = super::seq_stream_parse(data);
+        let mut shown = Vec::new();
+        for (_, event) in &events {
+            shown.push(super::compact_json(event));
+        }
+        (shown, eof_error)
+    }
+
+    #[test]
+    fn stream_parse_emits_leaves_closers_and_errors() {
+        let (events, eof_error) = stream(b"\x1e{\"a\":[1,2]}\n\x1e[]\n\x1e{\"a\":{}}\n");
+        assert_eq!(events, ["[[\"a\",0],1]", "[[\"a\",1],2]", "[[\"a\",1]]", "[[\"a\"]]", "[[],[]]", "[[\"a\"],{}]", "[[\"a\"]]"]);
+        assert!(!eof_error);
+        let (events, _) = stream(b"\x1e[[1],[2]]\n\x1e{\"a\":1,\"a\":2}\n");
+        assert_eq!(events, ["[[0,0],1]", "[[0,0]]", "[[1,0],2]", "[[1,0]]", "[[1]]", "[[\"a\"],1]", "[[\"a\"],2]", "[[\"a\"]]"]);
+        let (events, _) = stream(b"\x1e{\"a\":[1,n]}\n\x1e2\n");
+        assert_eq!(
+            events,
+            [
+                "[[\"a\",0],1]",
+                "[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]",
+                "[\"Unmatched '}' at the top-level at line 1, column 12 (need RS to resync)\",[]]",
+                "[[],2]"
+            ]
+        );
+        let (events, eof_error) = stream(b"");
+        assert_eq!(events, ["[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]"]);
+        assert!(eof_error);
+        let (events, eof_error) = stream(b"\x1e[1,");
+        assert_eq!(events, ["[[0],1]", "[\"Unfinished JSON term at EOF at line 1, column 4\",[1]]"]);
+        assert!(eof_error);
+        let (events, _) = stream(b"\x1e[1,\n\x1e2\n");
+        assert_eq!(events, ["[[0],1]", "[\"Truncated value at line 2, column 1\",[1]]", "[[],2]"]);
+    }
+
+    #[test]
+    fn stream_parse_pending_leaf_and_frame_matrix() {
+        let (events, _) = stream(b"\x1e[1}\n\x1e[1 }\n\x1e{\"a\":1:2}\n\x1e{\"a\":\"x\":2}\n");
+        assert_eq!(
+            events,
+            [
+                "[\"Unmatched '}' in the middle of an array at line 1, column 4 (need RS to resync)\",[0]]",
+                "[\"Unmatched '}' in the middle of an array at line 2, column 5 (need RS to resync)\",[0]]",
+                "[\"Object keys must be strings at line 3, column 8 (need RS to resync)\",[\"a\"]]",
+                "[\"Unmatched '}' at the top-level at line 3, column 10 (need RS to resync)\",[]]",
+                "[[\"x\"],2]",
+                "[[\"x\"]]"
+            ]
+        );
+        let (events, _) = stream(b"\x1e{[1]}\n\x1e{\"a\":1,[1]}\n\x1e{\"a\":}\n\x1e[1,}\n\x1e{\"a\":1,]\n");
+        assert_eq!(
+            events,
+            [
+                "[\"Expected string key after '{', not '[' at line 1, column 3 (need RS to resync)\",[null]]",
+                "[\"Unmatched ']' at the top-level at line 1, column 5 (need RS to resync)\",[]]",
+                "[\"Unmatched '}' at the top-level at line 1, column 6 (need RS to resync)\",[]]",
+                "[[\"a\"],1]",
+                "[\"Expected string key after ',' in object, not '[' at line 2, column 9 (need RS to resync)\",[null]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 11 (need RS to resync)\",[]]",
+                "[\"Unmatched '}' at the top-level at line 2, column 12 (need RS to resync)\",[]]",
+                "[\"Missing value in key:value pair at line 3, column 7 (need RS to resync)\",[\"a\"]]",
+                "[[0],1]",
+                "[\"Expected another key:value pair at line 4, column 5 (need RS to resync)\",[1]]",
+                "[[\"a\"],1]",
+                "[\"Expected another array element at line 5, column 9 (need RS to resync)\",[null]]"
+            ]
+        );
+        let (events, _) = stream(b"\x1e[[1] [2]]\n\x1e[1 [2]]\n");
+        assert_eq!(
+            events,
+            [
+                "[[0,0],1]",
+                "[[0,0]]",
+                "[[0,0],2]",
+                "[[0,0]]",
+                "[[0]]",
+                "[\"Expected a separator between values at line 2, column 5 (need RS to resync)\",[0]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 7 (need RS to resync)\",[]]",
+                "[\"Unmatched ']' at the top-level at line 2, column 8 (need RS to resync)\",[]]"
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_parse_deep_and_loose_leaves() {
+        let mut data = vec![0x1e];
+        data.extend(std::iter::repeat_n(b'[', 1000));
+        data.push(b'1');
+        data.extend(std::iter::repeat_n(b']', 1000));
+        data.push(b'\n');
+        let (events, eof_error) = super::seq_stream_parse(&data);
+        assert_eq!(events.len(), 1001);
+        assert!(!eof_error);
+        let (events, _) = stream(b"\x1e01\n\x1e-.5\n\x1eNaN\n\x1e\"\\udc00\"\n\x1e{\"\\xff\":1}\n");
+        assert_eq!(events, ["[[],1]", "[[],-0.5]", "[[],null]", "[[],\"\u{fffd}\"]", "[[\"\u{fffd}\"],1]", "[[\"\u{fffd}\"]]"]);
     }
 
     #[test]
