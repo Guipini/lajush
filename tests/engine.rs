@@ -4604,7 +4604,7 @@ fn jq_stream_errors_input_queue() {
         (
             "printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json".to_owned(),
             format!("{rs}[[],1]\n{rs}[[],2]\n"),
-            "jq: error: Could not open file missing.json: No such file or directory\\n",
+            "jq: error: Could not open file missing.json: No such file or directory\n",
             2,
         ),
         (
