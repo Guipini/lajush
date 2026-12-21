@@ -244,8 +244,8 @@ jobs:
   # uninstall / reinstall run against it. macOS has no release asset and
   # is not supported: the ubuntu leg proves the refusal branch with uname
   # stubbed to Darwin (synthetic, not native macOS validation), and the
-  # separate macos-refusal workflow runs the native leg when a macOS
-  # runner can be acquired (arm64 capacity cancellations 15 Dec 2026).
+  # separate macos-refusal workflow can be dispatched manually when a native
+  # runner is available. A passing stub is not a native result.
   installer:
     strategy:
       fail-fast: false

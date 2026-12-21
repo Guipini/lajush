@@ -4,25 +4,19 @@
 # non-blocking for the ci workflow because macOS arm64 hosted runners
 # were capacity-cancelled while queued on 15 Dec 2026; a genuine
 # failure here is still a failure (no continue-on-error), and native
-# verification stays outstanding until a run completes.
+# verification stays outstanding until a run completes. Dispatch this workflow
+# manually while hosted macOS runner capacity is unavailable for routine PRs.
 name: macos-refusal
 
 on:
   workflow_dispatch:
-  pull_request:
-    branches: [dev]
-    paths:
-      - install.sh
-      - README.md
-      - e2e-sandbox/installer_test.py
-      - .github/workflows/macos-refusal.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: macos-refusal-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: macos-refusal-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   refusal:
