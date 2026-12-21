@@ -4439,9 +4439,8 @@ const TEST_ZIP_HEX: &str = concat!(
     "000a0000000500000000000000000000000000d9010000612e747874504b050600000000020002006c000000080200000000",
 );
 
-/// `unzip` lists, extracts and prints zip members as Info-ZIP's `unzip` 6.0
-/// does, with its messages for a missing archive or member and for a file
-/// it would replace when no one can be asked.
+/// `unzip` lists, extracts and prints zip members as Info-ZIP's `unzip` 6.0 does,
+/// with its messages for a missing archive or member and for a file it would replace.
 #[test]
 fn unzip_answers_as_info_zip_does() {
     let d = command_fixtures("unzip");
@@ -4564,8 +4563,10 @@ fn jq_stream_errors_input_queue() {
         ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
         ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
     ];
-    // @param c: command. @param out: stdout. @param err: stderr. @param code: exit status.
-    let rows: Vec<(&str, &str, &str, i32)> = cases.iter().map(|(c, out, err, code)| (c.as_str(), out.as_str(), *err, *code)).collect();
+    let mut rows: Vec<(&str, &str, &str, i32)> = Vec::new();
+    for (c, out, err, code) in &cases {
+        rows.push((c.as_str(), out.as_str(), err, *code));
+    }
     let bad = outcomes_differ(&d, &rows);
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
 }
