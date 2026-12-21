@@ -3344,10 +3344,7 @@ fn run_as(io: &mut Io, args: &[&str], yaml: bool) -> u8 {
     }
     let track_file_reads = tail.is_some();
     let queue = InputQueue {
-        file_errors: match tail {
-            Some(tail) => Some(Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail })),
-            None => None,
-        },
+        file_errors: tail.map(|tail| Box::new(StreamFileErrors { items: std::mem::take(&mut input_failures), next: 0, status: 0, tail })),
         waiting,
         total,
         filename: None,

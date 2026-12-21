@@ -474,6 +474,10 @@ published version.
 
 ### Changed
 
+- The native macOS installer-refusal check runs on manual dispatch while
+  hosted runner capacity is limited. The Linux PR job still checks refusal
+  by stubbing `uname` to report Darwin; macOS remains unsupported.
+
 - On Linux, a clean `lajush run` release proof settles in one bounded
   pass when that pass names no leftover and no death, followed by a
   clean recheck of the CLI's own children: the worker is stopped
