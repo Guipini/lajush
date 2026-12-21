@@ -26,9 +26,11 @@ published version.
   `--seq` parse error in that mode is not printed as an
   `ignoring parse error` either), with `-n` in this mode all
   input is read before the filter runs, so a missing file prints
-  the record separator and `null` to standard output first and
-  then a could-not-open error to standard error with status 2,
-  even when the filter never reads input, where jq prints the
+  the record separator and `null` to standard output and a
+  could-not-open error to standard error with status 2, even when
+  the filter never reads input (the order of the two streams when
+  they are merged is not guaranteed, as standard output is
+  buffered), where jq prints the
   record separator and `null` with status 0 and no error, and
   standard input is read to end of file,
   `input` on an empty queue is a `break` error located at the
