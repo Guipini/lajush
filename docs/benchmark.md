@@ -80,7 +80,8 @@ measures returned text after timing. MCP servers may cap returned text;
 native shells return full stdout. Returned bytes divided by four is a
 token-size proxy, not a provider tokenizer count. The artifact records
 source SHA, start/finish UTC, versions, platform, method, raw samples
-and summary.
+and summary. The source SHA is read from the checked-out Git `HEAD`, so a
+PR run can correctly identify the tested merge commit instead of its head branch.
 
 ## Linux benchmark gate
 
