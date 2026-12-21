@@ -239,12 +239,6 @@ jobs:
             if [ -f shim-e2e.log ]; then tail -n 60 shim-e2e.log; else echo "(no driver log)"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-  # One-line installer end to end: a fixture release is built from the
-  # CI-built binary, then install / corrupt-checksum refusal / update /
-  # uninstall / reinstall run against it. macOS has no release asset and
-  # is not supported: the ubuntu leg proves the refusal branch with uname
-  # stubbed to Darwin (synthetic, not native macOS validation). macOS is
-  # not built or tested on a macOS runner and is not a release gate.
   installer:
     strategy:
       fail-fast: false
