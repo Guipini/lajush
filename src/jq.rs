@@ -1361,6 +1361,46 @@ fn seq_continuations(span: &[u8], at: usize, width: usize) -> bool {
     true
 }
 
+/// @param span: value bytes. @param at: lead byte index. @param end: string content end. @param width: sequence width.
+/// @returns whether the decoded string remainder from the lead byte is shorter than the sequence width.
+fn seq_truncated(span: &[u8], at: usize, end: usize, width: usize) -> bool {
+    let mut decoded = 0;
+    let mut i = at;
+    while i < end && decoded < width {
+        if span[i] == b'\\' && i + 1 < end {
+            if span[i + 1] == b'u' {
+                let value = match seq_hex(span, i + 2) {
+                    Some(value) if i + 6 <= end => value,
+                    _ => return false,
+                };
+                if (0xd800..0xdc00).contains(&value)
+                    && i + 12 <= end
+                    && span[i + 6] == b'\\'
+                    && span[i + 7] == b'u'
+                    && matches!(seq_hex(span, i + 8), Some(low) if (0xdc00..0xe000).contains(&low))
+                {
+                    decoded += 4;
+                    i += 12;
+                } else {
+                    decoded += match value {
+                        0..=0x7f => 1,
+                        0x80..=0x7ff => 2,
+                        _ => 3,
+                    };
+                    i += 6;
+                }
+            } else {
+                decoded += 1;
+                i += 2;
+            }
+        } else {
+            decoded += 1;
+            i += 1;
+        }
+    }
+    decoded < width
+}
+
 /// @param span: value bytes. @returns the span as jq reads it: a NUL token tail removed, and a lone
 /// low surrogate or a byte sequence that is not UTF-8 in a string replaced by U+FFFD.
 fn seq_clean(span: &[u8]) -> Vec<u8> {
@@ -1418,7 +1458,7 @@ fn seq_clean(span: &[u8]) -> Vec<u8> {
                     if width == 0 {
                         out.extend_from_slice(REPLACEMENT);
                         i += 1;
-                    } else if end - i < width {
+                    } else if seq_truncated(span, i, end, width) {
                         out.extend_from_slice(REPLACEMENT);
                         i = end;
                     } else if seq_continuations(span, i, width) {
@@ -2691,6 +2731,23 @@ mod tests {
         assert_eq!(
             values,
             ["\"a\u{fffd}b\"", "\"\u{fffd}(\"", "\"\u{fffd}\"", "\"\u{fffd}\u{fffd}\"", "\"\u{fffd}\"", "\"\u{fffd}\"", "\"\u{e9}\""]
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let (values, errors) = seq(
+            b"\x1e\"\xe2\\n\"\n\x1e\"\xf0\x9f\\n\"\n\x1e\"\xf0\\u00e9\"\n\x1e\"\xf0\\na\"\n\x1e\"\xf0\\nab\"\n\x1e\"\xe2\\u00e9\"\n\x1e\"\xc2\\n\"\n\x1e\"\xf0\\udc00\"\n",
+        );
+        assert_eq!(
+            values,
+            [
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\"",
+                "\"\u{fffd}\nab\"",
+                "\"\u{fffd}\u{e9}\"",
+                "\"\u{fffd}\n\"",
+                "\"\u{fffd}\u{fffd}\""
+            ]
         );
         assert!(errors.is_empty(), "{errors:?}");
     }
