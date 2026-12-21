@@ -32,9 +32,11 @@
 //! out of their containment in the moment they start are named in
 //! [`crate::psub::Containment`].
 
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use crate::config::{CallTimeout, Config};
@@ -490,13 +492,19 @@ fn engine_main(
                 let containment = shared_loop.containment.clone();
                 let check = move || containment.has_live();
                 let call = Call { id: request.id, cwd: request.cwd.as_deref(), command: &request.command, others: Others::Check(&check) };
+                let ended = Ended {
+                    stop: &shared_loop.stop,
+                    cancel: &request.cancel,
+                    deadline: request.deadline,
+                    look: tokio::time::interval(Duration::from_millis(5)),
+                };
                 let outcome = tokio::select! {
                     biased;
                     // The stop, the deadline and the caller's cancel
                     // are polled before the command: a command woken
                     // by its child's death at the same moment must not
                     // run its next step.
-                    () = wait_to_stop(&shared_loop.stop, &request.cancel, request.deadline) => None,
+                    () = ended => None,
                     outcome = crate::exec_core::run_one(prepared, config.drain, &readers, &spawner, call) => Some(outcome),
                 };
                 match outcome {
@@ -597,15 +605,30 @@ fn send_chunk(shared: &Shared, events: &SyncSender<Event>, id: u64, stream: Stre
     let _ = events.send(Event::Chunk { id, stream, bytes });
 }
 
-/// Waits until the engine is stopped, the caller cancels, or the
-/// call's deadline passes, looking every few milliseconds: the flags
-/// are set by threads with no runtime to wake this one.
-async fn wait_to_stop(stop: &crate::spawner::StopGate, cancel: &Arc<AtomicBool>, deadline: Instant) {
-    loop {
-        if stop.is_stopped() || cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
-            return;
+/// Ready once the engine is stopped, the caller cancels or the deadline passes.
+struct Ended<'a> {
+    stop: &'a crate::spawner::StopGate,
+    cancel: &'a AtomicBool,
+    deadline: Instant,
+    /// Wakes the call's task to look, for flags set by threads that cannot.
+    look: tokio::time::Interval,
+}
+
+impl Future for Ended<'_> {
+    type Output = ();
+
+    /// Looks on every wake, not only when `look` ticks: a killed child wakes the call's task too, and its command must not go on to the next step.
+    /// @param cx: the call's task.
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        loop {
+            let told = self.stop.is_stopped() || self.cancel.load(Ordering::Acquire);
+            if told || Instant::now() >= self.deadline {
+                return Poll::Ready(());
+            }
+            if self.look.poll_tick(cx).is_pending() {
+                return Poll::Pending;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 }
 

@@ -419,6 +419,33 @@ fn a_timeout_ends_external_descendants() {
     assert!(text.starts_with("next\n"), "{text}");
 }
 
+/// Ending a timed-out command's program wakes the shell waiting for it, which must not go on to the next step.
+#[test]
+fn a_timed_out_command_runs_no_next_step() {
+    let root = scratch("next_step");
+    let mut c = Client::start();
+    let mut dirs = Vec::new();
+    for _ in 0..4 {
+        let mut calls = Vec::new();
+        for _ in 0..4 {
+            let dir = root.join(dirs.len().to_string());
+            std::fs::create_dir(&dir).unwrap();
+            calls.push(
+                c.start_call(json!({"command": "echo > first; sleep 30; echo > late", "cwd": dir.to_str().unwrap(), "timeout_ms": 1000})),
+            );
+            dirs.push(dir);
+        }
+        for call in calls {
+            let (text, error) = result_of(&c.reply(call));
+            assert!(error && text.contains("timed out"), "{text}");
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    for dir in dirs {
+        assert!(dir.join("first").exists() && !dir.join("late").exists(), "the next step ran, or the command never started: {dir:?}");
+    }
+}
+
 #[test]
 fn cwd_is_used() {
     let dir = scratch("cwd");
