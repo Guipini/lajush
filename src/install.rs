@@ -49,6 +49,8 @@ enum Format {
     /// from the top object) that the function picks as lajush's. A file
     /// lajush makes starts as the text given last.
     Hook(&'static [&'static str], fn(&serde_json::Value) -> bool, &'static str),
+    /// TOML: this text between the [`mdblock`] markers.
+    TomlBlock(&'static str),
 }
 
 /// The name of lajush's entry in every client.
@@ -221,16 +223,15 @@ struct Hook {
     deny: &'static [DenyTool],
 }
 
-/// Where Claude Code's settings list the tools it takes away.
 type Json = serde_json::Value;
 
 /// A tool a client leaves out of its tool list.
 struct DenyTool {
     tool: &'static str,
-    /// Where the list is in the hook's file.
-    path: &'static [&'static str],
-    /// What tells the tool's entry in the list.
-    ours: fn(&Json) -> bool,
+    /// The file that says so, if it is not the hook's.
+    at: Option<HookAt>,
+    /// Where it says so there: an item of a list, or a block.
+    format: Format,
     doc: &'static str,
 }
 
@@ -461,9 +462,16 @@ macro_rules! denied {
         fn ours(item: &Json) -> bool {
             item == $tool
         }
-        DenyTool { tool: $tool, path: &$path, ours, doc: $doc }
+        DenyTool { tool: $tool, at: None, format: Format::Hook(&$path, ours, "{\n}\n"), doc: $doc }
     }};
 }
+
+/// Gemini CLI's rule that takes its shell out of the tool list, above any the user may have at a lower priority.
+const GEMINI_POLICY: &str = r#"[[rule]]
+toolName = "run_shell_command"
+decision = "deny"
+priority = 999
+denyMessage = "Shell commands go through the lajush MCP server here: use its `run` tool.""#;
 
 /// Claude Code's own shell tools, denied whole.
 const CLAUDE_DENY: &[DenyTool] = &[
@@ -879,7 +887,12 @@ const CLIENTS: &[Client] = &[
             doc: "https://geminicli.com/docs/hooks/reference/",
             fits: hooks_not_disabled,
             note: None,
-            deny: &[denied!("run_shell_command" in ["tools", "exclude"], "https://geminicli.com/docs/reference/configuration/")],
+            deny: &[DenyTool {
+                tool: "run_shell_command",
+                at: Some(file_at!(gemini / "policies" / "lajush.toml")),
+                format: Format::TomlBlock(GEMINI_POLICY),
+                doc: "https://geminicli.com/docs/reference/policy-engine/",
+            }],
         }),
     },
     Client {
@@ -1061,7 +1074,7 @@ fn read(file: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Whether lajush's entry is in `text`.
+/// @param format: what the entry is. @param text: the file. @returns whether lajush's entry is in it.
 fn has_entry(format: Format, text: &str) -> Result<bool, String> {
     match format {
         Format::Json(path) => {
@@ -1070,33 +1083,36 @@ fn has_entry(format: Format, text: &str) -> Result<bool, String> {
             Ok(jsonc::depth_present(text, &full)? == full.len())
         }
         Format::Toml => Ok(toml_text::remove_table(text, TOML_TABLE)? != text),
-        Format::Rule => mdblock::has_block(text),
+        Format::Rule => mdblock::has_block(text, &mdblock::MARKDOWN),
+        Format::TomlBlock(_) => mdblock::has_block(text, &mdblock::TOML),
         Format::Hook(path, ours, _) => jsonc::has_item(text, path, ours),
     }
 }
 
-/// The text of a file lajush makes, before its entry goes in.
+/// @param format: what the entry is. @returns the text of a file lajush makes, before its entry goes in.
 fn new_text(format: Format) -> &'static str {
     match format {
         Format::Json(_) => "{\n}\n",
         Format::Hook(_, _, new_file) => new_file,
-        Format::Toml | Format::Rule => "",
+        _ => "",
     }
 }
 
-/// The file's text with lajush's entry put in.
+/// @param format: what the entry is. @param old: the file, if there is one. @param fields: what the entry holds.
+/// @returns the file's text with lajush's entry put in.
 fn with_entry(format: Format, old: Option<&str>, fields: &[(&str, String)]) -> Result<String, String> {
     let old = old.unwrap_or(new_text(format));
     match format {
         Format::Json(path) => jsonc::set_entry(old, path, NAME, fields),
         Format::Toml => toml_text::set_table(old, TOML_TABLE, fields),
-        Format::Rule => mdblock::set_block(old, RULE),
+        Format::Rule => mdblock::set_block(old, &mdblock::MARKDOWN, RULE),
+        Format::TomlBlock(body) => mdblock::set_block(old, &mdblock::TOML, body),
         Format::Hook(path, ours, _) => jsonc::set_item(old, path, ours, &fields[0].1),
     }
 }
 
-/// The file's text with lajush's entry taken out, or `None` if the file
-/// should go: it holds nothing else and lajush made it (no backup).
+/// @param format: what the entry is. @param old: the file. @param backup: its text from before lajush, if it had any.
+/// @returns the text without lajush's entry, or `None` if the file should go: it holds nothing else and lajush made it.
 fn without_entry(format: Format, old: &str, backup: Option<&str>) -> Result<Option<String>, String> {
     let new = match format {
         Format::Json(path) => {
@@ -1124,17 +1140,13 @@ fn without_entry(format: Format, old: &str, backup: Option<&str>) -> Result<Opti
             }
             new
         }
-        Format::Toml | Format::Rule => {
-            let new = match format {
-                Format::Rule => mdblock::remove_block(old)?,
-                _ => toml_text::remove_table(old, TOML_TABLE)?,
-            };
-            if backup.is_none() && new.trim().is_empty() {
-                return Ok(None);
-            }
-            new
-        }
+        Format::Toml => toml_text::remove_table(old, TOML_TABLE)?,
+        Format::Rule => mdblock::remove_block(old, &mdblock::MARKDOWN)?,
+        Format::TomlBlock(_) => mdblock::remove_block(old, &mdblock::TOML)?,
     };
+    if backup.is_none() && new.trim().is_empty() {
+        return Ok(None);
+    }
     Ok(Some(new))
 }
 
@@ -1253,11 +1265,18 @@ fn one(
 /// @returns nothing: the folders inside the client's own folder that this left empty are gone.
 fn drop_empty_folders(client: &Client, places: &Places) {
     let place = (client.place)(places);
-    let mut files = vec![place.file.clone()];
-    if let Some(hook) = &client.hook
-        && let Ok((file, _)) = (hook.at)(places)
-    {
-        files.push(file);
+    let mut files = vec![place.file];
+    if let Some(hook) = &client.hook {
+        for denied in hook.deny {
+            if let Some(at) = denied.at
+                && let Ok((file, home)) = at(places)
+            {
+                drop_empty_parents(&file, &[home]);
+            }
+        }
+        if let Ok((file, _)) = (hook.at)(places) {
+            files.push(file);
+        }
     }
     if let Some(rules) = client.rules
         && let Ok(rules) = rules(places)
@@ -1265,14 +1284,20 @@ fn drop_empty_folders(client: &Client, places: &Places) {
         files.push(rules.file);
     }
     for file in files {
-        for dir in file.ancestors().skip(1) {
-            let mut inside = false;
-            for mark in &place.marks {
-                inside |= dir != mark && dir.starts_with(mark);
-            }
-            if !inside || (dir.exists() && std::fs::remove_dir(dir).is_err()) {
-                break;
-            }
+        drop_empty_parents(&file, &place.marks);
+    }
+}
+
+/// @param file: a file lajush had an entry in. @param homes: a client's own folders, which stay.
+/// @returns nothing: the empty folders above the file are gone, up to one of `homes`.
+fn drop_empty_parents(file: &Path, homes: &[PathBuf]) {
+    for dir in file.ancestors().skip(1) {
+        let mut inside = false;
+        for home in homes {
+            inside |= dir != home && dir.starts_with(home);
+        }
+        if !inside || (dir.exists() && std::fs::remove_dir(dir).is_err()) {
+            break;
         }
     }
 }
@@ -1407,7 +1432,7 @@ fn hook(
             if done.is_ok() {
                 // Each goes in first in the list: last first, to keep their order.
                 for denied in hook.deny.iter().rev() {
-                    join(&mut done, deny_edit(&file, denied, action, dry));
+                    join(&mut done, deny_edit(&file, denied, places, action, dry));
                 }
             }
             done
@@ -1416,7 +1441,7 @@ fn hook(
         Action::Uninstall => {
             let mut denials = told(String::new());
             for denied in hook.deny {
-                join(&mut denials, deny_edit(&file, denied, action, dry));
+                join(&mut denials, deny_edit(&file, denied, places, action, dry));
             }
             match denials {
                 Ok(Done(said, did)) => hook_edit().map(|Done(text, hook_did)| {
@@ -1433,19 +1458,23 @@ fn hook(
     Some(done)
 }
 
-/// @param file: the hook's file. @param denied: the tool to put in its list there. @param action: in or out.
-/// @param dry: only say it. Uninstall leaves one the file had before install.
-fn deny_edit(file: &Path, denied: &DenyTool, action: Action, dry: bool) -> Result<Done, String> {
-    let &DenyTool { tool, path, ours, doc } = denied;
-    let format = Format::Hook(path, ours, "{\n}\n");
+/// @param hook_file: the hook's file. @param denied: the tool to leave out. @param places: the folders. @param action: in or out.
+/// @param dry: only say it. Uninstall leaves a denial the file had before install.
+fn deny_edit(hook_file: &Path, denied: &DenyTool, places: &Places, action: Action, dry: bool) -> Result<Done, String> {
+    let &DenyTool { tool, at, format, doc } = denied;
+    let file = match at {
+        Some(at) => at(places)?.0,
+        None => hook_file.to_owned(),
+    };
     if action == Action::Uninstall
-        && let Ok(Some(before)) = read(&beside(file, ".lajush-backup"))
-        && jsonc::has_item(&before, path, ours).unwrap_or(false)
+        && let Ok(Some(before)) = read(&beside(&file, ".lajush-backup"))
+        && has_entry(format, &before).unwrap_or(false)
     {
         return told(String::new());
     }
     let what = format!("lajush's denial of {tool}");
-    edit(file, format, &[("item", serde_json::json!(tool).to_string())], (what.as_str(), doc), action, dry, false)
+    let item = [("item", serde_json::json!(tool).to_string())];
+    edit(&file, format, &item, (what.as_str(), doc), action, dry, at.is_some())
 }
 
 /// Adds what `more` did or says to `done`: a failure wins, and a part that

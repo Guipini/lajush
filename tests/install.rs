@@ -1540,20 +1540,59 @@ fn a_hook_is_left_out_where_the_client_s_hooks_are_off() {
 }
 
 #[test]
-fn the_shell_leaves_the_tool_list_of_gemini_and_qwen_unless_the_user_had_it_out() {
-    for (id, list) in [("gemini", "exclude"), ("qwen", "disabled")] {
-        let theirs = format!("{{\"tools\": {{\"{list}\": [\"run_shell_command\"]}}}}\n");
-        for mine in ["{}\n", &theirs] {
-            let home = profile(&format!("spot_list_{id}"));
-            let file = home.join(format!(".{id}")).join("settings.json");
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(&file, mine).unwrap();
-            assert_eq!(run(&home, &["install"]).status.code(), Some(0));
-            assert_eq!(json_at(&file)["tools"][list], json!(["run_shell_command"]), "{id}");
-            assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
-            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine, "{id}");
-        }
+fn the_shell_leaves_qwen_s_tool_list_and_stays_out_if_the_user_had_it_out() {
+    for mine in ["{}\n", "{\"tools\": {\"disabled\": [\"run_shell_command\"]}}\n"] {
+        let home = profile("spot_list_qwen");
+        let file = home.join(".qwen").join("settings.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, mine).unwrap();
+        assert_eq!(run(&home, &["install"]).status.code(), Some(0));
+        assert_eq!(json_at(&file)["tools"]["disabled"], json!(["run_shell_command"]));
+        assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
     }
+}
+
+#[test]
+fn a_policy_takes_the_shell_out_of_gemini_s_tool_list_and_uninstall_keeps_the_user_s_rules() {
+    let theirs = "[[rule]]\ntoolName = \"web_fetch\"\ndecision = \"deny\"\npriority = 1\n";
+    for mine in [None, Some(theirs)] {
+        let home = profile("spot_policy_gemini");
+        let policies = home.join(".gemini").join("policies");
+        std::fs::create_dir_all(home.join(".gemini")).unwrap();
+        std::fs::write(home.join(".gemini").join("settings.json"), "{}\n").unwrap();
+        if let Some(mine) = mine {
+            std::fs::create_dir_all(&policies).unwrap();
+            std::fs::write(policies.join("lajush.toml"), mine).unwrap();
+        }
+        let before = tree(&home);
+        assert_eq!(run(&home, &["install"]).status.code(), Some(0));
+        let policy = std::fs::read_to_string(policies.join("lajush.toml")).unwrap();
+        let rule = "[[rule]]\ntoolName = \"run_shell_command\"\ndecision = \"deny\"\npriority = 999\n";
+        assert!(policy.starts_with(mine.unwrap_or("")) && policy.contains(rule), "{policy}");
+        assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
+        assert_eq!(tree(&home), before);
+    }
+}
+
+#[test]
+fn gemini_keeps_the_server_while_its_policy_cannot_be_taken_out() {
+    let home = profile("spot_policy_broken");
+    let gemini = home.join(".gemini");
+    std::fs::create_dir_all(&gemini).unwrap();
+    std::fs::write(gemini.join("settings.json"), "{}\n").unwrap();
+    assert_eq!(run(&home, &["install"]).status.code(), Some(0));
+    let policy = gemini.join("policies").join("lajush.toml");
+    let whole = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(&policy, whole.replace("# lajush:end\n", "")).unwrap();
+    let out = run(&home, &["uninstall"]);
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stdout));
+    assert!(text(&out.stderr).contains("lajush.toml"), "{}", text(&out.stderr));
+    assert!(!json_at(&gemini.join("settings.json"))["mcpServers"]["lajush"].is_null(), "no shell at all would be left");
+    std::fs::write(&policy, whole).unwrap();
+    assert_eq!(run(&home, &["uninstall"]).status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(gemini.join("settings.json")).unwrap(), "{}\n");
+    assert!(!gemini.join("policies").exists());
 }
 
 #[test]

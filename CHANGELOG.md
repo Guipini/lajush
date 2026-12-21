@@ -15,10 +15,11 @@ published version.
   Each gets the server and the rule in the files its own documentation
   names, and the first six a hook that denies their own shell tool.
   Gemini CLI, Qwen Code and Copilot CLI were run from the files install
-  wrote: each refused its own shell with lajush's reason and ran `run`.
+  wrote: none ran its own shell, and each ran `run`.
   `docs/clients.md` lists every file.
 - The shell tool of `gemini` and `qwen` is also taken out of the tool
-  list, as it already was for claude-code. In Qwen Code each model
+  list, as it already was for claude-code: by a rule in
+  `~/.gemini/policies/lajush.toml`, and by `tools.disabled`. In Qwen Code each model
   request is 5 KB smaller for it (40,663 to 35,521 bytes).
 - The built-in `jq --seq --stream-errors` now follows jq 1.7: input
   is read as stream values (`[path, leaf]`, `[path]` and
