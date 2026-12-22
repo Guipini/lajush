@@ -3,7 +3,7 @@
     "version": "jq-1.7.1",
     "path": "/home/runner/work/_temp/gnu/bin/jq",
     "locale": "C.UTF-8",
-    "commit": "local"
+    "commit": "617f260fa1277c34e837f0551133c87c2220066e"
   },
   "cases": [
     {
