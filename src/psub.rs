@@ -207,6 +207,8 @@ impl Launcher {
         if self.containment.as_ref().is_some_and(|c| c.stopped()) {
             return Err(std::io::Error::other("lajush: the shell has stopped"));
         }
+        #[cfg(windows)]
+        crate::job::share_hidden_console();
         let child = DefaultProcessLauncher.spawn(request)?;
         if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
             containment.register(pid as u32);
@@ -265,6 +267,8 @@ impl ProcessLauncher for Launcher {
     /// @param request: the program that takes the shell's place.
     fn exec(&self, request: LaunchRequest) -> std::io::Error {
         let Some(containment) = &self.containment else {
+            #[cfg(windows)]
+            crate::job::share_hidden_console();
             return DefaultProcessLauncher.exec(request);
         };
         // The shell lives in the core process: replacing it would end
