@@ -588,7 +588,8 @@ published version.
   job specs. `jobs -p` prints an ID for each job, where it printed nothing, and
   `kill` and `wait` take that ID, `kill` also in a later command of the same MCP
   session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
-  yet implemented".
+  yet implemented", and forgets the statuses of earlier jobs once it has waited
+  for all.
 - A job past the limit of concurrent shell tasks is told as such by `wait`,
   where it said `task error`.
 - `disown` and `logout` failed with status 99 and no message; `disown` works

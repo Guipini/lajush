@@ -129,6 +129,11 @@ impl ShellTaskSpawner {
         self.waited.lock().unwrap_or_else(PoisonError::into_inner).get(&id).copied()
     }
 
+    /// Forgets how jobs went, as bash does after a `wait` for all of them.
+    pub(crate) fn forget(&self) {
+        self.waited.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+
     /// Whether this spawner's engine has been stopped for good.
     fn stopped(&self) -> bool {
         self.inner.stop.as_ref().is_some_and(|stop| stop.is_stopped())

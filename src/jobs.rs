@@ -583,6 +583,7 @@ async fn wait_for_all(context: &mut ExecutionContext<'_, Extensions>) -> Result<
     for row in rows(context.shell.jobs_mut()) {
         finish(context, row, None).await?;
     }
+    context.shell.task_spawner().forget();
     Ok(())
 }
 
