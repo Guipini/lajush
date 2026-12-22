@@ -942,6 +942,36 @@ fn routine_lines_are_counted() {
     assert_eq!(mask(&text), format!("{all}[exit 0 · N ms]"));
 }
 
+/// The file that search hits in a row are in, and the folder that names in a row are in, are said once above them; what goes to a pipe or a file is as it was, and `LAJUSH_FOLD=off` shows it all.
+#[test]
+fn a_name_that_lines_share_is_said_once() {
+    let dir = scratch("grouped");
+    std::fs::create_dir_all(dir.join("some/long/folder")).unwrap();
+    let text = (0..90).map(|i| format!("let value_{i} = {i};\n")).collect::<String>();
+    std::fs::write(dir.join("some/long/folder/first.rs"), &text).unwrap();
+    std::fs::write(dir.join("some/long/folder/second.rs"), &text).unwrap();
+    for i in 0..150 {
+        std::fs::write(dir.join(format!("some/long/folder/name-{i}.txt")), "").unwrap();
+    }
+    let note = "[each line under a heading was printed with that heading in front of it, up to the next blank line]";
+    // @param name: the file.
+    let hits = |name: &str| (0..90).map(|i| format!("{name}{}:let value_{i} = {i};\n", i + 1)).collect::<String>();
+    let (first, second) = ("some/long/folder/first.rs:", "some/long/folder/second.rs:");
+    let search = "grep -n value some/long/folder/first.rs some/long/folder/second.rs";
+    // @param command: the command line.
+    let ask = |command: &str| json!({"command": command, "cwd": dir.to_str().unwrap()});
+    let mut c = Client::start_env(0, &[]);
+    let (text, _) = c.call(ask(search));
+    assert_eq!(mask(&text), format!("{note}\n{first}\n{}\n{second}\n{}[exit 0 · N ms]", hits(""), hits("")));
+    let (text, _) = c.call(ask(&format!("{search} > out.txt; {search} | cmp - out.txt; wc -c < out.txt")));
+    assert_eq!(mask(&text), format!("{}\n[exit 0 · N ms]", hits(first).len() + hits(second).len()));
+    let (text, _) = c.call(ask("ls -d some/long/folder/*.txt | sort -V"));
+    let names = (0..150).map(|i| format!("name-{i}.txt\n")).collect::<String>();
+    assert_eq!(mask(&text), format!("{note}\nsome/long/folder/\n{names}[exit 0 · N ms]"));
+    let (text, _) = Client::start_env(0, &[("LAJUSH_FOLD", "off")]).call(ask(search));
+    assert_eq!(mask(&text), format!("{}{}[exit 0 · N ms]", hits(first), hits(second)));
+}
+
 /// The commands of a batch share one reply: those that fit stay whole, and
 /// the longest are cut until all of them do.
 #[test]
