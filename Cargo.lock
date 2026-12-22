@@ -1990,6 +1990,7 @@ dependencies = [
  "lzma-rust2",
  "memchr",
  "parse_datetime",
+ "pcre2-sys",
  "regex-automata",
  "regex-syntax",
  "same-file",

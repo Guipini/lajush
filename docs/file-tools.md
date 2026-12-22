@@ -18,7 +18,7 @@ On **Linux** a built-in takes nothing away from the system:
 | `kill` | The shell's own, as in bash. |
 | `tar`, `zip`, `unzip`, `patch`, `xz`, `unxz`, `xzcat`, `bzip2`, `bunzip2`, `bzcat`, `gzip`, `gunzip` | The program `PATH` names, when there is one: archives and patches depend on all it can do. Where there is none, as in a small container, lajush's own. |
 | `zcat`, `gzip -dc`, `gunzip -c`, `gzip -d` in a pipe | lajush, in-process. |
-| `cmp`, `column`, `diff`, `dos2unix`, `unix2dos`, `fd`, `file`, `grep`, `iconv`, `rg`, `stat`, `strings`, `tree`, `which`, `xargs`, `xxd` | lajush, in-process. A command line with an option it does not know goes to the system's program as it stands (`grep -P`, `diff --color`), before anything is read. Where there is none, it is refused with the command's own message and status. |
+| `cmp`, `column`, `diff`, `dos2unix`, `unix2dos`, `fd`, `file`, `grep`, `iconv`, `rg`, `stat`, `strings`, `tree`, `which`, `xargs`, `xxd` | lajush, in-process. A command line with an option it does not know goes to the system's program as it stands (`grep --color=always`, `diff --color`), before anything is read. Where there is none, it is refused with the command's own message and status. |
 
 The program gets the same arguments, streams, folder and environment. To hide the system's programs from one command, give it another `PATH`: `(PATH=/nowhere; tar -tf a.tar)`.
 

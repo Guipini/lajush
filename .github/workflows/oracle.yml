@@ -82,25 +82,30 @@ jobs:
             exit 1
           fi
           chmod +x "$to"
+      - name: Build ripgrep and fd (crates.io)
+        env:
+          PCRE2_SYS_STATIC: "1"
+          CARGO_TARGET_DIR: ${{ runner.temp }}/crates
+        run: |
+          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" --features pcre2 "$RIPGREP"
+          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" "$FD"
       - name: Build them (not installed)
         run: |
           set -euo pipefail
           jobs=$(nproc)
+          crate=$(ls -d "$HOME"/.cargo/registry/src/*/pcre2-sys-*)
+          pcre=$(find "$RUNNER_TEMP/crates" -name libpcre2.a)
           for name in "$COREUTILS" "$GNU_SED" "$FINDUTILS" "$GAWK" "$GNU_GREP" "$GNU_PATCH"; do
             # gawk's loadable extensions are not needed, and do not build here.
             extra=
             [ "$name" = "$GAWK" ] && extra=--disable-extensions
-            (cd "$RUNNER_TEMP/gnu/$name" && ./configure --quiet --disable-nls $extra && make -s -j"$jobs")
+            [ "$name" = "$GNU_GREP" ] && extra=--enable-perl-regexp
+            (cd "$RUNNER_TEMP/gnu/$name" && PCRE_CFLAGS="-I$crate/upstream/include" PCRE_LIBS="$pcre -lpthread" ./configure --quiet --disable-nls $extra && make -s -j"$jobs")
           done
+          "$RUNNER_TEMP/gnu/$GNU_GREP/src/grep" --version | tail -n 1
           # gawk answers to awk.
           mkdir -p "$RUNNER_TEMP/gnu/bin"
           ln -s "$RUNNER_TEMP/gnu/$GAWK/gawk" "$RUNNER_TEMP/gnu/bin/awk"
-      - name: Build ripgrep and fd (crates.io)
-        env:
-          PCRE2_SYS_STATIC: "1"
-        run: |
-          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" --features pcre2 "$RIPGREP"
-          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" "$FD"
       - name: Run the probes
         env:
           LC_ALL: C.UTF-8

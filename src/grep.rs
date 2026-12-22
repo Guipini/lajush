@@ -1,21 +1,5 @@
-//! In-process `grep`: GNU `grep` with nothing started and no fallback.
-//!
-//! Patterns are GNU basic (`-G`, the default), extended (`-E`) or fixed
-//! strings (`-F`), read by [`crate::gnu_regex`] and run by regex-automata,
-//! or by [`crate::backtrack`] when one holds a back-reference.
-//! Lines are found by searching each block of input as a whole and then
-//! finding the line around a match, so a file costs one pass. Input is read
-//! in blocks of whole lines, so a pipe's output appears as it comes and an
-//! endless writer stops once the answer is known (`-q`, `-m`, `-l`).
-//!
-//! Context lines (`-A`, `-B`, `-C`, `-NUM`) follow GNU grep's `prtext`: the
-//! lines a match in the next block may show before it are kept when more is
-//! read. `-r`/`-R` walk directories in the order they list their entries;
-//! `--include`, `--exclude` and `--exclude-dir` decide as gnulib's
-//! `exclude` does.
-//!
-//! Options not handled yet (`-P`, `--color=always`, and any option not in
-//! [`SPEC`]) are errors naming them, before anything is read.
+//! In-process `grep`: GNU `grep` with nothing started and no fallback. In [`crate::gnu_regex`]'s syntaxes a whole block of lines is searched at once,
+//! by regex-automata or for back-references [`crate::backtrack`]; for `-P` each line by [`crate::pcre`]. Context lines follow GNU grep's `prtext`, `--include` and `--exclude` gnulib's `exclude`.
 
 use brush_core::ExecutionResult;
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
@@ -29,10 +13,11 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::backtrack::Backtrack;
-use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, os_error_text, read_some};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, describe, device, os_error_text, read_some};
 use crate::fnmatch::fnmatch;
 use crate::getopt::{Item, Spec, argmatch, scan_with_origins};
 use crate::gnu_regex::{self, Syntax};
+use crate::pcre::Pcre;
 
 /// `grep`'s options.
 const SPEC: Spec = Spec {
@@ -102,6 +87,7 @@ pub(crate) enum Kind {
     Basic,
     Extended,
     Fixed,
+    Perl,
 }
 
 /// What `grep` prints.
@@ -262,6 +248,7 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
     // (`-12` is 12); a new argument or another option starts afresh (`-1 -2`
     // and `-1n2` are 2). The run holds the argument it came from.
     let mut digits: Option<(usize, String)> = None;
+    let mut kind = None;
     for item in scan_with_origins(args, &SPEC) {
         let (origin, item) = item.map_err(ParseError::Usage)?;
         if !matches!(item, Item::Short('0'..='9', _)) || digits.as_ref().is_some_and(|(from, _)| *from != origin) {
@@ -306,12 +293,17 @@ pub(crate) fn parse(args: &[&str]) -> Result<Parsed, ParseError> {
                 }
                 Some(_) => color_help = true,
             },
-            Item::Short('E', _) | Item::Long("extended-regexp", _) => o.kind = Kind::Extended,
-            Item::Short('F', _) | Item::Long("fixed-strings", _) => o.kind = Kind::Fixed,
-            Item::Long("fixed-regexp", _) => o.kind = Kind::Fixed,
-            Item::Short('G', _) | Item::Long("basic-regexp", _) => o.kind = Kind::Basic,
-            Item::Short('P', _) | Item::Long("perl-regexp", _) => {
-                unsupported = Some(ParseError::Plain("-P (Perl regular expressions) is not supported".into()));
+            Item::Short('E' | 'F' | 'G' | 'P', _)
+            | Item::Long("extended-regexp" | "fixed-strings" | "fixed-regexp" | "basic-regexp" | "perl-regexp", _) => {
+                o.kind = match item {
+                    Item::Short('E', _) | Item::Long("extended-regexp", _) => Kind::Extended,
+                    Item::Short('G', _) | Item::Long("basic-regexp", _) => Kind::Basic,
+                    Item::Short('P', _) | Item::Long("perl-regexp", _) => Kind::Perl,
+                    _ => Kind::Fixed,
+                };
+                if kind.replace(o.kind).is_some_and(|kind| kind != o.kind) {
+                    return Err(ParseError::Plain("conflicting matchers specified".into()));
+                }
             }
             Item::Short('e', Some(p)) | Item::Long("regexp", Some(p)) => o.patterns.push(PatternSource::Text(p)),
             Item::Short('f', Some(f)) | Item::Long("file", Some(f)) => {
@@ -447,6 +439,8 @@ fn context_length(text: &str) -> Result<usize, ParseError> {
 /// The compiled patterns.
 pub(crate) struct Matcher {
     re: Engine,
+    /// What ends a line.
+    delim: u8,
     /// For `-o`: finds the longest match at a start, as POSIX asks (the
     /// regex crate prefers the first alternative).
     longest: Option<Longest>,
@@ -457,12 +451,41 @@ enum Engine {
     Automata(meta::Regex),
     /// For back-references; its matches are already leftmost-longest.
     Backtrack(Backtrack),
+    Perl(Pcre),
+}
+
+/// Why a search ends early.
+enum Failure {
+    Read(io::Error),
+    Write(io::Error),
+    /// The pattern asked for too much; then `grep` ends.
+    Pattern(String),
+}
+
+impl From<crate::builtin_io::Failure> for Failure {
+    /// @param failure: that of a read or write.
+    fn from(failure: crate::builtin_io::Failure) -> Self {
+        match failure {
+            crate::builtin_io::Failure::Read(e) => Self::Read(e),
+            crate::builtin_io::Failure::Write(e) => Self::Write(e),
+        }
+    }
 }
 
 impl Matcher {
-    /// Builds the matcher for `patterns` (each one line); GNU's warnings
-    /// about them are added to `warnings`.
+    /// @param o: the options. @param patterns: what to search for, each one line. @param warnings: gets GNU's warnings about them.
     pub(crate) fn new(o: &Options, patterns: &[String], warnings: &mut Vec<String>) -> Result<Matcher, String> {
+        let delim = if o.null_data { 0 } else { b'\n' };
+        if o.kind == Kind::Perl
+            && let Some((first, others)) = patterns.split_first()
+        {
+            if others.iter().any(|other| other != first) {
+                return Err("the -P option only supports a single pattern".to_owned());
+            }
+            let re = Pcre::new(first.as_bytes(), o.ignore_case, o.line, o.word)?;
+            re.find(b"", 0).map_err(|why| format!("{STDIN_NAME}: {why}"))?;
+            return Ok(Matcher { re: Engine::Perl(re), delim, longest: None });
+        }
         let mut branches = Vec::with_capacity(patterns.len());
         let mut backrefs = false;
         for p in patterns {
@@ -472,7 +495,7 @@ impl Matcher {
                     continue;
                 }
                 Kind::Basic => Syntax::Basic,
-                Kind::Extended => Syntax::Extended,
+                _ => Syntax::Extended,
             };
             let parsed = gnu_regex::parse(p, syntax, o.ignore_case, warnings)?;
             backrefs |= parsed.backrefs;
@@ -486,7 +509,7 @@ impl Matcher {
             hir = Hir::concat(vec![Hir::look(Look::WordStartHalfUnicode), hir, Hir::look(Look::WordEndHalfUnicode)]);
         }
         if backrefs {
-            return Ok(Matcher { re: Engine::Backtrack(Backtrack::new(&hir, o.ignore_case)), longest: None });
+            return Ok(Matcher { re: Engine::Backtrack(Backtrack::new(&hir, o.ignore_case)), delim, longest: None });
         }
         let re = Engine::Automata(meta::Regex::builder().build_from_hir(&hir).map_err(|e| e.to_string())?);
         let longest = if o.only_matching {
@@ -499,31 +522,46 @@ impl Matcher {
         } else {
             None
         };
-        Ok(Matcher { re, longest })
+        Ok(Matcher { re, delim, longest })
     }
 
-    /// The first match in `hay[range]`, as (start, end).
-    fn find(&self, hay: &[u8], from: usize, to: usize) -> Option<(usize, usize)> {
-        match &self.re {
-            Engine::Automata(re) => re.search(&Input::new(hay).range(from..to)).map(|m| (m.start(), m.end())),
-            Engine::Backtrack(b) => b.search(hay, from, to).and_then(|slots| slots[0].zip(slots[1])),
-        }
+    /// The first match in a line. @param hay: what holds the line. @param line: where it starts and ends. @param from: where to look first. @returns its start and end.
+    fn find(&self, hay: &[u8], line: (usize, usize), from: usize) -> Result<Option<(usize, usize)>, Failure> {
+        Ok(match &self.re {
+            Engine::Automata(re) => re.search(&Input::new(hay).range(from..line.1)).map(|m| (m.start(), m.end())),
+            Engine::Backtrack(b) => b.search(hay, from, line.1).and_then(|slots| slots[0].zip(slots[1])),
+            Engine::Perl(re) => {
+                let found = re.find(&hay[line.0..line.1], from - line.0).map_err(Failure::Pattern)?;
+                found.map(|(start, end)| (line.0 + start, line.0 + end))
+            }
+        })
     }
 
-    /// Where some match in `hay[range]` ends, the first such place: enough
-    /// to find the first line with a match, since none crosses a line end.
-    /// One forward scan that stops early, with no search for the start.
-    fn first_end(&self, hay: &[u8], from: usize, to: usize) -> Option<usize> {
-        match &self.re {
+    /// The end of some match in the first line that has one. @param hay: what to search. @param from: the start of a line. @param to: the end of the last.
+    fn first_end(&self, hay: &[u8], from: usize, to: usize) -> Result<Option<usize>, Failure> {
+        Ok(match &self.re {
             Engine::Automata(re) => re.search_half(&Input::new(hay).range(from..to).earliest(true)).map(|m| m.offset()),
-            Engine::Backtrack(_) => self.find(hay, from, to).map(|(_, end)| end),
-        }
+            Engine::Backtrack(_) => self.find(hay, (from, to), from)?.map(|(_, end)| end),
+            Engine::Perl(_) => {
+                let mut start = from;
+                while start < to {
+                    crate::stop::check();
+                    let end = memchr::memchr(self.delim, &hay[start..to]).map_or(to, |at| start + at);
+                    if let Some((_, end)) = self.find(hay, (start, end), start)? {
+                        return Ok(Some(end));
+                    }
+                    start = end + 1;
+                }
+                None
+            }
+        })
     }
 
-    fn is_match(&self, hay: &[u8], from: usize, to: usize) -> bool {
+    /// @param hay: what holds the line. @param from: where it starts. @param to: where it ends.
+    fn is_match(&self, hay: &[u8], from: usize, to: usize) -> Result<bool, Failure> {
         match &self.re {
-            Engine::Automata(re) => re.is_match(Input::new(hay).range(from..to)),
-            Engine::Backtrack(_) => self.find(hay, from, to).is_some(),
+            Engine::Automata(re) => Ok(re.is_match(Input::new(hay).range(from..to))),
+            _ => Ok(self.find(hay, (from, to), from)?.is_some()),
         }
     }
 
@@ -590,7 +628,6 @@ struct InputState {
     selected: u64,
     binary: bool,
     binary_selected: bool,
-    matched_any: bool,
     /// Bytes of this input before the current buffer, for `-b`.
     base: u64,
     /// Just past the last line printed; `None` when that is not in the
@@ -680,7 +717,7 @@ impl<'a, W: Write> Search<'a, W> {
     }
 
     /// @param path: file path. @param name: shown name.
-    fn operand(&mut self, path: &Path, name: &str) -> io::Result<()> {
+    fn operand(&mut self, path: &Path, name: &str) -> Result<(), Failure> {
         let is_dir = match std::fs::metadata(path) {
             Ok(m) => m.is_dir(),
             Err(e) => {
@@ -704,10 +741,9 @@ impl<'a, W: Write> Search<'a, W> {
         }
     }
 
-    /// Searches the files under the directory `dir`, shown as `shown`, in
-    /// the order it lists them; `inside` holds, for -R, the directories
-    /// being walked (a link back to one is a loop).
-    fn walk(&mut self, dir: &Path, shown: &str, inside: &mut Vec<PathBuf>) -> io::Result<()> {
+    /// Searches the files under a directory in the order it lists them. @param dir: the directory. @param shown: how it is shown.
+    /// @param inside: for -R, the directories being walked; a link back to one is a loop.
+    fn walk(&mut self, dir: &Path, shown: &str, inside: &mut Vec<PathBuf>) -> Result<(), Failure> {
         let follow = self.o.recursive == Some(true);
         let depth = inside.len();
         if follow && let Ok(real) = std::fs::canonicalize(dir) {
@@ -770,7 +806,7 @@ impl<'a, W: Write> Search<'a, W> {
     }
 
     /// @param path: file path. @param name: shown name.
-    fn file(&mut self, path: &Path, name: &str) -> io::Result<()> {
+    fn file(&mut self, path: &Path, name: &str) -> Result<(), Failure> {
         if self.o.devices_skip
             && let Ok(meta) = std::fs::metadata(path)
             && !meta.is_file()
@@ -790,23 +826,21 @@ impl<'a, W: Write> Search<'a, W> {
         }
     }
 
-    /// Searches one input and writes what follows it; an error only when
-    /// output fails.
-    fn whole_input(&mut self, input: &mut impl Read, name: &str) -> io::Result<()> {
+    /// Searches one input and writes what follows it; a failed read is reported, any other failure ends `grep`. @param input: what to read. @param name: how it is shown.
+    fn whole_input(&mut self, input: &mut impl Read, name: &str) -> Result<(), Failure> {
         let result = match self.input(input, name) {
             Ok(r) => r,
-            Err(Failure::Write(e)) => return Err(e),
             Err(Failure::Read(e)) => {
                 self.fail(name, &os_error_text(&e));
                 return Ok(());
             }
+            Err(Failure::Pattern(why)) => return Err(Failure::Pattern(format!("{name}: {why}"))),
+            Err(other) => return Err(other),
         };
         if self.quit {
             return Ok(());
         }
-        if let Err(Failure::Write(e) | Failure::Read(e)) = self.finish_input(name, &result) {
-            return Err(e);
-        }
+        self.finish_input(name, &result)?;
         // Success is a selected line, with -L too (GNU grep 3.5 restored
         // this after 3.2-3.4 made it a listed file).
         self.success |= result.selected > 0;
@@ -820,7 +854,6 @@ impl<'a, W: Write> Search<'a, W> {
             selected: 0,
             binary: false,
             binary_selected: false,
-            matched_any: false,
             base: 0,
             lastout: None,
             pending: 0,
@@ -840,6 +873,9 @@ impl<'a, W: Write> Search<'a, W> {
             }
             let got = read_some(input, &mut buf[len..])?;
             let eof = got == 0;
+            if !self.o.null_data && self.o.binary != BinaryFiles::Text && self.is_binary(&mut buf[len..len + got], &mut st) {
+                return Ok(InputResult { selected: 0, binary_selected: false });
+            }
             len += got;
             let end = if eof {
                 len
@@ -849,9 +885,6 @@ impl<'a, W: Write> Search<'a, W> {
                     None => continue,
                 }
             };
-            if !self.o.null_data && self.o.binary != BinaryFiles::Text && !st.binary && buf[keep..end].contains(&0) {
-                st.binary = true;
-            }
             let block = &buf[..end];
             let stop = self.block(block, keep, name, &mut st)?;
             if !stop && st.pending > 0 {
@@ -859,16 +892,7 @@ impl<'a, W: Write> Search<'a, W> {
             }
             let maxed = self.o.max_count == Some(st.selected);
             if stop || eof || maxed && st.pending == 0 {
-                let zeroed = st.binary && self.o.binary == BinaryFiles::WithoutMatch && matches!(self.o.mode, Mode::Count | Mode::Lines);
-                let invert_binary = self.o.invert && st.binary;
-                let selected = if zeroed {
-                    0
-                } else if invert_binary {
-                    st.selected + 1
-                } else {
-                    st.selected
-                };
-                return Ok(InputResult { selected, binary_selected: st.binary_selected || invert_binary });
+                return Ok(InputResult { selected: st.selected, binary_selected: st.binary_selected });
             }
             // Pass on what this block found before waiting for more input.
             self.out.flush().map_err(Failure::Write)?;
@@ -898,11 +922,21 @@ impl<'a, W: Write> Search<'a, W> {
         }
     }
 
+    /// Looks for NUL bytes, which make an input binary; each then ends a line, as in GNU grep. @param read: what was just read. @param st: input state.
+    /// @returns whether the input is to be left (`-I`).
+    fn is_binary(&self, read: &mut [u8], st: &mut InputState) -> bool {
+        st.binary |= memchr::memchr(0, read).is_some();
+        if st.binary {
+            read.iter_mut().filter(|byte| **byte == 0).for_each(|byte| *byte = b'\n');
+        }
+        st.binary && self.o.binary == BinaryFiles::WithoutMatch
+    }
+
     /// @param block: buffer. @param from: first whole line offset.
     /// @param name: shown name. @param st: input state.
     fn block(&mut self, block: &[u8], from: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
         let mut swapped: Vec<u8> = Vec::new();
-        if self.o.null_data {
+        if self.o.null_data && self.o.kind != Kind::Perl {
             for byte in block {
                 swapped.push(match byte {
                     0 => b'\n',
@@ -911,7 +945,7 @@ impl<'a, W: Write> Search<'a, W> {
                 });
             }
         }
-        let hay: &[u8] = if self.o.null_data { &swapped } else { block };
+        let hay: &[u8] = if self.o.null_data && self.o.kind != Kind::Perl { &swapped } else { block };
         let max = self.o.max_count;
         let maxed = |st: &InputState| max == Some(st.selected);
         if self.o.invert {
@@ -921,9 +955,7 @@ impl<'a, W: Write> Search<'a, W> {
                     Some(i) => start + i,
                     None => block.len(),
                 };
-                if self.m.is_match(hay, start, end) {
-                    st.matched_any = true;
-                } else if self.select(block, start, end, name, st)? {
+                if !self.m.is_match(hay, start, end)? && self.select(block, start, end, name, st)? {
                     return Ok(true);
                 }
                 start = end + 1;
@@ -934,7 +966,7 @@ impl<'a, W: Write> Search<'a, W> {
         while pos < block.len() && !maxed(st) {
             // The line holding a match end `e` (a non-empty match has its
             // last character at e-1, never a line end, so e is in its line).
-            let Some(e) = self.m.first_end(hay, pos, block.len()) else { break };
+            let Some(e) = self.m.first_end(hay, pos, block.len())? else { break };
             if e == block.len() && block.last() == Some(&self.delim()) {
                 // An empty match after the last line end: no line there.
                 break;
@@ -957,15 +989,12 @@ impl<'a, W: Write> Search<'a, W> {
 
     /// @param block: buffer. @param start: line start. @param end: line end. @param name: shown name. @param st: input state.
     fn select(&mut self, block: &[u8], start: usize, end: usize, name: &str, st: &mut InputState) -> Result<bool, Failure> {
-        if st.binary && self.o.binary == BinaryFiles::WithoutMatch {
-            return Ok(false);
-        }
         st.selected += 1;
         if st.binary {
             st.binary_selected = true;
         }
         if st.binary && self.o.mode == Mode::Lines {
-            return Ok(false);
+            return Ok(self.o.max_count.is_none());
         }
         match self.o.mode {
             Mode::Quiet => {
@@ -1073,7 +1102,7 @@ impl<'a, W: Write> Search<'a, W> {
         let (start, end) = span;
         let mut at = start;
         while at <= end {
-            let Some((s, e)) = self.m.find(block, at, end) else { break };
+            let Some((s, e)) = self.m.find(block, span, at)? else { break };
             // Longest first: the first alternative may match empty where a
             // later one matches more.
             let e = self.m.longest_end(&mut self.cache, block, s, e, end);
@@ -1137,7 +1166,6 @@ impl<'a, W: Write> Search<'a, W> {
             (self.complain)(name, "binary file matches");
         }
         match self.o.mode {
-            Mode::Count if self.o.max_count == Some(0) => Ok(()),
             Mode::Count if self.with_filename && self.o.null_sep => {
                 self.out.write_all(name.as_bytes()).map_err(Failure::Write)?;
                 self.out.write_all(&[0]).map_err(Failure::Write)?;
@@ -1151,16 +1179,10 @@ impl<'a, W: Write> Search<'a, W> {
     }
 }
 
-/// The length of the character starting at `at` (1 past the end or for a
-/// byte that starts none).
+/// The length of the character at an offset: 1 past the end, and for a byte that is none. @param hay: what holds it. @param at: the offset.
 fn char_len(hay: &[u8], at: usize) -> usize {
-    let len = match hay.get(at) {
-        Some(b) if *b >= 0xF0 => 4,
-        Some(b) if *b >= 0xE0 => 3,
-        Some(b) if *b >= 0xC0 => 2,
-        _ => 1,
-    };
-    len.min(hay.len().saturating_sub(at)).max(1)
+    let bytes = &hay[at.min(hay.len())..];
+    (1..=4).find(|len| bytes.get(..*len).is_some_and(|bytes| std::str::from_utf8(bytes).is_ok())).unwrap_or(1)
 }
 
 /// The `grep` builtin.
@@ -1190,6 +1212,7 @@ Pattern selection and interpretation:
   -E, --extended-regexp     PATTERNS are extended regular expressions
   -F, --fixed-strings       PATTERNS are strings
   -G, --basic-regexp        PATTERNS are basic regular expressions
+  -P, --perl-regexp         PATTERNS are Perl regular expressions
   -e, --regexp=PATTERNS     use PATTERNS for matching
   -f, --file=FILE           take PATTERNS from FILE
   -i, --ignore-case         ignore case distinctions in patterns and data
@@ -1508,6 +1531,11 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
             }
         }
     }
+    let whole = o.line || o.word;
+    let nothing = if o.invert { !patterns.is_empty() && !whole && patterns.iter().all(String::is_empty) } else { patterns.is_empty() };
+    if (o.max_count == Some(0) || nothing) && o.mode != Mode::FilesWithout {
+        return 1;
+    }
     // Warnings show only when every pattern is valid, as in GNU grep.
     let mut warnings = Vec::new();
     let matcher = match Matcher::new(o, &patterns, &mut warnings) {
@@ -1542,16 +1570,14 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
     }
     if implied_dot {
         if let Err(e) = search.walk(&context.shell.absolute_path("."), "", &mut Vec::new()) {
-            return write_failed(context, &e);
+            return failed(context, &e);
         }
     } else {
         for &file in &files {
             if file == "-" {
                 search.line_width = 19;
             }
-            let searched = if o.max_count == Some(0) && o.mode != Mode::FilesWithout {
-                Ok(())
-            } else if file == "-" {
+            let searched = if file == "-" {
                 search.whole_input(&mut context.stdin(), o.label.as_deref().unwrap_or(STDIN_NAME))
             } else if let Some(mut input) = device(context, file) {
                 if o.devices_skip || search.skipped(file, true, false) { Ok(()) } else { search.whole_input(&mut input, file) }
@@ -1559,7 +1585,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
                 search.operand(&context.shell.absolute_path(file), file)
             };
             if let Err(e) = searched {
-                return write_failed(context, &e);
+                return failed(context, &e);
             }
             if search.quit {
                 break;
@@ -1576,6 +1602,17 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options) -> 
         (true, _) => 2,
         (false, true) => 0,
         (false, false) => 1,
+    }
+}
+
+/// The status for what ended `grep`. @param context: the running command. @param failure: what it was.
+fn failed<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, failure: &Failure) -> u8 {
+    match failure {
+        Failure::Read(e) | Failure::Write(e) => write_failed(context, e),
+        Failure::Pattern(why) => {
+            let _ = writeln!(context.stderr(), "grep: {why}");
+            2
+        }
     }
 }
 
@@ -1617,14 +1654,14 @@ mod tests {
         assert_eq!(options(&["-m", "3", "x"]).max_count, Some(3));
         assert_eq!(options(&["--max-count=0", "x"]).max_count, Some(0));
         assert_eq!(options(&["x", "-h"]).with_filename, Some(false));
-        assert_eq!(options(&["-FG", "x"]).kind, Kind::Basic);
+        assert_eq!((options(&["-FF", "x"]).kind, options(&["-P", "x"]).kind), (Kind::Fixed, Kind::Perl));
+        assert_eq!(parse(&["-FG", "x"]), Err(ParseError::Plain("conflicting matchers specified".into())));
     }
 
     #[test]
     fn errors() {
         assert_eq!(parse(&[]), Err(ParseError::Usage(String::new())));
         assert_eq!(parse(&["-m", "x", "p"]), Err(ParseError::Plain("invalid max count".into())));
-        assert!(matches!(parse(&["-P", "x"]), Err(ParseError::Plain(m)) if m.contains("-P")));
         assert_eq!(parse(&["-k", "x"]), Err(ParseError::Usage("invalid option -- 'k'".into())));
         let bad = |n: &str| Err(ParseError::Plain(format!("{n}: invalid context length argument")));
         assert_eq!(parse(&["-A", "x", "p"]), bad("x"));

@@ -1,4 +1,4 @@
-PCRE2, which runs `rg -P`, and sljit, which PCRE2 uses to make machine code of patterns.
+PCRE2, which runs `rg -P` and `grep -P`, and sljit, which PCRE2 uses to make machine code of patterns.
 
 PCRE2
 =====
