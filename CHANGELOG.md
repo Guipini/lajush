@@ -574,6 +574,13 @@ published version.
 
 ### Fixed
 
+- The comment checker (`scripts/check_code_comments.py`) no longer reads
+  whole unchanged modules because a line of the file that declares them
+  changed: removing one `mod` line from `src/lib.rs` reported 7,800
+  findings in untouched code. It is now the one codegraphV uses, which also
+  leaves inline iterator closures alone and tells a `match` pattern
+  `A | B | C` from a closure. A `// @param` line above `let name = |…|`
+  still counts, as rustc warns about a doc comment there.
 - Pi shows the model lajush's tools from the start (`"exposure":
   "direct"`). By default Pi lists an MCP server's tools only to scripts
   the model writes, so `run` was out of sight. Run `lajush install pi`
