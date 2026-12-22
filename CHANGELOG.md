@@ -609,6 +609,8 @@ published version.
 
 ### Fixed
 
+- On Windows, `git` starts Git for Windows' own program instead of the
+  launcher `cmd\git.exe`, which saves one process for each git command.
 - On Windows 11 24H2 and later, programs start as fast when lajush has no
   console as when it has one: it asks for one hidden console, once, that they
   share. Windows made a new console for each, and `git rev-parse HEAD` took

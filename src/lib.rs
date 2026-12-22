@@ -32,6 +32,8 @@ pub(crate) mod fnmatch;
 pub(crate) mod fold;
 pub mod frame;
 pub(crate) mod getopt;
+#[cfg(windows)]
+pub(crate) mod git_direct;
 pub(crate) mod gnu_regex;
 pub mod grep;
 pub(crate) mod group;

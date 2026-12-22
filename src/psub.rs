@@ -209,6 +209,8 @@ impl Launcher {
         }
         #[cfg(windows)]
         crate::job::share_hidden_console();
+        #[cfg(windows)]
+        let request = crate::git_direct::skip_launcher(request);
         let child = DefaultProcessLauncher.spawn(request)?;
         if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
             containment.register(pid as u32);
@@ -269,6 +271,8 @@ impl ProcessLauncher for Launcher {
         let Some(containment) = &self.containment else {
             #[cfg(windows)]
             crate::job::share_hidden_console();
+            #[cfg(windows)]
+            let request = crate::git_direct::skip_launcher(request);
             return DefaultProcessLauncher.exec(request);
         };
         // The shell lives in the core process: replacing it would end

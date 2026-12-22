@@ -159,6 +159,15 @@ fn msys_drive_paths_name_windows_drives() {
     assert_eq!((o.code, o.stdout), (Some(0), format!("A\n{m}/a.txt\ndrive\n{sub}\n")), "stderr: {}", o.stderr);
 }
 
+/// Started without its launcher, git still finds the shell that aliases and hooks run in, with `MSYSTEM` set or not.
+#[cfg(windows)]
+#[test]
+fn git_runs_aliases_without_its_launcher() {
+    let alias = r#"git -c alias.found='!command -v sh >/dev/null && echo found' found"#;
+    let o = run("git_direct", &format!("{alias}; MSYSTEM=MINGW64 {alias}"));
+    assert_eq!((o.code, o.stdout.as_str()), (Some(0), "found\nfound\n"), "stderr: {}", o.stderr);
+}
+
 #[test]
 fn bash_control_flow_runs() {
     let o = run("for", "for i in 1 2 3; do echo n$i; done");
