@@ -29,6 +29,8 @@ use brush_core::extensions::{DefaultProcessLauncher, ProcessLauncher};
 use brush_core::openfiles::OpenFile;
 use brush_core::processes::{ChildProcess, LaunchRequest, ProcessWaitResult};
 
+use crate::background::{self, Work};
+
 /// Start of every temporary file's name.
 const PREFIX: &str = "lajush-psub-";
 
@@ -172,10 +174,9 @@ impl Drop for Containment {
     }
 }
 
-/// Whether `pid` still runs and is the process that started at `start`
-/// (a recorded start that could not be read counts as the same process
-/// only while the pid is alive, as before).
-fn live(pid: u32, start: Option<u64>) -> bool {
+/// Whether a process still runs. @param pid: its ID, which another may have by now.
+/// @param start: when it started; where that could not be read, any process of this ID counts as it.
+pub(crate) fn live(pid: u32, start: Option<u64>) -> bool {
     crate::job::process_alive(pid) && start.is_none_or(|start| crate::job::process_start_time(pid) == Some(start))
 }
 
@@ -200,9 +201,9 @@ impl Launcher {
         Self { containment: Some(containment) }
     }
 
-    /// Starts `request` as brush does, taking the program into the
-    /// containment when there is one.
-    fn start(&self, request: LaunchRequest) -> Result<ChildProcess, std::io::Error> {
+    /// Starts a program as brush does, and takes it into the containment when there is one. If its job is over by then, nothing ever hears that the
+    /// program ended, so that the job does not go on to its next command. @param request: the program. @param work: the job that starts it, which `kill` may end.
+    fn start(&self, request: LaunchRequest, work: Option<&Work>) -> Result<ChildProcess, std::io::Error> {
         if self.containment.as_ref().is_some_and(|c| c.stopped()) {
             return Err(std::io::Error::other("lajush: the shell has stopped"));
         }
@@ -210,12 +211,23 @@ impl Launcher {
         if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
             containment.register(pid as u32);
         }
+        if let (Some(work), Some(pid)) = (work, child.pid())
+            && let Some(signal) = background::started(work, pid as u32)
+        {
+            let _ = crate::kill::deliver(pid.into(), signal);
+            return Ok(ChildProcess::from_future(async move {
+                let _child = child;
+                std::future::pending().await
+            }));
+        }
         Ok(child)
     }
 }
 
 impl ProcessLauncher for Launcher {
+    /// @param request: the program.
     fn spawn(&self, mut request: LaunchRequest) -> Result<ChildProcess, std::io::Error> {
+        background::child();
         let mut found = Vec::new();
         for (i, arg) in request.args.iter_mut().enumerate() {
             if cfg!(windows) && arg == "/dev/null" {
@@ -228,11 +240,12 @@ impl ProcessLauncher for Launcher {
         }
         let pipes: Vec<(usize, OpenFile)> = found.into_iter().filter_map(|(i, fd)| Some((i, request.open_files.remove_fd(fd)?))).collect();
         if pipes.is_empty() {
-            return self.start(request);
+            return self.start(request, background::current().as_deref());
         }
         // Started now, not when the shell first waits: a pipeline waits for its
         // stages in order, and an earlier stage may need this one running.
         let launcher = self.clone();
+        let work = background::current();
         let task = tokio::spawn(async move {
             let mut files = TempFiles(Vec::new());
             for (i, pipe) in pipes {
@@ -240,7 +253,7 @@ impl ProcessLauncher for Launcher {
                 request.args[i] = path.display().to_string();
                 files.0.push(path);
             }
-            let mut child = launcher.start(request)?;
+            let mut child = launcher.start(request, work.as_deref())?;
             match child.wait().await.map_err(std::io::Error::other)? {
                 ProcessWaitResult::Completed(result) => Ok(result),
                 ProcessWaitResult::Stopped => Err(std::io::Error::other("the program stopped")),
@@ -249,6 +262,7 @@ impl ProcessLauncher for Launcher {
         Ok(ChildProcess::from_future(async move { task.await.map_err(std::io::Error::other)? }))
     }
 
+    /// @param request: the program that takes the shell's place.
     fn exec(&self, request: LaunchRequest) -> std::io::Error {
         let Some(containment) = &self.containment else {
             return DefaultProcessLauncher.exec(request);
@@ -260,7 +274,7 @@ impl ProcessLauncher for Launcher {
         // as the shell having died, as a worker that exec'd was gone
         // when its program ended. The program's exit status is the
         // worker-died status either way, as it was through a worker.
-        let child = match self.start(request) {
+        let child = match self.start(request, background::current().as_deref()) {
             Ok(child) => child,
             Err(e) => return e,
         };

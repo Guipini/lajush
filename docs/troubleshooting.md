@@ -14,7 +14,7 @@ Review date: 18 December 2026
 | Checksum mismatch | Release tag, asset name and `SHA256SUMS` | Stop installation, download from the official release again and verify before retrying. |
 | Client does not see lajush | Client restart state and dry-run output | Run client installation dry run, review changes, apply configuration and restart the client. |
 | MCP session ends during a command | Hard crash, abort or self-kill in the in-core shell | Restart the session; use worker execution for `lajush run` where isolation is required. |
-| CPU remains busy after timeout | Busy-loop shell task that does not yield | End the core process if necessary and record the command pattern as a defect report. |
+| CPU remains busy after timeout | Whether the command is one of the few that cannot be stopped (`docs/file-tools.md`, Known gaps; in v0.0.10 any busy command that runs inside lajush) | End the core process if necessary; report a command that is not on that list. |
 | Background process remains | Process tree, daemonization and containment boundary | Record the process ancestry and platform; descendants that escape the parent chain are a known limitation. |
 | Output appears incomplete | Output cap and named complete-output file | Read the named file or increase the cap for the call. |
 | Update does not apply | Release lane, update setting and version probe | Check `lajush --version`, update configuration and rollback state. |

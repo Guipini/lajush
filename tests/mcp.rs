@@ -35,6 +35,20 @@ struct Client {
     early: Vec<Value>,
 }
 
+/// Starts a program that this test may just have copied: Unix calls it busy while a child another test starts still holds
+/// the copy open, until that child runs its own program. @param command: the program.
+fn spawn_copied(command: &mut Command) -> Child {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            started => return started.unwrap(),
+        }
+    }
+}
+
 impl Client {
     fn start() -> Self {
         Self::start_with(0, "50")
@@ -53,7 +67,8 @@ impl Client {
         Self::start_program(Path::new(env!("CARGO_BIN_EXE_lajush")), flags, vars, dir)
     }
 
-    /// As [`Client::start_env_in`], with the server run from `program`.
+    /// As [`Client::start_env_in`], with the server run from another file. @param program: the file. @param flags: Windows' process creation flags.
+    /// @param vars: variables it gets. @param dir: the folder it runs in.
     fn start_program(program: &Path, flags: u32, vars: &[(&str, &str)], dir: Option<&Path>) -> Self {
         let mut command = Command::new(program);
         if let Some(dir) = dir {
@@ -64,15 +79,9 @@ impl Client {
         command.creation_flags(flags);
         #[cfg(unix)]
         let _ = flags;
-        let mut child = command
-            .arg("mcp")
-            .env("LAJUSH_DRAIN_MS", "50")
-            .envs(vars.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        command.arg("mcp").env("LAJUSH_DRAIN_MS", "50").envs(vars.iter().copied());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = spawn_copied(&mut command);
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = channel();
         std::thread::spawn(move || {
@@ -393,8 +402,44 @@ fn exec_does_not_end_the_server() {
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
 }
 
-/// A busy loop that never yields cannot be stopped in-process, but
-/// its call still times out and the next call runs in a fresh engine.
+/// Time a process has used, in hundredths of a second, from `/proc` (Linux). @param pid: the process.
+#[cfg(target_os = "linux")]
+fn time_used(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields = stat.rsplit_once(')').unwrap().1.split_whitespace().skip(11).take(2);
+    fields.map(|field| field.parse::<u64>().unwrap()).sum()
+}
+
+/// A command that is busy in the server ends when its time is up: none goes on using a processor.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_timeout_ends_a_busy_command() {
+    let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "off")]);
+    for command in [
+        "while :; do :; done",
+        "awk 'BEGIN { while (1); }'",
+        "jq -n '[range(1e15)]'",
+        "cat /dev/zero | gzip > /dev/null",
+        "printf x | sed ':a; b a'",
+        "(while true; do :; done) & wait",
+    ] {
+        let (text, error) = c.call(json!({"command": command, "timeout_ms": 300}));
+        assert!(error && text.contains("timed out"), "{command}: {text}");
+    }
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let before = time_used(c.child.id());
+        std::thread::sleep(Duration::from_millis(500));
+        let used = time_used(c.child.id()) - before;
+        if used < 5 {
+            break;
+        }
+        assert!(Instant::now() < end, "something still runs: {used} hundredths of a second used in half a second");
+    }
+    assert!(c.call(json!({"command": "echo next"})).0.starts_with("next\n"));
+}
+
+/// The call of a busy loop times out, and the next call runs in a fresh engine.
 #[test]
 fn a_busy_loop_times_out_and_the_next_call_runs() {
     let mut c = Client::start();
@@ -417,6 +462,33 @@ fn a_timeout_ends_external_descendants() {
     assert!(!dir.join("late").exists(), "a descendant of the timed-out command went on running");
     let (text, _) = c.call(json!({"command": "echo next"}));
     assert!(text.starts_with("next\n"), "{text}");
+}
+
+/// Ending a timed-out command's program wakes the shell waiting for it, which must not go on to the next step.
+#[test]
+fn a_timed_out_command_runs_no_next_step() {
+    let root = scratch("next_step");
+    let mut c = Client::start();
+    let mut dirs = Vec::new();
+    for _ in 0..4 {
+        let mut calls = Vec::new();
+        for _ in 0..4 {
+            let dir = root.join(dirs.len().to_string());
+            std::fs::create_dir(&dir).unwrap();
+            calls.push(
+                c.start_call(json!({"command": "echo > first; sleep 30; echo > late", "cwd": dir.to_str().unwrap(), "timeout_ms": 1000})),
+            );
+            dirs.push(dir);
+        }
+        for call in calls {
+            let (text, error) = result_of(&c.reply(call));
+            assert!(error && text.contains("timed out"), "{text}");
+        }
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    for dir in dirs {
+        assert!(dir.join("first").exists() && !dir.join("late").exists(), "the next step ran, or the command never started: {dir:?}");
+    }
 }
 
 #[test]
@@ -1350,12 +1422,13 @@ fn a_closed_stderr_does_not_stop_the_server_ending() {
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "the named file survives the server");
 }
 
-/// The lajush processes whose parent is `pid` (not, say, a `conhost.exe`):
-/// their ids and program file names.
+/// @param pid: a process. @returns the ids and program file names of the lajush processes it started (not, say, a `conhost.exe`) that still run:
+/// Windows lists one that has ended for as long as anything, a virus scanner too, holds a handle to it.
 #[cfg(windows)]
 fn children_of(pid: u32) -> Vec<(u32, String)> {
     let all = lajush::job::processes().unwrap().into_iter().map(|p| (p.pid, p.parent, p.name.to_lowercase()));
-    all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name)).collect()
+    let own = all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name));
+    own.filter(|(pid, _)| lajush::job::process_alive(*pid)).collect()
 }
 
 /// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own:

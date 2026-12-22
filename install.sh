@@ -98,7 +98,8 @@ uninstall() {
     [ "$(basename "$output_dir")" = "lajush-output" ] && rm -rf "$output_dir"
     remaining=""
     for path in "$PROGRAM" "$LIB_DIR"; do
-        [ -e "$path" ] && remaining="$remaining $path"
+        [ -e "$path" ] || continue
+        remaining="$remaining $path"
     done
     if [ -n "$remaining" ]; then
         die "uninstall incomplete, still present:$remaining"
@@ -158,22 +159,13 @@ sha256_of() {
 verify_attestation() {
     command -v gh >/dev/null 2>&1 || \
         die "GitHub CLI (gh) is required to verify build provenance; install gh and sign in (gh auth login), then retry; nothing installed"
-    gh attestation verify "$1" -R UntaDotMy/lajush \
+    gh_status=0
+    timeout 120 gh attestation verify "$1" -R UntaDotMy/lajush \
         --signer-workflow UntaDotMy/lajush/.github/workflows/release.yml \
-        --predicate-type https://slsa.dev/provenance/v1 &
-    gh_pid=$!
-    gh_waited=0
-    while kill -0 "$gh_pid" 2>/dev/null; do
-        if [ "$gh_waited" -ge 120 ]; then
-            pkill -TERM -P "$gh_pid" 2>/dev/null || true
-            kill "$gh_pid" 2>/dev/null || true
-            wait "$gh_pid" 2>/dev/null || true
-            die "build provenance attestation verification for $ASSET did not finish within 120 seconds; nothing installed"
-        fi
-        sleep 1
-        gh_waited=$((gh_waited + 1))
-    done
-    wait "$gh_pid" || \
+        --predicate-type https://slsa.dev/provenance/v1 || gh_status=$?
+    [ "$gh_status" -ne 124 ] || \
+        die "build provenance attestation verification for $ASSET did not finish within 120 seconds; nothing installed"
+    [ "$gh_status" -eq 0 ] || \
         die "build provenance attestation verification failed for $ASSET; nothing installed"
 }
 
@@ -223,7 +215,7 @@ install_from_release() {
     verify_attestation "$tmp_dir/$ASSET"
     say "Build provenance attestation verified."
 
-    chmod +x "$tmp_dir/$ASSET"
+    env chmod +x "$tmp_dir/$ASSET"
     version_line=$("$tmp_dir/$ASSET" --version 2>/dev/null) || \
         die "downloaded program does not run (--version failed); nothing installed"
     case "$version_line" in
@@ -234,7 +226,7 @@ install_from_release() {
     mkdir -p "$BIN_DIR"
     staged="$BIN_DIR/.lajush.tmp.$$"
     cp "$tmp_dir/$ASSET" "$staged"
-    chmod +x "$staged"
+    env chmod +x "$staged"
     mv -f "$staged" "$PROGRAM"
     say "Installed $version_line to $PROGRAM"
 

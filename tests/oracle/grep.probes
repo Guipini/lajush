@@ -79,3 +79,25 @@ grep --color=never 'match a' ctx.txt
 grep --color=auto 'match a' ctx.txt
 grep --colour=never -c match ctx.txt
 grep --color 'match a' ctx.txt
+# -P, and which matchers go together.
+printf 'foo bar\nfoobar baz\n\n"version": "1.2.3",\n\tTODO: fix\nprice $5.00 and $10\nlast' > p; for p in '(?<=foo)bar' 'foo(?!bar)' '"version":\s*"\K[^"]+' '\d+' '\bfoo\b' '^\s*$' '^' '$' '' '(\w)\1' '(?i)todo' '\$\d+(?:\.\d\d)?' 'x*' '.*' '.+?' 'a|b|' '(?x) f o o' '\t' '\Alast' 't\z' 't\Z' '(foo|foobar)' '(?|f(o)|b(a))' '\h+\S' '\R' '[^a-z\n]+' '(?<n>o)\g{n}' '\Qfix\E' 'a(*SKIP)r|z' '\Gfoo' '(?s).+' '(?m)^b' '\x66oo' '(?:a+)+$'; do echo "== $p"; grep -nP -e "$p" p; echo $?; grep -obP -e "$p" p; done
+for o in -c -v -w -x -i -ob -l -L '-on -w' '-A1 -n' '-m1 -o' -q '-vn -x' '-vo' -H '-B1 -v' -T; do for p in 'foo' 'fo+|bar' '^$' 'b(?=a)' '(?<!o)b\w*'; do echo "== $o $p"; grep -P $o -e "$p" p; echo $?; done; done
+printf 'caf\303\251 \331\2433 A1_\302\240x\n\303\211T\303\211\n' > u; for p in '\w+' '\d+' '[\d]+' '[[:digit:]]+' '[[:alpha:]]+' '[[:upper:]]+' '\bx' '\s' '.' '\X' '\W' '\D+' 'caf.' '\p{L}+' '\P{L}' '\N{U+E9}' '\xe9' '(?a)\w+' '(*UCP)\w+'; do echo "== $p"; grep -noP -e "$p" u; echo $?; grep -coiP -e "$p" u; done; grep -oiP '\303\251t' u; grep -owP 'caf\w' u; grep -xP '\w+' u
+printf 'one\ntwo\0foo\nbar\0\0x\n\0' > z; for p in '^foo' 'o$' 'two$' 'bar$' '^$' 'e\nt' '.+' '(?s).+' 'x\Z' 'x\z' '(?m)^bar$'; do echo "== $p"; grep -zcP -e "$p" z; grep -zoP -e "$p" z | tr '\0' '|'; echo; done
+for p in '(' ')' '[' '[z-a]' '*a' 'a**' 'a{2,1}' 'x{65536}' '(?<n' '(?<=a+)b' '(?=a\K)' '(a)\2' '\8' '\p{Foo}' '[[:foo:]]' '(?z)' '\i' '\u0041' '\x{110000}' '(?P>x)' '(?R)' '\'; do grep -P -e "$p" p; echo $?; done
+printf 'a\nb\n' > two; printf 'fo+\n' > one; grep -P -f two p; grep -P -f one p; grep -P -f /dev/null p; grep -vP -f /dev/null p; grep -P -e foo -e foo p; grep -P -e foo -e bar p; echo $?
+grep -F -P a p; grep -G -E a p; grep -PP TODO p; grep -FF TODO p; grep -E --basic-regexp a p; echo $?
+printf 'foo\0bar\nfoo\n' > b; grep -P 'o\x00b' b; grep -aoP 'o\x00b' b | tr '\0' '|'; grep -cP foo b; grep -P foo b p; echo $?
+printf 'ab%.0s' $(seq 5000) > l; echo >> l; printf 'a%.0s' $(seq 40) >> l; echo b >> l; grep -cP '(?:ab)+$' l; grep -cP '(ab|ba)*$' l; grep -P '(a+)+c' l; echo $?; grep -oP 'ab' l | wc -l; grep -oP '(?<=b)a' l | wc -l
+printf 'foo\r\nbar\r\n' > r; for p in 'foo$' '\r$' 'foo.$' '\R'; do grep -cP "$p" r; done
+# When nothing can match, nothing is read.
+grep -v '' none; echo $?; grep -f /dev/null none; echo $?; grep -vf /dev/null p none; echo $?; grep -xv '' none p; echo $?; grep -m0 '\(' none; echo $?; grep -Lm0 '\(' none; echo $?; grep -Lm0 x none p; echo $?; grep -Lv '' none p; echo $?; grep -c -m0 x p; echo $?; grep -v -e '' -e '' none; echo $?; grep -v -e '' -e x none; echo $?; grep -qv '' none; echo $?; grep -lm0 x p; echo $?
+# A NUL byte makes a file binary, and ends a line there.
+printf 'foo\0foo\nx\0foo' > b; grep -c foo b; grep -c 'foo$' b; grep -c '^foo' b; grep -c '' b; grep -vc foo b; grep -c '^$' b; grep -vc '^$' b; echo $?
+printf 'foo\0bar\n' > b; grep 'foo$' b; echo $?; grep '^bar' b; echo $?; grep 'o.b' b; echo $?; grep 'o[^x]b' b; echo $?; grep -x foo b; echo $?; grep -F -x foo b; echo $?; grep -o 'foo$' b; echo $?; grep -q '^bar' b; echo $?; grep -l '^bar' b; echo $?; grep -L '^bar' b; echo $?
+printf 'one\nfoo\nbar\0x\nfoo\nzz\n' > b; grep foo b; grep -n foo b; grep -c foo b; grep -v foo b; grep -A1 one b; grep zz b; echo $?; grep one b; echo $?; grep -m1 foo b; echo $?; grep -m2 foo b; echo $?; grep -mc foo b; grep -cm1 foo b; grep -ob foo b
+printf 'foo\0bar\n' > b; grep -a 'foo$' b; echo $?; grep -a '^bar' b; echo $?; grep -ac '' b; grep -a 'o.b' b | tr '\0' '|'; grep -I foo b; echo $?; grep -Ic foo b; echo $?; grep -IL foo b; echo $?; grep -Il foo b; echo $?; grep -Iv foo b; echo $?
+printf '\0\0\0a\0\0\n\0' > b; grep -c '' b; grep -c '^$' b; grep -c . b; grep -vc a b; grep a b; echo $?; grep -v a b; echo $?; grep -zc '' b; grep -zc a b
+(yes abcdefgh | head -c 100000; printf 'foo\n'; printf 'x\0foo\n') > b; grep foo b; grep -c foo b; grep -c '^foo' b; grep -b foo b
+(yes abcdefgh | head -c 40000; printf '\nfoo\0'; yes abcdefgh | head -c 40000; printf '\nfoo\n') > b; grep foo b; grep -n foo b; grep -c foo b; grep -c 'foo$' b; grep -vc abc b; echo $?
+printf 'foo\0bar\n' | grep foo; printf 'foo\0bar\n' | grep -c 'foo$'; printf 'foo\0bar\n' | grep -H -c 'foo$'; echo $?

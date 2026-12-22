@@ -478,7 +478,9 @@ fn a_single_forked_session_kills_detached_work_at_teardown() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = single_forked(&[]);
-    let o = s.run("sh -c '(sleep 2; echo late > late.txt) & echo started'", Some(dir.to_str().unwrap()), None, None);
+    let sh = if cfg!(windows) { "sh" } else { "/bin/sh" };
+    let command = format!("{sh} -c '(sleep 2; echo late > late.txt) & echo started'");
+    let o = s.run(&command, Some(dir.to_str().unwrap()), None, None);
     // The detached sleeper is work left behind, so the call is Background
     // and the worker is retired — the same contract as
     // `background_work_retires_the_worker` on an executed worker. The
@@ -543,14 +545,8 @@ fn release_clean_after_a_clean_call_leaves_no_worker() {
     assert!(!alive(pid), "worker {pid} outlived a clean release");
 }
 
-/// `Session::release_clean` after a call that left a detached sleeper
-/// running still ends that work: the worker is not alone in its job, so it
-/// is stopped as before instead of released. The sleeper is left by an
-/// external `sh`, not by a shell background job: a `&` job leaves a live
-/// task behind, so that call reports Background instead of Done and never
-/// reaches `release_clean`. The `sh` form leaves no task and holds no pipe,
-/// so the call reports Done with work still in the job — the one shape
-/// that exercises the not-alone fallback.
+/// A sleeper of the system's `/bin/sh` holds no pipe and is no task of the shell: the call
+/// is Done with work still in the worker's job, which `release_clean` then ends.
 #[cfg(unix)]
 #[test]
 fn release_clean_after_a_detached_call_still_ends_the_work() {
@@ -559,10 +555,7 @@ fn release_clean_after_a_detached_call_still_ends_the_work() {
     std::fs::create_dir_all(&dir).unwrap();
     let late = dir.join("late.txt");
     let mut s = Session::single(config(&[]), program());
-    // Foreground `sh` for the shell: it forks the sleeper in the
-    // background and exits at once, so the call is Done while the sleeper
-    // is still in the worker's job.
-    let command = format!("sh -c '(sleep 2; echo late > \"{}\") >/dev/null 2>&1 & echo started'", late.display());
+    let command = format!("/bin/sh -c '(sleep 2; echo late > \"{}\") >/dev/null 2>&1 & echo started'", late.display());
     let o = s.run(&command, None, None, None);
     assert_eq!(o.stdout, "started\n", "{o:?}");
     assert!(matches!(o.status, Status::Done { .. }), "{o:?}");

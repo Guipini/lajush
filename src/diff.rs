@@ -62,16 +62,18 @@ fn split_lines(data: &[u8]) -> Lines<'_> {
     Lines { lines, no_newline }
 }
 
+/// Reports a usage error; returns its status.
+/// @param io: the command's streams. @param message: what is wrong.
 fn usage(io: &mut Io, message: &str) -> u8 {
-    io.complain("diff", message);
-    let _ = writeln!(io.err, "diff: Try 'diff --help' for more information.");
-    2
+    io.refuse(2, &format!("diff: {message}\ndiff: Try 'diff --help' for more information."))
 }
 
 fn context_lines(value: &str) -> Option<usize> {
     value.parse().ok()
 }
 
+/// Runs `diff`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = Options {
         format: Format::Normal,
@@ -124,7 +126,11 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 "text" => o.text = true,
                 "report-identical-files" => o.report_same = true,
                 "normal" => o.format = Format::Normal,
-                "color" | "no-dereference" => {}
+                "color" | "no-dereference" => {
+                    if io.leave_to_system() {
+                        return 2;
+                    }
+                }
                 _ => return usage(io, &format!("unrecognized option '{a}'")),
             }
             continue;
@@ -452,6 +458,7 @@ fn matches(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The lines both have, by Myers' algorithm: a shortest edit script's. @param a: the old lines' numbers. @param b: the new lines'.
 fn myers(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     if n == 0 || m == 0 {
@@ -464,6 +471,7 @@ fn myers(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     let mut trace: Vec<Vec<isize>> = Vec::new();
     let mut found = None;
     for d in 0..=max {
+        crate::stop::check();
         let mut k = -d;
         while k <= d {
             let idx = (k + offset as isize) as usize;

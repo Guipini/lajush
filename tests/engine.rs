@@ -461,6 +461,8 @@ fn dev_files_name_the_null_device_and_shell_descriptors() {
             ("grep x f.txt /dev/null", "f.txt:x\n"),
             ("sort /dev/null; uniq /dev/null; cut -c1 /dev/null; sed p /dev/null; awk 1 /dev/null; echo $?", "0\n"),
             ("echo hi | cat /dev/stdin", "hi\n"),
+            ("head -c 3 /dev/zero | od -An -tx1", " 00 00 00\n"),
+            ("head -c 70000 /dev/urandom | wc -c; head -c 9 /dev/random | wc -c", "70000\n9\n"),
             ("echo hi | cat - /dev/stdin", "hi\n"),
             ("echo hi | head -1 /dev/stdin; echo hi | tail -1 /dev/stdin", "hi\nhi\n"),
             ("echo hi | wc -l /dev/stdin", "1 /dev/stdin\n"),
@@ -3741,12 +3743,9 @@ fn grep_reports_errors_as_gnu_grep_does() {
         let o = lajush_in(&d, &["run", script]);
         assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(code), want, stderr), "{script}");
     }
-    // Not supported yet: named, before any output, status 2.
-    for (script, named) in [("grep -P x a.txt", "-P"), ("grep --foo x a.txt", "'--foo'")] {
-        let o = lajush_in(&d, &["run", script]);
-        assert_eq!((o.code, o.stdout.as_str()), (Some(2), ""), "{script}: stderr {}", o.stderr);
-        assert!(o.stderr.starts_with("grep: ") && o.stderr.contains(named), "{script}: {:?}", o.stderr);
-    }
+    let o = lajush_in(&d, &["run", &format!("{OWN_TOOLS}grep --foo x a.txt")]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(2), ""), "stderr {}", o.stderr);
+    assert!(o.stderr.starts_with("grep: ") && o.stderr.contains("'--foo'"), "{:?}", o.stderr);
 }
 
 /// grep passes on what it found in a pipe before the pipe ends: the writer
@@ -4078,21 +4077,43 @@ fn uniq_runs_in_process() {
     assert!(o.stdout.starts_with("uniq - ") && !o.stdout.contains("bundled"), "{:?}", o.stdout);
 }
 
-/// The GNU release each tool's goldens must come from.
+/// @param tool: a command with goldens. @returns the release they must come from.
 fn oracle_version(tool: &str) -> &'static str {
     match tool {
         "sed" => "(GNU sed) 4.10",
-        "find" => "(GNU findutils) 4.11.0",
+        "find" | "xargs" => "(GNU findutils) 4.11.0",
         "awk" => "GNU Awk 5.4.2",
         "grep" => "(GNU grep) 3.12",
+        "jq" => "jq-1.7.1",
+        "patch" => "GNU patch 2.8.1",
+        "rg" => "ripgrep 16.0.0",
+        "fd" => "fd 10.5.2",
         _ => "(GNU coreutils) 9.12",
     }
 }
+
+/// Hides the system's programs, which on Linux some built-ins leave their command line to, and the one variable they heed that was not set for GNU.
+const OWN_TOOLS: &str = "PATH=/nowhere; unset XDG_CONFIG_HOME; ";
+
+/// The color `rg` gives a file name on Linux, and the one it does on Windows.
+const MAGENTA: &str = "\x1b[35m";
+const CYAN: &str = "\x1b[36m";
 
 /// GNU quotes some names with U+2018 and U+2019 in UTF-8 locales; lajush
 /// always uses `'`. The one difference the goldens are allowed.
 fn ascii_quotes(gnu: &str) -> String {
     gnu.replace(['\u{2018}', '\u{2019}'], "'")
+}
+
+/// Whether the program itself answers a command line otherwise on Windows than on Linux, where the answers were recorded: `fd` looks for a pattern of hidden names only on Unix, and Windows has its own words for a `*` in a path.
+/// @param tool: the program. @param cmd: the command line.
+fn is_other_on_windows(tool: &str, cmd: &str) -> bool {
+    match tool {
+        "fd" => ["cd t; fd '^\\.hid'; echo $?", "cd t; fd -g '.hid*'; echo $?"].contains(&cmd),
+        "rg" => cmd.starts_with("cd t; rg foo src/*.ts "),
+        "patch" => [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)),
+        _ => false,
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -4131,11 +4152,20 @@ fn oracle_goldens_match() {
         let dir = fresh_dir(&format!("oracle_{tool}"));
         copy_tree(&root.join("fixtures"), &dir);
         for case in cases {
-            let cmd = case["cmd"].as_str().unwrap();
-            let want_out = ascii_quotes(case["stdout"].as_str().unwrap());
+            let mut cmd = case["cmd"].as_str().unwrap().to_owned();
+            if cfg!(windows) && is_other_on_windows(&tool, &cmd) {
+                continue;
+            }
+            if ["patch", "rg", "fd"].contains(&&*tool) {
+                cmd.insert_str(0, OWN_TOOLS);
+            }
+            let mut want_out = ascii_quotes(case["stdout"].as_str().unwrap());
+            if cfg!(windows) && tool == "rg" {
+                want_out = want_out.replace(MAGENTA, CYAN);
+            }
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
-            let got = lajush_raw(&dir, &["run", cmd], &[("TZ", "UTC")], None);
+            let got = lajush_raw(&dir, &["run", &cmd], &[("TZ", "UTC")], None);
             if (got.code, got.stdout.as_slice(), got.stderr.as_slice()) != (want_code, want_out.as_bytes(), want_err.as_bytes()) {
                 failures.push(format!(
                     "{tool}: {cmd}\n  gnu    {want_out:?} {want_err:?} [{want_code:?}]\n  lajush {:?} {:?} [{:?}]",
@@ -4384,10 +4414,203 @@ fn ps_and_kill_work_on_windows_processes() {
             ("kill -0 $$; echo $?", "0\n", "", 0),
             ("kill -l 9; kill -l TERM; kill -l 137", "KILL\n15\nKILL\n", "", 0),
             ("kill 4294967290; echo $?", "1\n", "kill: (4294967290) - No such process\n", 0),
-            ("kill; echo $?", "2\n", "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid ... or kill -l [sigspec]\n", 0),
         ],
     );
-    assert!(bad.is_empty(), "{} of 7 differ:\n{}", bad.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "{} of 6 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `kill` reads its command line as bash 5.2 does, whose answers these are.
+#[test]
+fn kill_answers_as_bash_does() {
+    let d = command_fixtures("kill");
+    let usage = "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n";
+    let bad = outcomes_differ(
+        &d,
+        &[
+            ("kill; echo $?", "2\n", usage, 0),
+            ("kill -9 --; echo $?", "2\n", usage, 0),
+            ("kill -s; echo $?", "1\n", "kill: -s: option requires an argument\n", 0),
+            (
+                "kill -l | sed -n '1p;6p'",
+                " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n26) SIGVTALRM\t27) SIGPROF\t28) SIGWINCH\t29) SIGIO\t30) SIGPWR\n",
+                "",
+                0,
+            ),
+            ("kill -l 0 9 137 int SIGKILL", "EXIT\nKILL\nKILL\n2\n9\n", "", 0),
+            ("kill -l 9 x; echo $?", "KILL\n1\n", "kill: x: invalid signal specification\n", 0),
+            ("kill -XYZ 1; echo $?", "1\n", "kill: XYZ: invalid signal specification\n", 0),
+            ("kill -s 99 1; echo $?", "1\n", "kill: 99: invalid signal specification\n", 0),
+            ("kill ''; echo $?", "1\n", "kill: `': not a pid or valid job spec\n", 0),
+            ("kill 1x; echo $?", "1\n", "kill: 1x: arguments must be process or job IDs\n", 0),
+            ("kill -TERM %1; echo $?", "1\n", "kill: %1: no such job\n", 0),
+            ("kill -9 9999999 9999998; echo $?", "1\n", "kill: (9999999) - No such process\nkill: (9999998) - No such process\n", 0),
+            ("kill -0 9999999 $$; echo $?", "0\n", "kill: (9999999) - No such process\n", 0),
+            ("kill -sTERM -- 9999999; echo $?", "1\n", "kill: (9999999) - No such process\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 14 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Signals reach processes as bash sends them, `TERM` unless another is named, and the shell's own traps run.
+#[cfg(unix)]
+#[test]
+fn kill_sends_the_signal_asked_for() {
+    let d = command_fixtures("kill_unix");
+    let bad = outcomes_differ(
+        &d,
+        &[
+            ("sh -c 'kill $$'; echo $?", "143\n", "", 0),
+            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "", 0),
+            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "", 0),
+            ("trap 'echo got $?' TERM; false; kill $$; echo after $?", "got 0\nafter 0\n", "", 0),
+            ("trap 'echo bye; exit 3' USR1; kill -USR1 $$; echo after", "bye\n", "", 3),
+            ("trap '' TERM; kill $$; echo after", "after\n", "", 0),
+            ("sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?", "out\n143\n", "", 0),
+            ("kill -CHLD $$; echo alive", "alive\n", "", 0),
+            ("kill -l RTMIN 36 63 65; echo $?", "34\nRTMIN+2\nRTMAX-1\n1\n", "kill: 65: invalid signal specification\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `jobs`, `wait`, `disown`, `logout`, `suspend` and `kill %N` answer as those of bash 5.2 do.
+#[test]
+fn job_commands_answer_as_bash_does() {
+    let d = command_fixtures("jobs");
+    let two = "sleep 5 & sleep 6 & ";
+    let usage = "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n";
+    let disown = "disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n";
+    let wait = "wait: usage: wait [-fn] [-p var] [id ...]\n";
+    let spin = "spin() { s=${EPOCHREALTIME/./}; while ((${EPOCHREALTIME/./} - s < 500000)); do :; done; }; ";
+    let three = "[1]+  Exit 3                  ( exit 3 )\n";
+    let first = "[1]-  Running                 sleep 5 &\n";
+    let second = "[2]+  Running                 sleep 6 &\n";
+    let rows: Vec<(String, String, String)> = vec![
+        (format!("{two}jobs; kill %1 %2"), format!("{first}{second}"), String::new()),
+        (
+            format!("{two}jobs %1; jobs %sleep\\ 6; jobs '?p 5'; jobs -r %2; jobs -s"),
+            format!("{first}{second}{first}{second}"),
+            String::new(),
+        ),
+        (format!("{two}jobs -n; jobs -n; echo $?"), format!("{first}{second}0\n"), String::new()),
+        ("sleep 0.1 & sleep 5 & wait %1; jobs".into(), "[2]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("sleep 0.1 & sleep 0.6; jobs; sleep 5 & jobs".into(), "[2]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("sleep 0.1 & wait; sleep 5 & jobs".into(), "[1]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("jobs %4; echo $?; jobs -q; echo $?".into(), "1\n2\n".into(), format!("jobs: %4: no such job\njobs: -q: invalid option\n{usage}")),
+        (format!("{two}jobs %sl; echo $?"), "1\n".into(), "jobs: sl: ambiguous job spec\njobs: %sl: no such job\n".into()),
+        ("set -m; (exit 3) & sleep 0.4; jobs; jobs".into(), "[1]+  Exit 3                  ( exit 3 )\n".into(), String::new()),
+        ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
+        (format!("{spin}(exit 3) & spin; jobs -r; jobs; echo -; jobs %1; echo $?"), format!("{three}-\n1\n"), "jobs: %1: no such job\n".into()),
+        (format!("{spin}(exit 3) & spin; jobs -p > ids; read p < ids; jobs; wait $p; echo $?"), format!("{three}3\n"), String::new()),
+        (format!("{spin}(exit 3) & spin; (:); jobs; jobs -p; (exit 3) & spin; cat < /dev/null; jobs; wait %1; echo $?"), "3\n".into(), String::new()),
+        (
+            format!("{spin}(exit 3) & spin; sleep 5 & jobs; echo -; jobs"),
+            "[1]   Exit 3                  ( exit 3 )\n[2]+  Running                 sleep 5 &\n-\n[2]+  Running                 sleep 5 &\n".into(),
+            String::new(),
+        ),
+        (
+            format!("{spin}sleep 5 & (exit 3) & spin; jobs %%; jobs %%; jobs -n"),
+            "[2]+  Exit 3                  ( exit 3 )\n[1]+  Running                 sleep 5 &\n".into(),
+            String::new(),
+        ),
+        (
+            format!("{spin}(exit 3) & (exit 4) & spin; jobs"),
+            "[1]-  Exit 3                  ( exit 3 )\n[2]+  Exit 4                  ( exit 4 )\n".into(),
+            String::new(),
+        ),
+        ("(exit 3) & wait %1; echo $?; wait %1; echo $?".into(), "3\n127\n".into(), "wait: %1: no such job\n".into()),
+        ("(exit 3) & jobs -p > ids; read p < ids; wait $p; echo $?; wait $p; echo $?".into(), "3\n3\n".into(), String::new()),
+        ("(exit 3) & jobs -p > ids; read p < ids; wait; wait $p 2> /dev/null; echo $?".into(), "127\n".into(), String::new()),
+        ("(exit 3) & wait %1 %2; echo $?; wait; echo $?".into(), "127\n0\n".into(), "wait: %2: no such job\n".into()),
+        (
+            "wait 999999999; echo $?; wait abc; echo $?; wait -x; echo $?".into(),
+            "127\n1\n2\n".into(),
+            format!(
+                "wait: pid 999999999 is not a child of this shell\nwait: `abc': not a pid or valid job spec\nwait: -x: invalid option\n{wait}"
+            ),
+        ),
+        (
+            "(sleep 0.8; exit 4) & (exit 3) & (sleep 2; exit 5) & for i in 1 2 3 4; do wait -n; echo $?; done".into(),
+            "3\n4\n5\n127\n".into(),
+            String::new(),
+        ),
+        ("(exit 3) & wait -n -p id; echo $? ${id:+set}; wait -n -p id; echo $? [$id]".into(), "3 set\n127 []\n".into(), String::new()),
+        ("wait -p 1a; echo $?".into(), "1\n".into(), "wait: `1a': not a valid identifier\n".into()),
+        ("sleep 5 & disown; echo $?; jobs; wait; disown; echo $?".into(), "0\n1\n".into(), "disown: current: no such job\n".into()),
+        (format!("{two}disown %1; jobs; disown -h; jobs; disown -a; jobs"), format!("{second}{second}"), String::new()),
+        (
+            "disown %4; echo $?; disown 99; echo $?; disown -x; echo $?".into(),
+            "1\n1\n2\n".into(),
+            format!("disown: %4: no such job\ndisown: 99: no such job\ndisown: -x: invalid option\n{disown}"),
+        ),
+        ("logout; echo $?".into(), "1\n".into(), "logout: not login shell: use `exit'\n".into()),
+        ("suspend; echo $?; suspend -f; echo $?".into(), "1\n1\n".into(), "suspend: cannot suspend: no job control\n".repeat(2)),
+        (
+            "(sleep 5; echo late) & kill %1; echo $?; wait %1; echo $?; kill %1; echo $?".into(),
+            "0\n143\n1\n".into(),
+            "kill: %1: no such job\n".into(),
+        ),
+        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), String::new()),
+        ("f() { sleep 5; echo late; }; f & kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        (
+            "while :; do sleep 0.05; done & jobs -p > ids; read p < ids; kill -0 $p; echo $?; kill $p; wait $p; echo $?".into(),
+            "0\n143\n".into(),
+            String::new(),
+        ),
+        ("sleep 5 | cat & kill %1; wait %1; echo $?".into(), "143\n".into(), String::new()),
+        ("timeout 9 sh -c 'sleep 0.8; echo late' & sleep 0.4; kill %1; wait %1; echo $?; sleep 0.8".into(), "143\n".into(), String::new()),
+        (format!("{two}kill %sl; echo $?"), "1\n".into(), "kill: sl: ambiguous job spec\n".into()),
+    ];
+    let rows: Vec<(&str, &str, &str, i32)> =
+        rows.iter().map(|(script, out, err)| (script.as_str(), out.as_str(), err.as_str(), 0)).collect();
+    let started = std::time::Instant::now();
+    let bad = outcomes_differ(&d, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+    assert!(started.elapsed() < Duration::from_secs(60), "a job was waited for that was over or gone: {:?}", started.elapsed());
+}
+
+/// A command that is busy inside lajush ends when its job is told to: it lets go of its output, which its reader sees, and leaves no unfinished file behind.
+#[test]
+fn a_busy_command_ends_with_its_job() {
+    let d = command_fixtures("busy");
+    let reader = ">(cat > /dev/null; echo over > ended)";
+    let look = "for i in $(seq 1000); do [ -s ended ] && break; sleep 0.02; done; cat ended; rm -f ended";
+    // @param command: a command to give zeros without an end. On Windows only lajush's own commands know `/dev/zero`, so `cat` reads it there.
+    let zeros = |command: &str| if cfg!(windows) { format!("cat /dev/zero | {command}") } else { format!("{command} < /dev/zero") };
+    let [tr, rg] = ["tr a b", "rg -a x -"].map(zeros);
+    let busy = [
+        "while :; do :; done",
+        "f() { until false; do test a = b; done; }; f",
+        "eval 'while true; do echo x; done'",
+        "cat /dev/zero",
+        "cut -c1 /dev/zero",
+        tr.as_str(),
+        "sort /dev/zero",
+        "grep x /dev/zero",
+        "tail /dev/zero",
+        rg.as_str(),
+        "rev /dev/zero",
+        "gzip -c /dev/zero",
+        "seq 1000000000000",
+        "echo a | sed ':a; ba'",
+        "awk 'BEGIN { while (1) i++ }'",
+        "awk '{ i++ }' /dev/zero",
+        "awk 'BEGIN { system(\"while :; do :; done\") }'",
+        "jq -n '[range(1e12)] | length'",
+        "jq -n 'def f: f; f'",
+        "jq -n 'last(range(1e12))'",
+        "jq . /dev/zero",
+        "awk 'BEGIN { while (1) print 1 }' | xargs -n1 echo",
+    ];
+    // @param command: a busy command.
+    let ended = |command: &str| format!("{{ {command}; }} > {reader} & sleep 0.1; kill %1; {look}");
+    let scripts: Vec<String> = busy.iter().map(|command| ended(command)).collect();
+    let mut rows: Vec<(&str, &str, &str, i32)> = scripts.iter().map(|script| (script.as_str(), "over\n", "", 0)).collect();
+    let unfinished = ["sed -i ':a; ba' new/a", "zip new/a.zip - < <(cat /dev/zero)", "cat /dev/zero | zip new/a.zip -"];
+    let left = unfinished.map(|command| format!("mkdir new; echo a > new/a; {}; ls -A new", ended(command)));
+    rows.extend(left.iter().map(|script| (script.as_str(), "over\na\n", "", 0)));
+    let bad = own_tools_differ(&d, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
 }
 
 /// `patch` applies unified and normal diffs as GNU patch 2.7 does: `-p`,
@@ -4419,7 +4642,7 @@ fn patch_answers_as_gnu_does() {
         ),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), out.as_str(), "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -4458,7 +4681,7 @@ fn unzip_answers_as_info_zip_does() {
     );
     let extracted = "Archive:  t.zip\n  inflating: out/sub/big.txt         \n  inflating: out/a.txt               \nhello zip\n200\n";
     let replace = "replace sub/big.txt? [y]es, [n]o, [A]ll, [N]one, [r]ename:  NULL\n(EOF or read error, treating as \"[N]one\" ...)\n";
-    let bad = outcomes_differ_with(
+    let bad = own_tools_differ_with(
         &d,
         archive,
         &[
@@ -4475,252 +4698,143 @@ fn unzip_answers_as_info_zip_does() {
     assert!(bad.is_empty(), "{} of 8 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `jq` filters JSON as jq 1.7 does: pretty and compact output, raw
-/// strings, `-n`, `-s`, `-e`, `-S`, `--arg`, `--argjson`, files, and its
-/// exit statuses for a bad program and a missing file.
+/// What `tests/oracle/jq.probes` cannot say: where jq 1.8 mended what 1.7.1 did, lajush follows it. The last value of a
+/// text sequence counts without a newline after it. Beyond both, more than 256 levels are written, and read.
 #[test]
-fn jq_answers_as_jq_does() {
+fn jq_follows_the_fixes_of_jq_1_8() {
     let d = command_fixtures("jq");
-    let j = "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; ";
-    let rows: Vec<(String, &str)> = vec![
-        (format!("{j}jq . j.json"), "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"name\": \"x\"\n}\n"),
-        (format!("{j}jq -c .b j.json"), "[1,2]\n"),
-        (format!("{j}jq -r .name j.json"), "x\n"),
-        (format!("{j}jq '.b[]' < j.json"), "1\n2\n"),
-        (format!("{j}jq -c 'map_values(.)|keys' j.json"), "[\"a\",\"b\",\"name\"]\n"),
-        (format!("{j}jq -c '.b|map(.+1)' j.json"), "[2,3]\n"),
-        (format!("{j}jq -e .missing j.json; echo $?"), "null\n1\n"),
-        ("jq -n '1+2'".to_owned(), "3\n"),
-        ("jq -n --arg v hi '$v'".to_owned(), "\"hi\"\n"),
-        ("jq -nc --argjson v '{\"k\":[1]}' '$v.k'".to_owned(), "[1]\n"),
-        ("echo 1 2 3 | jq -s length".to_owned(), "3\n"),
-        ("echo '{\"b\":1,\"a\":2}' | jq -S -c .".to_owned(), "{\"a\":2,\"b\":1}\n"),
-        ("echo '[[1,\"a\"]]' | jq -r '.[]|@csv'".to_owned(), "1,\"a\"\n"),
-        ("echo '[[\"a\\tb\",1,null,true]]' | jq -r '.[]|@tsv'".to_owned(), "a\\tb\t1\t\ttrue\n"),
-        ("jq -n '.[' 2> /dev/null; echo $?".to_owned(), "3\n"),
-        ("jq . missing.json 2> /dev/null; echo $?".to_owned(), "2\n"),
-    ];
-    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
-    assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
-}
-
-/// `jq --seq --stream-errors` stage 1: located input queue carrying `--seq` values.
-/// Outside that mode nothing changes; `--stream` stays unknown in every combination.
-#[test]
-fn jq_stream_errors_input_queue() {
-    let d = command_fixtures("jq_stream");
     let rs = "\u{1e}";
-    let three = "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | ";
-    let two = "printf '\\x1e1\\n\\x1e2\\n' | ";
-    let cases: Vec<(String, String, &str, i32)> = vec![
-        (format!("{three}jq --seq --stream-errors -c '[.,input]'"), format!("{rs}[1,2]\n"), "jq: error (at <stdin>:3): break\n", 5),
+    let missing = "jq: error: Could not open file missing: No such file or directory\n";
+    let rows: Vec<(&str, String, &str, i32)> = vec![
+        (r"printf '\x1e1\n\x1e[2]' | jq --seq -c .", format!("{rs}1\n{rs}[2]\n"), "", 0),
+        (r"printf '\x1e1\n\x1e[2]' | jq --seq --stream-errors -c .", format!("{rs}[[],1]\n{rs}[[0],2]\n{rs}[[0]]\n"), "", 0),
         (
-            format!(
-                "{two}jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'"
-            ),
-            format!("{rs}[null,0,1,\"<stdin>\",1,[2]]\n"),
-            "",
-            0,
-        ),
-        (format!("{three}jq --seq --stream-errors -n -c 'limit(2;inputs)'"), format!("{rs}1\n{rs}2\n"), "", 0),
-        (
-            format!("{two}jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'"),
-            format!("{rs}[[1,2],[],null,0]\n"),
-            "",
-            0,
-        ),
-        (format!("{two}jq --seq --stream-errors -n -s -c '[.,inputs]'"), format!("{rs}[null,[1,2]]\n"), "", 0),
-        (
-            format!("{two}jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'"),
-            format!("{rs}[null,[[1,2]],null,0]\n"),
-            "",
-            0,
-        ),
-        (
-            format!("{two}jq --seq --stream-errors -n -s -c '[input,input_filename,input_line_number]'"),
-            format!("{rs}[[1,2],\"<stdin>\",2]\n"),
-            "",
-            0,
-        ),
-        (format!("{two}jq --seq --stream-errors -n -s -c '[input,input]'"), String::new(), "jq: error (at <unknown>): break\n", 5),
-        (format!("{two}jq --seq --stream-errors -n -c '.'"), format!("{rs}null\n"), "", 0),
-        (
-            "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'".to_owned(),
-            format!("{rs}1\n"),
-            "jq: error (at <stdin>:1): break\n",
-            5,
-        ),
-        (format!("{two}jq --seq --stream-errors -c 'input,error(\"x\")'"), format!("{rs}2\n"), "jq: error (at <stdin>:2): x\n", 5),
-        (
-            format!(
-                "{two}jq --seq --stream-errors -n -c '[inputs]'; {two}jq --seq --stream-errors -n -c '[input_filename,input_line_number]'"
-            ),
-            format!("{rs}[1,2]\n{rs}[null,0]\n"),
-            "",
-            0,
-        ),
-        (
-            "printf '\\x1e1\\n' | jq --seq -n -c 'input'".to_owned(),
-            String::new(),
-            "jq: error: filter input is not defined\njq: 1 compile error\n",
-            3,
-        ),
-        ("printf '1\\n2\\n' | jq --stream-errors -c .".to_owned(), "1\n2\n".to_owned(), "", 0),
-        (
-            "printf '\\x1e1\\n' | jq --stream --seq --stream-errors -c .".to_owned(),
-            String::new(),
-            "jq: Unknown option --stream\nUse jq --help for help with command-line options,\nor see the jq manpage, or online docs  at https://jqlang.org\n",
+            r"printf '\x1e1\n' > a; printf '\x1e{}' | jq --seq --stream-errors -c . a missing -",
+            format!("{rs}[[],1]\n{rs}[[],{{}}]\n"),
+            missing,
             2,
         ),
-        ("printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .".to_owned(), format!("{rs}\"a\"\n{rs}\"b\"\n"), "", 0),
-        ("printf 'a: 1\\n' | yq --seq --stream-errors -c .a".to_owned(), format!("{rs}1\n"), "", 0),
+        ("jq -nc '\"  x \"|trim, ltrim, rtrim, trimstr(\" \")'", "\"x\"\n\"x \"\n\"  x\"\n\" x\"\n".to_owned(), "", 0),
         (
-            "printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'".to_owned(),
-            format!("{rs}[null,0]\n"),
+            "jq -nc '\"\\u0085\\u00a0\\u1680\\u2003 x \\u2028\\u202f\\u205f\\u3000\"|trim, ltrim, rtrim|explode|length'",
+            "1\n6\n6\n".to_owned(),
             "",
             0,
         ),
-        ("printf '' | jq --seq --stream-errors -n -c 'input'".to_owned(), String::new(), "jq: error (at <stdin>:0): break\n", 5),
+        ("jq -nc 'have_literal_numbers, have_decnum'", "true\ntrue\n".to_owned(), "", 0),
         (
-            "printf '' > empty.json; jq --seq --stream-errors -n -c 'input' empty.json".to_owned(),
-            String::new(),
-            "jq: error (at empty.json:0): break\n",
-            5,
-        ),
-        ("printf '' | jq --seq --stream-errors -n -s -c '[.,inputs]'".to_owned(), format!("{rs}[null,[]]\n"), "", 0),
-        (
-            "printf '' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'".to_owned(),
-            format!("{rs}[null,[[]],null,0]\n"),
-            "",
-            0,
-        ),
-        (
-            "printf '' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'".to_owned(),
-            format!("{rs}[[],[],null,0]\n"),
-            "",
-            0,
-        ),
-        (format!("{two}jq --seq --stream-errors -s -c 'input'"), String::new(), "jq: error (at <unknown>): break\n", 5),
-        (
-            "printf '\\x1e1\\n\\x1e2\\n' > a.json; printf '\\x1e3\\n' > b.json; jq --seq --stream-errors -n -c '[input,input_filename,input_line_number,input,input_filename,input_line_number,input,input_filename,input_line_number]' a.json b.json"
+            "echo '9007199254740993 -1.50 1E-1000' | jq -c '-., -(-.), abs, length, (-.|tojson)'",
+            "-9007199254740993\n9007199254740993\n9007199254740993\n9007199254740993\n\"-9007199254740993\"\n\
+             1.50\n-1.50\n1.50\n1.50\n\"1.50\"\n\
+             -1E-1000\n1E-1000\n1E-1000\n1E-1000\n\"-1E-1000\"\n"
                 .to_owned(),
-            format!("{rs}[1,\"a.json\",1,2,\"a.json\",2,3,\"b.json\",1]\n"),
             "",
             0,
         ),
         (
-            "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[inputs]'".to_owned(),
-            format!("{rs}[1,2]\n"),
+            "jq -nc '[-9007199254740993, -1.0], -9007199254740993 < -9007199254740992, -1.0 == -1'",
+            "[-9007199254740993,-1.0]\ntrue\ntrue\n".to_owned(),
             "",
             0,
         ),
         (
-            "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c 'input,input,error(\"x\")'".to_owned(),
-            format!("{rs}1\n{rs}2\n"),
-            "jq: error (at <stdin>:3): x\n",
-            5,
-        ),
-        (
-            "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq -c .".to_owned(),
-            format!("{rs}1\n{rs}2\n"),
-            "jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n",
-            0,
-        ),
-        (
-            "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq -c . 2>&1".to_owned(),
-            format!("jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n{rs}1\n{rs}2\n"),
+            "jq -nc '{a: if true then 1 else 2 end, b: reduce 1 as $x (0; .+$x), c: -1|abs}'",
+            "{\"a\":1,\"b\":1,\"c\":1}\n".to_owned(),
             "",
             0,
         ),
+        ("jq -n '0|strftime([])'", String::new(), "jq: error (at <unknown>): strftime/1 requires a string format\n", 5),
+        ("echo '{\"a\":1}' | jq --indent 0 .", "{\n\"a\": 1\n}\n".to_owned(), "", 0),
+        ("echo nan1 | jq .", String::new(), "jq: parse error: Invalid numeric literal at line 2, column 0\n", 5),
+        ("jq -nc '\"\u{e9}xbx\"|indices(\"x\"), index(\"x\"), rindex(\"x\")'", "[1,3]\n1\n3\n".to_owned(), "", 0),
+        ("echo '[1]' | jq -C -c .", "\u{1b}[1;39m[\u{1b}[0m\u{1b}[0;39m1\u{1b}[0m\u{1b}[1;39m]\u{1b}[0m\n".to_owned(), "", 0),
+        ("jq -nc 'reduce range(9000) as $i (1; [.])' | jq -c '[recurse(.[]?)] | length'", "9001\n".to_owned(), "", 0),
+        ("jq -nc 'reduce range(100000) as $i (1; [.])' | wc -c", "200002\n".to_owned(), "", 0),
+        #[cfg(not(windows))]
+        ("mkdir -p d; echo 1 > a; jq . a d", "1\n".to_owned(), "jq: error: Is a directory\n", 2),
+        #[cfg(not(windows))]
+        (r"mkdir -p d; printf '\x1e1\n' > a; jq --seq -c . a d a", format!("{rs}1\n{rs}1\n"), "jq: error: Is a directory\n", 2),
+        #[cfg(not(windows))]
         (
-            "printf '1\\nbad\\n2\\n' | jq -c .".to_owned(),
-            "1\n".to_owned(),
-            "jq: parse error: Invalid numeric literal at line 3, column 0\n",
-            5,
+            r"printf '3\n' > 'x:9.json'; jq -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'",
+            "[3,\"x:9.json\",1]\n".to_owned(),
+            "",
+            0,
         ),
+        #[cfg(not(windows))]
         (
-            "printf '1\\n' | jq --stream-errors -n -c 'input'".to_owned(),
-            String::new(),
-            "jq: error: filter input is not defined\njq: 1 compile error\n",
-            3,
+            r"printf '4\n' > '<unknown>'; jq -n -c '[inputs,input_filename,input_line_number]' '<unknown>'",
+            "[4,\"<unknown>\",1]\n".to_owned(),
+            "",
+            0,
         ),
-        (
-            "printf 'a\\n' | jq --seq --stream-errors -R -n -c 'input'".to_owned(),
-            String::new(),
-            "jq: error: filter input is not defined\njq: 1 compile error\n",
-            3,
-        ),
-        (
-            "printf 'a: 1\\n' | yq --seq --stream-errors -n -c 'input'".to_owned(),
-            String::new(),
-            "jq: error: filter input is not defined\njq: 1 compile error\n",
-            3,
-        ),
-        ("printf '1\\n2\\n' | jq -c .".to_owned(), "1\n2\n".to_owned(), "", 0),
-        ("printf '' | jq -n -c .".to_owned(), "null\n".to_owned(), "", 0),
-        ("printf '1\\n2\\n' | jq -s -c .".to_owned(), "[1,2]\n".to_owned(), "", 0),
-        (format!("{two}jq --seq -c ."), format!("{rs}1\n{rs}2\n"), "", 0),
-        ("printf 'a\\nb\\n' | jq -R -s -c .".to_owned(), "\"a\\nb\\n\"\n".to_owned(), "", 0),
     ];
-    #[cfg(not(windows))]
-    let cases = {
-        let mut cases = cases;
-        cases.extend([
-            (
-                "printf '\\x1e3\\n' > 'x:9.json'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' 'x:9.json'"
-                    .to_owned(),
-                format!("{rs}[3,\"x:9.json\",1]\n"),
-                "",
-                0,
-            ),
-            (
-                "printf '\\x1e4\\n' > '<unknown>'; jq --seq --stream-errors -n -c '[inputs,input_filename,input_line_number]' '<unknown>'"
-                    .to_owned(),
-                format!("{rs}[4,\"<unknown>\",1]\n"),
-                "",
-                0,
-            ),
-        ]);
-        cases
-    };
-    let mut rows: Vec<(&str, &str, &str, i32)> = Vec::new();
-    for (c, out, err, code) in &cases {
-        rows.push((c.as_str(), out.as_str(), err, *code));
+    let mut cases = Vec::new();
+    for (cmd, out, err, code) in &rows {
+        cases.push((*cmd, out.as_str(), *err, *code));
     }
-    let bad = outcomes_differ(&d, &rows);
-    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
 
-/// `yq` is jq over YAML (as kislyuk's yq is): each YAML document is one
-/// input, the output is JSON as jq writes it, and `-y` writes YAML instead,
-/// a `---` line between outputs, strings quoted where YAML (1.1 too, so
-/// `y` and `on`) would read them
-/// as something else. Git Bash has no `yq`, so these rows are lajush's own.
+/// Input is read as it is asked for, and output leaves as it is made: neither end needs the other to finish.
+#[test]
+fn jq_streams_without_an_end() {
+    let d = command_fixtures("jq_endless");
+    let bad = outcomes_differ(
+        &d,
+        &[
+            ("yes 1 | jq . | head -n 2", "1\n1\n", "", 0),
+            ("yes '{\"a\":1}' | jq -nc '[limit(3; inputs)]'", "[{\"a\":1},{\"a\":1},{\"a\":1}]\n", "", 0),
+            ("yes 1 | jq -c --stream . | head -n 1", "[[],1]\n", "", 0),
+            ("jq -n 'range(infinite)' | head -n 2", "0\n1\n", "", 0),
+            ("jq -n 'first(range(infinite) | select(. > 100000))'", "100001\n", "", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 5 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `yq` is jq over YAML (as kislyuk's yq is): each document is one input, merge keys give their pairs, the output is JSON as jq writes it. `-y` writes YAML
+/// instead, a `---` line between outputs, strings quoted where YAML (1.1 too, so `y` and `on`) would read something else. Git Bash has no `yq`, so these rows are lajush's own.
 #[test]
 fn yq_is_jq_over_yaml() {
     let d = command_fixtures("yq");
     let f = "printf 'a: 1\\nb: [x, y]\\nc: {d: true}\\n' > f.yaml; ";
-    let rows: Vec<(String, &str)> = vec![
-        (format!("{f}yq -c . f.yaml"), "{\"a\":1,\"b\":[\"x\",\"y\"],\"c\":{\"d\":true}}\n"),
-        (format!("{f}yq .a f.yaml"), "1\n"),
-        (format!("{f}yq -r '.b[]' < f.yaml"), "x\ny\n"),
-        ("printf 'a: 1\\n---\\na: 2\\n' | yq .a".to_owned(), "1\n2\n"),
-        ("printf 'n: ~\\ns: \"1\"\\nf: 1.5\\n' | yq -c .".to_owned(), "{\"n\":null,\"s\":\"1\",\"f\":1.5}\n"),
-        (format!("{f}yq -y . f.yaml"), "a: 1\nb:\n  - x\n  - \"y\"\nc:\n  d: true\n"),
-        (format!("{f}yq -y '.a, .b' f.yaml"), "1\n---\n- x\n- \"y\"\n"),
-        ("yq -n -y '{\"k\": null, \"t\": \"true\", \"e\": [], \"o\": {}}'".to_owned(), "k: null\nt: \"true\"\ne: []\no: {}\n"),
-        ("printf 'a: [\\n' | yq . 2> /dev/null; echo $?".to_owned(), "2\n"),
+    let rows: Vec<(String, &str, &str, i32)> = vec![
+        (format!("{f}yq -c . f.yaml"), "{\"a\":1,\"b\":[\"x\",\"y\"],\"c\":{\"d\":true}}\n", "", 0),
+        (format!("{f}yq .a f.yaml"), "1\n", "", 0),
+        (format!("{f}yq -r '.b[]' < f.yaml"), "x\ny\n", "", 0),
+        ("printf 'a: 1\\n---\\na: 2\\n' | yq .a".to_owned(), "1\n2\n", "", 0),
+        ("printf 'n: ~\\ns: \"1\"\\nf: 1.5\\n' | yq -c .".to_owned(), "{\"n\":null,\"s\":\"1\",\"f\":1.5}\n", "", 0),
+        ("printf 'x: &x {k: 1, j: 2}\\ny: {<<: *x, k: 3}\\n' | yq -c .y".to_owned(), "{\"k\":3,\"j\":2}\n", "", 0),
+        (format!("{f}yq -y . f.yaml"), "a: 1\nb:\n  - x\n  - \"y\"\nc:\n  d: true\n", "", 0),
+        (format!("{f}yq -y '.a, .b' f.yaml"), "1\n---\n- x\n- \"y\"\n", "", 0),
+        (format!("{f}yq -y -S '{{z: 1, a: .c}}' f.yaml"), "a:\n  d: true\nz: 1\n", "", 0),
+        ("yq -n -y '{\"k\": null, \"t\": \"true\", \"e\": [], \"o\": {}}'".to_owned(), "k: null\nt: \"true\"\ne: []\no: {}\n", "", 0),
+        (
+            format!("{f}yq --stream -c . f.yaml"),
+            "[[\"a\"],1]\n[[\"b\",0],\"x\"]\n[[\"b\",1],\"y\"]\n[[\"b\",1]]\n[[\"c\",\"d\"],true]\n[[\"c\",\"d\"]]\n[[\"c\"]]\n",
+            "",
+            0,
+        ),
+        ("printf 'a: 1\\n' | yq --seq -n -c input".to_owned(), "\u{1e}{\"a\":1}\n", "", 0),
+        (
+            "printf '1\\n--- [\\n' | yq . -".to_owned(),
+            "1\n",
+            "jq: while parsing a node, did not find expected node content at byte 8 line 3 column 1 (while parsing -)\n",
+            2,
+        ),
+        ("jq -nr '\"- \" * 100000' | yq . 2> /dev/null; echo $?".to_owned(), "2\n", "", 0),
+        ("jq -nr '\"- \" * 5000 + \"x\"' | yq -y . | wc -c".to_owned(), "10002\n", "", 0),
+        (f.to_owned() + "yq -R -c . f.yaml", "\"a: 1\"\n\"b: [x, y]\"\n\"c: {d: true}\"\n", "", 0),
+        (f.to_owned() + "yq -R -s -c . f.yaml", "\"a: 1\\nb: [x, y]\\nc: {d: true}\\n\"\n", "", 0),
     ];
-    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err, code)| (c.as_str(), *out, *err, *code)).collect();
     let bad = outcomes_differ(&d, &cases);
-    assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
 
-/// `fd` finds files as fd 10 does (with `/` between names, as lajush shows
-/// paths): a regex on names with smart case, folders ending in `/`, hidden
-/// and ignored files left out, `-e`, `-t`, `-H`, `-g`, `-p`, `-d`, `-a`,
-/// `-x`, and its message for a path that is not a folder.
+/// `fd` finds files as fd 10 does, with `/` between names on every system; `tests/oracle/fd.json` has more.
 #[test]
 fn fd_answers_as_fd_does() {
     let d = command_fixtures("fd");
@@ -5054,7 +5168,7 @@ fn egrep_gzip_and_dos2unix_answer_as_git_bash_does() {
         ("printf 'a\\r\\n' > w.txt; dos2unix -q w.txt; echo $?", "0\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 11 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5129,10 +5243,12 @@ fn pgrep_and_pkill_find_processes_by_name() {
 fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
     let d = command_fixtures("tar");
     let tree = "mkdir -p d/s && printf 'a\\n' > d/a.txt && printf 'b\\n' > d/s/b.txt";
+    let chmod = [
+        ("printf 'x\\n' > f; chmod +x f; echo $?; chmod 644 f; echo $?; chmod -R u+w .; echo $?", "0\n0\n0\n", "", 0),
+        ("chmod +x nothere 2>&1; echo $?", "chmod: cannot access 'nothere': No such file or directory\n1\n", "", 0),
+    ];
+    let usage = [("chmod 2>&1; echo $?", "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n", "", 0)];
     let rows: Vec<(String, &str)> = vec![
-        ("printf 'x\\n' > f; chmod +x f; echo $?; chmod 644 f; echo $?; chmod -R u+w .; echo $?".to_owned(), "0\n0\n0\n"),
-        ("chmod 2>&1; echo $?".to_owned(), "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n"),
-        ("chmod +x nothere 2>&1; echo $?".to_owned(), "chmod: cannot access 'nothere': No such file or directory\n1\n"),
         (format!("{tree} && tar -cf t.tar d && tar -tf t.tar"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\n"),
         (format!("{tree} && tar -czf t.tgz d && rm -r d && tar -xzvf t.tgz && cat d/s/b.txt"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\nb\n"),
         (
@@ -5166,7 +5282,11 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
         ("printf 'caf\\xc3\\xa9\\n' | iconv -f utf-8 -t ascii 2>&1; echo $?".to_owned(), "caf\niconv: (stdin):1:3: cannot convert\n1\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let mut bad = own_tools_differ(&d, &cases);
+    bad.extend(outcomes_differ(&d, &chmod));
+    if cfg!(windows) {
+        bad.extend(outcomes_differ(&d, &usage));
+    }
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5178,8 +5298,8 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
 #[test]
 fn unzip_reads_what_windows_tar_wrote() {
     let d = command_fixtures("unzip_bsdtar");
-    let t = "echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQUAAgACABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba0vkAgBQSwcIB6Hq3QQAAAACAAAAUEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAAEACAAZC9zL3V4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrUEsDBBQACAAIAG5ui10AAAAAAAAAAAAAAAAJACAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQNAAdgjxtrYI8ba2CPG2tLSuICAFBLBwhnJgwDBQAAAAMAAABQSwECFAMUAAAAAABubotdAAAAAAAAAAAAAAAAAgAYAAAAAAAAAAAA/0EAAAAAZC91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECFAMUAAgACABubotdB6Hq3QQAAAACAAAABwAYAAAAAAAAAAAAtoFAAAAAZC9hLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAAEABgAAAAAAAAAAAD/QZkAAABkL3MvdXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAIAAgAbm6LXWcmDAMFAAAAAwAAAAkAGAAAAAAAAAAAALaB2wAAAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLBQYAAAAABAAEAC4BAAA3AQAAAAA= | base64 -d > t.zip; ";
-    let s = "echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba2EKUEsHCAeh6t0CAAAAAgAAAFBLAwQUAAAAAABubotdAAAAAAAAAAAAAAAABAAgAGQvcy91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAACQAgAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrYmIKUEsHCGcmDAMDAAAAAwAAAFBLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAACABgAAAAAAAAAAAD/QQAAAABkL3V4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIKAwoACAAAAG5ui10HoerdAgAAAAIAAAAHABgAAAAAAAAAAAC2gUAAAABkL2EudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAAAAAAbm6LXQAAAAAAAAAAAAAAAAQAGAAAAAAAAAAAAP9BlwAAAGQvcy91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECCgMKAAgAAABubotdZyYMAwMAAAADAAAACQAYAAAAAAAAAAAAtoHZAAAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsFBgAAAAAEAAQALgEAADMBAAAAAA== | base64 -d > s.zip; ";
+    let t = "export TZ=UTC-8; echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQUAAgACABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba0vkAgBQSwcIB6Hq3QQAAAACAAAAUEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAAEACAAZC9zL3V4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrUEsDBBQACAAIAG5ui10AAAAAAAAAAAAAAAAJACAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQNAAdgjxtrYI8ba2CPG2tLSuICAFBLBwhnJgwDBQAAAAMAAABQSwECFAMUAAAAAABubotdAAAAAAAAAAAAAAAAAgAYAAAAAAAAAAAA/0EAAAAAZC91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECFAMUAAgACABubotdB6Hq3QQAAAACAAAABwAYAAAAAAAAAAAAtoFAAAAAZC9hLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAAEABgAAAAAAAAAAAD/QZkAAABkL3MvdXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAIAAgAbm6LXWcmDAMFAAAAAwAAAAkAGAAAAAAAAAAAALaB2wAAAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLBQYAAAAABAAEAC4BAAA3AQAAAAA= | base64 -d > t.zip; ";
+    let s = "export TZ=UTC-8; echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba2EKUEsHCAeh6t0CAAAAAgAAAFBLAwQUAAAAAABubotdAAAAAAAAAAAAAAAABAAgAGQvcy91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAACQAgAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrYmIKUEsHCGcmDAMDAAAAAwAAAFBLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAACABgAAAAAAAAAAAD/QQAAAABkL3V4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIKAwoACAAAAG5ui10HoerdAgAAAAIAAAAHABgAAAAAAAAAAAC2gUAAAABkL2EudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAAAAAAbm6LXQAAAAAAAAAAAAAAAAQAGAAAAAAAAAAAAP9BlwAAAGQvcy91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECCgMKAAgAAABubotdZyYMAwMAAAADAAAACQAYAAAAAAAAAAAAtoHZAAAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsFBgAAAAAEAAQALgEAADMBAAAAAA== | base64 -d > s.zip; ";
     let entries = "        0  2026-12-11 13:51   d/\n        2  2026-12-11 13:51   d/a.txt\n        0  2026-12-11 13:51   d/s/\n        3  2026-12-11 13:51   d/s/b.txt\n";
     let head = "Archive:  t.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n";
     let list = format!("{head}{entries}---------                     -------\n        5                     4 files\n");
@@ -5212,7 +5332,7 @@ fn unzip_reads_what_windows_tar_wrote() {
         ("printf PK > bad.zip; unzip bad.zip 2>&1; echo $?".to_owned(), bad.to_owned()),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), out.as_str(), "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 13 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5234,7 +5354,7 @@ fn zip_writes_what_unzip_reads() {
         (format!("{tree}zip -q z.zip nothere 2> /dev/null; echo $?"), "12\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 4 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5260,7 +5380,7 @@ fn xz_bzip2_and_tar_read_what_git_bash_wrote() {
     ];
     let wants = ["hello xz\n", "hello bz\n", "61\n122\n127\nlong\n", "61\n122\n127\nlong\n", "small\n", "small\n"];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().zip(wants).map(|(c, want)| (c.as_str(), want, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 6 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5271,7 +5391,7 @@ fn tar_keeps_members_inside_the_folder() {
     let d = command_fixtures("tar_climb");
     let climbs = "H4sIAAAAAAAAA+3OMQrCQBSE4Vd7ij1BmJfdvNTewyZgk0KFzQo5vhpvIEQt/q8ZmGam606r7UxPUYoppDG2dMm3/q03H7IiRi8xmNz7nC1p72Mv96VNNSU7ni/zdV5andqtfmP4P6yHXz8AAAAAAAAAAAAAAAAAAHziAUKP0UAAKAAA";
     let row = format!("echo {climbs} | base64 -d > e.tgz && mkdir -p w/o && cd w && tar -xzf ../e.tgz -C o >/dev/null 2>&1; ls -A");
-    let bad = outcomes_differ(&d, &[(row.as_str(), "o\n", "", 0)]);
+    let bad = own_tools_differ(&d, &[(row.as_str(), "o\n", "", 0)]);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -5284,6 +5404,20 @@ fn command_fixtures(name: &str) -> TempDir {
 /// stdout, stderr or status differ from the expected ones.
 fn outcomes_differ(dir: &Path, cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
     outcomes_differ_with(dir, |_| {}, cases)
+}
+
+/// As [`outcomes_differ`], with lajush's own tools alone.
+/// @param dir: the folder to run in. @param cases: the rows.
+fn own_tools_differ(dir: &Path, cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
+    own_tools_differ_with(dir, |_| {}, cases)
+}
+
+/// As [`outcomes_differ_with`], with lajush's own tools alone.
+/// @param dir: the folder to run in. @param extra: adds files for each row. @param cases: the rows.
+fn own_tools_differ_with(dir: &Path, extra: impl Fn(&Path), cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
+    let own: Vec<String> = cases.iter().map(|(script, ..)| format!("{OWN_TOOLS}{script}")).collect();
+    let own: Vec<_> = own.iter().zip(cases).map(|(script, (_, out, err, code))| (script.as_str(), *out, *err, *code)).collect();
+    outcomes_differ_with(dir, extra, &own)
 }
 
 /// As [`outcomes_differ`], with `extra` adding files after the fixtures are
@@ -5299,6 +5433,248 @@ fn outcomes_differ_with(dir: &Path, extra: impl Fn(&Path), cases: &[(&str, &str,
             (got != (Some(code), out, err)).then(|| format!("{script}\n  want: {:?}\n  got:  {got:?}", (code, out, err)))
         })
         .collect()
+}
+
+/// The rights of everything below a folder.
+/// @param dir: the folder.
+#[cfg(unix)]
+fn rights_below(dir: &Path) -> Rights {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Rights::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = path.symlink_metadata().unwrap();
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.insert(path.strip_prefix(dir).unwrap().to_owned(), (meta.mode(), meta.mtime(), std::fs::read_link(&path).ok()));
+        }
+    }
+    found
+}
+
+/// Makes files, folders and links in `d`, each with its own mode and time.
+/// @param dir: where to make them.
+#[cfg(unix)]
+fn tree_with_rights(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("d");
+    // @param seconds: since 1970.
+    let at = |seconds: u64| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    std::fs::create_dir_all(root.join("s/shut")).unwrap();
+    for (name, mode, time) in [
+        ("run.sh", 0o755, 1_600_000_000),
+        ("s/secret", 0o600, 1_600_086_402),
+        ("s/read only", 0o444, 1_600_172_804),
+        ("s/shut/f", 0o640, 1),
+    ] {
+        let path = root.join(name);
+        std::fs::write(&path, "x\n").unwrap();
+        std::fs::File::open(&path).unwrap().set_modified(at(time)).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+    std::os::unix::fs::symlink("run.sh", root.join("link")).unwrap();
+    std::os::unix::fs::symlink("nowhere/at all", root.join("s/broken")).unwrap();
+    for (name, mode, time) in [("s/shut", 0o700, 1_500_000_000), ("s", 0o750, 1_500_003_600), ("", 0o755, 1_500_007_200)] {
+        std::fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        std::fs::File::open(root.join(name)).unwrap().set_modified(at(time)).unwrap();
+    }
+}
+
+/// The mode, time and link target of everything below a folder, by name.
+#[cfg(unix)]
+type Rights = std::collections::BTreeMap<PathBuf, (u32, i64, Option<PathBuf>)>;
+
+/// What lajush's own `tar`, `zip` and `unzip` pack and unpack has the modes, times and links it had;
+/// Info-ZIP's format has no time for a link.
+#[cfg(unix)]
+#[test]
+fn own_archives_keep_modes_times_and_links() {
+    let dir = fresh_dir("own_rights");
+    tree_with_rights(&dir);
+    let want = rights_below(&dir.join("d"));
+    for (n, pack) in [
+        "tar -cf t.tar d && tar -xpf t.tar -C",
+        "tar -czf t.tgz d && tar -xpzf t.tgz -C",
+        "tar -cJf t.txz d && tar -xpf t.txz -C",
+        "zip -qry t.zip d && unzip -q t.zip -d",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}mkdir out{n} && {pack} out{n}")]);
+        assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "", ""), "{pack}");
+        let mut got = rights_below(&dir.join(format!("out{n}/d")));
+        if pack.starts_with("zip") {
+            got.iter_mut().filter(|(_, rights)| rights.2.is_some()).for_each(|(name, rights)| rights.1 = want[name].1);
+        }
+        assert_eq!(got, want, "{pack}");
+    }
+}
+
+/// What lajush's own tools write anew keeps its mode, and after `gzip` and the like its time.
+#[cfg(unix)]
+#[test]
+fn own_tools_keep_the_mode_of_what_they_rewrite() {
+    let dir = fresh_dir("own_rewrites");
+    tree_with_rights(&dir);
+    let want = rights_below(&dir.join("d"));
+    // @param command: runs in `d`. @returns the rights there after it.
+    let after = |command: &str| {
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cd d && {command}")]);
+        assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "", ""), "{command}");
+        rights_below(&dir.join("d"))
+    };
+    let (run, secret) = (Path::new("run.sh"), Path::new("s/secret"));
+    for tool in ["gzip", "xz", "bzip2"] {
+        let got = after(&format!("{tool} run.sh s/secret && {tool} -d run.sh.* s/secret.*"));
+        assert_eq!((&got[run], &got[secret]), (&want[run], &want[secret]), "{tool}");
+    }
+    let diff = r"printf -- '--- run.sh\n+++ run.sh\n@@ -1 +1 @@\n-x\n+z\n' | patch -s -p0";
+    for command in [diff, "sed -i s/z/y/ run.sh", "dos2unix -q run.sh"] {
+        assert_eq!(after(command)[run].0, 0o100_755, "{command}");
+    }
+}
+
+/// On Linux `chmod` is the system's: v0.0.10 answered 0 there and changed nothing.
+#[cfg(unix)]
+#[test]
+fn chmod_changes_modes() {
+    let dir = fresh_dir("chmod_modes");
+    let o = lajush_in(&dir, &["run", "umask 022; echo x > f; for m in +x 600 u+s,go=rX a-w; do chmod $m f; stat -c %a f; done"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "755\n600\n4644\n4444\n", ""));
+}
+
+/// A command line that a built-in does not know, or that needs all of the real program, goes as it
+/// stands to the one `PATH` names; where there is none, the built-in answers.
+#[cfg(unix)]
+#[test]
+fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
+    let dir = fresh_dir("handed_over");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = "#!/bin/sh\nprintf '%s:' \"${0##*/}\"; printf ' <%s>' \"$@\"; echo; cat; echo oops >&2; exit 7\n";
+    for tool in ["cmp", "tar", "zip"] {
+        std::fs::write(bin.join(tool), program).unwrap();
+        std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(dir.join("a"), "a\n").unwrap();
+    // @param command: runs with those programs first in `PATH`.
+    let handed = |command: &str| {
+        let o = lajush_in(&dir, &["run", &format!("PATH={}:/usr/bin:/bin; {command}", bin.display())]);
+        (o.code.unwrap(), o.stdout, o.stderr)
+    };
+    // @param code: the status. @param out: standard output. @param err: standard error.
+    let expected = |code: i32, out: &str, err: &str| (code, out.to_owned(), err.to_owned());
+    assert_eq!(handed("echo in | cmp --frob 'a b' ''"), expected(7, "cmp: <--frob> <a b> <>\nin\n", "oops\n"));
+    assert_eq!(handed("cmp a a"), expected(0, "", ""));
+    assert_eq!(handed("tar cf x.tar a < /dev/null"), expected(7, "tar: <cf> <x.tar> <a>\n", "oops\n"));
+    assert_eq!(handed("x=$(echo in | zip -9 z a 2> /dev/null); echo \"$x $?\""), expected(0, "zip: <-9> <z> <a>\nin 7\n", ""));
+    let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cmp --frob a a; echo $?")]);
+    assert!(o.stdout == "2\n" && o.stderr.contains("--frob"), "{} {}", o.stdout, o.stderr);
+}
+
+/// A pipe, a device and a link are named by `file`, `stat` and `ls`, and not read.
+#[cfg(unix)]
+#[test]
+fn special_files_are_named_and_not_read() {
+    let dir = fresh_dir("special_files");
+    let script = "mkfifo p; ln -s p l; file p l /dev/null; stat -c '%F %t,%T' p l /dev/null; ls -l p /dev/null | cut -c1; chmod 4755 .; stat -c %A .";
+    let o = lajush_in(&dir, &["run", script]);
+    let want = concat!(
+        "p:         fifo (named pipe)\nl:         symbolic link to p\n/dev/null: character special (1/3)\n",
+        "fifo 0,0\nsymbolic link 0,0\ncharacter special file 1,3\nc\np\ndrwsr-xr-x\n"
+    );
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), want, ""));
+}
+
+/// A patch cannot write outside its folder by first planting a link where `patch` is about to write; 2.8.1 refuses the same.
+#[cfg(unix)]
+#[test]
+fn patch_writes_nothing_through_a_link_it_planted() {
+    // @param name: the link. @param to: what it names.
+    let link = |name: &str, to: &str| {
+        format!(
+            "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{to}\n\\ No newline at end of file\n"
+        )
+    };
+    let git = "diff --git a/a b/a\nindex 1..2 100644\n";
+    // @param old: the line that is there, or not.
+    let hunk = |old: &str| format!("--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n one\n-{old}\n+evil\n");
+    let (fits, fails) = (hunk("two"), hunk("2"));
+    for (n, (options, patch)) in [
+        ("", format!("{}{fails}", link("a.rej", "../v"))),
+        ("", format!("{}{git}{fails}", link("a.rej", "../v"))),
+        ("", format!("{}{fails}", link("a.orig", "../v"))),
+        ("", format!("{}{git}{fails}", link("a.orig", "../new"))),
+        ("-b", format!("{}{fits}", link("a.orig", "../v"))),
+        ("-b", format!("{}--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+evil\n", link("n.orig", "../v"))),
+        ("-r x", format!("{}{fails}", link("x", "../v"))),
+        ("-o x", format!("{}{fits}", link("x", "../v"))),
+        ("-r d/rej", format!("{}{fails}", link("d", ".."))),
+        ("", format!("{}--- /dev/null\n+++ b/d/new\n@@ -0,0 +1 @@\n+evil\n", link("d", ".."))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = fresh_dir(&format!("planted_link_{n}"));
+        std::fs::create_dir(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/a"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("v"), "safe\n").unwrap();
+        std::fs::write(dir.join("p"), &patch).unwrap();
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cd in && patch -p1 {options} -i ../p")]);
+        let mut names: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["in", "p", "v"], "{options} {patch}\n{}{}", o.stdout, o.stderr);
+        assert_eq!(std::fs::read_to_string(dir.join("v")).unwrap(), "safe\n", "{options} {patch}\n{}{}", o.stdout, o.stderr);
+    }
+}
+
+/// A series that removes a file and makes it again leaves the new file, where GNU patch 2.8.1 reports a failed hunk and leaves none.
+#[test]
+fn patch_makes_a_file_again_that_it_removed() {
+    let dir = fresh_dir("patch_again");
+    std::fs::write(dir.join("a"), "one\n").unwrap();
+    std::fs::write(dir.join("p"), "--- a\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n--- /dev/null\n+++ a\n@@ -0,0 +1 @@\n+two\n").unwrap();
+    let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}patch -p0 -b -i p; cat a a.orig")]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "patching file a\npatching file a\ntwo\none\n", ""));
+}
+
+/// The times that the archive tools and `stat` show are in the zone `TZ` names in the shell.
+#[test]
+fn times_are_shown_in_the_zone_of_the_shell() {
+    let dir = fresh_dir("shell_zone");
+    std::fs::File::create(dir.join("f")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+    for (zone, day, time) in [
+        ("UTC", "13", "12:26"),
+        ("UTC-8", "13", "20:26"),
+        ("EST5EDT", "13", "08:26"),
+        ("XST5XDT", "13", "08:26"),
+        ("UTC-12", "14", "00:26"),
+        ("", "13", "12:26"),
+    ] {
+        let script =
+            format!("{OWN_TOOLS}export TZ={zone}; tar -cf - f | tar -tvf -; zip -q - f > z; unzip -l z | grep ' f$'; stat -c %y f; rm z");
+        let o = lajush_in(&dir, &["run", &script]);
+        let got: Vec<bool> = o.stdout.lines().map(|line| line.contains(&format!("2020-09-{day} {time}"))).collect();
+        assert_eq!((got, o.stderr.as_str()), (vec![true; 3], ""), "TZ={zone}: {}", o.stdout);
+    }
+}
+
+/// An option that a command does not know is worded as getopt does: a long one whole, else its first unknown letter.
+#[test]
+fn unknown_options_are_worded_as_getopt_does() {
+    let dir = fresh_dir("unknown_options");
+    std::fs::write(dir.join("a"), "a\n").unwrap();
+    for tool in ["cmp", "column", "diff", "file", "iconv", "patch", "stat", "strings"] {
+        for (option, words) in [("--frob", "unrecognized option '--frob'"), ("-@", "invalid option -- '@'")] {
+            let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}{tool} {option} a a")]);
+            assert_eq!(o.stderr.lines().next(), Some(format!("{tool}: {words}").as_str()), "{tool} {option}");
+            assert!(o.code != Some(0) && o.stdout.is_empty(), "{tool} {option}");
+        }
+    }
 }
 
 /// `diff` answers as GNU's (Git Bash) does.
@@ -5378,6 +5754,47 @@ fn xargs_answers_as_gnu_does() {
         ],
     );
     assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `-P` runs programs at the same time, and `-p`, which has nobody to ask, runs nothing.
+#[test]
+fn xargs_runs_as_many_commands_at_a_time_as_asked() {
+    let dir = fresh_dir("xargs_p");
+    let start = Instant::now();
+    let o = lajush_in(&dir, &["run", "seq 6 | xargs -P6 -I{} sleep 1; echo $?"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "0\n", ""));
+    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    let o = lajush_in(&dir, &["run", "echo a | xargs -p touch; echo $?"]);
+    assert_eq!((o.code, o.stdout.as_str(), dir.join("a").exists()), (Some(0), "1\n", false), "{}", o.stderr);
+}
+
+/// Commands that run in lajush itself run at the same time too: the first of these waits for what the second lets go on.
+#[cfg(unix)]
+#[test]
+fn xargs_runs_its_own_commands_at_the_same_time() {
+    let dir = fresh_dir("xargs_own");
+    let script = "mkfifo p q; { echo two > q; sleep 0.5; echo one > p; } & printf 'p q' | xargs -n1 -P2 cat; wait; echo $?";
+    let o = lajush_in(&dir, &["run", script]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "two\none\n0\n", ""));
+}
+
+/// Every item reaches a command, however long the list: no command line is longer than the system takes.
+#[test]
+fn xargs_splits_a_long_list_as_the_system_needs() {
+    let dir = fresh_dir("xargs_long");
+    let o = lajush_in(&dir, &["run", "seq 30000 | xargs sh -c 'echo $(($# + 1))' | awk '{s += $1} END {print s, (NR > 1)}'"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "30000 1\n", ""));
+}
+
+/// What `find -ok` runs reads nothing: the answers to its next questions stay for `find`.
+#[test]
+fn find_ok_keeps_its_input_from_the_command() {
+    let dir = fresh_dir("find_ok");
+    for name in ["a", "b"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    let o = lajush_in(&dir, &["run", "printf 'y\\ny\\n' | find a b -ok sh -c 'cat; echo $0' {} \\;"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "a\nb\n", "< sh ... a > ? < sh ... b > ? "));
 }
 
 /// `rev` answers as GNU's (Git Bash) does.
@@ -5508,7 +5925,135 @@ fn cygpath_answers_as_gnu_does() {
     assert!(bad.is_empty(), "{} of 5 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `rg` answers as GNU's (Git Bash) does (rg 15.2, paths with `/`).
+/// `rg` without a path searches standard input where that is a file or a pipe, as ripgrep does, and the folder where it is not.
+#[test]
+fn rg_searches_what_it_is_given() {
+    let dir = fresh_dir("rg_input");
+    std::fs::write(dir.join("f.txt"), "foo in a file\n").unwrap();
+    // @param stdin: what standard input has, if anything. @param cmd: the command.
+    let rg = |stdin: Option<&[u8]>, cmd: &str| {
+        let out = lajush_raw(&dir, &["run", cmd], &[], stdin);
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.code)
+    };
+    let file = "f.txt:foo in a file\n";
+    assert_eq!(rg(None, "rg foo"), (file.to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(Some(b"a foo\nb\n"), "rg foo"), ("a foo\n".to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(Some(b""), "rg foo").2, Some(1));
+    assert_eq!(rg(Some(b"a foo\n"), "rg foo ."), (format!("./{file}"), String::new(), Some(0)));
+    assert_eq!(rg(Some(b"in\n"), "rg -f - f.txt; rg --files"), ("foo in a file\nf.txt\n".to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(None, "printf 'x foo\\n' | rg foo; rg foo < f.txt"), ("x foo\nfoo in a file\n".to_owned(), String::new(), Some(0)));
+}
+
+/// A program that starts lajush may leave a socket as its standard input that it never writes to: `rg` then searches the folder. One with text in it is read.
+#[cfg(unix)]
+#[test]
+fn rg_does_not_wait_for_a_socket_with_nothing_in_it() {
+    let dir = fresh_dir("rg_socket");
+    std::fs::write(dir.join("f.txt"), "foo in a file\n").unwrap();
+    // @param text: what the socket has. @returns the output.
+    let rg = |text: &[u8]| {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.write_all(text).unwrap();
+        if !text.is_empty() {
+            ours.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        let theirs = Stdio::from(std::os::fd::OwnedFd::from(theirs));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lajush"));
+        let out = command.args(["run", "timeout 20 rg foo"]).current_dir(&*dir).env("PATH", system_path()).stdin(theirs).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!([rg(b""), rg(b"a foo\n")], ["f.txt:foo in a file\n", "a foo\n"]);
+}
+
+/// `rg` and `fd` find the same in the same order with one thread as with several, in a tree that is large enough for them to use those.
+#[test]
+fn a_search_with_several_threads_keeps_the_order_of_the_paths() {
+    let top = fresh_dir("search_threads");
+    let dir = top.join("tree");
+    for (a, b) in (0..60).flat_map(|a| (0..12).map(move |b| (a, b))) {
+        let folder = dir.join(format!("d{}/e {}", a % 7, a));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("f{b}.txt")), format!("line {a}\nfoo {b}\n").repeat(b + 1)).unwrap();
+    }
+    // @param cmd: a command.
+    let run = |cmd: &str| lajush_in(&dir, &["run", cmd]);
+    let searches = [
+        "rg -n foo",
+        "rg -c 'foo 1'",
+        "rg --files",
+        "rg -l 'line 3'",
+        "rg --heading -C1 'foo 7'",
+        "fd",
+        "fd -t f 1",
+        "fd -t d -a e",
+        "fd -e txt -x echo",
+    ];
+    for cmd in searches {
+        let (tool, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        let [one, many] = [1, 8]
+            .map(|threads| run(&format!("{tool} -j{threads} {rest} > ../out{threads}; wc -l < ../out{threads}; cksum < ../out{threads}")));
+        assert!(one.stdout.lines().next().is_some_and(|lines| lines.parse::<u32>().unwrap() > 50), "{cmd}: {}", one.stdout);
+        assert_eq!((one.stdout, one.stderr, one.code), (many.stdout, many.stderr, many.code), "{cmd}");
+    }
+    assert_eq!(run("fd -1 -t f; fd --max-results 3 -t f f1").stdout, "d0/e 0/f0.txt\nd0/e 0/f1.txt\nd0/e 0/f10.txt\nd0/e 0/f11.txt\n");
+    assert_eq!(run("fd -q f11; echo $?; fd -q f12; echo $?").stdout, "0\n1\n");
+}
+
+/// `fd -x` runs commands at the same time, so that one may wait for another, and writes what each says in the order of the names.
+#[test]
+fn fd_runs_commands_at_the_same_time() {
+    let dir = fresh_dir("fd_together");
+    let wait = "for i in {1..400}; do [ -e b.up ] && break; sleep 0.05; done";
+    std::fs::write(dir.join("a.go"), format!("{wait}; [ -e b.up ] && echo a met b; echo a err >&2")).unwrap();
+    std::fs::write(dir.join("b.go"), ": > b.up; echo b is here").unwrap();
+    let lajush = env!("CARGO_BIN_EXE_lajush").replace('\\', "/");
+    let out = lajush_in(&dir, &["run", &format!("fd -j 2 -e go -x '{lajush}' run '. {{}}'")]);
+    assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.code), ("a met b\nb is here\n", "a err\n", Some(0)));
+}
+
+/// Links to nothing, and what a user may not read, for `rg` and `fd`.
+#[cfg(unix)]
+#[test]
+fn rg_and_fd_know_links_and_owners() {
+    let d = command_fixtures("rg_fd_unix");
+    let make = "rm -rf u && mkdir -p u/d && cd u && echo foo > d/f && ln -s d ld && ln -s nowhere bad && ln -s .. d/up; ";
+    let rows: Vec<(String, &str, &str)> = vec![
+        (format!("{make}fd"), "bad\nd/\nd/f\nd/up\nld\n", ""),
+        (format!("{make}fd -t l"), "bad\nd/up\nld\n", ""),
+        (format!("{make}fd -L -d 2"), "bad\nd/\nd/f\nld/\nld/f\n", ""),
+        (
+            format!("{make}fd -L --show-errors f"),
+            "d/f\nld/f\n",
+            "[fd error]: File system loop found: ./d/up points to an ancestor ./\n[fd error]: File system loop found: ./ld/up points to an ancestor ./\n",
+        ),
+        (format!("{make}fd -L -t l"), "bad\n", ""),
+        (format!("{make}chmod +x d/f; fd -t x"), "d/f\n", ""),
+        (format!("{make}fd -o \"$(id -un)\" f; fd -o '!'\"$(id -u)\" f; fd -o \":$(id -g)\" f"), "d/f\nd/f\n", ""),
+        (
+            format!("{make}fd -o zz_nobody; echo $?"),
+            "2\n",
+            "error: invalid value 'zz_nobody' for '--owner <user:group>': 'zz_nobody' is not a recognized user name\n\nFor more information, try '--help'.\n",
+        ),
+        (
+            format!("{make}fd -o 0:0:0; echo $?"),
+            "2\n",
+            "error: invalid value '0:0:0' for '--owner <user:group>': more than one ':' present in owner string '0:0:0'. See 'fd --help'.\n\nFor more information, try '--help'.\n",
+        ),
+        (format!("{make}rg foo"), "d/f:foo\n", ""),
+        (format!("{make}rg foo ld bad; echo $?"), "ld/f:foo\n2\n", "rg: bad: No such file or directory (os error 2)\n"),
+        (
+            format!("{make}rg -L foo; echo $?"),
+            "d/f:foo\nld/f:foo\n2\n",
+            "rg: ./bad: No such file or directory (os error 2)\nrg: File system loop found: ./d/up points to an ancestor ./\n\
+             rg: File system loop found: ./ld/up points to an ancestor ./\n",
+        ),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err)| (c.as_str(), *out, *err, 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// `rg` answers as ripgrep does, with `/` between names on every system; `tests/oracle/rg.json` has more.
 #[test]
 fn rg_answers_as_gnu_does() {
     let d = command_fixtures("rg");

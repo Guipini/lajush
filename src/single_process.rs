@@ -50,15 +50,10 @@
 //! a descendant scan, so it is not a production backend there.
 
 use std::fs::File;
-#[cfg(not(windows))]
-use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, sync_channel};
 use std::sync::{Arc, Once};
 
-/// Processes recorded while a command ran: pid and start time.
-#[cfg(not(windows))]
-type SeenProcesses = Arc<std::sync::Mutex<Vec<(u32, Option<u64>)>>>;
 use std::time::{Duration, Instant};
 
 use crate::config::{CallTimeout, Config};
@@ -150,46 +145,6 @@ struct Containment {
     /// descendants (normally none) off Windows.
     #[cfg(not(windows))]
     baseline: Vec<u32>,
-    /// Whether this process leads a session of its own off Windows, so
-    /// the command's tree is found by session — including a descendant
-    /// reparented out of the parent chain, which the descendant scan
-    /// alone misses — as the worker's tree is found by its session.
-    /// False when this process already led its process group and could
-    /// not start a session; the descendant scan is the fallback.
-    #[cfg(not(windows))]
-    own_session: bool,
-    /// Every process seen in the tree while the command ran, by pid and
-    /// start time: a descendant that daemonizes — reparents to init and
-    /// starts its own session — leaves both scans before teardown, but
-    /// it was in the tree when it started, and the tracker that records
-    /// these saw it then (the `echo late` at 4ef4fea: the one extra
-    /// found at teardown was killed and confirmed gone, and the late
-    /// file was written anyway by something no longer in the tree).
-    #[cfg(not(windows))]
-    seen: SeenProcesses,
-    /// Whether the tracker thread is still recording.
-    #[cfg(not(windows))]
-    tracking: Arc<AtomicBool>,
-    /// A cgroup v2 group this process moved itself into before the
-    /// command ran, when the system let it: every descendant inherits
-    /// it, daemonized or not, so teardown names the whole tree from
-    /// `cgroup.procs` instead of racing a tracker against a double
-    /// fork (the `echo late` at e893f22: busy tracker recorded only
-    /// the one extra, it was killed and confirmed gone, and the late
-    /// file was written anyway). The parent group is kept so this
-    /// process can move back out and remove the group at teardown.
-    /// `None` when no group could be made; the scans and tracker are
-    /// the fallback then.
-    #[cfg(not(windows))]
-    cgroup: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// The waiting thread's id, spared by the freeze the execution
-    /// thread runs before it reports the outcome: every other thread
-    /// parks then, so no background task can run its next command in
-    /// the window between the foreground ending and this process
-    /// ending (the `echo late` at 39e395e, written before the run
-    /// returned although every thread left at teardown was parked).
-    #[cfg(not(windows))]
-    waiting_tid: AtomicI32,
 }
 
 impl Containment {
@@ -206,242 +161,28 @@ impl Containment {
         #[cfg(not(windows))]
         {
             let baseline = descendants();
-            let cgroup = make_cgroup();
-            crate::startup_trace::mark(if cgroup.is_some() { "c2-cgroup-ok" } else { "c2-cgroup-none" });
             let subreaper = crate::job::set_child_subreaper();
             crate::startup_trace::mark(if subreaper { "c2-subreaper-ok" } else { "c2-subreaper-none" });
-            let own_session = crate::job::start_own_session();
-            let seen: SeenProcesses = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let tracking = Arc::new(AtomicBool::new(true));
-            // Record the tree while the command runs, so a descendant
-            // that daemonizes out of both scans is still named at
-            // teardown (see `seen`). One scan a millisecond: this is
-            // the forced test path off Windows, and a daemon can leave
-            // the tree within a millisecond of starting.
-            {
-                let (seen, tracking) = (Arc::clone(&seen), Arc::clone(&tracking));
-                let me = std::process::id();
-                let _ = std::thread::Builder::new().name("lajush-c2-track".into()).spawn(move || {
-                    // Walk the children files of every process known
-                    // so far: a handful of small reads, fast enough to
-                    // name a descendant in the moment before it
-                    // daemonizes out of the tree, where a full session
-                    // scan of /proc was too slow to catch it (the
-                    // `echo late` at 20196f9, tracker recording only
-                    // the one extra teardown already found).
-                    let mut known = vec![me];
-                    while tracking.load(Ordering::Acquire) {
-                        let mut fresh = Vec::new();
-                        for parent in &known {
-                            for pid in crate::job::child_pids(*parent) {
-                                if pid != me && !known.contains(&pid) && !fresh.contains(&pid) {
-                                    fresh.push(pid);
-                                }
-                            }
-                        }
-                        for pid in fresh {
-                            known.push(pid);
-                            let start = crate::job::process_start_time(pid);
-                            let mut seen = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if !seen.iter().any(|(seen_pid, seen_start)| *seen_pid == pid && *seen_start == start) {
-                                seen.push((pid, start));
-                            }
-                        }
-                        // No sleep: a descendant can fork, daemonize
-                        // and reparent inside a millisecond, leaving
-                        // its parent's children file before a sleeping
-                        // tracker looks again (the `echo late` at
-                        // 4838afc, seen-1 the extra itself and nothing
-                        // it started). This is the forced test path
-                        // off Windows; yielding keeps the walk from
-                        // starving the command it watches.
-                        std::thread::yield_now();
-                    }
-                });
-            }
-            Ok(Self { baseline, own_session, seen, tracking, cgroup, waiting_tid: AtomicI32::new(0) })
+            crate::job::start_own_session();
+            Ok(Self { baseline })
         }
     }
 
-    /// Records the waiting thread, so the outcome freeze spares it.
-    fn set_waiting_thread(&self) {
-        #[cfg(not(windows))]
-        self.waiting_tid.store(crate::job::current_tid(), Ordering::Release);
-    }
-
-    /// Parks every thread but this one and the waiting thread: called
-    /// by the execution thread just before it reports the outcome, so
-    /// a background task cannot run its next command while the caller
-    /// finishes the output and ends the process. On Windows the job
-    /// close ends the tree with the process and no freeze is needed.
-    fn freeze(&self) {
-        #[cfg(not(windows))]
-        {
-            let waiting = self.waiting_tid.load(Ordering::Acquire);
-            crate::job::stop_other_threads((waiting != 0).then_some(waiting));
-        }
-    }
-
-    /// Ends this process with `code`, and everything the command left
-    /// running with it. Never returns: this process is spent, and
-    /// returning would give background tasks a window the worker's
-    /// death never gave them. The caller has already finished and
-    /// flushed the output.
+    /// Ends this process with `code`, and everything the command left running with it, once the caller has flushed its output: on Windows the exit closes the job's last handle, which ends the tree and the console host. The waiting thread and the watchdog can both come here; the first ends the process and the other waits for that.
+    /// @param code: the exit status.
     fn end_process(&self, code: i32) -> ! {
-        #[cfg(windows)]
-        {
-            // Nothing to kill by name: process exit closes the job's
-            // last handle and the tree ends with this process (see the
-            // field docs), console host included.
-            std::process::exit(code)
-        }
-        #[cfg(not(windows))]
-        {
-            self.end_tree();
-            crate::job::exit_now(code)
-        }
-    }
-
-    /// The processes the command left running: in this process's own
-    /// session when it has one (which catches a descendant reparented
-    /// out of the parent chain), otherwise descended from this process
-    /// and not in the baseline.
-    #[cfg(not(windows))]
-    fn extras(&self) -> Vec<u32> {
-        let me = std::process::id();
-        let mut extras = scan_extras(me, &self.baseline, self.own_session);
-        // Plus everything the tracker saw while the command ran and
-        // that is still the same process (pid and start time): a
-        // daemonized descendant is in neither scan now, but it was
-        // recorded before it left.
-        // Try-lock only: the outcome freeze may have parked the
-        // tracker while it held this mutex, and a parked thread never
-        // releases it, so waiting here would deadlock teardown
-        // (Brian HOLD at 5148a79). The scans and cgroup still name
-        // the tree when the recorded list cannot be read.
-        if let Ok(seen) = self.seen.try_lock() {
-            for (pid, start) in seen.iter() {
-                if !extras.contains(pid) && crate::job::process_start_time(*pid) == *start && start.is_some() {
-                    extras.push(*pid);
-                }
+        static ENDING: AtomicBool = AtomicBool::new(false);
+        if ENDING.swap(true, Ordering::AcqRel) {
+            loop {
+                std::thread::park();
             }
         }
-        // Plus everything still in the cgroup: a daemonized descendant
-        // is in neither scan and may have beaten the tracker, but it
-        // inherited the group and stays in it.
-        if let Some((group, _)) = &self.cgroup {
-            for pid in cgroup_pids(group) {
-                if pid != me && !extras.contains(&pid) {
-                    extras.push(pid);
-                }
-            }
-        }
-        extras
-    }
-
-    /// Ends everything the command left running, in an order that gives
-    /// no background task a window to run on: descendants are stopped
-    /// where they stand (they start nothing more, and a task waiting on
-    /// one does not wake), this process's other threads are stopped (a
-    /// background task cannot run its next command), and only then are
-    /// the descendants killed. The scan repeats while new descendants
-    /// appear — one spawning before its stop landed is caught by the
-    /// next look — bounded, as the worker's teardown was.
-    #[cfg(not(windows))]
-    fn end_tree(&self) {
-        self.tracking.store(false, Ordering::Release);
         crate::startup_trace::mark("c2-end-tree");
-        let until = Instant::now() + Duration::from_secs(2);
-        let mut extras = self.extras();
-        loop {
-            for pid in &extras {
-                crate::job::stop_process(*pid);
-            }
-            let now = self.extras();
-            let grew = now.iter().any(|pid| !extras.contains(pid));
-            extras = now;
-            if !grew || Instant::now() >= until {
-                break;
-            }
-        }
-        crate::job::stop_other_threads(None);
-        // Look once more with the threads parked: anything started
-        // while they were parking is in this scan and ends too, and
-        // nothing parked can start more after it.
-        for pid in self.extras() {
-            if !extras.contains(&pid) {
-                extras.push(pid);
-            }
-        }
-        if let Ok(seen) = self.seen.try_lock() {
-            crate::startup_trace::mark(&format!("c2-seen-{}", seen.len()));
-            for (pid, start) in seen.iter() {
-                let (parent, session) = crate::job::process_parent_session(*pid).unwrap_or((0, 0));
-                let image = crate::job::image_basename(*pid).unwrap_or_default().replace(char::is_whitespace, "-");
-                let same = crate::job::process_start_time(*pid) == *start && start.is_some();
-                crate::startup_trace::mark(&format!("c2-seen-{pid}-parent-{parent}-session-{session}-{image}-same-{same}"));
-            }
-        } else {
-            crate::startup_trace::mark("c2-seen-locked");
-        }
-        crate::startup_trace::mark(&format!("c2-tree-kill-{}", extras.len()));
-        for pid in &extras {
-            let (parent, session) = crate::job::process_parent_session(*pid).unwrap_or((0, 0));
-            let image = crate::job::image_basename(*pid).unwrap_or_default().replace(char::is_whitespace, "-");
-            let cmdline = crate::job::process_cmdline(*pid);
-            crate::startup_trace::mark(&format!("c2-extra-{pid}-parent-{parent}-session-{session}-{image}-{cmdline}"));
-            crate::job::kill_process(*pid);
-        }
-        // Return at once so the caller ends this process in the same
-        // instant: waiting here for the tree to be gone gave the
-        // background task the window it needed — its `sleep` child
-        // died, the task woke despite the freeze, and `echo late`
-        // wrote its file before this process exited (existed_at_return
-        // at 1da8dd7, parked 4 of 4, extra `lajush sleep 2` killed and
-        // confirmed gone, late file already written). A SIGKILL
-        // signalled to a stopped descendant is delivered by the kernel
-        // whether or not this process stays to watch it die, and the
-        // background task dies with this process before it can run
-        // its next command, as it died with the worker.
+        #[cfg(windows)]
+        std::process::exit(code);
+        #[cfg(not(windows))]
+        crate::job::end_with_tree(code, &self.baseline)
     }
-}
-
-/// Makes a cgroup v2 group under this process's current group and
-/// moves this process into it, so every descendant the command starts
-/// inherits it however it daemonizes. Returns the group and its
-/// parent, or `None` when the system does not let this process make
-/// or join a group (no cgroup v2, no delegation): containment then
-/// falls back to the scans and tracker, as before.
-#[cfg(not(windows))]
-fn make_cgroup() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
-    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let current = text.lines().find_map(|line| line.strip_prefix("0::"))?;
-    let parent = std::path::Path::new("/sys/fs/cgroup").join(current.trim_start_matches('/'));
-    let group = parent.join(format!("lajush-c2-{}", std::process::id()));
-    std::fs::create_dir(&group).ok()?;
-    if std::fs::write(group.join("cgroup.procs"), std::process::id().to_string()).is_err() {
-        let _ = std::fs::remove_dir(&group);
-        return None;
-    }
-    Some((group, parent))
-}
-
-/// The processes in cgroup `group` right now.
-#[cfg(not(windows))]
-fn cgroup_pids(group: &std::path::Path) -> Vec<u32> {
-    let Ok(text) = std::fs::read_to_string(group.join("cgroup.procs")) else { return Vec::new() };
-    text.split_whitespace().filter_map(|n| n.parse().ok()).collect()
-}
-
-/// The command's tree right now, off Windows: this process's session
-/// when it leads its own (a reparented descendant is still in it),
-/// otherwise its descendants past the baseline.
-#[cfg(not(windows))]
-fn scan_extras(me: u32, baseline: &[u32], own_session: bool) -> Vec<u32> {
-    if own_session {
-        return crate::job::own_job_process_ids().unwrap_or_default().into_iter().filter(|id| *id != me).collect();
-    }
-    descendants().into_iter().filter(|id| *id != me && !baseline.contains(id)).collect()
 }
 
 /// This process's descendants, by the children files (off Windows;
@@ -504,15 +245,8 @@ pub enum Start {
     Worker(Option<File>),
 }
 
-/// Starts the command in this process when the dispatch wants it and
-/// containment can be made; otherwise hands the stdin back for the
-/// worker. The caller must be single-threaded, as the CLI's one-shot
-/// `run` is: the worker's stdin variable is removed from the environment
-/// here, before any thread starts, so the shell never sees it — the same
-/// removal the worker does in its own process.
-///
-/// Nothing has run when this returns `Worker`: no command, no side
-/// effect to repeat. Once it returns `Single`, there is no fallback.
+/// Starts the command in this process when the dispatch wants it and containment can be made; otherwise hands the stdin back for the worker, and nothing has run. Once it returns `Single`, there is no fallback. The caller must be single-threaded, as the CLI's one-shot `run` is: the worker's stdin variable is removed from the environment here, before any thread starts, so the shell never sees it.
+/// @param command: what to run. @param cwd: where, or here. @param stdin: the command's input. @param frame_limit: the worker's limit on a request, kept here.
 pub fn try_start(command: &str, cwd: Option<&str>, stdin: Option<File>, frame_limit: u32) -> Start {
     if !wanted() {
         return Start::Worker(stdin);
@@ -541,7 +275,6 @@ pub fn try_start(command: &str, cwd: Option<&str>, stdin: Option<File>, frame_li
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     let (go_tx, go_rx) = std::sync::mpsc::channel();
     let exec = Exec {
-        containment: Arc::clone(&containment),
         command: command.to_owned(),
         cwd: cwd.map(str::to_owned),
         stdin,
@@ -611,7 +344,6 @@ pub fn note_self_kill(pid: u32) -> bool {
 
 /// What the execution thread owns.
 struct Exec {
-    containment: Arc<Containment>,
     command: String,
     cwd: Option<String>,
     stdin: Option<File>,
@@ -621,11 +353,11 @@ struct Exec {
     go: Receiver<()>,
 }
 
-/// Execution thread: builds runtime and shell while the caller loads config, then runs the command.
+/// Execution thread: builds runtime and shell while the caller loads config, then runs the command. It leaks the runtime at the end: shutting that down would wake a background task from its wait for a program, and the task would go on to its next step before [`Containment::end_process`].
 /// @param exec: command, streams, config and event channels.
 fn exec_main(exec: Exec) {
     crate::startup_trace::mark("c2-exec-started");
-    let Exec { containment, command, cwd, stdin, frame_limit, events, config, go } = exec;
+    let Exec { command, cwd, stdin, frame_limit, events, config, go } = exec;
     let sink_events = events.clone();
     let sink: crate::exec_core::Sink = Arc::new(move |_id, stream, bytes| {
         // A full queue is the backpressure; a disconnected one means the
@@ -665,7 +397,7 @@ fn exec_main(exec: Exec) {
         Ok(Ok(shell)) => shell,
         _ => {
             let _ = events.send(Event::Ended);
-            crate::spawner::shutdown_runtime(runtime);
+            crate::spawner::leave_runtime(runtime);
             return;
         }
     };
@@ -674,7 +406,7 @@ fn exec_main(exec: Exec) {
     // (a broken config ends the run before this point, and dropping the
     // sender is what says so here).
     let Ok(config) = config.recv() else {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     };
     if let Some(file) = &stdin {
@@ -688,14 +420,14 @@ fn exec_main(exec: Exec) {
     // missing on Windows CI at 0d32c80).
     crate::startup_trace::mark("c2-ready");
     if events.send(Event::Ready).is_err() {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     }
     // The waiting thread checks the command's size and the ready
     // deadline before saying go, as the session did before sending the
     // request: the command must not run before those checks pass.
     if go.recv().is_err() {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     }
     // The processes in the job before the command ran: this process
@@ -721,7 +453,6 @@ fn exec_main(exec: Exec) {
             if let Some(note) = &outcome.note {
                 let _ = events.send(Event::Chunk(Stream::Stderr, note.clone().into_bytes()));
             }
-            containment.freeze();
             crate::startup_trace::mark("c2-done-sent");
             let _ = events.send(Event::Done(CoreOutcome { note: None, ..outcome }));
         }
@@ -739,22 +470,10 @@ fn exec_main(exec: Exec) {
             while readers.busy() > 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
             }
-            containment.freeze();
             crate::startup_trace::mark("c2-died-sent");
             let _ = events.send(Event::Died);
         }
     }
-    // Leak the runtime instead of shutting it down: this process ends
-    // in `finish`, and shutting the runtime down here first woke the
-    // background task waiting on its `sleep` child — the child wait
-    // ended with the runtime, the shell ran its next command, and
-    // `echo late` wrote its file before teardown froze any thread
-    // (the Linux `background_work_ends_with_the_run` failure through
-    // f380a42: extra `lajush sleep 2` killed and confirmed gone, only
-    // the watchdog thread left to park, late file written anyway).
-    // Leaked, the background task stays parked on its child until
-    // teardown freezes its thread and ends the tree with the process,
-    // as the worker's death ended it.
     std::mem::forget(runtime);
 }
 
@@ -769,17 +488,14 @@ impl SingleProcess {
         }
     }
 
-    /// Runs the command, handing each piece of its output to `sink` as it
-    /// comes, and returns how it ended and when the call started: the
-    /// session's `run_raw` contract, deadline, cancel and statuses
-    /// included, so the CLI's cap and exit-status code is shared.
+    /// Runs the command, handing each piece of its output to `sink` as it comes, and returns how it ended and when the call started: the session's `run_raw` contract, deadline, cancel and statuses included, so the CLI's cap and exit-status code is shared.
+    /// @param timeout: for this call, or the configured one. @param cancel: set to stop it. @param sink: takes each piece of output.
     pub fn run_raw(
         &mut self,
         timeout: Option<CallTimeout>,
         cancel: Option<&AtomicBool>,
         sink: &mut dyn FnMut(Stream, &[u8]),
     ) -> (Status, Instant) {
-        self.containment.set_waiting_thread();
         let start = Instant::now();
         let deadline = start + timeout.unwrap_or(self.timeout).get();
         // The frame limit still bounds the command, as it did when the

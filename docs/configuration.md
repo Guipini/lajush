@@ -21,7 +21,7 @@ placed in command lines, repository files or logs.
 | `LAJUSH_MAX_SHELL_TASKS` | Maximum admitted shell tasks per engine, from 1 to 48; default 48. Tasks past the limit are rejected. |
 | `LAJUSH_TIMEOUT_MS` | Default MCP command timeout in milliseconds; default 120000 (120 seconds), accepted range 1 to 86400000. A per-call `timeout_ms` overrides it. This differs from the one-day CLI default. |
 | `LAJUSH_FRAME_LIMIT` | Largest command frame in bytes; default 16 MiB, minimum 64 KiB. |
-| `LAJUSH_DRAIN_MS` | Time to wait for output pipes to close after a command ends; default 200 ms, maximum 60000 ms. A background process holding the pipes past the limit is reported rather than waited for. |
+| `LAJUSH_DRAIN_MS` | Time to wait for output pipes to close after a command ends; default 200 ms, maximum 60000 ms. A background process holding the pipes past the limit is reported rather than waited for; what the command itself wrote is always in its reply, whatever the limit. |
 | `LAJUSH_READY_MS` | Time a new shell or relay core may take to become ready; default 10000 ms, accepted range 1 to 600000 ms. |
 | `LAJUSH_SAME_MIN` | Minimum repeated-output size for a same-output note; default 1024 bytes. Set to `off` to disable same-output and changed-output notes. |
 | `LAJUSH_DELTA` | Set to `off` to disable changed-line output; the changed notice remains. |

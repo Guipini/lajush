@@ -27,6 +27,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, os_error_text, quote, read_some, regular_file};
 use crate::getopt::{Item, Spec, argmatch, scan};
+use crate::stop::Watched;
 use crate::utf8::{Decoded, decode};
 
 const SPEC: Spec = Spec {
@@ -561,7 +562,7 @@ struct Inputs {
     streamed: bool,
 }
 
-/// Reads `--files0-from`'s list; `None` after reporting why it cannot.
+/// Reads `--files0-from`'s list. @param context: the running command. @param from: the file. @param status: set when it cannot be read. @returns the names and whether they came from a stream, or nothing after a report.
 fn list<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, from: &str, status: &mut u8) -> Option<(Vec<String>, bool)> {
     let mut bytes = Vec::new();
     let streamed = if from == "-" {
@@ -575,7 +576,7 @@ fn list<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, from: &str, sta
                 false
             }
             None => {
-                if let Err(e) = context.stdin().read_to_end(&mut bytes) {
+                if let Err(e) = Watched(context.stdin()).read_to_end(&mut bytes) {
                     let _ = writeln!(context.stderr(), "wc: -: {}", os_error_text(&e));
                     *status = 1;
                     return None;
@@ -583,8 +584,8 @@ fn list<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, from: &str, sta
                 true
             }
         }
-    } else if let Some(mut file) = device(context, from) {
-        if let Err(e) = file.read_to_end(&mut bytes) {
+    } else if let Some(file) = device(context, from) {
+        if let Err(e) = Watched(file).read_to_end(&mut bytes) {
             let _ = writeln!(context.stderr(), "wc: {from}: {}", os_error_text(&e));
             *status = 1;
             return None;

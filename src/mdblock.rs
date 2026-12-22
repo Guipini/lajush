@@ -1,24 +1,21 @@
-//! Puts a marked block of text in a Markdown file, or takes it out, keeping
-//! every other byte.
-//!
-//! `lajush install` adds its rule for agents to the instructions file a
-//! client reads (an `AGENTS.md`, say) between [`START`] and [`END`] lines,
-//! at the end of the file; `lajush uninstall` takes the block out and gives
-//! back the file as it was.
+//! A marked block of text at the end of a file: `lajush install` puts it in, and `lajush uninstall` gives every other byte back.
 
-/// The line a block starts with.
-pub const START: &str = "<!-- lajush:start -->";
-/// The line a block ends with.
-pub const END: &str = "<!-- lajush:end -->";
+/// The lines a block starts and ends with.
+pub struct Marks(&'static str, &'static str);
+
+/// Marks for Markdown, such as the `AGENTS.md` that holds the rule for agents.
+pub const MARKDOWN: Marks = Marks("<!-- lajush:start -->", "<!-- lajush:end -->");
+/// Marks for TOML.
+pub const TOML: Marks = Marks("# lajush:start", "# lajush:end");
 
 fn newline(text: &str) -> &'static str {
     if text.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
-/// The block's text, from the start of its [`START`] line to the end of its
-/// [`END`] line (without that line's line end), if it is there; an error if
-/// the markers are not one pair in order.
-fn find(text: &str) -> Result<Option<(usize, usize)>, String> {
+/// @param text: the file. @param marks: the lines to look for. @returns where the block is, from its start mark to its end mark.
+/// The end leaves out that line's line end. It is an error if the marks are not one pair in order.
+fn find(text: &str, marks: &Marks) -> Result<Option<(usize, usize)>, String> {
+    let Marks(start_mark, end_mark) = marks;
     let mut starts = Vec::new();
     let mut ends = Vec::new();
     let mut at = 0;
@@ -26,9 +23,9 @@ fn find(text: &str) -> Result<Option<(usize, usize)>, String> {
         let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
         let line = text[at..end].strip_suffix('\r').unwrap_or(&text[at..end]);
         let line = line.trim_start_matches('\u{feff}').trim();
-        if line == START {
+        if line == *start_mark {
             starts.push(at + text[at..].len() - text[at..].trim_start_matches('\u{feff}').len());
-        } else if line == END {
+        } else if line == *end_mark {
             ends.push(at + text[at..end].strip_suffix('\r').unwrap_or(&text[at..end]).len());
         }
         at = end + 1;
@@ -36,22 +33,17 @@ fn find(text: &str) -> Result<Option<(usize, usize)>, String> {
     match (starts.as_slice(), ends.as_slice()) {
         ([], []) => Ok(None),
         ([start], [end]) if start < end => Ok(Some((*start, *end))),
-        _ => Err(format!("the lajush markers ({START} … {END}) are not one pair in order; fix them by hand")),
+        _ => Err(format!("the lajush markers ({start_mark} … {end_mark}) are not one pair in order; fix them by hand")),
     }
 }
 
-/// The block holding `body` (lines separated by `\n`), with `nl` line ends.
-fn block(body: &str, nl: &str) -> String {
-    format!("{START}{nl}{}{nl}{END}", body.lines().collect::<Vec<_>>().join(nl))
-}
-
-/// Makes the file's block hold `body`: replaces the block that is there, or
-/// adds one at the end. Returns the new text, which is `text` itself when
-/// nothing needed to change.
-pub fn set_block(text: &str, body: &str) -> Result<String, String> {
+/// @param text: the file. @param marks: its marks. @param body: what its block is to hold, lines separated by `\n`.
+/// @returns the new text, which is `text` itself when nothing needed to change; a new block goes at the end.
+pub fn set_block(text: &str, marks: &Marks, body: &str) -> Result<String, String> {
     let nl = newline(text);
-    let new = block(body, nl);
-    if let Some((start, end)) = find(text)? {
+    let lines: Vec<&str> = body.lines().collect();
+    let new = [marks.0, &lines.join(nl), marks.1].join(nl);
+    if let Some((start, end)) = find(text, marks)? {
         let mut out = text.to_owned();
         out.replace_range(start..end, &new);
         return Ok(out);
@@ -67,11 +59,10 @@ pub fn set_block(text: &str, body: &str) -> Result<String, String> {
     })
 }
 
-/// Takes the block out. If it ran to the end of the file, the blank line
-/// [`set_block`] put before it goes too. Returns the new text, which is
-/// `text` itself when there is no block.
-pub fn remove_block(text: &str) -> Result<String, String> {
-    let Some((start, end)) = find(text)? else { return Ok(text.to_owned()) };
+/// @param text: the file. @param marks: its marks. @returns the text without the block, or `text` itself when there is none.
+/// If the block ran to the end of the file, the blank line [`set_block`] put before it goes too.
+pub fn remove_block(text: &str, marks: &Marks) -> Result<String, String> {
+    let Some((start, end)) = find(text, marks)? else { return Ok(text.to_owned()) };
     let nl = newline(text);
     let line_end = if text[end..].starts_with(nl) { end + nl.len() } else { end };
     let mut out = text.to_owned();
@@ -88,9 +79,9 @@ pub fn remove_block(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// Whether the file has a block.
-pub fn has_block(text: &str) -> Result<bool, String> {
-    Ok(find(text)?.is_some())
+/// @param text: the file. @param marks: its marks. @returns whether it has a block.
+pub fn has_block(text: &str, marks: &Marks) -> Result<bool, String> {
+    Ok(find(text, marks)?.is_some())
 }
 
 #[cfg(test)]
@@ -99,11 +90,12 @@ mod tests {
 
     const BODY: &str = "Use lajush.\nIt is fast.";
 
+    /// @param text: a file. @returns it with the block, once taking it out has given the file back.
     fn round_trip(text: &str) -> String {
-        let with = set_block(text, BODY).unwrap();
-        assert!(has_block(&with).unwrap(), "{with:?}");
-        assert_eq!(set_block(&with, BODY).unwrap(), with, "a second time changes nothing");
-        assert_eq!(remove_block(&with).unwrap(), text, "taking it out gives back the text\nwith: {with:?}");
+        let with = set_block(text, &MARKDOWN, BODY).unwrap();
+        assert!(has_block(&with, &MARKDOWN).unwrap(), "{with:?}");
+        assert_eq!(set_block(&with, &MARKDOWN, BODY).unwrap(), with, "a second time changes nothing");
+        assert_eq!(remove_block(&with, &MARKDOWN).unwrap(), text, "taking it out gives back the text\nwith: {with:?}");
         with
     }
 
@@ -120,11 +112,19 @@ mod tests {
     #[test]
     fn replaces_a_block_with_other_text_and_keeps_what_is_around_it() {
         let text = "a\n<!-- lajush:start -->\nold\n<!-- lajush:end -->\nb\n";
-        let with = set_block(text, BODY).unwrap();
+        let with = set_block(text, &MARKDOWN, BODY).unwrap();
         assert_eq!(with, "a\n<!-- lajush:start -->\nUse lajush.\nIt is fast.\n<!-- lajush:end -->\nb\n");
-        assert_eq!(remove_block(&with).unwrap(), "a\nb\n");
-        assert_eq!(remove_block("no block\n").unwrap(), "no block\n");
-        assert!(!has_block("no block\n").unwrap());
+        assert_eq!(remove_block(&with, &MARKDOWN).unwrap(), "a\nb\n");
+        assert_eq!(remove_block("no block\n", &MARKDOWN).unwrap(), "no block\n");
+        assert!(!has_block("no block\n", &MARKDOWN).unwrap());
+    }
+
+    #[test]
+    fn marks_a_toml_file_with_comments() {
+        let with = set_block("a = 1\n", &TOML, "b = 2").unwrap();
+        assert_eq!(with, "a = 1\n\n# lajush:start\nb = 2\n# lajush:end\n");
+        assert!(has_block(&with, &TOML).unwrap() && !has_block(&with, &MARKDOWN).unwrap());
+        assert_eq!(remove_block(&with, &TOML).unwrap(), "a = 1\n");
     }
 
     #[test]
@@ -134,8 +134,8 @@ mod tests {
             "<!-- lajush:end -->\n<!-- lajush:start -->\n",
             "<!-- lajush:start -->\n<!-- lajush:end -->\n<!-- lajush:start -->\n<!-- lajush:end -->\n",
         ] {
-            assert!(set_block(bad, BODY).is_err(), "{bad:?}");
-            assert!(remove_block(bad).is_err(), "{bad:?}");
+            assert!(set_block(bad, &MARKDOWN, BODY).is_err(), "{bad:?}");
+            assert!(remove_block(bad, &MARKDOWN).is_err(), "{bad:?}");
         }
     }
 }

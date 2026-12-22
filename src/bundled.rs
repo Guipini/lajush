@@ -40,8 +40,9 @@
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{self, CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
+use brush_core::results::ExecutionSpawnResult;
 use brush_core::{ExecutionExitCode, ExecutionResult};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::sync::OnceLock;
@@ -58,19 +59,27 @@ pub fn registry() -> &'static HashMap<String, BundledFn> {
     REGISTRY.get_or_init(brush_coreutils_builtins::bundled_commands)
 }
 
-/// Bundled names the shell should take over (all but [`NATIVE_NAMES`]).
-pub fn shim_names() -> impl Iterator<Item = &'static String> {
-    registry().keys().filter(|n| !NATIVE_NAMES.contains(&n.as_str()))
+/// The bundled commands the shell runs, each in a process of its own: all but [`NATIVE_NAMES`] and those it has a version of.
+/// @param taken: whether the shell has its own version of a command, the same for every shell.
+pub fn shim_names(taken: impl Fn(&str) -> bool) -> &'static HashSet<&'static str> {
+    SHIMS.get_or_init(|| registry().keys().map(String::as_str).filter(|name| !NATIVE_NAMES.contains(name) && !taken(name)).collect())
 }
+
+/// Whether the shell starts lajush again for this command, so that it runs in a process of its own. @param name: the command.
+pub(crate) fn is_shim(name: &str) -> bool {
+    crate::bash_cli::SHELL_NAMES.contains(&name) || SHIMS.get().is_some_and(|names| names.contains(name))
+}
+
+/// What [`shim_names`] found.
+static SHIMS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 
 /// Whether [`dispatch`] runs `name` as a bundled command.
 pub fn is_bundled(name: &str) -> bool {
     !crate::SUBCOMMANDS.contains(&name) && registry().contains_key(name)
 }
 
-/// If the first of `args` (argv without argv\[0\]) names a bundled command and
-/// is not one of [`crate::SUBCOMMANDS`], runs it with `args` as its argv and
-/// returns its exit code; otherwise returns `None`.
+/// If the first of `args` (argv without argv\[0\]) names a bundled command and is not one of [`crate::SUBCOMMANDS`], runs it with `args` as its argv and returns its exit code; otherwise returns `None`.
+/// @param args: the process's arguments.
 pub fn dispatch(args: &[OsString]) -> Option<i32> {
     let name = args.first()?.to_str()?;
     if !is_bundled(name) {
@@ -82,7 +91,36 @@ pub fn dispatch(args: &[OsString]) -> Option<i32> {
     if name == "cp" && args.iter().any(|a| a.eq_ignore_ascii_case("NUL")) {
         return Some(quiet_broken_pipe(name, || cp_with_null(*func, args)));
     }
-    Some(quiet_broken_pipe(name, || func(args.to_vec())))
+    let mut args = args.to_vec();
+    if name == "touch" && touches_links_now(&args) {
+        args.push("--date=now".into());
+    }
+    Some(quiet_broken_pipe(name, || func(args)))
+}
+
+/// Whether these arguments of `touch` give links themselves the present time. uutils would write its mark for "now" there as if it were a time (in 1970).
+/// @param args: `touch`'s arguments.
+fn touches_links_now(args: &[OsString]) -> bool {
+    let mut links = false;
+    let mut value = false;
+    for arg in args.iter().skip(1).map(|a| a.to_string_lossy()).take_while(|a| a != "--") {
+        if std::mem::take(&mut value) {
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if ["d", "r"].iter().any(|first| long.starts_with(first)) {
+                return false;
+            }
+            links |= long.starts_with("no-d");
+        } else if let Some(short) = arg.strip_prefix('-') {
+            if short.contains(['d', 'r', 't']) {
+                return false;
+            }
+            links |= short.contains('h');
+        }
+        value = arg == "--time";
+    }
+    links
 }
 
 /// Runs a bundled command as a GNU program runs when its reader goes away
@@ -278,8 +316,8 @@ impl<SE: ShellExtensions> Builtin<SE> for Shim {
     }
 }
 
-/// Runs the bundled command named `context.command_name` with `args` by
-/// relaunching this binary; returns its status.
+/// Runs a bundled command by starting this binary again; returns its status.
+/// @param context: the running command, whose name says which. @param args: its arguments.
 async fn relaunch<SE: ShellExtensions>(
     context: ExecutionContext<'_, SE>,
     args: Vec<CommandArg>,
@@ -311,7 +349,10 @@ async fn relaunch<SE: ShellExtensions>(
     {
         cmd.argv0 = Some(name);
     }
-    Ok(cmd.execute().await?.wait().await?.into())
+    match cmd.execute().await? {
+        ExecutionSpawnResult::StartedProcess(child) => crate::launch::wait(child).await,
+        other => Ok(other.wait().await?.into()),
+    }
 }
 
 #[cfg(test)]
@@ -331,6 +372,20 @@ mod tests {
         assert_eq!(given("cp", "/cd/x"), "/cd/x");
         assert_eq!(given("cp", "dir/f"), "dir/f");
         assert_eq!(given("cp", "-r"), "-r");
+    }
+
+    #[test]
+    fn a_link_touched_without_a_time_is_told_apart() {
+        // @param line: `touch`'s arguments.
+        let now = |line: &str| touches_links_now(&line.split(' ').map(OsString::from).collect::<Vec<_>>());
+        for line in
+            ["touch -h l", "touch -cmh l", "touch l --no-dereference", "touch --no-deref l", "touch -h --time atime l", "touch -h -- -d"]
+        {
+            assert!(now(line), "{line}");
+        }
+        for line in ["touch f", "touch -c f", "touch -hd 2020-01-01 l", "touch -h --date=now l", "touch -h --ref f l", "touch -- -h"] {
+            assert!(!now(line), "{line}");
+        }
     }
 
     #[test]
@@ -355,7 +410,7 @@ mod tests {
     fn native_names_are_not_bundled_or_shimmed() {
         for n in NATIVE_NAMES {
             assert!(!registry().contains_key(*n), "{n} is bundled again; the native program owns it");
-            assert!(!shim_names().any(|s| s == n));
+            assert!(!is_shim(n));
             assert!(!is_bundled(n));
         }
     }

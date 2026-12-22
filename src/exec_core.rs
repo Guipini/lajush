@@ -17,14 +17,15 @@
 
 use std::fs::File;
 use std::io::{PipeReader, PipeWriter, Read};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use brush_core::openfiles::{OpenFile, OpenFiles};
 
 use crate::engine::Shell;
+use crate::pipe_reader::{Waker, available};
 use crate::session::Stream;
 
 /// Where a command's output bytes go, as they come: the request id (the
@@ -173,25 +174,21 @@ pub async fn run_one(
         [(OpenFiles::STDIN_FD, input), (OpenFiles::STDOUT_FD, OpenFile::from(out_w)), (OpenFiles::STDERR_FD, OpenFile::from(err_w))]
             .into_iter(),
     );
-    let (closed_tx, closed) = channel();
-    readers.read(Job { pipe: out_r, id, stdout: true, closed: closed_tx.clone() });
-    readers.read(Job { pipe: err_r, id, stdout: false, closed: closed_tx });
+    let (tell, told) = channel();
+    let lines = [Arc::new(Line::default()), Arc::new(Line::default())];
+    readers.read(Job { pipe: out_r, id, stdout: true, tell: tell.clone(), line: lines[0].clone() });
+    readers.read(Job { pipe: err_r, id, stdout: false, tell, line: lines[1].clone() });
 
-    let params = shell.default_exec_params();
     let command = crate::winpath::normalize(command);
-    let (exit, note) = match shell.run_string(command.as_ref(), &brush_core::SourceInfo::default(), &params).await {
+    let (exit, note) = match shell.run_dash_c_command(command.as_ref()).await {
         Ok(result) => (u8::from(result.exit_code), None),
         Err(e) => (2, Some(format!("lajush: {e}\n"))),
     };
     // Drop this command's ends of the pipes so the readers can see them close.
-    drop(params);
     drop(shell);
 
-    let deadline = Instant::now() + drain;
-    let mut pipes_closed = 0;
-    while pipes_closed < 2 && closed.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok() {
-        pipes_closed += 1;
-    }
+    let mut pipes = Pipes { told, closed: [false; 2], caught_up: [false; 2] };
+    pipes.wait(Instant::now() + drain);
     // The drain wait collects only close signals already delivered. A
     // reader that has finished reading but has not yet been scheduled to
     // send its signal looks, at this instant, like a pipe still held open —
@@ -201,24 +198,23 @@ pub async fn run_one(
     // bounded grace to deliver their signals, then re-sample: a reader that
     // only needs scheduling is not background work, and real background
     // work holds the pipe far longer than this grace.
-    if pipes_closed < 2 {
-        let grace = Instant::now() + READER_GRACE;
-        while pipes_closed < 2 && closed.recv_timeout(grace.saturating_duration_since(Instant::now())).is_ok() {
-            pipes_closed += 1;
-        }
+    if !pipes.all_closed() {
+        pipes.wait(Instant::now() + READER_GRACE);
     }
     // A pipe still open after the drain time with nothing else running that
     // could hold it only has a late reader: wait for that reader. A handle
     // held outside this process's job is not seen here; the caller's call
     // deadline ends that wait.
-    if pipes_closed < 2 && !others_running(&others, spawner) {
-        while pipes_closed < 2 && closed.recv().is_ok() {
-            pipes_closed += 1;
+    if !pipes.all_closed() {
+        if others_running(&others, spawner) {
+            pipes.catch_up(&lines);
+        } else {
+            while !pipes.all_closed() && pipes.hear(None) {}
         }
     }
     let background =
         u32::try_from(background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), spawner)).unwrap_or(u32::MAX);
-    CoreOutcome { exit, pipes_closed: pipes_closed == 2, background, note }
+    CoreOutcome { exit, pipes_closed: pipes.all_closed(), background, note }
 }
 
 /// One pipe to read to its end for request `id`.
@@ -226,7 +222,78 @@ struct Job {
     pipe: PipeReader,
     id: u64,
     stdout: bool,
-    closed: Sender<()>,
+    tell: Sender<Told>,
+    line: Arc<Line>,
+}
+
+/// What a reader says of its pipe (`stdout` or not).
+enum Told {
+    /// It is closed, and all it held is delivered.
+    Closed { stdout: bool },
+    /// All it held when the command asked is delivered.
+    CaughtUp { stdout: bool },
+}
+
+/// How a command reaches the thread reading one of its pipes.
+#[derive(Default)]
+struct Line {
+    /// Asks for [`Told::CaughtUp`].
+    asked: AtomicBool,
+    /// The thread's, once it has taken the job.
+    waker: OnceLock<Arc<Waker>>,
+}
+
+/// How often a reader that has not answered is woken again.
+const ASK_AGAIN: Duration = Duration::from_millis(5);
+
+/// What the readers of a command's two pipes (output, errors) have said.
+struct Pipes {
+    told: Receiver<Told>,
+    closed: [bool; 2],
+    caught_up: [bool; 2],
+}
+
+impl Pipes {
+    fn all_closed(&self) -> bool {
+        self.closed == [true; 2]
+    }
+
+    /// Takes the next thing said; false when there was none.
+    /// @param until: when to give up, if ever.
+    fn hear(&mut self, until: Option<Instant>) -> bool {
+        let told = match until {
+            Some(until) => self.told.recv_timeout(until.saturating_duration_since(Instant::now())),
+            None => self.told.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match told {
+            Ok(Told::Closed { stdout }) => self.closed[usize::from(!stdout)] = true,
+            Ok(Told::CaughtUp { stdout }) => self.caught_up[usize::from(!stdout)] = true,
+            Err(_) => return false,
+        }
+        true
+    }
+
+    /// Waits for both pipes to close.
+    /// @param until: when to give up.
+    fn wait(&mut self, until: Instant) {
+        while !self.all_closed() && self.hear(Some(until)) {}
+    }
+
+    /// Waits until what a pipe still held open has in it, written before the command ended, is delivered.
+    /// @param lines: the way to each pipe's reader.
+    fn catch_up(&mut self, lines: &[Arc<Line>; 2]) {
+        for line in lines {
+            line.asked.store(true, Ordering::SeqCst);
+        }
+        while (0..2).any(|i| !self.closed[i] && !self.caught_up[i]) {
+            for line in lines {
+                if let Some(waker) = line.waker.get().filter(|_| line.asked.load(Ordering::SeqCst)) {
+                    waker.wake();
+                }
+            }
+            self.hear(Some(Instant::now() + ASK_AGAIN));
+        }
+    }
 }
 
 /// Long-lived threads that read output pipes.
@@ -266,9 +333,8 @@ impl Readers {
         readers
     }
 
-    /// Starts one reader thread. `count_idle` is for a thread started
-    /// ahead of any job: it joins the idle count a `read` reserves from.
-    /// A thread started by `read` itself is already reserved by that job.
+    /// Starts one reader thread.
+    /// @param count_idle: it starts ahead of any job, and joins the idle count a `read` reserves from.
     fn spawn_thread(&self, count_idle: bool) {
         if count_idle {
             self.idle.fetch_add(1, Ordering::AcqRel);
@@ -278,6 +344,7 @@ impl Readers {
         std::thread::Builder::new()
             .name("lajush-reader".into())
             .spawn(move || {
+                let waker = Arc::new(Waker::new().expect("reader thread's waker"));
                 let mut buf = vec![0; chunk];
                 loop {
                     let job = match queue.lock() {
@@ -285,7 +352,7 @@ impl Readers {
                         Err(_) => return,
                     };
                     let Ok(Some(job)) = job else { return };
-                    let closed = read_to_end(job, &sink, &mut buf);
+                    let (tell, stdout) = read_to_end(job, &waker, &sink, &mut buf);
                     // Account before reporting the pipe closed: the
                     // next command starts on that report, and if this
                     // thread is not counted idle yet its `read` spawns
@@ -295,7 +362,7 @@ impl Readers {
                     // the soak now the shell is in the core.
                     busy.fetch_sub(1, Ordering::AcqRel);
                     idle.fetch_add(1, Ordering::AcqRel);
-                    let _ = closed.send(());
+                    let _ = tell.send(Told::Closed { stdout });
                 }
             })
             .expect("reader thread");
@@ -334,17 +401,68 @@ impl Drop for Readers {
     }
 }
 
-/// Sends what arrives on the job's pipe as chunks, then reports the pipe
-/// closed. A chunk is sent before the close is reported, so every chunk is
-/// ahead of the outcome the command returns after seeing the close.
-fn read_to_end(mut job: Job, sink: &Sink, buf: &mut [u8]) -> Sender<()> {
-    loop {
-        let n = match job.pipe.read(buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        sink(job.id, if job.stdout { Stream::Stdout } else { Stream::Stderr }, &buf[..n]);
+/// Sends what arrives on the job's pipe until it closes, each chunk before anything is told; returns whom to tell.
+/// @param job: the pipe. @param waker: this thread's. @param sink: takes the chunks. @param buf: holds one chunk.
+fn read_to_end(mut job: Job, waker: &Arc<Waker>, sink: &Sink, buf: &mut [u8]) -> (Sender<Told>, bool) {
+    let stdout = job.stdout;
+    let stream = || if stdout { Stream::Stdout } else { Stream::Stderr };
+    let _ = job.line.waker.set(waker.clone());
+    'open: loop {
+        if job.line.asked.swap(false, Ordering::SeqCst) {
+            let mut left = available(&job.pipe);
+            while left > 0 {
+                let most = left.min(buf.len());
+                match job.pipe.read(&mut buf[..most]) {
+                    Ok(0) | Err(_) => break 'open,
+                    Ok(n) => {
+                        sink(job.id, stream(), &buf[..n]);
+                        left -= n;
+                    }
+                }
+            }
+            let _ = job.tell.send(Told::CaughtUp { stdout });
+        }
+        match waker.read(&mut job.pipe, buf) {
+            Ok(None) => {}
+            Ok(Some(0)) | Err(_) => break,
+            Ok(Some(n)) => sink(job.id, stream(), &buf[..n]),
+        }
     }
-    drop(job.pipe);
-    job.closed
+    (job.tell, stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Call, Others, Prepared, Readers, run_one};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The readers here are far slower than the drain wait and its grace, as
+    /// one that is not scheduled in time is.
+    #[test]
+    fn output_written_before_the_command_ended_is_ahead_of_its_outcome() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().worker_threads(2).build().unwrap();
+        let spawner = crate::spawner::ShellTaskSpawner::default();
+        let shell = runtime.block_on(crate::engine::new_shell_with_spawner(spawner.clone())).unwrap();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink_got = got.clone();
+        // @param bytes: a chunk.
+        let sink: super::Sink = Arc::new(move |_, _, bytes| {
+            std::thread::sleep(Duration::from_millis(200));
+            sink_got.lock().unwrap().extend_from_slice(bytes);
+        });
+        let readers = Readers::new(sink, 4, "test");
+        let done = std::env::temp_dir().join(format!("lajush_exec_core_{}", std::process::id()));
+        let _ = std::fs::remove_file(&done);
+        let command = format!("until [ -e '{}' ]; do :; done & echo 0123456789; echo oops >&2", done.display());
+        let call = Call { id: 1, cwd: None, command: &command, others: Others::Check(&|| true) };
+        let outcome = runtime.block_on(run_one(Prepared::with_shell(shell, None), Duration::ZERO, &readers, &spawner, call));
+        let mut text = got.lock().unwrap().clone();
+        text.sort_unstable();
+        assert_eq!(String::from_utf8(text).unwrap(), "\n\n0123456789oops");
+        assert!((outcome.exit, outcome.pipes_closed) == (0, false) && outcome.background > 0);
+        std::fs::write(&done, "").unwrap();
+        drop(runtime);
+        let _ = std::fs::remove_file(&done);
+    }
 }

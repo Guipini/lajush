@@ -2,6 +2,7 @@
 //! Windows and Linux.
 
 pub mod awk;
+pub(crate) mod background;
 pub(crate) mod backtrack;
 pub mod bash_cli;
 pub mod builtin_io;
@@ -9,6 +10,7 @@ pub mod bundled;
 pub mod cache;
 pub mod cat;
 pub(crate) mod cfmt;
+#[cfg(windows)]
 pub mod chmod;
 pub mod cli;
 pub mod cmp;
@@ -42,10 +44,11 @@ pub mod job;
 #[cfg(unix)]
 #[path = "job_unix.rs"]
 pub mod job;
+pub(crate) mod jobs;
 pub mod jq;
 pub mod jsonc;
-#[cfg(windows)]
 pub mod kill;
+pub(crate) mod launch;
 pub mod layout;
 pub(crate) mod ldouble;
 pub mod ls;
@@ -55,6 +58,7 @@ pub mod outline;
 pub mod output;
 pub mod patch;
 pub mod pathname;
+pub(crate) mod pcre;
 pub mod peek;
 #[cfg(windows)]
 pub mod pgrep;
@@ -63,6 +67,7 @@ pub mod pipe;
 #[cfg(unix)]
 #[path = "pipe_unix.rs"]
 pub mod pipe;
+pub(crate) mod pipe_reader;
 pub(crate) mod popen;
 pub(crate) mod posix_match;
 pub(crate) mod program;
@@ -84,7 +89,9 @@ pub mod spawner;
 pub mod stamp;
 pub mod startup_trace;
 pub mod stat;
+mod stop;
 pub mod strings;
+pub(crate) mod system;
 pub mod tail;
 pub mod tar;
 pub mod timeout;
@@ -97,6 +104,7 @@ pub mod unzip;
 pub mod update;
 pub mod usage;
 pub(crate) mod utf8;
+mod walk;
 pub mod wc;
 pub mod websearch;
 pub mod which;
@@ -104,7 +112,6 @@ pub mod winpath;
 pub mod worker;
 pub mod xargs;
 pub mod xxd;
-pub(crate) mod yaml;
 pub mod zip;
 
 /// Every first argument the `lajush` CLI accepts as its own. A bundled command

@@ -247,7 +247,9 @@ fn decode_rc(bytes: &[u8]) -> Rc<str> {
 }
 
 impl Reader {
-    fn new(src: Box<dyn Read>) -> Reader {
+    /// @param src: the input.
+    fn new(src: impl Read + 'static) -> Reader {
+        let src = Box::new(crate::stop::Watched(src));
         Reader { src, buf: Vec::new(), pos: 0, eof: false, last_rt: (Vec::new(), Rc::from("")) }
     }
 
@@ -1962,7 +1964,9 @@ impl<'p> Interp<'p> {
         Ok(())
     }
 
+    /// @param s: the statement.
     fn exec(&mut self, s: &Stmt) -> R<()> {
+        crate::stop::turn();
         self.at = Some(s.at);
         match &s.kind {
             StmtKind::Expr(e) => {
@@ -3432,7 +3436,7 @@ impl<'p> Interp<'p> {
                 self.main = Some(Main::Stdin);
                 Opened::Yes
             } else if let Some(file) = (self.host.device)(&arg) {
-                self.main = Some(Main::File(Reader::new(Box::new(file))));
+                self.main = Some(Main::File(Reader::new(file)));
                 Opened::Yes
             } else {
                 let path = (self.host.path)(&arg);
@@ -3441,7 +3445,7 @@ impl<'p> Interp<'p> {
                 } else {
                     match File::open(&path) {
                         Ok(f) => {
-                            self.main = Some(Main::File(Reader::new(Box::new(f))));
+                            self.main = Some(Main::File(Reader::new(f)));
                             Opened::Yes
                         }
                         Err(e) => Opened::Failed(e),
@@ -3507,6 +3511,7 @@ impl<'p> Interp<'p> {
         }
     }
 
+    /// `getline`: 1, 0 at the end, or -1. @param source: what it reads. @param target: gets the record; `$0` where there is none.
     fn getline(&mut self, source: &Source, target: Option<&Expr>) -> R<Value> {
         let place = match target {
             Some(t) => Some(self.place(t)?),
@@ -3552,19 +3557,16 @@ impl<'p> Interp<'p> {
                                 Input { reader: None, status: 0, command: false, failed: false }
                             } else if command {
                                 match (self.host.exec)(&name, None, true) {
-                                    Ok((status, out)) => Input {
-                                        reader: Some(Reader::new(Box::new(io::Cursor::new(out)))),
-                                        status,
-                                        command: true,
-                                        failed: false,
-                                    },
+                                    Ok((status, out)) => {
+                                        Input { reader: Some(Reader::new(io::Cursor::new(out))), status, command: true, failed: false }
+                                    }
                                     Err(message) => {
                                         self.set_errno(&message, None);
                                         return Ok(Value::Num(-1.0));
                                     }
                                 }
                             } else if let Some(file) = (self.host.device)(&name) {
-                                Input { reader: Some(Reader::new(Box::new(file))), status: 0, command: false, failed: false }
+                                Input { reader: Some(Reader::new(file)), status: 0, command: false, failed: false }
                             } else {
                                 let path = (self.host.path)(&name);
                                 if path.is_dir() {
@@ -3572,7 +3574,7 @@ impl<'p> Interp<'p> {
                                     return Ok(Value::Num(-1.0));
                                 }
                                 match File::open(&path) {
-                                    Ok(f) => Input { reader: Some(Reader::new(Box::new(f))), status: 0, command: false, failed: false },
+                                    Ok(f) => Input { reader: Some(Reader::new(f)), status: 0, command: false, failed: false },
                                     Err(e) => {
                                         self.set_errno_error(&e);
                                         return Ok(Value::Num(-1.0));

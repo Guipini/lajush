@@ -12,7 +12,7 @@
 pub(crate) struct Spec {
     /// Short options that take no value.
     pub flags: &'static str,
-    /// Short options that take a value.
+    /// Short options that take a value; two colons after one say it is optional: given only in the same argument (`-i{}`).
     pub valued: &'static str,
     /// Long options: name, and whether it takes a value; in the order of the
     /// GNU tool's `long_options`, which ambiguity errors list them in.
@@ -186,9 +186,13 @@ fn scan_into(
         } else {
             let cluster = &arg[1..];
             for (at, c) in cluster.char_indices() {
-                if spec.valued.contains(c) {
+                let valued = spec.valued.split_once(c).filter(|_| c != ':');
+                if let Some((_, after)) = valued {
                     let attached = &cluster[at + c.len_utf8()..];
-                    let value = if attached.is_empty() {
+                    let value = if attached.is_empty() && after.starts_with("::") {
+                        items.push(Item::Short(c, None));
+                        break;
+                    } else if attached.is_empty() {
                         let Some(v) = args.get(i) else {
                             return Err(format!("option requires an argument -- '{c}'"));
                         };

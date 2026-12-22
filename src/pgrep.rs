@@ -17,7 +17,8 @@ use std::io::Write;
 
 use regex_automata::meta::Regex;
 
-use crate::tool::{Io, tool};
+use crate::kill::number;
+use crate::tool::{Io, tool, unknown_option};
 
 tool!(Pgrep, "pgrep", "list processes by name", run_pgrep);
 tool!(Pkill, "pkill", "end processes by name", run_pkill);
@@ -35,7 +36,7 @@ struct Options {
     full: bool,
     quiet: bool,
     parents: Vec<u32>,
-    signal: Option<usize>,
+    signal: Option<i32>,
     patterns: Vec<String>,
 }
 
@@ -48,10 +49,8 @@ fn short_name(name: &str) -> &str {
     }
 }
 
-fn signal_of(text: &str) -> Option<usize> {
-    crate::kill::signal_number(text)
-}
-
+/// Reads the options; `Err` says what is wrong with them.
+/// @param args: the command line. @param killall: whether it is `killall`.
 fn parse(args: &[&str], killall: bool) -> Result<Options, String> {
     let mut o = Options::default();
     let mut i = 0;
@@ -81,17 +80,17 @@ fn parse(args: &[&str], killall: bool) -> Result<Options, String> {
             }
             "-s" | "--signal" => {
                 let v = value()?;
-                o.signal = Some(signal_of(&v).ok_or_else(|| format!("unknown signal name {v}"))?);
+                o.signal = Some(number(&v).ok_or_else(|| format!("unknown signal name {v}"))?);
             }
             "--" => {
                 o.patterns.extend(args[i..].iter().map(|s| (*s).to_owned()));
                 break;
             }
-            _ if a.starts_with('-') && a.len() > 1 => match signal_of(&a[1..]) {
+            _ if a.starts_with('-') && a.len() > 1 => match number(&a[1..]) {
                 Some(n) if killall || a[1..].chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => {
                     o.signal = Some(n);
                 }
-                _ => return Err(format!("invalid option -- '{}'", a.trim_start_matches('-'))),
+                _ => return Err(unknown_option(a, "")),
             },
             _ => o.patterns.push(a.to_owned()),
         }
@@ -157,6 +156,7 @@ fn run_killall(io: &mut Io, args: &[&str]) -> u8 {
     run(io, args, "killall")
 }
 
+/// Lists processes or signals them; returns the status. @param io: what is written to. @param args: the arguments. @param tool: which command it is.
 fn run(io: &mut Io, args: &[&str], tool: &str) -> u8 {
     let killall = tool == "killall";
     let o = match parse(args, killall) {
@@ -194,7 +194,8 @@ fn run(io: &mut Io, args: &[&str], tool: &str) -> u8 {
     let code = u32::try_from(128 + signal).unwrap_or(143);
     let mut ended = 0;
     for (pid, name) in &found {
-        match crate::job::terminate_process(*pid, code) {
+        let done = if signal == 0 { Ok(()) } else { crate::job::terminate_process(*pid, code) };
+        match done {
             Ok(()) => ended += 1,
             Err(e) => io.complain(tool, &format!("killing pid {pid} ({name}) failed: {}", crate::builtin_io::os_error_text(&e))),
         }

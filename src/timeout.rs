@@ -500,8 +500,8 @@ fn job_name() -> String {
     format!("Local\\lajush-timeout-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Runs the plan's command in a new lajush process and watches it; returns
-/// `timeout`'s status.
+/// Runs the command in a new lajush process and watches it; returns `timeout`'s status.
+/// @param context: the running command. @param plan: the command and its limits.
 async fn run<SE: ShellExtensions>(context: ExecutionContext<'_, SE>, plan: &Plan) -> u8 {
     let mut stderr = context.stderr();
     let fail = |stderr: &mut dyn Write, what: String| {
@@ -513,9 +513,10 @@ async fn run<SE: ShellExtensions>(context: ExecutionContext<'_, SE>, plan: &Plan
     };
     let name = job_name();
     let job = match Job::named(&name) {
-        Ok(job) => job,
+        Ok(job) => std::sync::Arc::new(job),
         Err(e) => return fail(&mut stderr, format!("cannot make a job: {e}")),
     };
+    crate::background::timed(&job);
     // args[0] is dropped by the external-command path.
     let args = [String::new(), SUBCOMMAND.to_string(), name.clone(), command_line(&plan.command)].map(CommandArg::String);
     let mut cmd = commands::SimpleCommand::new(

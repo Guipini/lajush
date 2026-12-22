@@ -8,6 +8,11 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use brush_core::{ShellValue, ShellVariable, rawbytes};
 
+use crate::stop::Here;
+
+/// Why a command has no status: its thread is gone, or it was told to stop.
+const STOPPED: &str = "the command's thread stopped";
+
 /// Runs `command`, as GNU's `popen` runs it through `/bin/sh`: in a new
 /// shell (here a lajush shell on a thread of its own) that gets only
 /// `shell`'s exported variables and working directory, reads nothing, and
@@ -21,9 +26,8 @@ pub(crate) fn run_command<SE: ShellExtensions>(
     run(shell, &rawbytes::decode(command), None, None, stderr).map(|(_, out)| out)
 }
 
-/// Runs `command` in a new shell as [`run_command`] does, reading `stdin`
-/// (nothing when `None`) and writing to `stdout`, or, when that is `None`,
-/// into the returned bytes. Returns its status and those bytes.
+/// Runs a command as [`run_command`] does; returns its status, and its output when `stdout` is `None`. @param shell: whose variables and folder it gets;
+/// @param command: the command; @param stdin: its input; @param stdout: where its output goes; @param stderr: where its errors go.
 pub(crate) fn run<SE: ShellExtensions>(
     shell: &brush_core::Shell<SE>,
     command: &str,
@@ -42,7 +46,8 @@ pub(crate) fn run<SE: ShellExtensions>(
         Some(out) => Stdout::File(out),
         None => Stdout::Capture,
     };
-    std::thread::scope(|scope| {
+    let here = Here::now();
+    let done = std::thread::scope(|scope| {
         scope
             .spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -50,13 +55,18 @@ pub(crate) fn run<SE: ShellExtensions>(
                     .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
                     .build()
                     .map_err(|e| e.to_string())?;
-                let result = runtime.block_on(run_in_new_shell(vars, cwd, Streams { stdin, stdout, stderr }, command));
-                crate::spawner::shutdown_runtime(runtime);
+                let spawner = crate::spawner::ShellTaskSpawner::within(&here);
+                let streams = Streams { stdin, stdout, stderr };
+                let whole = run_in_new_shell(vars, cwd, streams, command, spawner.clone());
+                let result = here.run(whole, |whole| runtime.block_on(whole)).unwrap_or_else(|| Err(STOPPED.into()));
+                crate::spawner::finish_in_background(runtime, spawner);
                 result
             })
             .join()
-            .unwrap_or_else(|_| Err("the command's thread stopped".into()))
-    })
+            .unwrap_or_else(|_| Err(STOPPED.into()))
+    });
+    crate::stop::check();
+    done
 }
 
 /// A command started by [`spawn`], still running: what awk writes to
@@ -69,19 +79,8 @@ pub(crate) struct PipeChild {
     pub(crate) join: std::thread::JoinHandle<Result<u8, String>>,
 }
 
-/// Starts `command` in a new shell as [`run`] does, but returns at
-/// once with the write end of its standard input: awk's output pipe
-/// streams (#15), so the command's side effects happen while the
-/// pipe is open, its input is never gathered, and a write to a
-/// reader that has exited fails where the print stands. The
-/// exported variables and working directory are the shell's as they
-/// stand now, at the open. Its standard output goes to `stdout`, or
-/// is drained and discarded in bounded pieces when that is `None`
-/// (the descriptor is closed; nobody can read it, and gathering it
-/// would grow with the command's output), and its errors to
-/// `stderr`. Only making the pipe or the thread can fail here; a
-/// command the shell cannot run is the child's own status, read
-/// from the join.
+/// Starts a command as [`run`] does and returns the write end of its input at once; its own failures are its status, read from the join. @param shell: whose
+/// variables and folder it gets; @param command: the command; @param stdout: where its output goes, discarded when `None`; @param stderr: where its errors go.
 pub(crate) fn spawn<SE: ShellExtensions>(
     shell: &brush_core::Shell<SE>,
     command: &str,
@@ -95,6 +94,7 @@ pub(crate) fn spawn<SE: ShellExtensions>(
         Some(out) => Stdout::File(out),
         None => Stdout::Discard,
     };
+    let here = Here::now();
     let join = std::thread::Builder::new()
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -103,8 +103,10 @@ pub(crate) fn spawn<SE: ShellExtensions>(
                 .build()
                 .map_err(|e| e.to_string())?;
             let streams = Streams { stdin: Stdin::Pipe(reader), stdout, stderr };
-            let result = runtime.block_on(run_in_new_shell(vars, cwd, streams, command)).map(|(status, _)| status);
-            crate::spawner::shutdown_runtime(runtime);
+            let spawner = crate::spawner::ShellTaskSpawner::within(&here);
+            let whole = run_in_new_shell(vars, cwd, streams, command, spawner.clone());
+            let result = here.run(whole, |whole| runtime.block_on(whole)).unwrap_or_else(|| Err(STOPPED.into())).map(|(status, _)| status);
+            crate::spawner::finish_in_background(runtime, spawner);
             result
         })
         .map_err(|e| crate::builtin_io::os_error_text(&e))?;
@@ -154,9 +156,16 @@ struct Streams {
     stderr: Option<OpenFile>,
 }
 
-/// The body of [`run`] and [`spawn`], on its own thread and runtime.
-async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: Streams, command: String) -> Result<(u8, Vec<u8>), String> {
-    let mut shell = crate::engine::new_shell().await.map_err(|e| e.to_string())?;
+/// The body of [`run`] and [`spawn`], on its own thread and runtime; returns the status and the captured output.
+/// @param vars: its whole environment; @param cwd: working directory; @param streams: its standard streams; @param command: what `sh -c` would run; @param spawner: admits its tasks.
+async fn run_in_new_shell(
+    vars: Vec<(String, String)>,
+    cwd: PathBuf,
+    streams: Streams,
+    command: String,
+    spawner: crate::spawner::ShellTaskSpawner,
+) -> Result<(u8, Vec<u8>), String> {
+    let mut shell = crate::engine::new_shell_with_spawner(spawner).await.map_err(|e| e.to_string())?;
     let inherited: Vec<String> = shell.env().iter_exported().map(|(name, _)| name.clone()).collect();
     for name in inherited {
         shell.env_mut().unset(&name).map_err(|e| e.to_string())?;
@@ -207,14 +216,12 @@ async fn run_in_new_shell(vars: Vec<(String, String)>, cwd: PathBuf, streams: St
     let mut files = vec![(OpenFiles::STDIN_FD, stdin), (OpenFiles::STDOUT_FD, stdout)];
     files.extend(streams.stderr.map(|e| (OpenFiles::STDERR_FD, e)));
     shell.replace_open_files(files.into_iter());
-    let params = shell.default_exec_params();
-    let status = match shell.run_string(&command, &brush_core::SourceInfo::default(), &params).await {
+    let status = match shell.run_dash_c_command(&command).await {
         Ok(result) => result.exit_code.into(),
         Err(_) => 127,
     };
     // The pipes' last copies go with the shell, so the reader sees the end
     // and the writer stops.
-    drop(params);
     drop(shell);
     if let Some(feeder) = feeder {
         let _ = feeder.join();

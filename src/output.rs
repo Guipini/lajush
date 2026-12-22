@@ -23,6 +23,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use memchr::{memchr, memchr2, memrchr};
+
 /// Where cut output is kept whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFiles {
@@ -258,6 +260,81 @@ fn count_run_limited(bytes: &[u8], ok: fn(u8) -> bool, limit: usize) -> usize {
 /// One provider prefix: prefix, least run after it, run byte test, exact run.
 type Prefix = (&'static [u8], usize, fn(u8) -> bool, bool);
 
+/// How the tokens of known providers start.
+const PREFIXES: &[Prefix] = &[
+    (b"github_pat_", 20, alnum_underscore_byte, false),
+    (b"ghp_", 20, alnum_byte, false),
+    (b"gho_", 20, alnum_byte, false),
+    (b"ghu_", 20, alnum_byte, false),
+    (b"ghs_", 20, alnum_byte, false),
+    (b"ghr_", 20, alnum_byte, false),
+    (b"glpat-", 20, token_byte, false),
+    (b"xoxb-", 10, token_byte, false),
+    (b"xoxp-", 10, token_byte, false),
+    (b"xoxa-", 10, token_byte, false),
+    (b"xoxr-", 10, token_byte, false),
+    (b"xoxs-", 10, token_byte, false),
+    (b"sk_live_", 16, alnum_byte, false),
+    (b"rk_live_", 16, alnum_byte, false),
+    (b"sk_test_", 16, alnum_byte, false),
+    (b"rk_test_", 16, alnum_byte, false),
+    (b"sk-ant-", 20, token_byte, false),
+    (b"sk-proj-", 20, token_byte, false),
+    (b"hf_", 20, alnum_byte, false),
+    (b"npm_", 20, alnum_byte, false),
+    (b"ya29.", 20, google_byte, false),
+    (b"AKIA", 16, upper_digit_byte, true),
+    (b"ASIA", 16, upper_digit_byte, true),
+    (b"AIza", 35, token_byte, true),
+    (b"sk-", 32, alnum_byte, false),
+];
+
+/// Words before a secret, in either case.
+const WORDS: &[&[u8]] = &[b"authorization", b"bearer", b"basic"];
+
+/// Which bytes may start a secret or stand before one, by the byte itself and whether a letter or digit is before it:
+/// bit N says that one with N as its lowest five bits may follow. Zero is a byte that starts nothing there.
+static STARTS: [[u32; 2]; 256] = starts();
+
+const fn starts() -> [[u32; 2]; 256] {
+    let mut table = [[0; 2]; 256];
+    table[b'=' as usize] = [u32::MAX; 2];
+    table[b':' as usize] = [u32::MAX; 2];
+    table[b'<' as usize] = [u32::MAX; 2];
+    table[b'/' as usize] = [bit(b'/'); 2];
+    table[b'-' as usize][0] = bit(b'-');
+    let mut n = 0;
+    while n < PREFIXES.len() {
+        let prefix = PREFIXES[n].0;
+        table[prefix[0] as usize][0] |= bit(prefix[1]);
+        n += 1;
+    }
+    n = 0;
+    while n < WORDS.len() {
+        let word = WORDS[n];
+        table[word[0] as usize][0] |= bit(word[1]);
+        table[word[0].to_ascii_uppercase() as usize][0] |= bit(word[1]);
+        n += 1;
+    }
+    table
+}
+
+/// 1 for each letter and digit, to index [`STARTS`].
+static ALNUM: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut b = 0;
+    while b < table.len() {
+        table[b] = (b as u8).is_ascii_alphanumeric() as u8;
+        b += 1;
+    }
+    table
+};
+
+/// @param b: a byte. @returns the bit for it in [`STARTS`] and [`ENDS`], the same for both cases of a letter.
+const fn bit(b: u8) -> u32 {
+    1 << (b & 31)
+}
+
 /// Where the redactor is in a stream.
 #[derive(Clone, Copy, Default)]
 enum State {
@@ -452,14 +529,24 @@ pub(crate) struct Redactor {
 impl Redactor {
     /// @param bytes: the next output bytes.
     pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        if self.escape == Escape::None && memchr(0x1b, bytes).is_none() {
+            return self.feed_stripped(bytes);
+        }
         let mut stripped = Vec::with_capacity(bytes.len());
         self.strip_escapes(bytes, &mut stripped);
         self.feed_stripped(&stripped)
     }
 
     /// @param bytes: output bytes. @param stripped: bytes with escape sequences left out.
-    fn strip_escapes(&mut self, bytes: &[u8], stripped: &mut Vec<u8>) {
-        for &byte in bytes {
+    fn strip_escapes(&mut self, mut bytes: &[u8], stripped: &mut Vec<u8>) {
+        loop {
+            if self.escape == Escape::None {
+                let plain = memchr(0x1b, bytes).unwrap_or(bytes.len());
+                stripped.extend_from_slice(&bytes[..plain]);
+                bytes = &bytes[plain..];
+            }
+            let Some((&byte, rest)) = bytes.split_first() else { return };
+            bytes = rest;
             self.escape = match (self.escape, byte) {
                 (Escape::Start, b'[') => {
                     self.csi = vec![0x1b, b'['];
@@ -533,10 +620,9 @@ impl Redactor {
         if matches!(self.state, State::Normal)
             && self.escapes.is_empty()
             && self.pending.is_empty()
-            && !has_alpha(bytes)
-            && !bytes.contains(&b'-')
-            && !bytes.contains(&b'/')
-            && !bytes.contains(&b'<')
+            && !bytes
+                .chunks(1024)
+                .any(|part| part.iter().fold(false, |found, b| found | b.is_ascii_alphabetic() | matches!(b, b'-' | b'/' | b'<')))
         {
             if let Some(last) = bytes.last() {
                 self.prev = Some(*last);
@@ -662,7 +748,7 @@ impl Redactor {
         let limit = if last { self.pending.len() } else { tail_hold(&self.pending).unwrap_or(self.pending.len()) };
         let mut i = 0;
         while i < limit {
-            i = next_trigger(&self.pending, i).min(limit);
+            i = next_start(&self.pending, self.prev, i, limit);
             if i >= limit {
                 break;
             }
@@ -823,33 +909,6 @@ impl Redactor {
         if !self.loose_boundary(i) {
             return Hit::No;
         }
-        const PREFIXES: &[Prefix] = &[
-            (b"github_pat_", 20, alnum_underscore_byte, false),
-            (b"ghp_", 20, alnum_byte, false),
-            (b"gho_", 20, alnum_byte, false),
-            (b"ghu_", 20, alnum_byte, false),
-            (b"ghs_", 20, alnum_byte, false),
-            (b"ghr_", 20, alnum_byte, false),
-            (b"glpat-", 20, token_byte, false),
-            (b"xoxb-", 10, token_byte, false),
-            (b"xoxp-", 10, token_byte, false),
-            (b"xoxa-", 10, token_byte, false),
-            (b"xoxr-", 10, token_byte, false),
-            (b"xoxs-", 10, token_byte, false),
-            (b"sk_live_", 16, alnum_byte, false),
-            (b"rk_live_", 16, alnum_byte, false),
-            (b"sk_test_", 16, alnum_byte, false),
-            (b"rk_test_", 16, alnum_byte, false),
-            (b"sk-ant-", 20, token_byte, false),
-            (b"sk-proj-", 20, token_byte, false),
-            (b"hf_", 20, alnum_byte, false),
-            (b"npm_", 20, alnum_byte, false),
-            (b"ya29.", 20, google_byte, false),
-            (b"AKIA", 16, upper_digit_byte, true),
-            (b"ASIA", 16, upper_digit_byte, true),
-            (b"AIza", 35, token_byte, true),
-            (b"sk-", 32, alnum_byte, false),
-        ];
         let rest = &self.pending[i..];
         for &(prefix, min, ok, exact) in PREFIXES {
             if prefix[0] != rest[0] {
@@ -1260,6 +1319,9 @@ impl Redactor {
                 key_end -= 1;
             }
         }
+        if !ends_as_secret(&self.pending[..key_end]) {
+            return Hit::No;
+        }
         let mut key_start = key_end;
         while key_start > 0 && key_end - key_start < MAX_KEY && key_byte(self.pending[key_start - 1]) {
             key_start -= 1;
@@ -1503,26 +1565,6 @@ fn find_byte_rev(bytes: &[u8], want: u8) -> Option<usize> {
     None
 }
 
-/// @param b: one byte.
-fn is_trigger(b: u8) -> bool {
-    b == b'-'
-        || b == b'<'
-        || b == b'/'
-        || b == b'='
-        || b == b':'
-        || b == b'a'
-        || b == b'A'
-        || b == b'b'
-        || b == b'B'
-        || b == b'g'
-        || b == b'h'
-        || b == b'n'
-        || b == b'r'
-        || b == b's'
-        || b == b'x'
-        || b == b'y'
-}
-
 /// @param bytes: bytes to search; @param quote: quote byte; @param escaped: closing quote carries one backslash; @param tail: backslash run before `bytes`, capped at two; returns value end and resume offsets.
 fn find_closing(bytes: &[u8], quote: u8, escaped: bool, tail: u8) -> Option<(usize, usize)> {
     for i in 0..bytes.len() {
@@ -1660,26 +1702,18 @@ fn label_bytes(bytes: &[u8]) -> bool {
     true
 }
 
-/// @param bytes: one chunk of output.
-fn has_alpha(bytes: &[u8]) -> bool {
-    for b in bytes {
-        if b.is_ascii_alphabetic() {
-            return true;
+/// @param bytes: pending output. @param prev: the byte before it. @param from: first offset to test. @param limit: where to stop.
+/// @returns the first offset where a secret, or what stands before one, may start; else `limit`.
+fn next_start(bytes: &[u8], prev: Option<u8>, from: usize, limit: usize) -> usize {
+    let mut before = if from > 0 { Some(bytes[from - 1]) } else { prev }.map_or(0, |b| ALNUM[b as usize]);
+    for (i, pair) in bytes[from..].windows(2).take(limit - from).enumerate() {
+        if STARTS[pair[0] as usize][before as usize & 1] & bit(pair[1]) != 0 {
+            return from + i;
         }
+        before = ALNUM[pair[0] as usize];
     }
-    false
-}
-
-/// @param bytes: pending output; @param from: first offset to test.
-fn next_trigger(bytes: &[u8], from: usize) -> usize {
-    let mut i = from;
-    while i < bytes.len() {
-        if is_trigger(bytes[i]) {
-            return i;
-        }
-        i += 1;
-    }
-    i
+    let last = bytes.len().max(1) - 1;
+    if last >= from && last < limit && STARTS[bytes[last] as usize][before as usize & 1] != 0 { last } else { limit }
 }
 
 /// @param b: one byte.
@@ -1782,6 +1816,32 @@ const SECRET_KEYWORDS: &[&[u8]] = &[
     b"apikeyvalue",
 ];
 
+/// The last two letters of the keywords, by the first of the two: bit N says that a letter with N as its lowest five bits may follow.
+static ENDS: [u32; 256] = ends();
+
+const fn ends() -> [u32; 256] {
+    let mut table = [0; 256];
+    let lists = [PASSWORD_KEYWORDS, SECRET_KEYWORDS];
+    let mut list = 0;
+    while list < lists.len() {
+        let mut n = 0;
+        while n < lists[list].len() {
+            let word = lists[list][n];
+            let (first, last) = (word[word.len() - 2], word[word.len() - 1]);
+            table[first as usize] |= bit(last);
+            table[first.to_ascii_uppercase() as usize] |= bit(last);
+            n += 1;
+        }
+        list += 1;
+    }
+    table
+}
+
+/// @param key: what ends with an assignment key. @returns whether the key may be one of the keywords: nearly all others are told by two bytes.
+fn ends_as_secret(key: &[u8]) -> bool {
+    key.last_chunk().is_some_and(|&[first, last]| ENDS[first as usize] & bit(last) != 0)
+}
+
 /// @param key: an assignment key.
 fn normalize_key(key: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(key.len() + 4);
@@ -1807,6 +1867,9 @@ fn normalize_key(key: &[u8]) -> Vec<u8> {
 
 /// @param key: an assignment key; returns whether it names a password.
 fn secret_key(key: &[u8]) -> Option<bool> {
+    if !ends_as_secret(key) {
+        return None;
+    }
     secret_key_normalized(&normalize_key(key))
 }
 
@@ -2299,7 +2362,7 @@ impl Capped {
         self.raw = Raw::File { file, path, written: room as u64, total: held.len() as u64, cap: files.file_cap };
     }
 
-    /// Adds cleaned bytes.
+    /// Adds cleaned bytes. @param bytes: the bytes.
     fn keep(&mut self, mut bytes: &[u8]) {
         if bytes.is_empty() {
             return;
@@ -2318,7 +2381,7 @@ impl Capped {
             summary.feed(bytes);
         }
         self.total += bytes.len() as u64;
-        self.newlines += bytes.iter().filter(|&&b| b == b'\n').count() as u64;
+        self.newlines += memchr::memchr_iter(b'\n', bytes).count() as u64;
         self.last = bytes.last().copied();
         let room = self.head_cap - self.head.len();
         let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
@@ -2489,9 +2552,10 @@ impl Summary {
         }
     }
 
+    /// @param bytes: the next bytes of the stream.
     pub(crate) fn feed(&mut self, mut bytes: &[u8]) {
         while !self.over && !bytes.is_empty() {
-            let Some(end) = bytes.iter().position(|&b| b == b'\n') else {
+            let Some(end) = memchr(b'\n', bytes) else {
                 self.partial.extend_from_slice(bytes);
                 self.over = self.read + self.partial.len() as u64 > SUMMARY_SCAN;
                 return;
@@ -2501,15 +2565,14 @@ impl Summary {
                 self.over = true;
                 return;
             }
-            let line = if self.partial.is_empty() {
-                bytes[..end].to_vec()
+            self.read += length;
+            if self.partial.is_empty() {
+                self.count(&bytes[..end]);
             } else {
                 let mut whole = std::mem::take(&mut self.partial);
                 whole.extend_from_slice(&bytes[..end]);
-                whole
-            };
-            self.read += length;
-            self.count(&line);
+                self.count(&whole);
+            }
             bytes = &bytes[end + 1..];
         }
     }
@@ -2624,24 +2687,11 @@ fn spread(quotes: Vec<Quote>, cut: Option<(u64, u64)>, limit: usize) -> Vec<Quot
     chosen.into_iter().map(|i| pool[i].clone()).collect()
 }
 
-/// Whether `hay` holds `needle`, ASCII case ignored.
-fn holds(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
-}
-
-/// The file a line starts with, as in `src/a.rs:12:…`: a name with no
-/// spaces holding a `.` or `/`, before a `:`; a drive letter's colon is
-/// part of the name.
-///
-/// A name whose segment after the last `.` is all ASCII digits is not a
-/// file: it is an IP address (`192.168.1.1`), a dotted date (`2026.12.13`)
-/// or a version (`1.2.3`). Real files with an all-digit last segment
-/// (`data.001`, `libfoo.so.1`) are refused too — rare in grep/compiler
-/// output, and far cheaper than summarising every one-server log as
-/// "1 file". A hostname still passes (`server01.example.com`, segment
-/// `com` is not digits): this rule does not fix hostnames.
+/// The file a line starts with, as in `src/a.rs:12:…`: a name with no spaces holding a `.` or `/`, before a `:`; a drive letter's colon is part of the name. @param line: the line.
+/// A name whose segment after the last `.` is all ASCII digits is not a file: it is an IP address (`192.168.1.1`), a dotted date (`2026.12.13`) or a version (`1.2.3`). Real files with an all-digit last segment (`data.001`, `libfoo.so.1`) are refused too: rare in grep and compiler output, and far cheaper than summarising every one-server log as "1 file". A hostname still passes (`server01.example.com`, segment `com` is not digits): this rule does not fix hostnames.
 fn file_named(line: &[u8]) -> Option<&[u8]> {
-    let colon = |from: usize| line[from..].iter().position(|&b| b == b':').map(|i| from + i);
+    // @param from: where to look from.
+    let colon = |from: usize| memchr(b':', &line[from..]).map(|i| from + i);
     let mut end = colon(0)?;
     if end == 1 && matches!(line.get(2), Some(b'/' | b'\\')) {
         end = colon(2)?;
@@ -2661,43 +2711,43 @@ fn file_named(line: &[u8]) -> Option<&[u8]> {
     Some(name)
 }
 
-/// Whether `line` holds `level` as a standalone uppercase token, as log
-/// lines print it (`ERROR code=…`, `[WARN] …`): bounded by bytes that are
-/// not letters, digits or `_`, so `ERRORS`, `HAS_ERROR_FLAG` and
-/// `MYERROR` do not count, and a zero counter (`ERROR=0`) does not either.
-/// Bare lowercase words are not levels: `error handling completed` and
-/// `no errors found` stay uncounted (#54).
-fn has_level(line: &[u8], level: &[u8]) -> bool {
+/// Whether `line` holds `level` at `i` as a standalone uppercase token, as log lines print it (`ERROR code=…`, `[WARN] …`): bounded by bytes that are not letters, digits or `_`, so `ERRORS`, `HAS_ERROR_FLAG` and `MYERROR` do not count, and a zero counter (`ERROR=0`) does not either.
+/// Bare lowercase words are not levels: `error handling completed` and `no errors found` stay uncounted (#54). @param line: a line. @param i: where to look. @param level: the word.
+fn level_at(line: &[u8], i: usize, level: &[u8]) -> bool {
     let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-    line.windows(level.len()).enumerate().any(|(i, w)| {
-        w == level
-            && (i == 0 || !word(line[i - 1]))
-            && match line.get(i + level.len()).copied() {
-                None => true,
-                Some(b) if word(b) => false,
-                // A counter reading zero is a count, not a report.
-                Some(b'=') => {
-                    !(line.get(i + level.len() + 1) == Some(&b'0')
-                        && line.get(i + level.len() + 2).is_none_or(|&b| !b.is_ascii_digit() && b != b'.'))
-                }
-                Some(_) => true,
+    let rest = &line[i..];
+    rest.starts_with(level)
+        && (i == 0 || !word(line[i - 1]))
+        && match rest.get(level.len()).copied() {
+            None => true,
+            Some(b) if word(b) => false,
+            Some(b'=') => {
+                !(rest.get(level.len() + 1) == Some(&b'0') && rest.get(level.len() + 2).is_none_or(|&b| !b.is_ascii_digit() && b != b'.'))
             }
-    })
+            Some(_) => true,
+        }
 }
 
-/// Whether a line reports an error (`Some(true)`) or a warning
-/// (`Some(false)`), as compilers, test runners, tools and logs print them.
-/// A line holding both is an error.
+/// Whether a line reports an error (`Some(true)`) or a warning (`Some(false)`), as compilers, test runners, tools and logs print them.
+/// A line holding both is an error. @param line: the line.
 fn issue(line: &[u8]) -> Option<bool> {
-    const ERRORS: [&[u8]; 4] = [b"error:", b"error[", b"panicked at", b"fatal:"];
-    const WARNINGS: [&[u8]; 2] = [b"warning:", b"warning["];
-    if ERRORS.iter().any(|e| holds(line, e)) || line.windows(6).any(|w| w == b"FAILED") || has_level(line, b"ERROR") {
-        Some(true)
-    } else if WARNINGS.iter().any(|w| holds(line, w)) || has_level(line, b"WARN") || has_level(line, b"WARNING") {
-        Some(false)
-    } else {
-        None
+    // @param i: where to look. @param words: what may stand there, in either case.
+    let any = |i: usize, words: [&[u8]; 2]| {
+        words.iter().any(|word| line[i..].get(..word.len()).is_some_and(|here| here.eq_ignore_ascii_case(word)))
+    };
+    let mut warns = false;
+    for (i, b) in line.iter().enumerate() {
+        match b {
+            b'e' | b'E' if any(i, [b"error:", b"error["]) || level_at(line, i, b"ERROR") => return Some(true),
+            b'p' | b'P' if any(i, [b"panicked at"; 2]) => return Some(true),
+            b'f' | b'F' if any(i, [b"fatal:"; 2]) || line[i..].starts_with(b"FAILED") => return Some(true),
+            b'w' | b'W' if !warns => {
+                warns = any(i, [b"warning:", b"warning["]) || level_at(line, i, b"WARN") || level_at(line, i, b"WARNING");
+            }
+            _ => {}
+        }
     }
+    warns.then_some(false)
 }
 
 /// A file holding all of a stream that was cut.
@@ -2772,42 +2822,22 @@ struct Cleaner {
 
 impl Cleaner {
     /// @param bytes: the next output bytes.
-    fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+    fn feed(&mut self, mut bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
-        let mut plain = self.escape == Escape::None && !self.cr;
-        if plain {
-            for &b in bytes {
-                if b == 0x1b || b == b'\r' {
-                    plain = false;
-                    break;
+        loop {
+            if self.escape == Escape::None && !self.cr {
+                let plain = memchr2(0x1b, b'\r', bytes).unwrap_or(bytes.len());
+                let whole = memrchr(b'\n', &bytes[..plain]).map_or(0, |i| i + 1);
+                if whole > 0 {
+                    out.append(&mut self.line);
+                    out.extend_from_slice(&bytes[..whole]);
                 }
+                self.line.extend_from_slice(&bytes[whole..plain]);
+                bytes = &bytes[plain..];
             }
-        }
-        if plain {
-            let mut last_newline = None;
-            for (idx, &b) in bytes.iter().enumerate() {
-                if b == b'\n' {
-                    last_newline = Some(idx);
-                }
-            }
-            if let Some(i) = last_newline {
-                if self.line.is_empty() {
-                    out.extend_from_slice(&bytes[..=i]);
-                } else {
-                    self.line.extend_from_slice(&bytes[..=i]);
-                    out.extend_from_slice(&self.line);
-                    self.line.clear();
-                }
-            }
-            let rest = match last_newline {
-                Some(i) => i + 1,
-                None => 0,
-            };
-            self.line.extend_from_slice(&bytes[rest..]);
-        } else {
-            for &b in bytes {
-                self.byte(b, &mut out);
-            }
+            let Some((&b, rest)) = bytes.split_first() else { break };
+            self.byte(b, &mut out);
+            bytes = rest;
         }
         if self.escape == Escape::None && !self.cr && self.line.len() > LINE_HOLD {
             out.extend_from_slice(&self.line);
@@ -3730,6 +3760,31 @@ mod tests {
         let out = redacted(&[marker.as_bytes()]);
         assert_eq!(out.len(), marker.len());
         assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn the_quick_looks_pass_over_no_secret() {
+        for start in PREFIXES.iter().map(|prefix| prefix.0).chain(WORDS.iter().copied()).chain([
+            b"--token".as_slice(),
+            b"-----BEGIN",
+            b"//",
+            b"<a",
+            b"=",
+        ]) {
+            for before in [b"\"", b"\n", b"(", b"^"] {
+                let text = [before, start].concat();
+                assert_eq!(next_start(&text, None, 0, text.len()), before.len(), "{}", String::from_utf8_lossy(&text));
+                assert_eq!(next_start(start, before.last().copied(), 0, 1), 0, "{}", String::from_utf8_lossy(start));
+                assert_eq!(next_start(&text[..=before.len()], None, 0, text.len()), before.len(), "{}", String::from_utf8_lossy(&text));
+            }
+        }
+        for word in WORDS {
+            assert_eq!(next_start(&word.to_ascii_uppercase(), None, 0, 1), 0);
+        }
+        for key in PASSWORD_KEYWORDS.iter().chain(SECRET_KEYWORDS) {
+            assert!(secret_key(key).is_some() && secret_key(&key.to_ascii_uppercase()).is_some(), "{}", String::from_utf8_lossy(key));
+        }
+        assert_eq!(next_start(b"plain words and numbers 12", None, 0, 26), 26);
     }
 
     #[test]

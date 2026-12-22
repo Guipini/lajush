@@ -180,6 +180,33 @@ fn basic_commands_and_exit_statuses_match() {
     assert_eq!((out.code, text(&out.stdout), text(&out.stderr)), (Some(3), "out-ok\n".into(), "error: something failed\n".into()));
 }
 
+/// `run` ends as `bash -c` does: the EXIT trap runs once, last, and only an `exit` in it changes the status.
+#[test]
+fn the_exit_trap_runs_when_the_command_ends() {
+    for (command, code, stdout) in [
+        ("trap 'echo bye:$?' EXIT; echo hi", 0, "hi\nbye:0\n"),
+        ("trap 'echo bye:$?' EXIT; exit 3", 3, "bye:3\n"),
+        ("trap 'echo bye:$?' EXIT; false", 1, "bye:1\n"),
+        ("trap 'exit 7' EXIT; exit 3", 7, ""),
+        ("trap false EXIT; true", 0, ""),
+        ("set -e; trap 'echo bye:$?' EXIT; false; echo no", 1, "bye:1\n"),
+        ("trap 'echo bye' EXIT; trap - EXIT; echo hi", 0, "hi\n"),
+        ("trap 'echo bye' EXIT; (echo sub); x=$(echo cap); echo $x | cat", 0, "sub\ncap\nbye\n"),
+        ("trap 'echo bye' EXIT; printf 'a\\nb\\n' | xargs -n1 echo", 0, "a\nb\nbye\n"),
+        ("d=$(mktemp -d); trap 'rm -rf \"$d\"; [ -e \"$d\" ] || echo gone' EXIT; echo x > \"$d/f\"; cat \"$d/f\"", 0, "x\ngone\n"),
+        ("awk 'BEGIN { system(\"trap \\\"echo bye\\\" EXIT; echo hi\") }'", 0, "hi\nbye\n"),
+    ] {
+        let out = parity(&[command], None, &[]);
+        assert_eq!((out.code, text(&out.stdout)), (Some(code), stdout.into()), "{command}: {}", text(&out.stderr));
+    }
+}
+
+#[test]
+fn the_shell_is_named_bash() {
+    let out = parity(&["echo \"$0 $#\""], None, &[]);
+    assert_eq!((out.code, text(&out.stdout)), (Some(0), "bash 0\n".into()), "{}", text(&out.stderr));
+}
+
 #[test]
 #[cfg(target_os = "linux")]
 fn single_process_teardown_does_not_wait_out_the_freeze_bound() {
@@ -424,6 +451,39 @@ fn background_work_ends_with_the_run() {
     let out = parity(&["(sleep 5; echo late) & echo started"], None, &[("LAJUSH_DRAIN_MS", "200")]);
     assert_eq!(text(&out.stdout), "started\n");
     assert!(out.elapsed < Duration::from_secs(10), "{:?}", out.elapsed);
+}
+
+/// A program that detached itself (its parent gone, a session of its own) ends with a single-process run too, before its next step.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_detached_program_ends_with_a_single_process_run() {
+    let dir = std::env::temp_dir().join(format!("lajush_parity_detached_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for _ in 0..10 {
+        let command =
+            "setsid -f sh -c 'sleep 1; echo > late' >/dev/null 2>&1; (sh -c 'sleep 1; echo > late' >/dev/null 2>&1 &); echo started";
+        let out = run_backend(true, &["--cwd", dir.to_str().unwrap(), command], None, &[]);
+        assert_eq!((out.code, text(&out.stdout)), (Some(0), "started\n".into()), "{}", text(&out.stderr));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!dir.join("late").exists(), "a detached program went on");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Ending a timed-out command's program must not send its shell on to the next step, on either backend.
+#[test]
+fn a_timed_out_command_runs_no_next_step() {
+    let dir = std::env::temp_dir().join(format!("lajush_parity_next_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for single in [false, true] {
+        for _ in 0..12 {
+            let args = ["--timeout-ms", "500", "--cwd", dir.to_str().unwrap(), "sleep 30; echo > late"];
+            assert_eq!(run_backend(single, &args, None, &[]).code, Some(124), "single={single}");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!dir.join("late").exists(), "single={single}: the next step ran");
+    }
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// A command that ends its own shell: 137 and the `died` line on both

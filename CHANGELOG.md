@@ -8,38 +8,52 @@ published version.
 
 ### Added
 
-- The built-in `jq --seq --stream-errors` now reads its inputs
-  through a located queue and provides jq's `input`, `inputs`,
-  `input_filename` and `input_line_number` in that mode: without
-  `-n` the first value is the filter input and the rest wait for
-  `input` / `inputs`, with `-n` the filter input is `null` and the
-  whole queue waits, `-s` without `-n` slurps the queue into the
-  filter input, with `-n -s` the filter input stays `null` and the
-  first `input` / `inputs` yields the slurped queue as one array
-  (exhausting it resets the location to `null` / 0),
-  the location is `null` / 0 before the first `input` under `-n`
-  and otherwise the location last read, and `input` past the end
-  is jq's `break` runtime error. `--help` lists
-  `--stream-errors`. Known gaps: the `[path, leaf]`, `[path]` and
-  `[error, path]` stream values jq emits in this mode are not
-  emitted yet (the queue still carries the `--seq` values, and a
-  `--seq` parse error in that mode is not printed as an
-  `ignoring parse error` either), with `-n` in this mode all
-  input is read before the filter runs, so a missing file prints
-  the record separator and `null` to standard output and a
-  could-not-open error to standard error with status 2, even when
-  the filter never reads input (the order of the two streams when
-  they are merged is not guaranteed, as standard output is
-  buffered), where jq prints the
-  record separator and `null` with status 0 and no error, and
-  standard input is read to end of file,
-  `input` on an empty queue is a `break` error located at the
-  queue end (`<stdin>:0` or `<file>:0`) as a stage 1 queue
-  mapping, where jq's stream mode yields an
-  `Unfinished abandoned text at EOF` error value with status 0,
-  there is no `--stream` in any combination, and
-  `--stream-errors` without `--seq`, with `-R`, or in `yq` is
-  accepted and changes nothing. Unreleased and absent from
+- `lajush install` sets up eleven more clients, 22 in all: Gemini CLI
+  (`gemini`), Qwen Code (`qwen`), GitHub Copilot CLI (`copilot-cli`),
+  Droid (`droid`), Kiro (`kiro`), Qoder (`qoder`), Kilo Code (`kilo`),
+  Kimi Code (`kimi`), Cline CLI (`cline`), Amp (`amp`) and Zed (`zed`).
+  Each gets the server and the rule in the files its own documentation
+  names, and the first six a hook that denies their own shell tool.
+  Gemini CLI, Qwen Code and Copilot CLI were run from the files install
+  wrote: none ran its own shell, and each ran `run`.
+  `docs/clients.md` lists every file.
+- The shell tool of `gemini` and `qwen` is also taken out of the tool
+  list, as it already was for claude-code: by a rule in
+  `~/.gemini/policies/lajush.toml`, and by `tools.disabled`. In Qwen Code each model
+  request is 5 KB smaller for it (40,663 to 35,521 bytes).
+- `/dev/zero`, `/dev/random` and `/dev/urandom` work on Windows for the
+  commands that run inside lajush, such as `head -c 32 /dev/urandom | xxd -p`.
+- The built-in `jq` and `yq` run on lajush's own jq, written for it, in
+  place of the jaq crates. It answers as jq 1.7.1 does, to the byte, with
+  the same messages and exit statuses: every CI run replays 557 answers
+  recorded from the official build of 1.7.1, and where jq 1.8 mended
+  1.7.1, lajush follows 1.8.1. `docs/commands.md` names those places and
+  the known gaps. New with it:
+  - all functions of both versions;
+  - modules: `import`, `include`, `-L`, `~/.jq` and `modulemeta`;
+  - `--stream`, and `--stream-errors` with and without `--seq`;
+  - input is read as the filter asks for it and output leaves as it is
+    made, so `yes 1 | jq . | head -n 2` ends, and a large file is not held
+    in memory (142 MB of JSON lines: 12 MiB, it was 3.1 GiB);
+  - about twice as fast as native jq 1.8.1 on files of a few megabytes, and
+    0.3 ms for a small call through the MCP server, where it took 1.4 ms;
+    `docs/benchmark.md` has the method, and `tools/bench_jq.py` repeats it;
+  - `-e`, `halt` and `halt_error` give jq's exit statuses, an output that
+    cannot be written is an error with status 2, and a reader that leaves
+    ends jq quietly;
+  - JSON or a filter that nests very deep is jq's error, or works; it
+    ended the whole shell process before;
+  - `yq` reads merge keys (`<<`), tags and YAML 1.2 numbers, gives the
+    documents before a broken one, and refuses aliases that blow up.
+- The built-in `jq --seq --stream-errors` reads its input as stream values
+  (`[path, leaf]`, `[path]` and `[error, path]`), with a parse error as an
+  input of the filter instead of an `ignoring parse error` warning, and
+  jq's texts, places and paths for damaged input.
+- The built-in `rg --colors` names what is wrong with a spec (output
+  type, spec type, style, colour name, ansi256 number or RGB triple)
+  as ripgrep does, instead of one format message for all of them. The
+  GNU differential test in CI now uses ripgrep 14.1.0, so its `rg` cases
+  are compared there and no longer skipped. Unreleased and absent from
   v0.0.10.
 
 - The built-in `jq --seq` now follows jq inside strings: a lone low
@@ -86,10 +100,8 @@ published version.
   redacted output, as the cleaned output path already left them
   out, and `lajush run --cap 0` remains an explicit uncut,
   unredacted stream. Previously `-C` and `-M` were accepted and
-  changed nothing, and `debug` and `stderr` printed nothing. Known
-  gaps: there is no `--stream`, and `--stream-errors` stream
-  values are not emitted yet (see above). The GNU differential test compares
-  these cases, including `JQ_COLORS` and `NO_COLOR` environments,
+  changed nothing, and `debug` and `stderr` printed nothing. The GNU
+  differential test compares these cases, including `JQ_COLORS` and `NO_COLOR` environments,
   against native `jq` and checks `yq` colour output exactly.
 
 - The built-in `jq` (and `yq`) now follows jq for `--seq`
@@ -108,11 +120,7 @@ published version.
   Infinity clamped) and stops with the given
   status, and a `--seq` parse error is printed in input order
   around them. Previously `--seq` was accepted and
-  changed nothing, and `halt_error` printed nothing. Known gaps:
-  `--stream-errors` stream values are not emitted yet (see
-  above), `--seq` does not reproduce jq's parsing depth limit and a missing
-  file in the middle of a `--seq` file list does not silently drop
-  the values after it as jq can. The GNU differential test compares
+  changed nothing, and `halt_error` printed nothing. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,
   and compares 250,000 `--seq` parse errors and 1,000,000 `--seq`
   values across 1,000 files by checksum.
@@ -190,13 +198,7 @@ published version.
   written back as read before), and hex or a bare `1e` is still an
   error. Previously the strict JSON reader rejected every loose form
   with a usage or parse error. Filter literals follow jq too (`.5`
-  and `1.` are numbers, `+1` and `NaN` are still errors); a negated
-  exponent literal in a filter (`-1e3`) still writes back `-1E+3`
-  where jq writes `-1000`, a filter subtraction that cancels a
-  fraction (`.5-.5`) still writes back `0.0` where jq writes `0`, `NaN|tojson`/`NaN|tostring` still keep
-  jaq's `NaN` spelling where jq writes `null`, and an `Infinity`
-  read from the input still compares equal to the largest finite
-  literal where jq keeps them apart on `==`. Numbers or literals
+  and `1.` are numbers, `+1` and `NaN` are still errors). Numbers or literals
   written together with no separator (`[1+.5]`, `1NaN`) are errors,
   as in jq. The GNU differential
   test compares these cases against native `jq`.
@@ -354,7 +356,14 @@ published version.
   leaves an existing install untouched, and the updater's unit tests
   prove the same refusal without a working `gh`, including for an
   already-staged update at apply time.
-
+- The built-in `patch` writes nothing outside its folder. A patch whose
+  names held `..` or were absolute, or that went through a symbolic link,
+  could create, change or remove files elsewhere. Such names are refused as
+  GNU patch 2.8.1 refuses them, also with `-R` (CVE-2026-115207 in GNU
+  patch), and rejects and old versions never go through a link.
+- The built-in `tar` and `unzip` write nothing through a symbolic link that
+  the same archive made. On Linux `sed -i`, `gzip` and the like set a
+  file's mode before anyone else can read its new content.
 - The release workflow now attests SLSA build provenance for every
   release asset (both programs, both installer scripts and
   `SHA256SUMS`) before publishing, using the SHA-pinned
@@ -501,6 +510,19 @@ published version.
 
 ### Changed
 
+- `sort` reads the key of each line once, not at each comparison, and sorts on
+  up to eight processors, as GNU's does; `--parallel` says how many. For
+  400,000 lines on four processors `sort -n` takes 93 ms, not 547 (GNU's: 155),
+  `sort -k2,2 -u` 85, not 592 (199), and `sort -f` 80, not 1969 (282).
+- The check of all output for secrets, control codes and error lines is several
+  times as fast, with the same result: source text goes through the search for
+  secrets at 300 to 550 MB a second, where it was 60 to 75. It was most of the
+  time of a command that prints many megabytes.
+- `xargs` no longer finds a shell function, as GNU's does not:
+  `export -f f`, then `xargs bash -c 'f "$@"' _`.
+- `lajush install` and `lajush uninstall` name the clients that are not
+  installed here on one line, not one line each. A client you name that
+  is not here is still an error with the folder looked for.
 - The native macOS installer-refusal check runs on manual dispatch while
   hosted runner capacity is limited. The Linux PR job still checks refusal
   by stubbing `uname` to report Darwin; macOS remains unsupported.
@@ -578,6 +600,160 @@ published version.
   commands, so the CI soak step measures both sides of the change.
 
 ### Fixed
+
+- The built-in `rg` is built on ripgrep's own libraries now, and answers as
+  ripgrep 16 does; every CI run replays its recorded answers. On a repository of
+  2,800 files `rg PATTERN` takes 38 ms, where it took 555 ms and ripgrep itself
+  takes 33 ms. The rules of `.gitignore`, `.ignore` and `.rgignore` hold at every
+  depth and from the folders above, globs know `{a,b}`, links are not followed
+  unless `-L` says so, UTF-16 files are read, and `--json`, `--stats`,
+  `--heading`, `--sort`, `--replace`, `-P` (PCRE2 itself), `-U`, `-z`, `-f`,
+  `RIPGREP_CONFIG_PATH` and the other options do what they do there, where many were refused or
+  ignored. `command | rg PATTERN` searched the folder in place of the pipe when
+  the pipe was lajush's own standard input.
+- The built-in `grep` has `-P`, on PCRE2 itself with GNU grep 3.12's settings, so
+  look-around, `\K`, `\d` and the rest work on Windows too, where `-P` was
+  refused; on Linux it no longer starts the system's `grep`. A NUL byte ends a
+  line in a binary file, as in GNU's, so `-c`, `-v`, `-x`, `^` and `$` count the
+  same lines, and one in an unfinished last line makes the file binary too.
+  `-E`, `-F`, `-G` and `-P` together are refused, and `-m 0`, `-v ''` and
+  `-f /dev/null` end before anything is read.
+- The built-in `fd` has every option of fd 10.5.2 (`-S`, `--changed-within`, `-o`,
+  `--and`, `--format`, `-l`, `--prune`, `-C` and more), its messages and its
+  rules; every CI run replays its recorded answers. `-t x` on Linux asks the
+  system who may run a file, where it went by the name; `-e` finds folders too;
+  `fd -0` and `fd -x` keep the `./` before a name; and `-x` runs commands at the
+  same time, where it ran one after another.
+- The built-in `xargs` answers as GNU findutils 4.11.0's does; every CI run
+  replays 238 answers recorded from it. `-P` runs commands at the same time,
+  where it was taken and ignored: eight times `sleep 0.2` with `-P8` takes
+  0.25 s, not 1.7 s. Input is read as commands need it, so
+  `yes | xargs -n1 echo | head -n 2` ends. `-s` and `-x` count as GNU's do,
+  a command that a signal ended stops `xargs` with status 125, and a long
+  list on Windows is split where the system needs it. New are `-o`,
+  `--process-slot-var`, `--show-limits` and `--exit`.
+- `xargs -p` ran every command without asking. There is no terminal to ask
+  at, so it fails now, as GNU's does without one, and runs nothing.
+- `kill` on Linux sent `KILL` where no signal was named, so a program had no
+  chance to clean up; it sends `TERM` now, as bash does. It takes several
+  processes, `--` and process groups, uses bash's messages, and `kill $$` runs
+  the shell's own `trap`, where it ended the shell. `pkill -0` on Windows
+  ended the processes it was asked about.
+- Work in the background answers to the shell as in bash. `kill %1` ends a job,
+  whatever it is made of, where it said that it could not. `jobs` no longer
+  shows a job that is over as `Running` for good: it says how the job went, if the
+  shell has waited for no other process since. It knows `-l`, `-n`, `-x` and job
+  specs. `jobs -p` prints an ID for each job, where it printed nothing, and
+  `kill` and `wait` take that ID, `kill` also in a later command of the same MCP
+  session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
+  yet implemented", and forgets the statuses of earlier jobs once it has waited
+  for all.
+- A busy command that runs inside lajush stops when its time is up, its call
+  is cancelled or its job is killed: `while :; do :; done`,
+  `awk 'BEGIN { while (1); }'`, `jq -n '[range(1e12)]'`, `cat /dev/zero`,
+  `grep`, `sort`, `find`, `gzip` and the like. Each such time-out left a thread
+  that used a whole processor until the server ended. The reply comes at the
+  time limit too, where it came half a second later, and a file that `sed -i`,
+  `gzip` or `zip` had not finished goes with it. `docs/file-tools.md` names the
+  few things that still cannot be stopped.
+- What awk's `system()` and pipes and sed's `e` run belongs to the job that awk
+  or sed is part of, so `kill %1` ends it.
+- A job past the limit of concurrent shell tasks is told as such by `wait`,
+  where it said `task error`.
+- `disown` and `logout` failed with status 99 and no message; `disown` works
+  now, and `logout` says that this is no login shell. `suspend` stopped lajush
+  itself, which left an MCP session without an answer; it now says, as bash
+  does without job control, that it cannot.
+- `find -ok` and `-okdir` on Linux gave `find`'s own input to the command,
+  which could read the answers to the next questions.
+- File modes, owners, links and times on Linux. `chmod` and `chown` answered
+  0 there and changed nothing, so `chmod +x f && ./f` failed: they are the
+  system's now. `tar`, `zip`, `unzip`, `patch`, `xz`, `bzip2` and most of
+  `gzip` are left to the system's programs where there are any. Lajush's
+  own, for machines without them, keep modes, links and times: links from a
+  `tar` came out as empty files, and programs lost their `x`.
+- On Linux a built-in no longer refuses what the system can do: a command
+  line with an option it does not know (`diff --color`, `stat -f`) goes to the
+  system's program as it stands.
+  `docs/file-tools.md` is new and lists who answers, every option and the
+  gaps.
+- The built-in `patch` answers as GNU patch 2.8.1 does; every CI run replays
+  232 answers recorded from it. New are fuzz, git's renames, copies, modes
+  and links, context diffs, `-F`, `-o`, `-r`, `-z`, `--read-only` and
+  `--follow-symlinks`; `-f`, `-t`, `-l`, `-b` and `--verbose` do what they
+  say, where they were taken and ignored. `--posix` and `-Z`, ignored before, are refused.
+- The built-in `zip` takes `-x`, `-i`, `-y`, `-D`, `-X`, `-u`, `-f`, `-d`
+  and `-@`, and `unzip` takes `-v`, `-Z1`, `-c`, `-C`, `-u`, `-f` and `-D`.
+  `tar` takes `-a`, `-h`, `-m`, `-p`, `-P`, `-T`, `-X`, `--mode`, `--owner`,
+  `--group` and `--mtime`. `gzip`, `xz` and `bzip2` take `-l`, `-r`, `-n`,
+  `-N` and `-S`, keep a file's time, leave links alone as GNU gzip does, and
+  read and write as they go.
+- `file` names a pipe, device or socket on Linux instead of reading it: on
+  a pipe it waited for ever. `stat`, `ls -l` and `find` there show device
+  numbers and set-ID bits, and `find -readable`, `-writable` and
+  `-executable` ask the system. `touch -h` gives a link the present time;
+  it was 1970.
+- `tar`, `zip`, `unzip` and `gzip -l` show and read times in the zone the
+  shell's `TZ` names; an empty or unknown `TZ` is UTC, as in glibc.
+- `cmp -s` says nothing of a missing file, and `cmp`, `file`, `iconv`,
+  `stat`, `strings` and `column` name an unknown long option whole
+  (`unrecognized option '--frob'`), as GNU's do.
+- A job left in the background no longer runs its next command early when
+  its shell ends. Lajush's own `sh` and `bash` stopped their engine on
+  the way out, which made the job's `sleep` fail at once, so
+  `sh -c '(sleep 60; rm -r build) &'` could remove `build` straight away
+  (19 of 96 such jobs on a busy machine; none now). Such a job now ends
+  with its shell instead; `docs/bash-exe.md` names the difference from
+  bash. What awk's `system()` and pipes and sed's `e` leave in the
+  background runs to its end while the command does.
+- What a command wrote before it ended is always in its reply. When other
+  work still held its output pipe, and the thread reading that pipe was
+  not scheduled in time, the last of it was dropped as late output.
+- The comment checker (`scripts/check_code_comments.py`) no longer reads
+  whole unchanged modules because a line of the file that declares them
+  changed: removing one `mod` line from `src/lib.rs` reported 7,800
+  findings in untouched code. It is now the one codegraphV uses, which also
+  leaves inline iterator closures alone and tells a `match` pattern
+  `A | B | C` from a closure. A `// @param` line above `let name = |…|`
+  still counts, as rustc warns about a doc comment there.
+- Pi shows the model lajush's tools from the start (`"exposure":
+  "direct"`). By default Pi lists an MCP server's tools only to scripts
+  the model writes, so `run` was out of sight. Run `lajush install pi`
+  again to update the entry.
+- `lajush uninstall` deletes a folder inside a client's own folder that
+  it leaves empty, such as `~/.claude/rules` or `~/.grok/hooks`.
+- The one-line uninstall on Linux ends with its last message and status 0
+  when `sh` or `bash` is lajush's own copy, as it is with `~/.local/bin`
+  first in `PATH`. It removed everything, but then ended with status 1 and
+  said nothing. An update there stopped with "downloaded program does not
+  run", as the `chmod` of lajush's own `sh` does nothing on Linux;
+  `install.sh` now runs the system's. The installer test in CI runs an
+  update and an uninstall with lajush's own `sh`.
+- A forced single-process `lajush run` on Linux
+  (`LAJUSH_FORCE_SINGLE_PROCESS=1`, a test path) could hang at its
+  very end: it parks its other threads before it exits, and one
+  parked inside the allocator left the exiting thread waiting for the
+  allocator's lock for ever. Everything after the parking now needs no
+  lock and no memory. The programs a command left running are found
+  below the process itself, detached ones too, and stopped parent
+  first. It no longer leaves an empty `lajush-c2-*` cgroup behind for
+  every run, and a short command ends sooner.
+
+- A `trap ... EXIT` handler now runs when the command ends, in
+  `lajush run`, the MCP `run` and `run_batch` tools, a script given to
+  the bash mode on standard input, and a command started by awk or sed.
+  Before, only `bash -c` and a script file ran it, so
+  `d=$(mktemp -d); trap 'rm -rf "$d"' EXIT` left its directory behind.
+  An `exit` inside the handler sets the status, as in bash. A command
+  that is timed out or cancelled is killed and runs no handler. `$0` is
+  `bash` in these commands; it was empty.
+- A command that timed out or was cancelled under `lajush mcp` could
+  still run its next step: ending the program it was waiting for woke
+  its shell before the shell looked at the stop. `sleep 5; rm -r out`
+  could run the `rm` after the reply said "timed out". Measured on
+  Linux with a 150 ms timeout: 79 of 100 calls before, none of 200
+  now. `lajush run` was not affected; the single-process runner that
+  tests force off Windows had the same fault and is fixed too.
 
 - Continuous integration no longer runs the same commit twice for a
   pull-request branch push: `ci` and `seamless-repeat` push triggers

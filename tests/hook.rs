@@ -23,10 +23,13 @@ fn copy_program(to: &Path) {
 /// What a client sends a hook before a shell call (Claude Code's shape).
 const EVENT: &str = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
 
+/// @param args: after `lajush hook`. A client with no hook is answered without its payload, so the pipe may close first.
 fn hook(args: &[&str]) -> Output {
     let mut child =
         Command::new(EXE).arg("hook").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    child.stdin.take().unwrap().write_all(EVENT.as_bytes()).unwrap();
+    if let Err(e) = child.stdin.take().unwrap().write_all(EVENT.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     child.wait_with_output().unwrap()
 }
 
@@ -54,8 +57,8 @@ fn claude_code_is_denied_by_exit_status_2_with_the_reason_on_stderr() {
 }
 
 #[test]
-fn codex_and_zcode_are_denied_by_a_permission_decision() {
-    for id in ["codex", "zcode"] {
+fn codex_and_the_clients_like_it_are_denied_by_a_permission_decision() {
+    for id in ["codex", "zcode", "qwen", "droid", "qoder", "kiro"] {
         let out = hook(&[id]);
         assert_eq!(out.status.code(), Some(0), "{id}");
         let v = json(&out);
@@ -77,6 +80,15 @@ fn cursor_is_denied_by_permission_deny() {
 }
 
 #[test]
+fn copilot_cli_is_denied_by_a_permission_decision_at_the_top() {
+    let out = hook(&["copilot-cli"]);
+    assert_eq!(out.status.code(), Some(0));
+    let v = json(&out);
+    assert_eq!(v["permissionDecision"], "deny");
+    explains(v["permissionDecisionReason"].as_str().unwrap());
+}
+
+#[test]
 fn devin_is_denied_by_decision_block() {
     let out = hook(&["devin"]);
     assert_eq!(out.status.code(), Some(0));
@@ -86,8 +98,8 @@ fn devin_is_denied_by_decision_block() {
 }
 
 #[test]
-fn grok_and_antigravity_are_denied_by_decision_deny() {
-    for id in ["grok", "antigravity"] {
+fn grok_and_the_clients_like_it_are_denied_by_decision_deny() {
+    for id in ["grok", "antigravity", "gemini"] {
         let out = hook(&[id]);
         assert_eq!(out.status.code(), Some(0), "{id}");
         let v = json(&out);
@@ -109,7 +121,17 @@ fn an_unknown_or_missing_client_is_never_denied() {
 /// unknown — and is never denied.
 #[test]
 fn a_known_client_with_no_hook_is_told_why_and_never_denied() {
-    for (id, why) in [("pi", "extension"), ("omp", "extension"), ("opencode", "plugin"), ("claude-desktop", "no shell")] {
+    for (id, why) in [
+        ("pi", "extension"),
+        ("omp", "extension"),
+        ("opencode", "plugin"),
+        ("claude-desktop", "no shell"),
+        ("kilo", "plugin"),
+        ("kimi", "config.toml"),
+        ("cline", "script files"),
+        ("amp", "plugin"),
+        ("zed", "no hooks"),
+    ] {
         let out = hook(&[id]);
         assert_eq!(out.status.code(), Some(0), "{id}");
         assert!(out.stdout.is_empty(), "{id}: {}", text(&out.stdout));
@@ -323,17 +345,17 @@ fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
     }
 }
 
-/// `hook pi` with stdin left open answers at once: a client with no hook
-/// needs no payload, so the answer must not wait for stdin EOF — or even
-/// for the payload grace period.
+/// `hook pi` answers at once with stdin left open, not after its end or the payload grace period:
+/// a client with no hook needs no payload. It may have ended before the payload is written.
 #[test]
 fn a_hook_for_a_client_with_no_hook_exits_while_stdin_is_open() {
     use std::io::BufRead;
     let mut child =
         Command::new(EXE).arg("hook").arg("pi").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(EVENT.as_bytes()).unwrap();
-    stdin.flush().unwrap();
+    if let Err(e) = stdin.write_all(EVENT.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     // stdin stays open: `stdin` is kept alive until the process exits.
     let stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

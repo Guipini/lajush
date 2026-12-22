@@ -40,13 +40,11 @@ use std::future::Future;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{self, CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
-use brush_core::openfiles::OpenFile;
 use brush_core::{ExecutionResult, rawbytes};
 use regex_automata::meta;
 use regex_syntax::hir::{Hir, Look};
@@ -57,6 +55,7 @@ use crate::fnmatch::fnmatch;
 use crate::gnu_regex::{self, Syntax};
 use crate::ls::{self, Stat};
 use crate::program::findable;
+use crate::stop::Watched;
 
 /// Seconds in a day, and nanoseconds in a second: times are nanoseconds
 /// since the epoch.
@@ -2029,11 +2028,13 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         self.walk(expr, root).await;
     }
 
+    /// Visits a starting point and what is below it. @param expr: evaluated for each. @param root: the starting point.
     async fn walk(&mut self, expr: &mut Expr, root: Entry) {
         let tracking = self.o.follow == Follow::Always;
         let mut ancestors: Vec<(PathBuf, String)> = Vec::new();
         let mut stack = vec![Step::Enter(root)];
         while let Some(step) = stack.pop() {
+            crate::stop::check();
             if self.quit {
                 break;
             }
@@ -2222,7 +2223,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         matches!(line.first(), Some(b'y' | b'Y'))
     }
 
-    /// Runs a command as `execvp` would find it; returns its status.
+    /// Runs a command as `execvp` would find it; returns its status. @param words: its name and arguments.
+    /// @param dir: the folder it runs in, if not this one. @param null_stdin: whether it reads the null device, not `find`'s input.
     async fn run(&mut self, words: &[String], dir: Option<PathBuf>, null_stdin: bool) -> u8 {
         let _ = self.out.flush();
         if let Err((_, why)) = findable(self.ctx.shell, &words[0]) {
@@ -2230,8 +2232,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
             return 1;
         }
         let mut params = self.ctx.params.clone();
-        if null_stdin && let Ok(nul) = File::open("NUL") {
-            params.set_fd(0, OpenFile::File(Arc::new(nul)));
+        if null_stdin && let Ok(null) = brush_core::openfiles::null() {
+            params.set_fd(0, null);
         }
         let args: Vec<CommandArg> = words.iter().cloned().map(CommandArg::String).collect();
         let name = words[0].clone();
@@ -2273,6 +2275,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         }
     }
 
+    /// Evaluates a test on an entry.
+    /// @param t: the test. @param e: the entry.
     fn test(&mut self, t: &mut Test, e: &mut Entry) -> bool {
         match t {
             Test::True => true,
@@ -2329,8 +2333,17 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
                     e.meta().is_file() && e.meta().len() == 0
                 }
             }
+            #[cfg(unix)]
+            Test::Readable => crate::system::may(&e.fs, libc::R_OK),
+            #[cfg(unix)]
+            Test::Writable => crate::system::may(&e.fs, libc::W_OK),
+            #[cfg(unix)]
+            Test::Executable => crate::system::may(&e.fs, libc::X_OK),
+            #[cfg(windows)]
             Test::Readable => true,
+            #[cfg(windows)]
             Test::Writable => e.is_dir() || !e.meta().permissions().readonly(),
+            #[cfg(windows)]
             Test::Executable => e.is_dir() || ls::exec_extension(&rawbytes::encode(match_name(&e.path))),
             Test::Links(cmp, n) => e.stat(false).is_some_and(|s| cmp.holds(*n, s.nlink)),
             Test::Inum(cmp, n) => e.stat(false).is_some_and(|s| cmp.holds(*n, s.ino)),
@@ -2546,20 +2559,23 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
     }
 
     /// A `-ls` line, as GNU's `list_file` writes it.
+    /// @param e: the entry.
     fn ls_line(&mut self, e: &mut Entry) -> Vec<u8> {
         let mode = e.mode_string();
         let size = e.meta().len();
         let mtime = e.time(Which::Modify);
-        let (ino, blocks, nlink, owner, group) = match e.stat(true) {
+        let (ino, blocks, nlink, owner, group, device) = match e.stat(true) {
             Some(s) => (
                 s.ino,
                 s.blocks.div_ceil(2),
                 s.nlink,
                 s.owner.clone().unwrap_or_else(|| s.owner_id.to_string()),
                 s.group.clone().unwrap_or_else(|| s.group_id.to_string()),
+                s.device(),
             ),
-            None => (0, 0, 1, "?".into(), "?".into()),
+            None => (0, 0, 1, "?".into(), "?".into(), None),
         };
+        let size = device.map_or_else(|| size.to_string(), |(major, minor)| format!("{major:>3}, {minor:>3}"));
         let now = nanos(self.host.now);
         let six_months = 31_556_952 / 2 * NANOS;
         let recent = now - six_months < mtime && mtime <= now;
@@ -2683,6 +2699,7 @@ impl ParseArgs for Find {
 impl<SE: ShellExtensions> Builtin<SE> for Find {
     type Error = brush_core::Error;
 
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args: Vec<String> = self.args.iter().map(ToString::to_string).collect();
         let host = Host {
@@ -2717,7 +2734,7 @@ impl<SE: ShellExtensions> Builtin<SE> for Find {
             }
             let mut bytes = Vec::new();
             let read = if from == "-" {
-                context.stdin().read_to_end(&mut bytes)
+                Watched(context.stdin()).read_to_end(&mut bytes)
             } else {
                 File::open(host.path(from)).and_then(|mut f| f.read_to_end(&mut bytes))
             };

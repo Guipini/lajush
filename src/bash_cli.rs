@@ -157,9 +157,22 @@ fn parse(args: &[String]) -> Result<Invocation, Other> {
     Ok(Invocation { script, name, args: rest.to_vec(), set, shopt })
 }
 
-/// Runs bash's command line `args` (without the program name) as the shell
-/// named `shell_name` (`$0` when no name is given); returns the
-/// exit status.
+/// Runs a script read from standard input and then its EXIT trap, whose own `exit` replaces the status.
+/// @param shell: the shell, used for nothing after this; @param text: the script; @param params: its streams.
+async fn run_to_exit(
+    shell: &mut crate::engine::Shell,
+    text: String,
+    params: &brush_core::ExecutionParameters,
+) -> Result<brush_core::ExecutionResult, brush_core::Error> {
+    let mut ran = shell.run_string(text, &brush_core::SourceInfo::from("stdin"), params).await?;
+    shell.set_last_exit_status(ran.exit_code.into());
+    let _ = shell.on_exit().await;
+    ran.exit_code = shell.last_exit_status().into();
+    Ok(ran)
+}
+
+/// Runs bash's command line as a shell of the given name (`$0` when the line gives none); returns the exit status.
+/// @param shell_name: the shell's name; @param args: the command line without the program name.
 pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
     let Some(args) = args.iter().map(|a| a.to_str().map(str::to_owned)).collect::<Option<Vec<String>>>() else {
         eprintln!("bash: arguments must be valid Unicode");
@@ -233,7 +246,7 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
         let result = match (&invocation.script, script) {
             (Script::Command(text), _) => shell.run_dash_c_command(text.as_str()).await,
             (Script::File(path), _) => shell.run_script(Path::new(path), invocation.args.iter().cloned()).await,
-            (Script::Stdin, Some(text)) => shell.run_string(text, &brush_core::SourceInfo::from("stdin"), &params).await,
+            (Script::Stdin, Some(text)) => run_to_exit(&mut shell, text, &params).await,
             (Script::Stdin, None) => unreachable!("standard input was read above"),
         };
         match result {
@@ -244,7 +257,7 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
             }
         }
     });
-    crate::spawner::shutdown_runtime(runtime);
+    crate::spawner::leave_runtime(runtime);
     code
 }
 
