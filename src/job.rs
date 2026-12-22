@@ -183,9 +183,8 @@ pub fn join_named(name: &str) -> io::Result<()> {
     check(unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) })
 }
 
-/// Ends process `pid` with `exit_code` and waits until it has ended, so it
-/// starts nothing more. The caller must keep `pid` from being reused (by
-/// holding a handle to the process, as an unwaited child does).
+/// Ends a process and waits until it is gone. One that is ending already refuses a second end with "access denied", even to who may end it: that is no failure.
+/// @param pid: the process, whose number the caller keeps from being used anew, as who has not yet waited for a child does. @param exit_code: its status.
 pub fn terminate_process(pid: u32, exit_code: u32) -> io::Result<()> {
     // SAFETY: plain arguments; the handle is checked.
     let process = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
@@ -199,7 +198,7 @@ pub fn terminate_process(pid: u32, exit_code: u32) -> io::Result<()> {
         WaitForSingleObject(process, INFINITE);
         CloseHandle(process);
     }
-    ended
+    ended.or_else(|e| if e.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) { Ok(()) } else { Err(e) })
 }
 
 /// Whether process `pid` still runs, as `kill(pid, 0)` asks: one this
