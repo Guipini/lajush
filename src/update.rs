@@ -43,7 +43,7 @@
 //! damaged download, not a forged release: the release itself is trusted.
 
 use std::ffi::OsString;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -295,17 +295,32 @@ fn sum_for(sums: &str, name: &str) -> Option<String> {
     })
 }
 
+/// The SHA-256 of `bytes` in hexadecimal. @param bytes: what to hash.
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Downloads `url` into `part`, and checks it against `want` (the
-/// checksum the release's `SHA256SUMS` gives for it). A download that does
-/// not match is taken away. A part left by an earlier run is resumed only
-/// when it is of this download: the caller removes a stale one first.
+/// The SHA-256 of a file in hexadecimal. Read in pieces: a program is tens of megabytes, and the relay hashes its own soon after it starts.
+/// @param path: the file.
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hash = Sha256::new();
+    let mut piece = vec![0; 256 * 1024];
+    loop {
+        match file.read(&mut piece) {
+            Ok(0) => return Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            Ok(n) => hash.update(&piece[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Downloads `url` into `part`, and checks it against `want` (the checksum the release's `SHA256SUMS` gives for it). A download that does not match is taken away. A part left by an earlier run is resumed only when it is of this download: the caller removes a stale one first.
+/// @param url: the download. @param part: the file it goes to. @param want: its checksum. @param tag: the release, for messages.
 fn download_checked(url: &str, part: &Path, want: &str, tag: &str) -> Result<(), String> {
     fetch(url, Some(part))?;
-    let got = std::fs::read(part).map(|bytes| sha256_hex(&bytes));
+    let got = sha256_file(part);
     if got.as_deref().ok() != Some(want) {
         let _ = std::fs::remove_file(part);
         return Err(format!("the download of {tag} does not match its checksum"));
@@ -413,14 +428,11 @@ fn stage_version_wait(root: &Path, release: &Release, url: &str, want: &str, wai
     Ok(())
 }
 
-/// Stages a checked download beside a single-file install, under a
-/// stage lock beside the program (#25): two processes staging the
-/// same release do not both download it, and each downloads into its
-/// own part file, never a shared one. A staged file already holding
-/// the wanted checksum is left as it is.
+/// Stages a checked download beside a single-file install, under a stage lock beside the program (#25): two processes staging the same release do not both download it, and each downloads into its own part file, never a shared one. A staged file already holding the wanted checksum is left as it is.
+/// @param exe: the installed program. @param url: the download. @param want: its checksum. @param tag: the release, for messages.
 fn stage_single(exe: &Path, url: &str, want: &str, tag: &str) -> Result<(), String> {
     let _stage = crate::layout::lock_file(&beside(exe, ".stage.lock"), Duration::from_secs(35 * 60), &format!("the staging of {tag}"))?;
-    if std::fs::read(staged(exe)).is_ok_and(|bytes| sha256_hex(&bytes) == want) {
+    if sha256_file(&staged(exe)).is_ok_and(|hash| hash == want) {
         return Ok(());
     }
     // Parts left by a crashed stager are taken away (a live stager

@@ -407,6 +407,20 @@ fn exec_does_not_end_the_server() {
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
 }
 
+/// The C library keeps freed memory, which makes every program the server then starts slower. The commands held 55 to 124 MiB before.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn memory_a_command_has_freed_goes_back() {
+    let mut c = Client::start();
+    for command in ["seq 600000 | sort -rn | tail -n 1", "seq 600000 | jq -s length", "seq 600000 | sort -u | tail -n 1"] {
+        let (text, error) = c.call(json!({"command": command}));
+        assert!(!error, "{command}: {text}");
+    }
+    let status = std::fs::read_to_string(format!("/proc/{}/status", c.child.id())).unwrap();
+    let held = status.lines().find_map(|l| l.strip_prefix("RssAnon:")).unwrap().trim().trim_end_matches(" kB").parse::<u64>().unwrap();
+    assert!(held < 24 * 1024, "the server holds {held} KiB after its commands");
+}
+
 /// Time a process has used, in hundredths of a second, from `/proc` (Linux). @param pid: the process.
 #[cfg(target_os = "linux")]
 fn time_used(pid: u32) -> u64 {

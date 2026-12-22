@@ -287,8 +287,9 @@ struct Engine {
 }
 
 impl Engine {
-    /// Starts an engine building on a thread of its own.
+    /// Starts an engine building on a thread of its own. @param config: settings.
     fn spawn(config: Config) -> Self {
+        give_freed_memory_back();
         let shared = Arc::new(Shared {
             containment: match Containment::new() {
                 Ok(containment) => Arc::new(containment),
@@ -383,6 +384,26 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+/// Freed memory past this much goes back to the system at once, and so does a freed block of this size.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+const KEPT_FREE: libc::c_int = 1024 * 1024;
+
+/// Has the C library give freed memory back. Left alone, it raises its limits to 64 MB for each of its arenas once a large block was freed, so that a
+/// server that has run some heavy commands holds hundreds of megabytes it does not use; and the time to start a program grows with what the process holds.
+fn give_freed_memory_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            // SAFETY: `mallopt` only sets a limit of the allocator, under the allocator's own lock.
+            unsafe {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, KEPT_FREE);
+                libc::mallopt(libc::M_TRIM_THRESHOLD, KEPT_FREE);
+            }
+        });
     }
 }
 
