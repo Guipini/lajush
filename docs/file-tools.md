@@ -85,11 +85,11 @@ Not there: ed scripts, binary patches, `--merge`, `--posix`, `-D`, `-Y`, `-B`, `
 | `cygpath` | Between `/c/dir/f`, `C:\dir\f` (`-w`) and `C:/dir/f` (`-m`), `-a`, `-p`, as MSYS2 for drive paths. |
 | `diff` | Normal, `-u`, `-U N`, `-c`, `-C N`, `-q`, `-s`, `-r`, `-N`, `-i`, `-w`, `-b`, `--strip-trailing-cr`, as GNU diffutils; where several edit scripts are equally short GNU may choose another. |
 | `dos2unix`, `unix2dos` | Files in place, or a filter without files; `-q`. A file with a NUL byte is skipped. |
-| `fd` | fd 10's search by name: `-H`, `-I`, `-u`, `-s`, `-i`, `-g`, `-F`, `-p`, `-a`, `-0`, `-1`, `-d N`, `-t`, `-e`, `-E`, `-x`, `-X`, `-q` and more, in path order. |
+| `fd` | Every option of fd 10.5.2, with its statuses and messages (not the usage line below them); CI replays its recorded answers. Results come in path order, and `-x` runs commands at the same time but writes what they say in that order. `--color=always` writes no colors, and `--hyperlink` goes to the system's `fd`. |
 | `file` | The kinds agents meet: text and its line ends, scripts, common images, archives and programs, devices, pipes and sockets; anything else is `data`. `-b`, `-i`, `-L`, `-h`. |
 | `iconv` | `-f`, `-t`, `-c`, `-l`, `//IGNORE`, `//TRANSLIT`, the WHATWG encodings and UTF-16/32. `latin1` reads as windows-1252. |
 | `rev`, `strings` | As util-linux and GNU binutils (`-n`, `-t`, `-f`). |
-| `rg` | ripgrep's search, `.gitignore` and types included, in path order. |
+| `rg` | ripgrep's search on ripgrep 16's own libraries, with its options, `RIPGREP_CONFIG_PATH`, messages and statuses; CI replays its recorded answers. Results come in path order, however many threads search. Without a path it reads standard input where that is a file or a pipe, as ripgrep does, and the folder otherwise; a socket, which some programs leave open when they start lajush, counts only if there is something in it. `-P` is PCRE2 10.46 itself, as in ripgrep's releases. `--pre` goes to the system's `rg`. `-z` reads gzip, bzip2 and xz. |
 | `stat` | The report, `-t`, `-L`, `-c`, `--printf` and the `%` directives of GNU coreutils; not `-f` (the file system); `%C` prints `?`. |
 | `tree` | `-a`, `-d`, `-L N`, `-I`, `-P`, `-f`, `-F`, `-i`, `--dirsfirst`, `--noreport`, as tree 2. |
 | `which` | `-a`; a command lajush runs itself, with no program on `PATH`, prints `NAME: shell built-in command`. |
@@ -106,7 +106,7 @@ Not there: ed scripts, binary patches, `--merge`, `--posix`, `-D`, `-Y`, `-B`, `
 - `jobs` prints nothing in `$(…)`, `<(…)` or a pipe, for the shell that runs there does not see the jobs of the one that started it: write to a file, as above. A loop that counts `$(jobs -r | wc -l)` to keep N running never waits; use `wait -n`, or `xargs -P N`.
 - `kill %1` ends a job without running a `trap` set in it.
 - A command that runs inside lajush (`awk`, `jq`, `grep`; a loop of built-ins) has no process to end. It looks for itself whether `kill %1`, a time limit or a cancelled call has ended it, each time it reads or writes and every so often in between, and stops there; a file it had not finished (`sed -i`, `gzip`, `zip`) goes with it. Four things never look, and use a processor until they are done or lajush ends: a loop of nothing but arithmetic or assignments (`while ((1)); do x=1; done`), one very large brace expansion (`{1..100000000}`), and `read` and `mapfile` on input that has no line end and no end.
-- On Windows `/dev/zero`, `/dev/random` and `/dev/urandom` are known as operands of the commands that run inside lajush, but not after `<` and not to `rg`: write `cat /dev/zero | …`.
+- On Windows `/dev/zero`, `/dev/random` and `/dev/urandom` are known as operands of the commands that run inside lajush, but not after `<`: write `cat /dev/zero | …`.
 - After `exec 3> >(command)`, `exec 3>&-` does not end that command's input: it ends with the shell. `{ …; } > >(command)` does not have this gap.
 - `cp -f` onto a file its owner may not write, run by the administrator, gives the copy the mode a new file gets: uutils 0.12.0, the coreutils copy lajush carries, does so.
 - `grep` prints a line that is not UTF-8 as it is, as GNU does in the C locale; in a UTF-8 locale GNU says `binary file matches` for it. A NUL byte makes a file binary in both.

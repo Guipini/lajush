@@ -481,7 +481,7 @@ async fn run_with_ids(
         let job = if word.starts_with('%') { find(rows, word).ok().flatten() } else { None };
         command.push(match job {
             Some(at) => id_of(context.shell, &rows[at]).await.to_string(),
-            None => crate::fd::quote(word),
+            None => crate::builtin_io::bash_quote(word),
         });
     }
     let source = brush_core::SourceInfo::from("jobs");

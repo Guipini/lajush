@@ -109,7 +109,7 @@ An MCP client starts it as `lajush.exe mcp`. The `run` tool takes `command`, and
 
 With `LAJUSH_SHARED=on`, `lajush mcp` becomes a thin relay to one core shared by every client started the same way: the same program file, user, elevation and environment, which together name the core's pipe (`LAJUSH_PIPE` names it instead). The first client starts the core; answers kept in memory serve every client, while each client keeps its own same-output notes, runs commands without `cwd` in the folder it was started in (a relative `cwd` is taken from there), and runs as many commands at once as its own `LAJUSH_MAX_CALLS` allows. Commands run with the environment of the client that started the core, so clients share a core only when their environments match, unless `LAJUSH_PIPE` joins them. The pipe admits only the user (at high integrity when elevated) and no remote client, and a client talks only to a core that runs the same program file. The core ends once no client has been connected for `LAJUSH_CORE_IDLE_MS` (ten minutes by default).
 
-Build from source with `cargo build --release` (Rust 1.99.0).
+Build from source with `cargo build --release` (Rust 1.99.0 and a C compiler).
 
 ## With and without lajush
 

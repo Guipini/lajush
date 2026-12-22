@@ -76,7 +76,8 @@ impl Here {
         caught(|| drive(Box::pin(whole))).flatten()
     }
 
-    fn is_told(&self) -> bool {
+    /// Whether the thread was told to stop; for a thread that cannot leave by [`check`].
+    pub(crate) fn is_told(&self) -> bool {
         self.gate.as_ref().is_some_and(|gate| gate.is_stopped()) || self.work.as_ref().is_some_and(|work| work.ended_by().is_some())
     }
 }
