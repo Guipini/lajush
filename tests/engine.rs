@@ -3743,12 +3743,9 @@ fn grep_reports_errors_as_gnu_grep_does() {
         let o = lajush_in(&d, &["run", script]);
         assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(code), want, stderr), "{script}");
     }
-    // Not supported yet: named, before any output, status 2.
-    for (script, named) in [("grep -P x a.txt", "-P"), ("grep --foo x a.txt", "'--foo'")] {
-        let o = lajush_in(&d, &["run", &format!("{OWN_TOOLS}{script}")]);
-        assert_eq!((o.code, o.stdout.as_str()), (Some(2), ""), "{script}: stderr {}", o.stderr);
-        assert!(o.stderr.starts_with("grep: ") && o.stderr.contains(named), "{script}: {:?}", o.stderr);
-    }
+    let o = lajush_in(&d, &["run", &format!("{OWN_TOOLS}grep --foo x a.txt")]);
+    assert_eq!((o.code, o.stdout.as_str()), (Some(2), ""), "stderr {}", o.stderr);
+    assert!(o.stderr.starts_with("grep: ") && o.stderr.contains("'--foo'"), "{:?}", o.stderr);
 }
 
 /// grep passes on what it found in a pipe before the pipe ends: the writer

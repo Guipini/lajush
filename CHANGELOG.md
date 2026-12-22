@@ -585,6 +585,13 @@ published version.
   `RIPGREP_CONFIG_PATH` and the other options do what they do there, where many were refused or
   ignored. `command | rg PATTERN` searched the folder in place of the pipe when
   the pipe was lajush's own standard input.
+- The built-in `grep` has `-P`, on PCRE2 itself with GNU grep 3.12's settings, so
+  look-around, `\K`, `\d` and the rest work on Windows too, where `-P` was
+  refused; on Linux it no longer starts the system's `grep`. A NUL byte ends a
+  line in a binary file, as in GNU's, so `-c`, `-v`, `-x`, `^` and `$` count the
+  same lines, and one in an unfinished last line makes the file binary too.
+  `-E`, `-F`, `-G` and `-P` together are refused, and `-m 0`, `-v ''` and
+  `-f /dev/null` end before anything is read.
 - The built-in `fd` has every option of fd 10.5.2 (`-S`, `--changed-within`, `-o`,
   `--and`, `--format`, `-l`, `--prune`, `-C` and more), its messages and its
   rules; every CI run replays its recorded answers. `-t x` on Linux asks the
@@ -640,8 +647,8 @@ published version.
   own, for machines without them, keep modes, links and times: links from a
   `tar` came out as empty files, and programs lost their `x`.
 - On Linux a built-in no longer refuses what the system can do: a command
-  line with an option it does not know (`grep -P`, `diff --color`,
-  `stat -f`) goes to the system's program as it stands.
+  line with an option it does not know (`diff --color`, `stat -f`) goes to the
+  system's program as it stands.
   `docs/file-tools.md` is new and lists who answers, every option and the
   gaps.
 - The built-in `patch` answers as GNU patch 2.8.1 does; every CI run replays

@@ -22,7 +22,7 @@ Review date: 22 December 2026
 - Troubleshooting: [Troubleshooting](troubleshooting.md).
 - Release history: [Changelog](../CHANGELOG.md), [v0.0.10 release notes](../release-notes/v0.0.10.md) and [v0.0.9 release notes](../release-notes/v0.0.9.md).
 - Build from source: Rust 1.99.0, a C compiler and `cargo build --release`, as recorded in the project README.
-- Licence: [MIT](../LICENSE). The built-in `jq` holds jq's own definitions of some functions, under [jq's licence](licenses/jq.txt); `rg` and `fd` follow ripgrep and fd, and hold their words and rules, under [ripgrep's](licenses/ripgrep.txt) and [fd's](licenses/fd.txt); [PCRE2](licenses/pcre2.txt) runs `rg -P`.
+- Licence: [MIT](../LICENSE). The built-in `jq` holds jq's own definitions of some functions, under [jq's licence](licenses/jq.txt); `rg` and `fd` follow ripgrep and fd, and hold their words and rules, under [ripgrep's](licenses/ripgrep.txt) and [fd's](licenses/fd.txt); [PCRE2](licenses/pcre2.txt) runs `rg -P` and `grep -P`.
 - Contribution process: [Contributing](../CONTRIBUTING.md).
 - Code comments, `@param` and documentation: [Code comment standard](code-comment-standard.md).
 - Vulnerability reporting: [Security policy](../SECURITY.md).
