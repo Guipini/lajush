@@ -14,7 +14,9 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, WriteFile};
-use windows_sys::Win32::System::Console::{GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Console::{
+    GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -50,9 +52,10 @@ pub(crate) fn share_hidden_console() {
         let Some(found) = found else { return };
         // SAFETY: this is the function's signature wherever it exists.
         let alloc = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, AllocConsoleWithOptions>(found) };
+        let options = [NO_WINDOW, 0, 0];
         let mut result = 0;
         // SAFETY: both pointers are to live values of the types it takes.
-        unsafe { alloc(&raw const [NO_WINDOW, 0, 0], &raw mut result) };
+        unsafe { alloc(&raw const options, &raw mut result) };
     });
 }
 
