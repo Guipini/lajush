@@ -1,9 +1,13 @@
 //! Runs a program for a built-in that needs to know how it ended, not only its status: `xargs` stops when a signal ended a command, and says which.
 
 use std::cell::Cell;
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 
 use brush_core::commands::{CommandArg, ShellForCommand, SimpleCommand};
-use brush_core::extensions::ShellExtensions;
+use brush_core::extensions::{ShellExtensions, TaskSpawner};
 use brush_core::processes::{ChildProcess, ProcessWaitResult};
 use brush_core::results::ExecutionSpawnResult;
 use brush_core::{ErrorKind, ExecutionParameters, ExecutionResult, Shell};
@@ -18,6 +22,11 @@ tokio::task_local! {
 
 /// `SIGPIPE`, which ends a GNU program whose reader is gone.
 const PIPE: i32 = 13;
+
+/// The bytes GNU leaves free in the system's own limit for a command line.
+const HEADROOM: usize = 2048;
+/// Windows takes 32,767 characters for a command line, the program's path included.
+pub(crate) const WINDOWS_LINE: usize = 32_000;
 
 /// How a command ended.
 pub(crate) enum Ended {
@@ -61,6 +70,68 @@ pub(crate) async fn run<SE: ShellExtensions>(shell: &mut Shell<SE>, params: Exec
         }
     };
     SIGNAL.scope(Cell::new(None), work).await
+}
+
+/// Work that gives back the shell it was done in, for the next.
+pub(crate) type Work<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// Does work on a thread of its own, or here if there is none to have. @param shell: the shell it is done in. @param input: what it needs. @param work: the work.
+pub(crate) fn apart<SE: ShellExtensions, I: Send + 'static, T: Send + 'static>(
+    shell: Shell<SE>,
+    input: I,
+    work: fn(Shell<SE>, I) -> Work<T>,
+) -> Work<Result<T, String>> {
+    let spawner = shell.task_spawner().clone();
+    let parts = Arc::new(Mutex::new(Some((shell, input))));
+    let theirs = Arc::clone(&parts);
+    // @param from: what holds the shell and the input.
+    let take = |from: &Mutex<Option<(Shell<SE>, I)>>| from.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let task = spawner.spawn(async move {
+        let (shell, input) = take(&theirs)?;
+        Some(work(shell, input).await)
+    });
+    Box::pin(async move {
+        let done = task.await;
+        if let Some((shell, input)) = take(&parts) {
+            return Ok(work(shell, input).await);
+        }
+        done.map_err(|e| e.to_string())?.ok_or_else(|| "its thread is gone".to_owned())
+    })
+}
+
+/// What a work came to, with its number.
+type Numbered<T> = (usize, T);
+
+/// Waits until one of several works is done, and takes it out. @param running: the works, each with its number. @returns that number, and what the work came to.
+pub(crate) async fn first_done<T>(running: &mut Vec<Numbered<Work<T>>>) -> Numbered<T> {
+    let next = poll_fn(|cx: &mut Context<'_>| {
+        for (at, (_, work)) in running.iter_mut().enumerate() {
+            if let Poll::Ready(done) = work.as_mut().poll(cx) {
+                return Poll::Ready((at, done));
+            }
+        }
+        Poll::Pending
+    });
+    let (at, done) = next.await;
+    (running.swap_remove(at).0, done)
+}
+
+/// The bytes a new process gets the shell's exported variables in. @param shell: the shell.
+pub(crate) fn environment_size<SE: ShellExtensions>(shell: &Shell<SE>) -> usize {
+    shell.env().iter_exported().map(|(name, value)| name.len() + value.value().to_cow_str(shell).len() + 2).sum()
+}
+
+/// The bytes that a command line may have. @param shell: the shell that runs it. @param name: the command.
+pub(crate) fn line_room<SE: ShellExtensions>(shell: &Shell<SE>, name: &str) -> usize {
+    if cfg!(windows) && is_process(shell, name) {
+        return WINDOWS_LINE;
+    }
+    #[cfg(unix)]
+    // SAFETY: sysconf only reads a number.
+    let space = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
+    #[cfg(windows)]
+    let space = 2 * 1024 * 1024;
+    usize::try_from(space).unwrap_or(128 * 1024).saturating_sub(HEADROOM + environment_size(shell))
 }
 
 /// What a status means. lajush's commands end with 141 where a signal ends GNU's because the reader is gone, and on Windows,

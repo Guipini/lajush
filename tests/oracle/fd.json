@@ -1,0 +1,1282 @@
+{
+  "oracle": {
+    "version": "fd 10.5.2",
+    "path": "/home/runner/work/_temp/gnu/bin/fd",
+    "locale": "C.UTF-8",
+    "commit": "027681b6f3c22b5be14e3600eb9274bb187ab4cb"
+  },
+  "cases": [
+    {
+      "cmd": "mkdir -p t/.git/x t/.hid t/build t/d1/sub t/d2/empty t/node_modules/x t/src/deep; cd t; printf '/node_modules\\n*.log\\n!keep.log\\nbuild/\\n' > .gitignore; printf 'd2/skip.md\\n' > .fdignore; printf '*.tmp\\n' > .ignore; for f in .hid/h.ts a.ts A.MD b.md build/z d1/a.ts d1/sub/y.txt d2/skip.md d2/x.txt x.tmp x.log keep.log node_modules/x/e.js src/deep/c.ts src/i.tsx 'sp ace.txt'; do echo $f > \"$f\"; done; : > d1/none",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -H | sort",
+      "stdout": ".fdignore\n.git/\n.git/x/\n.gitignore\n.hid/\n.hid/h.ts\n.ignore\nA.MD\na.ts\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -I | sort",
+      "stdout": "A.MD\na.ts\nb.md\nbuild/\nbuild/z\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/skip.md\nd2/x.txt\nkeep.log\nnode_modules/\nnode_modules/x/\nnode_modules/x/e.js\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nx.log\nx.tmp\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -HI | sort",
+      "stdout": ".fdignore\n.git/\n.git/x/\n.gitignore\n.hid/\n.hid/h.ts\n.ignore\nA.MD\na.ts\nb.md\nbuild/\nbuild/z\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/skip.md\nd2/x.txt\nkeep.log\nnode_modules/\nnode_modules/x/\nnode_modules/x/e.js\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nx.log\nx.tmp\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -u | sort",
+      "stdout": ".fdignore\n.git/\n.git/x/\n.gitignore\n.hid/\n.hid/h.ts\n.ignore\nA.MD\na.ts\nb.md\nbuild/\nbuild/z\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/skip.md\nd2/x.txt\nkeep.log\nnode_modules/\nnode_modules/x/\nnode_modules/x/e.js\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nx.log\nx.tmp\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -uu | sort",
+      "stdout": ".fdignore\n.git/\n.git/x/\n.gitignore\n.hid/\n.hid/h.ts\n.ignore\nA.MD\na.ts\nb.md\nbuild/\nbuild/z\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/skip.md\nd2/x.txt\nkeep.log\nnode_modules/\nnode_modules/x/\nnode_modules/x/e.js\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nx.log\nx.tmp\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --hidden --no-ignore ts | sort",
+      "stdout": ".hid/h.ts\na.ts\nd1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd TS | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd MD | sort",
+      "stdout": "A.MD\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -i MD | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -s md | sort",
+      "stdout": "b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '^a' | sort",
+      "stdout": "A.MD\na.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd 'x$' | sort",
+      "stdout": "src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '\\.ts$' | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g '*.ts' | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g '*.{ts,tsx}' | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g 'a*' | sort",
+      "stdout": "A.MD\na.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g 'src' | sort",
+      "stdout": "src/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p 'src/deep' | sed 's|.*/t/||' | sort",
+      "stdout": "src/deep/\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p -g '**/deep/*' | sort",
+      "stdout": "src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p -g '**/src/**' | sort",
+      "stdout": "src/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -F '.ts' | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -F 'a.t' | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e ts | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e .ts -e md | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e TS | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd a -e ts | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t f | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/a.ts\nd1/none\nd1/sub/y.txt\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t d | sort",
+      "stdout": "d1/\nd1/sub/\nd2/\nd2/empty/\nsrc/\nsrc/deep/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t e | sort",
+      "stdout": "d1/none\nd2/empty/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t d -t e | sort",
+      "stdout": "d2/empty/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t f -t e | sort",
+      "stdout": "d1/none\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t l | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --type file --type directory | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . d1 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . d1/ | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . ./d1 | sort",
+      "stdout": "./d1/a.ts\n./d1/none\n./d1/sub/\n./d1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . d1 d2 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/empty/\nd2/x.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts d1 src | sort",
+      "stdout": "d1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . d1 --max-depth 1 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -d 1 | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd2/\nkeep.log\nsp ace.txt\nsrc/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --min-depth 2 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/empty/\nd2/x.txt\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact-depth 2 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd2/empty/\nd2/x.txt\nsrc/deep/\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --min-depth 2 --max-depth 2 -t f | sort",
+      "stdout": "d1/a.ts\nd1/none\nd2/x.txt\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E d1 | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E '*.ts' -E d2 | sort",
+      "stdout": "A.MD\nb.md\nd1/\nd1/none\nd1/sub/\nd1/sub/y.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E 'src/deep' | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E '/a.ts' | sort",
+      "stdout": "A.MD\nb.md\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -a ts d1 | sed 's|.*/t/|T/|' | sort",
+      "stdout": "T/d1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -0 ts | sort -z | tr '\\0' '|'",
+      "stdout": "./a.ts|./d1/a.ts|./src/deep/c.ts|./src/i.tsx|",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts -x echo | sort",
+      "stdout": "./a.ts\n./d1/a.ts\n./src/deep/c.ts\n./src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts -x echo {} {/} {//} {.} {/.} | sort",
+      "stdout": "./a.ts a.ts . a a\n./d1/a.ts a.ts ./d1 d1/a a\n./src/deep/c.ts c.ts ./src/deep src/deep/c c\n./src/i.tsx i.tsx ./src src/i i\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts -x echo a{}b | sort",
+      "stdout": "a./a.tsb\na./d1/a.tsb\na./src/deep/c.tsb\na./src/i.tsxb\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e ts -X echo | tr ' ' '\\n' | sort",
+      "stdout": "./a.ts\n./d1/a.ts\n./src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e ts -X echo x {/} | tr ' ' '\\n' | sort",
+      "stdout": "a.ts\na.ts\nc.ts\nx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd txt -x echo '[{/}]' ';' --max-depth 1 | sort",
+      "stdout": "[sp ace.txt]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd 'sp ace' -x wc -c",
+      "stdout": "11 ./sp ace.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts d1 -x false; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -q ts; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -q nothing; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd nothing; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts nowhere; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: Search path \"nowhere\" is not a directory.\n[fd error]: No valid search paths given.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts nowhere d1; echo $?",
+      "stdout": "d1/a.ts\n0\n",
+      "stderr": "[fd error]: Search path \"nowhere\" is not a directory.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '('; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: regex parse error:\n    (\n    ^\nerror: unclosed group\n\nNote: You can search for literal substrings with '--fixed-strings' or literal strings with '--exact' options (instead of a regular expression). Alternatively, you can also use the '--glob' option to match on a glob pattern.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -1 none",
+      "stdout": "d1/none\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --max-results 1 none",
+      "stdout": "d1/none\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix -g '*.md' | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --no-ignore-vcs | sort",
+      "stdout": "A.MD\na.ts\nb.md\nbuild/\nbuild/z\nd1/\nd1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nnode_modules/\nnode_modules/x/\nnode_modules/x/e.js\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -c never md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -j 1 md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --threads=2 md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --no-require-git md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t/d1; fd | sort",
+      "stdout": "a.ts\nnone\nsub/\nsub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t/d1; fd . .. | sort",
+      "stdout": "../A.MD\n../a.ts\n../b.md\n../d1/\n../d1/a.ts\n../d1/none\n../d1/sub/\n../d1/sub/y.txt\n../d2/\n../d2/empty/\n../d2/x.txt\n../keep.log\n../sp ace.txt\n../src/\n../src/deep/\n../src/deep/c.ts\n../src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t/src; fd ts .. | sort",
+      "stdout": "../a.ts\n../d1/a.ts\n../src/deep/c.ts\n../src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --base-directory d1 | sort",
+      "stdout": "a.ts\nnone\nsub/\nsub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --search-path d1 ts | sort",
+      "stdout": "d1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --and ts a | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts --and i | sort",
+      "stdout": "src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --prune . d1 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t f --prune s | sort",
+      "stdout": "a.ts\nd1/a.ts\nsp ace.txt\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --size +3b -t f -e md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -S -4b -e md | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --size 5b -t f | sort",
+      "stdout": "A.MD\na.ts\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --size +1k | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --size 0b | sort",
+      "stdout": "d1/none\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-within 1d -e md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-before 1d -e md | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --newer a.ts nothing | sort",
+      "stdout": "",
+      "stderr": "[fd error]: 'a.ts' is not a valid date or duration. See 'fd --help'.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --format '<{/}>' -e md | sort",
+      "stdout": "<A.MD>\n<b.md>\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --path-separator '#' ts d1 | sort",
+      "stdout": "d1#a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --ignore-file .fdignore -I md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --no-hidden md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -HI --exclude node_modules e | sort",
+      "stdout": ".fdignore\n.gitignore\n.ignore\nd1/none\nd2/empty/\nkeep.log\nsp ace.txt\nsrc/deep/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -tf -td -d1 | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd2/\nkeep.log\nsp ace.txt\nsrc/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -tx | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -ets | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --glob '*.md' --extension md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --regex '^b' | sort",
+      "stdout": "b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t z; echo $?",
+      "stdout": "2\n",
+      "stderr": "error: invalid value 'z' for '--type <filetype>'\n  [possible values: file, directory, symlink, block-device, char-device, executable, empty, socket, pipe]\n\nFor more information, try '--help'.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --max-depth x; echo $?",
+      "stdout": "2\n",
+      "stderr": "error: invalid value 'x' for '--max-depth <depth>': invalid digit found in string\n\nFor more information, try '--help'.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --batch-size 1 -e md -X echo got | sort",
+      "stdout": "got ./A.MD\ngot ./b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --one-file-system md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --full-path 'd1/sub' | sort",
+      "stdout": "d1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "mkdir -p g/a; cd g; echo '*.x' > .gitignore; echo 1 > 1.x; echo 1 > a/2.x; echo 1 > a/3.y; fd | sort",
+      "stdout": "1.x\na/\na/2.x\na/3.y\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd g; fd --no-require-git | sort",
+      "stdout": "a/\na/3.y\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -j 1 -e md -x echo a ';' -x echo b {/.} | sort",
+      "stdout": "a ./A.MD\na ./b.md\nb A\nb b\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -j 1 -e md -x sh -c 'echo $0; exit 3' ';' -x echo never | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "./A.MD\n./b.md\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -X echo one ';' -X echo two {} three | tr ' ' '\\n' | sort",
+      "stdout": "./A.MD\n./A.MD\n./b.md\n./b.md\none\nthree\ntwo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -X echo {} {/} 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: Only one placeholder allowed for batch commands\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -X {} 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: First argument of --exec-batch must be a fixed executable, not a placeholder\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: a value is required for '--exec <cmd>...' but none was supplied\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -x zz_no_such; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: Command not found: \"zz_no_such\"\n[fd error]: Command not found: \"zz_no_such\"\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e md -X zz_no_such; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: Command not found: \"zz_no_such\"\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd b.md -x echo '{{}} {{{}}} a{b} {}}'",
+      "stdout": "{} {{}} a{b} {} ./b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --format '{{}} {} {/} {//} {.} {/.} {}}' -e ts | sort",
+      "stdout": "{} a.ts a.ts . a a {}\n{} d1/a.ts a.ts d1 d1/a a {}\n{} src/deep/c.ts c.ts src/deep src/deep/c c {}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --format '' -d 1 -e md | sort",
+      "stdout": "\n\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --format '{}' -t d --path-separator '#' | sort",
+      "stdout": "d1\nd1#sub\nd2\nd2#empty\nsrc\nsrc#deep\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -0 --format x -e md | tr '\\0' '|'",
+      "stdout": "x|x|",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -0 b.md -x echo | tr '\\0' '|'",
+      "stdout": "./b.md\n|",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --batch-size 1 md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the following required arguments were not provided:\n  --exec-batch <cmd>...\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --batch-size 2 -d 1 -t f -X echo n | wc -l",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -x echo -q | sort",
+      "stdout": "-q ./A.MD\n-q ./a.ts\n-q ./b.md\n-q ./d1\n-q ./d1/a.ts\n-q ./d1/none\n-q ./d1/sub\n-q ./d1/sub/y.txt\n-q ./d2\n-q ./d2/empty\n-q ./d2/x.txt\n-q ./keep.log\n-q ./sp ace.txt\n-q ./src\n-q ./src/deep\n-q ./src/deep/c.ts\n-q ./src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -q -x echo 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--quiet' cannot be used with:\n  --exec <cmd>...\n  --exec-batch <cmd>...\n  --list-details\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -x echo ';' -q 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--exec <cmd>...' cannot be used with '--quiet'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --max-results 2 -l 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--max-results <count>' cannot be used with:\n  --list-details\n  --exec <cmd>...\n  --exec-batch <cmd>...\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -X echo ';' -1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--exec-batch <cmd>...' cannot be used with '-1'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -a -l 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--absolute-path' cannot be used with '--list-details'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -x a ';' -X b 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--exec <cmd>...' cannot be used with '--exec-batch <cmd>...'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -l --format x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--list-details' cannot be used with '--format <fmt>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -F x -g 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--fixed-strings' cannot be used with '--glob'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g --exact x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--glob' cannot be used with '--exact'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact -F x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--exact' cannot be used with '--fixed-strings'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd x --search-path d1 d2 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--search-path <search-path>' cannot be used with '[path]...'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact-depth 1 --min-depth 1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--exact-depth <depth>' cannot be used with '--min-depth <depth>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --quiet=1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: unexpected value '1' for '--quiet' found; no more were expected\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --search-path=d1 --strip-cwd-prefix 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--search-path <search-path>' cannot be used with '--strip-cwd-prefix[=<when>]'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -1 -X echo 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '-1' cannot be used with:\n  --exec-batch <cmd>...\n  --exec <cmd>...\n  --list-details\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --max-results 0 md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -q --max-results 1 md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--quiet' cannot be used with '--max-results <count>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -d 1 --exact-depth 1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--max-depth <depth>' cannot be used with '--exact-depth <depth>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --prune --size 1b 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--prune' cannot be used with '--size <size>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g -F a 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--glob' cannot be used with '--fixed-strings'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact a.ts | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact A.TS | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact -i A.TS | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --exact a | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g --regex a.t | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -l -0 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--list-details' cannot be used with '--print0'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd a d1 --search-path d2 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '[path]...' cannot be used with '--search-path <search-path>'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix a d1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: the argument '--strip-cwd-prefix[=<when>]' cannot be used with '[path]...'\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix=never md | sort",
+      "stdout": "./A.MD\n./b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix=auto -0 md | tr '\\0' '\\n' | sort",
+      "stdout": "./A.MD\n./b.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix -e md -x echo | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --strip-cwd-prefix=x md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: invalid value 'x' for '--strip-cwd-prefix[=<when>]'\n  [possible values: auto, always, never]\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --bogus 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: unexpected argument '--bogus' found\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -y 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: unexpected argument '-y' found\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -e 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: a value is required for '--extension <ext>' but none was supplied\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E -H 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: a value is required for '--exclude <glob>' but none was supplied\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -S 5 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: invalid value '5' for '--size <size>': '5' is not a valid size constraint. See 'fd --help'.\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -S x -e md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: invalid value 'x' for '--size <size>': 'x' is not a valid size constraint. See 'fd --help'.\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -c red 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: invalid value 'red' for '--color <when>'\n  [possible values: auto, always, never]\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -j 0 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: invalid value '0' for '--threads <num>': number would be zero for non-zero type\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --hidden=yes 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "error: unexpected value 'yes' for '--hidden' found; no more were expected\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-within soon 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}",
+      "stdout": "[fd error]: 'soon' is not a valid date or duration. See 'fd --help'.\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-within 1970-01-02 -e md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-before '2001-01-01 10:00:00' -e md | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --changed-within @1 --changed-before 2001-01-01T00:00:00Z -e md | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd src/deep; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: The search pattern 'src/deep' contains a path-separation character and will not lead to any search results.\n\nIf you want to search for all files inside the 'src/deep' directory, use a match-all pattern:\n\n  fd . 'src/deep'\n\nInstead, if you want your pattern to match the full file path, use:\n\n  fd --full-path 'src/deep'\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '^\\.hid'; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: The pattern(s) seems to only match files with a leading dot, but hidden files are filtered by default. Consider adding -H/--hidden to search hidden files as well or adjust your search pattern(s).\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g '.hid*'; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: The pattern(s) seems to only match files with a leading dot, but hidden files are filtered by default. Consider adding -H/--hidden to search hidden files as well or adjust your search pattern(s).\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -H '^\\.hid' | sort",
+      "stdout": ".hid/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -H -g '.*' -d 1 | sort",
+      "stdout": ".fdignore\n.git/\n.gitignore\n.hid/\n.ignore\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -g '{a'; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: error parsing glob '{a': unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -E '{a' b.md; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: Malformed exclude pattern: error parsing glob '!{a': unclosed alternate group; missing '}' (maybe escape '{' with '[{]'?)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -F '(' ; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '[A-Z]' | sort",
+      "stdout": "A.MD\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '\\Sts' | sort",
+      "stdout": "a.ts\nd1/a.ts\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '(?i)A.MD' | sort",
+      "stdout": "A.MD\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd '' d1 | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -- -x; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . d1// | sort",
+      "stdout": "d1//a.ts\nd1//none\nd1//sub/\nd1//sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . ./ | sort",
+      "stdout": "./A.MD\n./a.ts\n./b.md\n./d1/\n./d1/a.ts\n./d1/none\n./d1/sub/\n./d1/sub/y.txt\n./d2/\n./d2/empty/\n./d2/x.txt\n./keep.log\n./sp ace.txt\n./src/\n./src/deep/\n./src/deep/c.ts\n./src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd . a.ts; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: Search path \"a.ts\" is not a directory.\n[fd error]: No valid search paths given.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -C d1 -e txt -x echo | sort",
+      "stdout": "./sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -C nowhere; echo $?",
+      "stdout": "1\n",
+      "stderr": "[fd error]: The '--base-directory' path \"nowhere\" is not a directory.\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -C d1 . sub | sort",
+      "stdout": "sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -a -C d1 txt | sed 's|.*/t/|T/|' | sort",
+      "stdout": "T/d1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --no-ignore-parent . d2 | sort",
+      "stdout": "d2/empty/\nd2/skip.md\nd2/x.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --ignore-contain none | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --ignore-contain none . d1 | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --ignore-file nosuch md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "[fd error]: Malformed pattern in custom ignore file. nosuch: No such file or directory (os error 2).\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf '/a.ts\\nd1/a.ts\\nsub\\n' > ../rules; fd --ignore-file ../rules | sort; fd --ignore-file ../rules . d1 | sort",
+      "stdout": "A.MD\nb.md\nd1/\nd1/none\nd2/\nd2/empty/\nd2/x.txt\nkeep.log\nsp ace.txt\nsrc/\nsrc/deep/\nsrc/deep/c.ts\nsrc/i.tsx\nd1/none\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; mkdir -p home/.config/fd; echo b.md > home/.config/fd/ignore; export HOME=$PWD/home APPDATA=$PWD/home/.config; fd md | sort; fd --no-global-ignore-file md | sort; fd -I md | sort; fd --no-ignore-vcs md | sort; rm home/.config/fd/ignore; rmdir home/.config/fd home/.config home",
+      "stdout": "A.MD\nA.MD\nb.md\nA.MD\nb.md\nd2/skip.md\nA.MD\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --prune -g 'd*' | sort",
+      "stdout": "d1/\nd2/\nsrc/deep/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --prune --min-depth 2 sub | sort",
+      "stdout": "d1/sub/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t e -t d | sort",
+      "stdout": "d2/empty/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -t x | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --min-depth 0 -d 1 | sort",
+      "stdout": "A.MD\na.ts\nb.md\nd1/\nd2/\nkeep.log\nsp ace.txt\nsrc/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -d 0 | sort",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -H --no-hidden md | sort",
+      "stdout": "A.MD\nb.md\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -u --ignore -d 1 | sort",
+      "stdout": ".fdignore\n.git/\n.gitignore\n.hid/\n.ignore\nA.MD\na.ts\nb.md\nd1/\nd2/\nkeep.log\nsp ace.txt\nsrc/\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -u --no-hidden -d 1 | sort",
+      "stdout": "A.MD\na.ts\nb.md\nbuild/\nd1/\nd2/\nkeep.log\nnode_modules/\nsp ace.txt\nsrc/\nx.log\nx.tmp\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p 't/d1/' | sort",
+      "stdout": "d1/a.ts\nd1/none\nd1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p '^src'; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd -p -F '/d1/sub' | sort",
+      "stdout": "d1/sub/\nd1/sub/y.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd ts --and '^a' --and 's$' | sort",
+      "stdout": "a.ts\nd1/a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; fd --and -x ts; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    }
+  ]
+}

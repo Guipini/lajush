@@ -1,0 +1,55 @@
+Usage: fd [OPTIONS] [pattern] [path]...
+
+Finds files and folders by name. The pattern is a regular expression on the last name of each path, in any case unless it has a capital letter.
+Hidden names and those that .gitignore, .ignore and .fdignore leave out are not searched. A folder is written with a / after it.
+
+Which names:
+  -g, --glob                 The pattern is a glob
+  -F, --fixed-strings        The pattern is plain text
+      --exact                The pattern is a whole name
+      --and <pattern>        Another pattern that must match too
+  -p, --full-path            Match the whole path
+  -s, --case-sensitive       Tell capital letters from small ones
+  -i, --ignore-case          Do not tell them apart
+  -e, --extension <ext>      Only names that end in .<ext>
+  -E, --exclude <glob>       Leave out what the glob matches
+
+Which files:
+  -t, --type <type>          file (f), directory (d), symlink (l), executable (x), empty (e), socket (s), pipe (p), char-device (c), block-device (b)
+  -S, --size <size>          A size: +10k or more, -1mi or less, 5b exactly
+      --changed-within <t>   Changed after a time: 2h, 1week, 2026-12-01, '2026-12-01 10:00:00', @1764547200
+      --changed-before <t>   Changed before a time
+  -o, --owner <user:group>   Whose they are, or !user (not on Windows)
+
+Where:
+  -H, --hidden               Search hidden files and folders too
+  -I, --no-ignore            Heed no .gitignore, .ignore or .fdignore
+  -u, --unrestricted         Both of these
+      --no-ignore-vcs        Heed no .gitignore
+      --no-ignore-parent     Heed no such file of a folder above
+      --no-require-git       Heed .gitignore outside a git repository too
+      --ignore-file <path>   Another file with such rules
+      --ignore-contain <name>  Leave out folders with a file of this name
+  -d, --max-depth <n>        At most so many folders deep; also --min-depth and --exact-depth
+      --prune                Do not search a folder that matches
+  -L, --follow               Follow links to folders
+      --one-file-system      Stay on one file system
+  -C, --base-directory <path>  Search from this folder
+      --search-path <path>   A folder to search, in place of [path]
+
+What to do with them:
+  -a, --absolute-path        Write whole paths
+  -0, --print0               End each with a NUL
+  -1, --max-results <n>      Stop after one, or after so many
+  -q, --quiet                Write nothing; the status says whether there is one
+  -l, --list-details         Write them as ls -l does
+      --format <fmt>         Write each by a template
+      --path-separator <s>   Write this for each /
+      --strip-cwd-prefix[=<when>]  Whether ./ is left out: auto, always, never
+      --show-errors          Say what cannot be read
+  -x, --exec <cmd>... ;      Run a command for each, several at the same time
+  -X, --exec-batch <cmd>... ;  Run a command once with all
+      --batch-size <n>       At most so many at once with -X
+  -j, --threads <n>          How many threads search and run commands
+
+In a template and a command, {} is the path, {/} its last name, {//} its folder, {.} the path and {/.} the name without extension; {{ and }} are braces.

@@ -567,6 +567,22 @@ published version.
 
 ### Fixed
 
+- The built-in `rg` is built on ripgrep's own libraries now, and answers as
+  ripgrep 16 does; every CI run replays its recorded answers. On a repository of
+  2,800 files `rg PATTERN` takes 38 ms, where it took 555 ms and ripgrep itself
+  takes 33 ms. The rules of `.gitignore`, `.ignore` and `.rgignore` hold at every
+  depth and from the folders above, globs know `{a,b}`, links are not followed
+  unless `-L` says so, UTF-16 files are read, and `--json`, `--stats`,
+  `--heading`, `--sort`, `--replace`, `-P`, `-U`, `-z`, `-f`, `RIPGREP_CONFIG_PATH`
+  and the other options do what they do there, where many were refused or
+  ignored. `command | rg PATTERN` searched the folder in place of the pipe when
+  the pipe was lajush's own standard input.
+- The built-in `fd` has every option of fd 10.5.2 (`-S`, `--changed-within`, `-o`,
+  `--and`, `--format`, `-l`, `--prune`, `-C` and more), its messages and its
+  rules; every CI run replays its recorded answers. `-t x` on Linux asks the
+  system who may run a file, where it went by the name; `-e` finds folders too;
+  `fd -0` and `fd -x` keep the `./` before a name; and `-x` runs commands at the
+  same time, where it ran one after another.
 - The built-in `xargs` answers as GNU findutils 4.11.0's does; every CI run
   replays 238 answers recorded from it. `-P` runs commands at the same time,
   where it was taken and ignored: eight times `sleep 0.2` with `-P8` takes

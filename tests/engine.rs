@@ -4089,6 +4089,8 @@ fn oracle_version(tool: &str) -> &'static str {
         "grep" => "(GNU grep) 3.12",
         "jq" => "jq-1.7.1",
         "patch" => "GNU patch 2.8.1",
+        "rg" => "ripgrep 16.0.0",
+        "fd" => "fd 10.5.2",
         _ => "(GNU coreutils) 9.12",
     }
 }
@@ -4139,10 +4141,13 @@ fn oracle_goldens_match() {
         copy_tree(&root.join("fixtures"), &dir);
         for case in cases {
             let mut cmd = case["cmd"].as_str().unwrap().to_owned();
-            if tool == "patch" {
-                if cfg!(windows) && [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)) {
-                    continue;
-                }
+            if cfg!(windows)
+                && tool == "patch"
+                && [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links))
+            {
+                continue;
+            }
+            if ["patch", "rg", "fd"].contains(&&*tool) {
                 cmd.insert_str(0, OWN_TOOLS);
             }
             let want_out = ascii_quotes(case["stdout"].as_str().unwrap());
@@ -4817,10 +4822,7 @@ fn yq_is_jq_over_yaml() {
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
 
-/// `fd` finds files as fd 10 does (with `/` between names, as lajush shows
-/// paths): a regex on names with smart case, folders ending in `/`, hidden
-/// and ignored files left out, `-e`, `-t`, `-H`, `-g`, `-p`, `-d`, `-a`,
-/// `-x`, and its message for a path that is not a folder.
+/// `fd` finds files as fd 10 does, with `/` between names on every system; `tests/oracle/fd.json` has more.
 #[test]
 fn fd_answers_as_fd_does() {
     let d = command_fixtures("fd");
@@ -5911,7 +5913,146 @@ fn cygpath_answers_as_gnu_does() {
     assert!(bad.is_empty(), "{} of 5 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
-/// `rg` answers as GNU's (Git Bash) does (rg 15.2, paths with `/`).
+/// `rg` without a path searches standard input where that is a file or a pipe, as ripgrep does, and the folder where it is not.
+#[test]
+fn rg_searches_what_it_is_given() {
+    let dir = fresh_dir("rg_input");
+    std::fs::write(dir.join("f.txt"), "foo in a file\n").unwrap();
+    // @param stdin: what standard input has, if anything. @param cmd: the command.
+    let rg = |stdin: Option<&[u8]>, cmd: &str| {
+        let out = lajush_raw(&dir, &["run", cmd], &[], stdin);
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.code)
+    };
+    let file = "f.txt:foo in a file\n";
+    assert_eq!(rg(None, "rg foo"), (file.to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(Some(b"a foo\nb\n"), "rg foo"), ("a foo\n".to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(Some(b""), "rg foo").2, Some(1));
+    assert_eq!(rg(Some(b"a foo\n"), "rg foo ."), (format!("./{file}"), String::new(), Some(0)));
+    assert_eq!(rg(Some(b"in\n"), "rg -f - f.txt; rg --files"), ("foo in a file\nf.txt\n".to_owned(), String::new(), Some(0)));
+    assert_eq!(rg(None, "printf 'x foo\\n' | rg foo; rg foo < f.txt"), ("x foo\nfoo in a file\n".to_owned(), String::new(), Some(0)));
+}
+
+/// A program that starts lajush may leave a socket as its standard input that it never writes to: `rg` then searches the folder. One with text in it is read.
+#[cfg(unix)]
+#[test]
+fn rg_does_not_wait_for_a_socket_with_nothing_in_it() {
+    let dir = fresh_dir("rg_socket");
+    std::fs::write(dir.join("f.txt"), "foo in a file\n").unwrap();
+    // @param text: what the socket has. @returns the output.
+    let rg = |text: &[u8]| {
+        let (mut ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        ours.write_all(text).unwrap();
+        if !text.is_empty() {
+            ours.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        let theirs = Stdio::from(std::os::fd::OwnedFd::from(theirs));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lajush"));
+        let out = command.args(["run", "timeout 20 rg foo"]).current_dir(&*dir).env("PATH", system_path()).stdin(theirs).output().unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!([rg(b""), rg(b"a foo\n")], ["f.txt:foo in a file\n", "a foo\n"]);
+}
+
+/// `rg` and `fd` find the same in the same order with one thread as with several, in a tree that is large enough for them to use those.
+#[test]
+fn a_search_with_several_threads_keeps_the_order_of_the_paths() {
+    let top = fresh_dir("search_threads");
+    let dir = top.join("tree");
+    for (a, b) in (0..60).flat_map(|a| (0..12).map(move |b| (a, b))) {
+        let folder = dir.join(format!("d{}/e {}", a % 7, a));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("f{b}.txt")), format!("line {a}\nfoo {b}\n").repeat(b + 1)).unwrap();
+    }
+    // @param cmd: a command.
+    let run = |cmd: &str| lajush_in(&dir, &["run", cmd]);
+    let searches = [
+        "rg -n foo",
+        "rg -c 'foo 1'",
+        "rg --files",
+        "rg -l 'line 3'",
+        "rg --heading -C1 'foo 7'",
+        "fd",
+        "fd -t f 1",
+        "fd -t d -a e",
+        "fd -e txt -x echo",
+    ];
+    for cmd in searches {
+        let (tool, rest) = cmd.split_once(' ').unwrap_or((cmd, ""));
+        let [one, many] = [1, 8]
+            .map(|threads| run(&format!("{tool} -j{threads} {rest} > ../out{threads}; wc -l < ../out{threads}; cksum < ../out{threads}")));
+        assert!(one.stdout.lines().next().is_some_and(|lines| lines.parse::<u32>().unwrap() > 50), "{cmd}: {}", one.stdout);
+        assert_eq!((one.stdout, one.stderr, one.code), (many.stdout, many.stderr, many.code), "{cmd}");
+    }
+    assert_eq!(run("fd -1 -t f; fd --max-results 3 -t f f1").stdout, "d0/e 0/f0.txt\nd0/e 0/f1.txt\nd0/e 0/f10.txt\nd0/e 0/f11.txt\n");
+    assert_eq!(run("fd -q f11; echo $?; fd -q f12; echo $?").stdout, "0\n1\n");
+}
+
+/// `fd -x` runs commands at the same time, so that one may wait for another, and writes what each says in the order of the names.
+#[test]
+fn fd_runs_commands_at_the_same_time() {
+    let dir = fresh_dir("fd_together");
+    let wait = "for i in {1..400}; do [ -e b.up ] && break; sleep 0.05; done";
+    std::fs::write(dir.join("a.go"), format!("{wait}; [ -e b.up ] && echo a met b; echo a err >&2")).unwrap();
+    std::fs::write(dir.join("b.go"), ": > b.up; echo b is here").unwrap();
+    let lajush = env!("CARGO_BIN_EXE_lajush").replace('\\', "/");
+    let out = lajush_in(&dir, &["run", &format!("fd -j 2 -e go -x '{lajush}' run '. {{}}'")]);
+    assert_eq!((out.stdout.as_str(), out.stderr.as_str(), out.code), ("a met b\nb is here\n", "a err\n", Some(0)));
+}
+
+/// Links to nothing, and what a user may not read, for `rg` and `fd`.
+#[cfg(unix)]
+#[test]
+fn rg_and_fd_know_links_and_owners() {
+    let d = command_fixtures("rg_fd_unix");
+    let make = "rm -rf u && mkdir -p u/d && cd u && echo foo > d/f && ln -s d ld && ln -s nowhere bad && ln -s .. d/up; ";
+    let rows: Vec<(String, &str, &str)> = vec![
+        (format!("{make}fd"), "bad\nd/\nd/f\nd/up\nld\n", ""),
+        (format!("{make}fd -t l"), "bad\nd/up\nld\n", ""),
+        (format!("{make}fd -L -d 2"), "bad\nd/\nd/f\nld/\nld/f\n", ""),
+        (
+            format!("{make}fd -L --show-errors f"),
+            "d/f\nld/f\n",
+            "[fd error]: File system loop found: ./d/up points to an ancestor ./\n[fd error]: File system loop found: ./ld/up points to an ancestor ./\n",
+        ),
+        (format!("{make}fd -L -t l"), "bad\n", ""),
+        (format!("{make}chmod +x d/f; fd -t x"), "d/f\n", ""),
+        (format!("{make}fd -o \"$(id -un)\" f; fd -o '!'\"$(id -u)\" f; fd -o \":$(id -g)\" f"), "d/f\nd/f\n", ""),
+        (
+            format!("{make}fd -o zz_nobody; echo $?"),
+            "2\n",
+            "error: invalid value 'zz_nobody' for '--owner <user:group>': 'zz_nobody' is not a recognized user name\n\nFor more information, try '--help'.\n",
+        ),
+        (
+            format!("{make}fd -o 0:0:0; echo $?"),
+            "2\n",
+            "error: invalid value '0:0:0' for '--owner <user:group>': more than one ':' present in owner string '0:0:0'. See 'fd --help'.\n\nFor more information, try '--help'.\n",
+        ),
+        (format!("{make}rg foo"), "d/f:foo\n", ""),
+        (format!("{make}rg foo ld bad; echo $?"), "ld/f:foo\n2\n", "rg: bad: No such file or directory (os error 2)\n"),
+        (
+            format!("{make}rg -L foo; echo $?"),
+            "d/f:foo\nld/f:foo\n2\n",
+            "rg: ./bad: No such file or directory (os error 2)\nrg: File system loop found: ./d/up points to an ancestor ./\n\
+             rg: File system loop found: ./ld/up points to an ancestor ./\n",
+        ),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err)| (c.as_str(), *out, *err, 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// A pattern only PCRE2 itself knows goes to the system's `rg`, or is refused by name if there is none.
+#[test]
+fn rg_says_which_pattern_it_does_not_know() {
+    let dir = fresh_dir("rg_unknown");
+    std::fs::write(dir.join("f"), "ab\n").unwrap();
+    for pattern in ["(?|a(b)|c(d))", "a(*SKIP)b", r"\X"] {
+        let out = lajush_in(&dir, &["run", &format!("PATH=/nowhere; rg -P '{pattern}' f")]);
+        assert!(out.stderr.starts_with("rg: -P: lajush does not know ") && out.code == Some(2), "{pattern}: {}", out.stderr);
+    }
+}
+
+/// `rg` answers as ripgrep does, with `/` between names on every system; `tests/oracle/rg.json` has more.
 #[test]
 fn rg_answers_as_gnu_does() {
     let d = command_fixtures("rg");

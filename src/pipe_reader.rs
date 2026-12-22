@@ -62,8 +62,7 @@ impl Waker {
     }
 }
 
-/// How many bytes `pipe` holds now.
-/// @param pipe: the pipe.
+/// How many bytes a pipe holds now. @param pipe: the pipe.
 #[cfg(unix)]
 pub(crate) fn available(pipe: &PipeReader) -> usize {
     let mut bytes: libc::c_int = 0;
@@ -121,13 +120,12 @@ impl Waker {
     }
 }
 
-/// How many bytes `pipe` holds now.
-/// @param pipe: the pipe.
+/// How many bytes a pipe holds now. @param pipe: the pipe.
 #[cfg(windows)]
-pub(crate) fn available(pipe: &PipeReader) -> usize {
+pub(crate) fn available(pipe: &dyn std::os::windows::io::AsRawHandle) -> usize {
     use std::ptr::null_mut;
     let mut bytes = 0;
-    let handle = std::os::windows::io::AsRawHandle::as_raw_handle(pipe);
+    let handle = pipe.as_raw_handle();
     // SAFETY: an open pipe handle, and a valid place for the answer.
     let ok = unsafe { windows_sys::Win32::System::Pipes::PeekNamedPipe(handle, null_mut(), 0, null_mut(), &raw mut bytes, null_mut()) };
     if ok == 0 { 0 } else { bytes as usize }

@@ -42,6 +42,8 @@ jobs:
       GNU_PATCH_SHA256: MkDHlZxTR8jtNH48QgHAM3v0JA1c8J1oiJ5Y7qujDhc=
       JQ: jq-1.7.1
       JQ_SHA256: WULJsJNOUQ7mHrPjAnPxs/4lkN+TkzqT18WLgdGcj/U=
+      RIPGREP: ripgrep@16.0.0
+      FD: fd-find@10.5.2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -93,6 +95,10 @@ jobs:
           # gawk answers to awk.
           mkdir -p "$RUNNER_TEMP/gnu/bin"
           ln -s "$RUNNER_TEMP/gnu/$GAWK/gawk" "$RUNNER_TEMP/gnu/bin/awk"
+      - name: Build ripgrep and fd (crates.io)
+        run: |
+          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" --features pcre2 "$RIPGREP"
+          cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" "$FD"
       - name: Run the probes
         env:
           LC_ALL: C.UTF-8

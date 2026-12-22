@@ -1,0 +1,1954 @@
+{
+  "oracle": {
+    "version": "ripgrep 16.0.0",
+    "path": "/home/runner/work/_temp/gnu/bin/rg",
+    "locale": "C.UTF-8",
+    "commit": "027681b6f3c22b5be14e3600eb9274bb187ab4cb"
+  },
+  "cases": [
+    {
+      "cmd": "mkdir -p t/.git t/.hid t/build t/docs/node_modules t/node_modules/x t/src/deep t/target; cd t; printf '/node_modules\\ntarget\\n*.log\\n!keep.log\\nbuild/\\n' > .gitignore; for f in .hid/h.ts a.ts docs/node_modules/g.js node_modules/x/e.js src/b.js src/deep/c.ts src/deep/d.rs src/i.tsx target/f.rs; do echo foo $f > $f; done; printf 'foo\\n' | tee build/z keep.log > x.log; printf 'foo\\r\\nbar foo\\r\\n' > crlf.txt; printf '\\377\\376f\\0o\\0o\\0\\n\\0' > u16.txt; printf 'foo\\nbar\\n' > pats",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -n foo",
+      "stdout": "a.ts:1:foo a.ts\ncrlf.txt:1:foo\r\ncrlf.txt:2:bar foo\r\ndocs/node_modules/g.js:1:foo docs/node_modules/g.js\nkeep.log:1:foo\npats:1:foo\nsrc/b.js:1:foo src/b.js\nsrc/deep/c.ts:1:foo src/deep/c.ts\nsrc/deep/d.rs:1:foo src/deep/d.rs\nsrc/i.tsx:1:foo src/i.tsx\nu16.txt:1:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files --hidden",
+      "stdout": ".gitignore\n.hid/h.ts\na.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files -uu",
+      "stdout": ".gitignore\n.hid/h.ts\na.ts\nbuild/z\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\nnode_modules/x/e.js\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\ntarget/f.rs\nu16.txt\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files --no-ignore",
+      "stdout": "a.ts\nbuild/z\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\nnode_modules/x/e.js\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\ntarget/f.rs\nu16.txt\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files --no-ignore-vcs",
+      "stdout": "a.ts\nbuild/z\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\nnode_modules/x/e.js\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\ntarget/f.rs\nu16.txt\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files --no-ignore-dot",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files --no-ignore-parent",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '*.{ts,js}' foo",
+      "stdout": "a.ts:foo a.ts\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '!src/deep' foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '!node_modules' --no-ignore foo",
+      "stdout": "a.ts:foo a.ts\nbuild/z:foo\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\ntarget/f.rs:foo target/f.rs\nu16.txt:foo\nx.log:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '**/*.rs' foo",
+      "stdout": "src/deep/d.rs:foo src/deep/d.rs\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g 'src/**' foo",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '/src/*' foo",
+      "stdout": "src/b.js:foo src/b.js\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --iglob '*.TS' foo",
+      "stdout": "a.ts:foo a.ts\nsrc/deep/c.ts:foo src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -t ts foo",
+      "stdout": "a.ts:foo a.ts\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -T ts foo",
+      "stdout": "crlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/d.rs:foo src/deep/d.rs\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -t js -t ts foo",
+      "stdout": "a.ts:foo a.ts\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -tbogus foo",
+      "stdout": "",
+      "stderr": "rg: unrecognized file type: bogus\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --type-add 'web:*.{js,ts}' -t web foo",
+      "stdout": "a.ts:foo a.ts\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --type-clear ts -t ts foo",
+      "stdout": "",
+      "stderr": "rg: unrecognized file type: ts\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -L foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo ./src",
+      "stdout": "./src/b.js:foo src/b.js\n./src/deep/c.ts:foo src/deep/c.ts\n./src/deep/d.rs:foo src/deep/d.rs\n./src/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo src/",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo .",
+      "stdout": "./a.ts:foo a.ts\n./crlf.txt:foo\r\n./crlf.txt:bar foo\r\n./docs/node_modules/g.js:foo docs/node_modules/g.js\n./keep.log:foo\n./pats:foo\n./src/b.js:foo src/b.js\n./src/deep/c.ts:foo src/deep/c.ts\n./src/deep/d.rs:foo src/deep/d.rs\n./src/i.tsx:foo src/i.tsx\n./u16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --heading foo",
+      "stdout": "a.ts\nfoo a.ts\n\ncrlf.txt\nfoo\r\nbar foo\r\n\ndocs/node_modules/g.js\nfoo docs/node_modules/g.js\n\nkeep.log\nfoo\n\npats\nfoo\n\nsrc/b.js\nfoo src/b.js\n\nsrc/deep/c.ts\nfoo src/deep/c.ts\n\nsrc/deep/d.rs\nfoo src/deep/d.rs\n\nsrc/i.tsx\nfoo src/i.tsx\n\nu16.txt\nfoo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --heading -n foo src",
+      "stdout": "src/b.js\n1:foo src/b.js\n\nsrc/deep/c.ts\n1:foo src/deep/c.ts\n\nsrc/deep/d.rs\n1:foo src/deep/d.rs\n\nsrc/i.tsx\n1:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -p foo src",
+      "stdout": "\u001b[0m\u001b[35msrc/b.js\u001b[0m\n\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/b.js\n\n\u001b[0m\u001b[35msrc/deep/c.ts\u001b[0m\n\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/c.ts\n\n\u001b[0m\u001b[35msrc/deep/d.rs\u001b[0m\n\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/d.rs\n\n\u001b[0m\u001b[35msrc/i.tsx\u001b[0m\n\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --color always foo src",
+      "stdout": "\u001b[0m\u001b[35msrc/b.js\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/b.js\n\u001b[0m\u001b[35msrc/deep/c.ts\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/c.ts\n\u001b[0m\u001b[35msrc/deep/d.rs\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/d.rs\n\u001b[0m\u001b[35msrc/i.tsx\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --color always -n --column foo src",
+      "stdout": "\u001b[0m\u001b[35msrc/b.js\u001b[0m:\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/b.js\n\u001b[0m\u001b[35msrc/deep/c.ts\u001b[0m:\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/c.ts\n\u001b[0m\u001b[35msrc/deep/d.rs\u001b[0m:\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/deep/d.rs\n\u001b[0m\u001b[35msrc/i.tsx\u001b[0m:\u001b[0m\u001b[32m1\u001b[0m:\u001b[0m1\u001b[0m:\u001b[0m\u001b[1m\u001b[31mfoo\u001b[0m src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --colors match:fg:blue --color always foo src",
+      "stdout": "\u001b[0m\u001b[35msrc/b.js\u001b[0m:\u001b[0m\u001b[1m\u001b[34mfoo\u001b[0m src/b.js\n\u001b[0m\u001b[35msrc/deep/c.ts\u001b[0m:\u001b[0m\u001b[1m\u001b[34mfoo\u001b[0m src/deep/c.ts\n\u001b[0m\u001b[35msrc/deep/d.rs\u001b[0m:\u001b[0m\u001b[1m\u001b[34mfoo\u001b[0m src/deep/d.rs\n\u001b[0m\u001b[35msrc/i.tsx\u001b[0m:\u001b[0m\u001b[1m\u001b[34mfoo\u001b[0m src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --column foo",
+      "stdout": "a.ts:1:1:foo a.ts\ncrlf.txt:1:1:foo\r\ncrlf.txt:2:5:bar foo\r\ndocs/node_modules/g.js:1:1:foo docs/node_modules/g.js\nkeep.log:1:1:foo\npats:1:1:foo\nsrc/b.js:1:1:foo src/b.js\nsrc/deep/c.ts:1:1:foo src/deep/c.ts\nsrc/deep/d.rs:1:1:foo src/deep/d.rs\nsrc/i.tsx:1:1:foo src/i.tsx\nu16.txt:1:1:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --vimgrep foo",
+      "stdout": "a.ts:1:1:foo a.ts\ncrlf.txt:1:1:foo\r\ncrlf.txt:2:5:bar foo\r\ndocs/node_modules/g.js:1:1:foo docs/node_modules/g.js\nkeep.log:1:1:foo\npats:1:1:foo\nsrc/b.js:1:1:foo src/b.js\nsrc/deep/c.ts:1:1:foo src/deep/c.ts\nsrc/deep/d.rs:1:1:foo src/deep/d.rs\nsrc/i.tsx:1:1:foo src/i.tsx\nu16.txt:1:1:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --count-matches foo",
+      "stdout": "a.ts:1\ncrlf.txt:2\ndocs/node_modules/g.js:1\nkeep.log:1\npats:1\nsrc/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\nu16.txt:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -c foo",
+      "stdout": "a.ts:1\ncrlf.txt:2\ndocs/node_modules/g.js:1\nkeep.log:1\npats:1\nsrc/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\nu16.txt:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -c --include-zero foo src",
+      "stdout": "src/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -l foo",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files-without-match foo",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -o foo",
+      "stdout": "a.ts:foo\ncrlf.txt:foo\ncrlf.txt:foo\ndocs/node_modules/g.js:foo\nkeep.log:foo\npats:foo\nsrc/b.js:foo\nsrc/deep/c.ts:foo\nsrc/deep/d.rs:foo\nsrc/i.tsx:foo\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -o -n --column 'f.o' src",
+      "stdout": "src/b.js:1:1:foo\nsrc/deep/c.ts:1:1:foo\nsrc/deep/d.rs:1:1:foo\nsrc/i.tsx:1:1:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -r bar foo src",
+      "stdout": "src/b.js:bar src/b.js\nsrc/deep/c.ts:bar src/deep/c.ts\nsrc/deep/d.rs:bar src/deep/d.rs\nsrc/i.tsx:bar src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -r '$1-x' '(f)oo' src",
+      "stdout": "src/b.js:f-x src/b.js\nsrc/deep/c.ts:f-x src/deep/c.ts\nsrc/deep/d.rs:f-x src/deep/d.rs\nsrc/i.tsx:f-x src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -r '${n}y' '(?P<n>f)oo' src",
+      "stdout": "src/b.js:fy src/b.js\nsrc/deep/c.ts:fy src/deep/c.ts\nsrc/deep/d.rs:fy src/deep/d.rs\nsrc/i.tsx:fy src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -or 'Z$0' foo src",
+      "stdout": "src/b.js:Zfoo\nsrc/deep/c.ts:Zfoo\nsrc/deep/d.rs:Zfoo\nsrc/i.tsx:Zfoo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -A1 foo src",
+      "stdout": "src/b.js:foo src/b.js\n--\nsrc/deep/c.ts:foo src/deep/c.ts\n--\nsrc/deep/d.rs:foo src/deep/d.rs\n--\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -B1 foo src",
+      "stdout": "src/b.js:foo src/b.js\n--\nsrc/deep/c.ts:foo src/deep/c.ts\n--\nsrc/deep/d.rs:foo src/deep/d.rs\n--\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -C1 foo",
+      "stdout": "a.ts:foo a.ts\n--\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\n--\ndocs/node_modules/g.js:foo docs/node_modules/g.js\n--\nkeep.log:foo\n--\npats:foo\npats-bar\n--\nsrc/b.js:foo src/b.js\n--\nsrc/deep/c.ts:foo src/deep/c.ts\n--\nsrc/deep/d.rs:foo src/deep/d.rs\n--\nsrc/i.tsx:foo src/i.tsx\n--\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -C1 -n foo",
+      "stdout": "a.ts:1:foo a.ts\n--\ncrlf.txt:1:foo\r\ncrlf.txt:2:bar foo\r\n--\ndocs/node_modules/g.js:1:foo docs/node_modules/g.js\n--\nkeep.log:1:foo\n--\npats:1:foo\npats-2-bar\n--\nsrc/b.js:1:foo src/b.js\n--\nsrc/deep/c.ts:1:foo src/deep/c.ts\n--\nsrc/deep/d.rs:1:foo src/deep/d.rs\n--\nsrc/i.tsx:1:foo src/i.tsx\n--\nu16.txt:1:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -C1 --context-separator XX foo src",
+      "stdout": "src/b.js:foo src/b.js\nXX\nsrc/deep/c.ts:foo src/deep/c.ts\nXX\nsrc/deep/d.rs:foo src/deep/d.rs\nXX\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -C1 --no-context-separator foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -C1 --field-context-separator '~' -n foo src",
+      "stdout": "src/b.js:1:foo src/b.js\n--\nsrc/deep/c.ts:1:foo src/deep/c.ts\n--\nsrc/deep/d.rs:1:foo src/deep/d.rs\n--\nsrc/i.tsx:1:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --field-match-separator '\\t' -n foo src",
+      "stdout": "src/b.js\t1\tfoo src/b.js\nsrc/deep/c.ts\t1\tfoo src/deep/c.ts\nsrc/deep/d.rs\t1\tfoo src/deep/d.rs\nsrc/i.tsx\t1\tfoo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --passthru foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -U 'foo\\n' src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -U --multiline-dotall 'f.*o' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path 'foo\\n' src",
+      "stdout": "",
+      "stderr": "rg: the literal \"\\n\" is not allowed in a regex\n\nConsider enabling multiline mode with the --multiline flag (or -U for short).\nWhen multiline mode is enabled, new line characters can be matched.\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -m1 o src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -m1 -A1 o src",
+      "stdout": "src/b.js:foo src/b.js\n--\nsrc/deep/c.ts:foo src/deep/c.ts\n--\nsrc/deep/d.rs:foo src/deep/d.rs\n--\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -m 0 foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -v foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -vc foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -v --count-matches foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -co foo src",
+      "stdout": "src/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -i FOO src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -S Foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -S foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -w foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -x foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -F 'f.o' src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -e foo -e bar src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -e foo -e foo -c src",
+      "stdout": "src/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -M 5 foo src",
+      "stdout": "src/b.js:[Omitted long matching line]\nsrc/deep/c.ts:[Omitted long matching line]\nsrc/deep/d.rs:[Omitted long matching line]\nsrc/i.tsx:[Omitted long matching line]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -M 5 --max-columns-preview foo src",
+      "stdout": "src/b.js:foo s [... omitted end of long line]\nsrc/deep/c.ts:foo s [... omitted end of long line]\nsrc/deep/d.rs:foo s [... omitted end of long line]\nsrc/i.tsx:foo s [... omitted end of long line]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -b foo src",
+      "stdout": "src/b.js:0:foo src/b.js\nsrc/deep/c.ts:0:foo src/deep/c.ts\nsrc/deep/d.rs:0:foo src/deep/d.rs\nsrc/i.tsx:0:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -ob foo src",
+      "stdout": "src/b.js:0:foo\nsrc/deep/c.ts:0:foo\nsrc/deep/d.rs:0:foo\nsrc/i.tsx:0:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -0 -l foo src",
+      "stdout": "src/b.js\u0000src/deep/c.ts\u0000src/deep/d.rs\u0000src/i.tsx\u0000",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -0 foo src",
+      "stdout": "src/b.js\u0000foo src/b.js\nsrc/deep/c.ts\u0000foo src/deep/c.ts\nsrc/deep/d.rs\u0000foo src/deep/d.rs\nsrc/i.tsx\u0000foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --trim foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --json foo src | sed 's/\"secs\":[0-9]*//g;s/\"nanos\":[0-9]*//g;s/\"human\":\"[^\"]*\"//g'",
+      "stdout": "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"src/b.js\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"src/b.js\"},\"lines\":{\"text\":\"foo src/b.js\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"src/b.js\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{,,},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":13,\"bytes_printed\":234,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"src/deep/c.ts\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"src/deep/c.ts\"},\"lines\":{\"text\":\"foo src/deep/c.ts\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"src/deep/c.ts\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{,,},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":18,\"bytes_printed\":249,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"src/deep/d.rs\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"src/deep/d.rs\"},\"lines\":{\"text\":\"foo src/deep/d.rs\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"src/deep/d.rs\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{,,},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":18,\"bytes_printed\":249,\"matched_lines\":1,\"matches\":1}}}\n{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"src/i.tsx\"}}}\n{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"src/i.tsx\"},\"lines\":{\"text\":\"foo src/i.tsx\\n\"},\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"src/i.tsx\"},\"binary_offset\":null,\"stats\":{\"elapsed\":{,,},\"searches\":1,\"searches_with_match\":1,\"bytes_searched\":14,\"bytes_printed\":237,\"matched_lines\":1,\"matches\":1}}}\n{\"data\":{\"elapsed_total\":{,,},\"stats\":{\"bytes_printed\":969,\"bytes_searched\":63,\"elapsed\":{,,},\"matched_lines\":4,\"matches\":4,\"searches\":4,\"searches_with_match\":4}},\"type\":\"summary\"}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --stats foo src | sed '/seconds/d'",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n\n4 matches\n4 matched lines\n4 files contained matches\n4 files searched\n110 bytes printed\n63 bytes searched\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -q foo; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -q nothere; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path nothere; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg foo missing 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "rg: missing: No such file or directory (os error 2)\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg -q foo missing src | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "0\n",
+      "stderr": "rg: missing: No such file or directory (os error 2)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-messages foo missing",
+      "stdout": "",
+      "stderr": "",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --files missing 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "rg: missing: No such file or directory (os error 2)\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --files nosuch src | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "src/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\n2\n",
+      "stderr": "rg: nosuch: No such file or directory (os error 2)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files -g '*.ts'",
+      "stdout": "a.ts\nsrc/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files -0",
+      "stdout": "a.ts\u0000crlf.txt\u0000docs/node_modules/g.js\u0000keep.log\u0000pats\u0000src/b.js\u0000src/deep/c.ts\u0000src/deep/d.rs\u0000src/i.tsx\u0000u16.txt\u0000",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --files -q; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sortr path foo",
+      "stdout": "u16.txt:foo\nsrc/i.tsx:foo src/i.tsx\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/b.js:foo src/b.js\npats:foo\nkeep.log:foo\ndocs/node_modules/g.js:foo docs/node_modules/g.js\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\na.ts:foo a.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-depth 1 foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\nkeep.log:foo\npats:foo\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-depth 0 --files",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path -d 2 --files",
+      "stdout": "a.ts\ncrlf.txt\nkeep.log\npats\nsrc/b.js\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --maxdepth 1 --files",
+      "stdout": "a.ts\ncrlf.txt\nkeep.log\npats\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-filesize 10 --files",
+      "stdout": "a.ts\nkeep.log\npats\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-filesize 1K foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-filesize 1T foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --max-filesize: invalid size: invalid format for size '1T', which should be a non-empty sequence of digits followed by an optional 'K', 'M' or 'G' suffix\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --ignore-file extra foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "rg: extra: No such file or directory (os error 2)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path '('",
+      "stdout": "",
+      "stderr": "rg: regex parse error:\n    (?:()\n    ^\nerror: unclosed group\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -e '(' -e x",
+      "stdout": "",
+      "stderr": "rg: regex parse error:\n    (?:()|(?:x)\n    ^\nerror: unclosed group\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path '(?<=f)oo' src",
+      "stdout": "",
+      "stderr": "rg: regex parse error:\n    (?:(?<=f)oo)\n       ^^^^\nerror: look-around, including look-ahead and look-behind, is not supported\n\nConsider enabling PCRE2 with the --pcre2 flag, which can handle backreferences\nand look-around.\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -P '(?<=f)oo' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -P '(\\w)\\1' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -P 'f(?!x)' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -Pi 'FOO(?= )' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -Pw foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -Px 'foo.*' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -Po '\\Kfoo' src",
+      "stdout": "src/b.js:foo\nsrc/deep/c.ts:foo\nsrc/deep/d.rs:foo\nsrc/i.tsx:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -P -r '$1' '(f)(?=oo)' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --engine auto '(?<=f)oo' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --engine bogus x",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --engine: unrecognized regex engine 'bogus'\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --bogus",
+      "stdout": "",
+      "stderr": "rg: unrecognized flag --bogus\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --colum foo",
+      "stdout": "",
+      "stderr": "rg: unrecognized flag --colum\n\nsimilar flags that are available: --column, --no-column\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -Z foo",
+      "stdout": "",
+      "stderr": "rg: unrecognized flag -Z\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -e",
+      "stdout": "",
+      "stderr": "rg: missing value for flag -e: missing argument for option '-e'\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-depth",
+      "stdout": "",
+      "stderr": "rg: missing value for flag --max-depth: missing argument for option '--max-depth'\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-depth=x foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --max-depth: value is not a valid number: invalid digit found in string\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -mx foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag -m: value is not a valid number: invalid digit found in string\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --color=pink foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --color: choice 'pink' is unrecognized\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort bogus foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --sort: choice 'bogus' is unrecognized\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --count=3 foo",
+      "stdout": "",
+      "stderr": "rg: invalid CLI arguments: unexpected argument for option '--count': \"3\"\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path -a foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --binary foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --encoding utf-16le foo",
+      "stdout": "u16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -E none foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -E bogus foo",
+      "stdout": "",
+      "stderr": "rg: error parsing flag -E: grep config error: unknown encoding: bogus\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --null-data foo src",
+      "stdout": "src/b.js:foo src/b.js\n\u0000src/deep/c.ts:foo src/deep/c.ts\n\u0000src/deep/d.rs:foo src/deep/d.rs\n\u0000src/i.tsx:foo src/i.tsx\n\u0000",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --crlf 'foo$'",
+      "stdout": "crlf.txt:foo\r\ncrlf.txt:bar foo\r\nkeep.log:foo\npats:foo\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path 'foo$'",
+      "stdout": "keep.log:foo\npats:foo\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -N foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -I foo src",
+      "stdout": "foo src/b.js\nfoo src/deep/c.ts\nfoo src/deep/d.rs\nfoo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-filename -n foo src",
+      "stdout": "1:foo src/b.js\n1:foo src/deep/c.ts\n1:foo src/deep/d.rs\n1:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -f pats src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -f missingpats src",
+      "stdout": "",
+      "stderr": "rg: missingpats: No such file or directory (os error 2)\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; printf 'foo\\n' | rg --sort path -f - src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\nbar\\n' | rg --sort path foo",
+      "stdout": "foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\nbar\\n' | rg --sort path foo -",
+      "stdout": "foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\nbar\\n' | rg --sort path -H foo -",
+      "stdout": "<stdin>:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\nbar\\n' | rg --sort path -c foo - src",
+      "stdout": "<stdin>:1\nsrc/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\nbar\\n' | rg --sort path -l foo",
+      "stdout": "<stdin>\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\0bar\\n' | rg --sort path foo",
+      "stdout": "binary file matches (found \"\\0\" byte around offset 3)\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'foo\\0bar\\n' | rg --sort path -a foo",
+      "stdout": "foo\u0000bar\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf 'src\\n' | rg --sort path --files -",
+      "stdout": "<stdin>\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --path-separator '#' foo src",
+      "stdout": "src#b.js:foo src/b.js\nsrc#deep#c.ts:foo src/deep/c.ts\nsrc#deep#d.rs:foo src/deep/d.rs\nsrc#i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --path-separator '##' foo src",
+      "stdout": "",
+      "stderr": "rg: error parsing flag --path-separator: A path separator must be exactly one byte, but the given separator is 2 bytes: ##\nIn some shells on Windows '/' is automatically expanded. Use '//' instead.\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-ignore --hidden -g '!.git' foo",
+      "stdout": ".hid/h.ts:foo .hid/h.ts\na.ts:foo a.ts\nbuild/z:foo\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\nnode_modules/x/e.js:foo node_modules/x/e.js\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\ntarget/f.rs:foo target/f.rs\nu16.txt:foo\nx.log:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -uuu foo -l",
+      "stdout": ".hid/h.ts\na.ts\nbuild/z\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\nnode_modules/x/e.js\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\ntarget/f.rs\nu16.txt\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -u foo -l",
+      "stdout": "a.ts\nbuild/z\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\nnode_modules/x/e.js\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\ntarget/f.rs\nu16.txt\nx.log\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -j1 foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -j 3 foo",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-config foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --line-buffered foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -s FOO src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-unicode '\\w+' -o src",
+      "stdout": "src/b.js:foo\nsrc/b.js:src\nsrc/b.js:b\nsrc/b.js:js\nsrc/deep/c.ts:foo\nsrc/deep/c.ts:src\nsrc/deep/c.ts:deep\nsrc/deep/c.ts:c\nsrc/deep/c.ts:ts\nsrc/deep/d.rs:foo\nsrc/deep/d.rs:src\nsrc/deep/d.rs:deep\nsrc/deep/d.rs:d\nsrc/deep/d.rs:rs\nsrc/i.tsx:foo\nsrc/i.tsx:src\nsrc/i.tsx:i\nsrc/i.tsx:tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --stop-on-nonmatch foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --hidden foo",
+      "stdout": ".hid/h.ts:foo .hid/h.ts\na.ts:foo a.ts\ncrlf.txt:foo\r\ncrlf.txt:bar foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --hidden --glob '.h*/**' foo",
+      "stdout": ".hid/h.ts:foo .hid/h.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-require-git --files",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -g '[' foo",
+      "stdout": "",
+      "stderr": "rg: error parsing glob '[': unclosed character class; missing ']'\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd t; rg --sort path '\\bfoo\\b' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path '^foo' src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path '^$' src -c",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --sort path '' src -c",
+      "stdout": "src/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg foo src -- -x | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n2\n",
+      "stderr": "rg: -x: No such file or directory (os error 2)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path -- -foo src",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg foo src/*.ts 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "rg: src/*.ts: No such file or directory (os error 2)\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --max-count=1 --files-with-matches foo",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path foo --glob-case-insensitive -g '*.TS'",
+      "stdout": "a.ts:foo a.ts\nsrc/deep/c.ts:foo src/deep/c.ts\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --sort path --no-heading foo src",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg -g '*.zzz' foo 2>&1 | head -1",
+      "stdout": "rg: No files were searched, which means ripgrep probably applied a filter you didn't expect.\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; for i in 1 2 3 4; do rg foo | sort; done",
+      "stdout": "a.ts:foo a.ts\ncrlf.txt:bar foo\r\ncrlf.txt:foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\na.ts:foo a.ts\ncrlf.txt:bar foo\r\ncrlf.txt:foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\na.ts:foo a.ts\ncrlf.txt:bar foo\r\ncrlf.txt:foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\na.ts:foo a.ts\ncrlf.txt:bar foo\r\ncrlf.txt:foo\r\ndocs/node_modules/g.js:foo docs/node_modules/g.js\nkeep.log:foo\npats:foo\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\nu16.txt:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg -c foo | sort; rg -l foo | sort; rg --files | sort",
+      "stdout": "a.ts:1\ncrlf.txt:2\ndocs/node_modules/g.js:1\nkeep.log:1\npats:1\nsrc/b.js:1\nsrc/deep/c.ts:1\nsrc/deep/d.rs:1\nsrc/i.tsx:1\nu16.txt:1\na.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\na.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg foo missing src 2>&1 | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "rg: missing: No such file or directory (os error 2)\nsrc/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "mkdir -p i/.git/info i/a/b i/c; cd i; for f in 1.x 2.x a/1.x a/2.x a/b/1.x a/b/3.x c/1.x c/3.x c/4.y; do echo z > $f; done; printf '/1.x\\n3.x\\n' > .gitignore; printf '!3.x\\nb/1.x\\n' > a/.gitignore; printf '4.y\\n' > .git/info/exclude; printf '2.x\\n' > a/.ignore; printf '!2.x\\n1.x\\n' > a/.rgignore; printf 'c\\n' > extra",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files",
+      "stdout": "2.x\na/2.x\na/b/3.x\nc/1.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files a",
+      "stdout": "a/2.x\na/b/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files a/b",
+      "stdout": "a/b/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files c",
+      "stdout": "c/1.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files ./a",
+      "stdout": "./a/2.x\n./a/b/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --no-ignore",
+      "stdout": "1.x\n2.x\na/1.x\na/2.x\na/b/1.x\na/b/3.x\nc/1.x\nc/3.x\nc/4.y\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --no-ignore-vcs",
+      "stdout": "1.x\n2.x\na/2.x\na/b/3.x\nc/1.x\nc/3.x\nc/4.y\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --no-ignore-dot",
+      "stdout": "2.x\na/1.x\na/2.x\na/b/3.x\nc/1.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --no-ignore-exclude",
+      "stdout": "2.x\na/2.x\na/b/3.x\nc/1.x\nc/4.y\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --no-ignore-parent",
+      "stdout": "2.x\na/2.x\na/b/3.x\nc/1.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --ignore-file extra",
+      "stdout": "2.x\na/2.x\na/b/3.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --ignore-file extra --no-ignore-files",
+      "stdout": "2.x\na/2.x\na/b/3.x\nc/1.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g '!a'",
+      "stdout": "2.x\nc/1.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g 'a/**'",
+      "stdout": "a/.gitignore\na/.ignore\na/.rgignore\na/1.x\na/2.x\na/b/1.x\na/b/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g '/1.x'",
+      "stdout": "1.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g '*.x' -g '!2.x'",
+      "stdout": "1.x\na/1.x\na/b/1.x\na/b/3.x\nc/1.x\nc/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g '!*.x' -g '1.x'",
+      "stdout": "1.x\na/1.x\na/b/1.x\nc/1.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -u",
+      "stdout": "1.x\n2.x\na/1.x\na/2.x\na/b/1.x\na/b/3.x\nc/1.x\nc/3.x\nc/4.y\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -uu",
+      "stdout": ".git/info/exclude\n.gitignore\n1.x\n2.x\na/.gitignore\na/.ignore\na/.rgignore\na/1.x\na/2.x\na/b/1.x\na/b/3.x\nc/1.x\nc/3.x\nc/4.y\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --max-depth 1",
+      "stdout": "2.x\nextra\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --max-depth 2 a",
+      "stdout": "a/2.x\na/b/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path -c z 1.x a/2.x c",
+      "stdout": "1.x:1\na/2.x:1\nc/1.x:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path -l z a c",
+      "stdout": "a/2.x\na/b/3.x\nc/1.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files --iglob '*.X'",
+      "stdout": "1.x\n2.x\na/1.x\na/2.x\na/b/1.x\na/b/3.x\nc/1.x\nc/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i; rg --sort path --files -g '{1,4}.*' --no-ignore",
+      "stdout": "1.x\na/1.x\na/b/1.x\nc/1.x\nc/4.y\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i/a; rg --sort path --files; rg --sort path --files ..; rg --sort path --files b",
+      "stdout": "2.x\nb/3.x\n../2.x\n../a/2.x\n../a/b/3.x\n../c/1.x\n../extra\nb/3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd i/a/b; rg --sort path --files",
+      "stdout": "3.x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "mkdir p; cd p; printf 'foo bar foo\\nfoobar baz\\nprice: $42.50 and 17\\naa bb abab xyzzy\\nHello World hello\\ntab\\there  two spaces\\n\\303\\251t\\303\\251 caf\\303\\251 na\\303\\257ve \\303\\211COLE\\n(nested (parens) here)\\n{\\\"key\\\": \\\"value\\\", \\\"n\\\": 12}\\nend of line \\\\\\na.b.c a+b [x] ^y$\\n2024-01-31 and 31/01/2024\\nfn main() { println!(\\\"hi\\\"); }\\n' > a.txt; printf 'foo\\r\\nbar foo\\r\\nbaz\\r\\n' > crlf.txt; printf 'start\\nmiddle\\nend\\nstart\\nend\\n\\n\\nfoo\\n' > multi.txt",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nP '\\bfoo\\b' .",
+      "stdout": "./a.txt:1:foo bar foo\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'foo(?=bar)' .",
+      "stdout": "./a.txt:2:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'foo(?!bar)' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?<=\\$)\\d+' .",
+      "stdout": "./a.txt:3:42\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?<!\\$)\\b\\d+' .",
+      "stdout": "./a.txt:3:50\n./a.txt:3:17\n./a.txt:9:12\n./a.txt:12:2024\n./a.txt:12:01\n./a.txt:12:31\n./a.txt:12:31\n./a.txt:12:01\n./a.txt:12:2024\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\w)\\1' .",
+      "stdout": "./a.txt:1:oo\n./a.txt:1:oo\n./a.txt:2:oo\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:zz\n./a.txt:5:ll\n./a.txt:5:ll\n./crlf.txt:1:oo\n./crlf.txt:2:oo\n./multi.txt:2:dd\n./multi.txt:8:oo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?<c>\\w)\\k<c>' .",
+      "stdout": "./a.txt:1:oo\n./a.txt:1:oo\n./a.txt:2:oo\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:zz\n./a.txt:5:ll\n./a.txt:5:ll\n./crlf.txt:1:oo\n./crlf.txt:2:oo\n./multi.txt:2:dd\n./multi.txt:8:oo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP \"(?<c>\\w)\\k'c'\" .",
+      "stdout": "./a.txt:1:oo\n./a.txt:1:oo\n./a.txt:2:oo\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:zz\n./a.txt:5:ll\n./a.txt:5:ll\n./crlf.txt:1:oo\n./crlf.txt:2:oo\n./multi.txt:2:dd\n./multi.txt:8:oo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?P<c>\\w)(?P=c)' .",
+      "stdout": "./a.txt:1:oo\n./a.txt:1:oo\n./a.txt:2:oo\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:zz\n./a.txt:5:ll\n./a.txt:5:ll\n./crlf.txt:1:oo\n./crlf.txt:2:oo\n./multi.txt:2:dd\n./multi.txt:8:oo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\w\\w)\\g1' .",
+      "stdout": "./a.txt:4:abab\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\w\\w)\\g{1}' .",
+      "stdout": "./a.txt:4:abab\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\w\\w)\\g{-1}' .",
+      "stdout": "./a.txt:4:abab\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\((?:[^()]|(?R))*\\)' .",
+      "stdout": "./a.txt:8:(nested (parens) here)\n./a.txt:13:()\n./a.txt:13:(\"hi\")\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\((?:[^()]++|(?0))*\\)' .",
+      "stdout": "./a.txt:8:(nested (parens) here)\n./a.txt:13:()\n./a.txt:13:(\"hi\")\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\((?:[^()]|(?1))*\\))' .",
+      "stdout": "./a.txt:8:(nested (parens) here)\n./a.txt:13:()\n./a.txt:13:(\"hi\")\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\Qa.b\\E' .",
+      "stdout": "./a.txt:11:a.b\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\Qa+b [x] ^y$\\E' .",
+      "stdout": "./a.txt:11:a+b [x] ^y$\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'a\\Q+\\Eb' .",
+      "stdout": "./a.txt:11:a+b\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\h+two\\h' .",
+      "stdout": "./a.txt:6:  two \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\w+\\K:' .",
+      "stdout": "./a.txt:3::\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'price\\K.*' .",
+      "stdout": "./a.txt:3:: $42.50 and 17\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '^\\N+$' multi.txt",
+      "stdout": "1:start\n2:middle\n3:end\n4:start\n5:end\n8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\Astart' .",
+      "stdout": "./multi.txt:1:start\n./multi.txt:4:start\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'end\\z' .",
+      "stdout": "./multi.txt:3:end\n./multi.txt:5:end\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'end$' .",
+      "stdout": "./multi.txt:3:end\n./multi.txt:5:end\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?i)HELLO' .",
+      "stdout": "./a.txt:5:Hello\n./a.txt:5:hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?i:h)ello' .",
+      "stdout": "./a.txt:5:Hello\n./a.txt:5:hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[[:alpha:]]+' multi.txt",
+      "stdout": "1:start\n2:middle\n3:end\n4:start\n5:end\n8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[[:^alpha:]]+' multi.txt",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[^\\W\\d_]+' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:bar\n./a.txt:1:foo\n./a.txt:2:foobar\n./a.txt:2:baz\n./a.txt:3:price\n./a.txt:3:and\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:abab\n./a.txt:4:xyzzy\n./a.txt:5:Hello\n./a.txt:5:World\n./a.txt:5:hello\n./a.txt:6:tab\n./a.txt:6:here\n./a.txt:6:two\n./a.txt:6:spaces\n./a.txt:7:été\n./a.txt:7:café\n./a.txt:7:naïve\n./a.txt:7:ÉCOLE\n./a.txt:8:nested\n./a.txt:8:parens\n./a.txt:8:here\n./a.txt:9:key\n./a.txt:9:value\n./a.txt:9:n\n./a.txt:10:end\n./a.txt:10:of\n./a.txt:10:line\n./a.txt:11:a\n./a.txt:11:b\n./a.txt:11:c\n./a.txt:11:a\n./a.txt:11:b\n./a.txt:11:x\n./a.txt:11:y\n./a.txt:12:and\n./a.txt:13:fn\n./a.txt:13:main\n./a.txt:13:println\n./a.txt:13:hi\n./crlf.txt:1:foo\n./crlf.txt:2:bar\n./crlf.txt:2:foo\n./crlf.txt:3:baz\n./multi.txt:1:start\n./multi.txt:2:middle\n./multi.txt:3:end\n./multi.txt:4:start\n./multi.txt:5:end\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\p{Lu}\\w*' .",
+      "stdout": "./a.txt:5:Hello\n./a.txt:5:World\n./a.txt:7:ÉCOLE\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\p{L}+' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:bar\n./a.txt:1:foo\n./a.txt:2:foobar\n./a.txt:2:baz\n./a.txt:3:price\n./a.txt:3:and\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:abab\n./a.txt:4:xyzzy\n./a.txt:5:Hello\n./a.txt:5:World\n./a.txt:5:hello\n./a.txt:6:tab\n./a.txt:6:here\n./a.txt:6:two\n./a.txt:6:spaces\n./a.txt:7:été\n./a.txt:7:café\n./a.txt:7:naïve\n./a.txt:7:ÉCOLE\n./a.txt:8:nested\n./a.txt:8:parens\n./a.txt:8:here\n./a.txt:9:key\n./a.txt:9:value\n./a.txt:9:n\n./a.txt:10:end\n./a.txt:10:of\n./a.txt:10:line\n./a.txt:11:a\n./a.txt:11:b\n./a.txt:11:c\n./a.txt:11:a\n./a.txt:11:b\n./a.txt:11:x\n./a.txt:11:y\n./a.txt:12:and\n./a.txt:13:fn\n./a.txt:13:main\n./a.txt:13:println\n./a.txt:13:hi\n./crlf.txt:1:foo\n./crlf.txt:2:bar\n./crlf.txt:2:foo\n./crlf.txt:3:baz\n./multi.txt:1:start\n./multi.txt:2:middle\n./multi.txt:3:end\n./multi.txt:4:start\n./multi.txt:5:end\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\w+' a.txt",
+      "stdout": "1:foo\n1:bar\n1:foo\n2:foobar\n2:baz\n3:price\n3:42\n3:50\n3:and\n3:17\n4:aa\n4:bb\n4:abab\n4:xyzzy\n5:Hello\n5:World\n5:hello\n6:tab\n6:here\n6:two\n6:spaces\n7:été\n7:café\n7:naïve\n7:ÉCOLE\n8:nested\n8:parens\n8:here\n9:key\n9:value\n9:n\n9:12\n10:end\n10:of\n10:line\n11:a\n11:b\n11:c\n11:a\n11:b\n11:x\n11:y\n12:2024\n12:01\n12:31\n12:and\n12:31\n12:01\n12:2024\n13:fn\n13:main\n13:println\n13:hi\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP --no-unicode '\\w+' a.txt",
+      "stdout": "1:foo\n1:bar\n1:foo\n2:foobar\n2:baz\n3:price\n3:42\n3:50\n3:and\n3:17\n4:aa\n4:bb\n4:abab\n4:xyzzy\n5:Hello\n5:World\n5:hello\n6:tab\n6:here\n6:two\n6:spaces\n7:t\n7:caf\n7:na\n7:ve\n7:COLE\n8:nested\n8:parens\n8:here\n9:key\n9:value\n9:n\n9:12\n10:end\n10:of\n10:line\n11:a\n11:b\n11:c\n11:a\n11:b\n11:x\n11:y\n12:2024\n12:01\n12:31\n12:and\n12:31\n12:01\n12:2024\n13:fn\n13:main\n13:println\n13:hi\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\x{e9}' .",
+      "stdout": "./a.txt:7:é\n./a.txt:7:é\n./a.txt:7:é\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\xe9' .",
+      "stdout": "./a.txt:7:é\n./a.txt:7:é\n./a.txt:7:é\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'caf.' .",
+      "stdout": "./a.txt:7:café\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\d{4}-\\d\\d-\\d\\d' .",
+      "stdout": "./a.txt:12:2024-01-31\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(a)?(?(1)b|x)' a.txt",
+      "stdout": "4:ab\n4:ab\n4:x\n6:ab\n11:x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?>a+)b' .",
+      "stdout": "./a.txt:4:ab\n./a.txt:4:ab\n./a.txt:6:ab\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'a*+b' .",
+      "stdout": "./a.txt:1:b\n./a.txt:2:b\n./a.txt:2:b\n./a.txt:4:b\n./a.txt:4:b\n./a.txt:4:ab\n./a.txt:4:ab\n./a.txt:6:ab\n./a.txt:11:b\n./a.txt:11:b\n./crlf.txt:2:b\n./crlf.txt:3:b\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'x\\w*?y' .",
+      "stdout": "./a.txt:4:xy\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[\\]x]' .",
+      "stdout": "./a.txt:4:x\n./a.txt:11:x\n./a.txt:11:]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[]x]' .",
+      "stdout": "./a.txt:4:x\n./a.txt:11:x\n./a.txt:11:]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[\\w.]+' multi.txt",
+      "stdout": "1:start\n2:middle\n3:end\n4:start\n5:end\n8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[a\\-z]+' multi.txt",
+      "stdout": "1:a\n4:a\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '[\\d\\-]+' .",
+      "stdout": "./a.txt:3:42\n./a.txt:3:50\n./a.txt:3:17\n./a.txt:9:12\n./a.txt:12:2024-01-31\n./a.txt:12:31\n./a.txt:12:01\n./a.txt:12:2024\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\\\$' .",
+      "stdout": "./a.txt:10:\\\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\R' -U multi.txt",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nUP 'start\\n(?:.*\\n)*?end' .",
+      "stdout": "./multi.txt:1:start\n./multi.txt:2:middle\n./multi.txt:3:end\n./multi.txt:4:start\n./multi.txt:5:end\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noUP '(?s)start.*?end' .",
+      "stdout": "./multi.txt:1:start\n./multi.txt:2:middle\n./multi.txt:3:end\n./multi.txt:4:start\n./multi.txt:5:end\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nUP --multiline-dotall 'start.*?end' .",
+      "stdout": "./multi.txt:1:start\n./multi.txt:2:middle\n./multi.txt:3:end\n./multi.txt:4:start\n./multi.txt:5:end\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nP '^$' .",
+      "stdout": "./multi.txt:6:\n./multi.txt:7:\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -cP 'foo' .",
+      "stdout": "./a.txt:2\n./crlf.txt:2\n./multi.txt:1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -lP 'foo' .",
+      "stdout": "./a.txt\n./crlf.txt\n./multi.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nP -e foo -e bar .",
+      "stdout": "./a.txt:1:foo bar foo\n./a.txt:2:foobar baz\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nP -e '(f)oo\\1' -e bar .",
+      "stdout": "./a.txt:1:foo bar foo\n./a.txt:2:foobar baz\n./crlf.txt:2:bar foo\r\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPw 'foo' .",
+      "stdout": "./a.txt:1:foo bar foo\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPw 'foo|bar' .",
+      "stdout": "./a.txt:1:foo bar foo\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPx 'foo|baz' .",
+      "stdout": "./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPx 'foo' .",
+      "stdout": "./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nP --crlf 'foo$' .",
+      "stdout": "./a.txt:1:foo bar foo\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPF 'a.b' .",
+      "stdout": "./a.txt:11:a.b.c a+b [x] ^y$\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPF 'foo' .",
+      "stdout": "./a.txt:1:foo bar foo\n./a.txt:2:foobar baz\n./crlf.txt:1:foo\r\n./crlf.txt:2:bar foo\r\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPi 'école' .",
+      "stdout": "./a.txt:7:été café naïve ÉCOLE\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPS 'hello' .",
+      "stdout": "./a.txt:5:Hello World hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPS 'Hello' .",
+      "stdout": "./a.txt:5:Hello World hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPS 'h\\W?ello' .",
+      "stdout": "./a.txt:5:Hello World hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nPS 'h\\Sllo' .",
+      "stdout": "./a.txt:5:Hello World hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -P -r '$1' '(foo) (?=bar)' .",
+      "stdout": "./a.txt:foobar foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -P -r '${x}!' '(?<x>foo) (?=bar)' .",
+      "stdout": "./a.txt:foo!bar foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -Pv 'foo(?=bar)' a.txt",
+      "stdout": "foo bar foo\nprice: $42.50 and 17\naa bb abab xyzzy\nHello World hello\ntab\there  two spaces\nété café naïve ÉCOLE\n(nested (parens) here)\n{\"key\": \"value\", \"n\": 12}\nend of line \\\na.b.c a+b [x] ^y$\n2024-01-31 and 31/01/2024\nfn main() { println!(\"hi\"); }\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\ba{1,2}\\b' a.txt",
+      "stdout": "4:aa\n11:a\n11:a\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?#comment)foo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP 'foo(?=\\s|$)' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\S+(?=:)' .",
+      "stdout": "./a.txt:3:price\n./a.txt:9:{\"key\"\n./a.txt:9:\"n\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?<=^|\\s)foo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(?m)^foo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\Gfoo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\"(?:[^\"\\\\]|\\\\.)*\"' .",
+      "stdout": "./a.txt:9:\"key\"\n./a.txt:9:\"value\"\n./a.txt:9:\"n\"\n./a.txt:13:\"hi\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\bfn\\s+\\K\\w+' .",
+      "stdout": "./a.txt:13:main\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '(\\w)(\\w)?\\2' a.txt",
+      "stdout": "1:foo\n1:foo\n2:foo\n4:yzz\n5:ell\n5:ell\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\cI' .",
+      "stdout": "./a.txt:6:\t\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\t\\w' .",
+      "stdout": "./a.txt:6:\th\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\x09' .",
+      "stdout": "./a.txt:6:\t\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\011' .",
+      "stdout": "./a.txt:6:\t\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\o{11}' .",
+      "stdout": "./a.txt:6:\t\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noP '\\e' .",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd p; rg --sort path --engine auto -no 'foo(?=bar)' .",
+      "stdout": "./a.txt:2:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path --engine auto -no '(\\w)\\1' .",
+      "stdout": "./a.txt:1:oo\n./a.txt:1:oo\n./a.txt:2:oo\n./a.txt:4:aa\n./a.txt:4:bb\n./a.txt:4:zz\n./a.txt:5:ll\n./a.txt:5:ll\n./crlf.txt:1:oo\n./crlf.txt:2:oo\n./multi.txt:2:dd\n./multi.txt:8:oo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path --engine auto -no 'foo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path --auto-hybrid-regex -no 'foo(?=bar)' .",
+      "stdout": "./a.txt:2:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '(\\w)\\1' .",
+      "stdout": "",
+      "stderr": "rg: regex parse error:\n    (?:(\\w)\\1)\n           ^^\nerror: backreferences are not supported\n\nConsider enabling PCRE2 with the --pcre2 flag, which can handle backreferences\nand look-around.\n",
+      "status": 2
+    },
+    {
+      "cmd": "cd p; rg --sort path -U -no 'end\\s+foo' .",
+      "stdout": "./multi.txt:5:end\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '\\d+(?:\\.\\d+)?' .",
+      "stdout": "./a.txt:3:42.50\n./a.txt:3:17\n./a.txt:9:12\n./a.txt:12:2024\n./a.txt:12:01\n./a.txt:12:31\n./a.txt:12:31\n./a.txt:12:01\n./a.txt:12:2024\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '(?i)h(?-i)ello' .",
+      "stdout": "./a.txt:5:Hello\n./a.txt:5:hello\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '[a-f&&[^c]]+' multi.txt",
+      "stdout": "1:a\n2:dd\n2:e\n3:e\n3:d\n4:a\n5:e\n5:d\n8:f\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '\\b{start}foo' .",
+      "stdout": "./a.txt:1:foo\n./a.txt:1:foo\n./a.txt:2:foo\n./crlf.txt:1:foo\n./crlf.txt:2:foo\n./multi.txt:8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no 'É' .",
+      "stdout": "./a.txt:7:É\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -noi 'é' .",
+      "stdout": "./a.txt:7:é\n./a.txt:7:é\n./a.txt:7:é\n./a.txt:7:É\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '(?-u)\\w+' a.txt",
+      "stdout": "1:foo\n1:bar\n1:foo\n2:foobar\n2:baz\n3:price\n3:42\n3:50\n3:and\n3:17\n4:aa\n4:bb\n4:abab\n4:xyzzy\n5:Hello\n5:World\n5:hello\n6:tab\n6:here\n6:two\n6:spaces\n7:t\n7:caf\n7:na\n7:ve\n7:COLE\n8:nested\n8:parens\n8:here\n9:key\n9:value\n9:n\n9:12\n10:end\n10:of\n10:line\n11:a\n11:b\n11:c\n11:a\n11:b\n11:x\n11:y\n12:2024\n12:01\n12:31\n12:and\n12:31\n12:01\n12:2024\n13:fn\n13:main\n13:println\n13:hi\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -no '\\pL+' multi.txt",
+      "stdout": "1:start\n2:middle\n3:end\n4:start\n5:end\n8:foo\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd p; rg --sort path -nw 'na' .",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd p; rg --sort path -nw 'caf' .",
+      "stdout": "",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "cd t; rg --files -l; echo $?",
+      "stdout": "2\n",
+      "stderr": "rg: ripgrep requires at least one pattern to execute a search\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --files -c a | sort; echo ${PIPESTATUS[0]}",
+      "stdout": "a.ts:1\ncrlf.txt:1\npats:1\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --type-list -c; echo $?",
+      "stdout": "2\n",
+      "stderr": "rg: ripgrep requires at least one pattern to execute a search\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg -c --files | sort",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --files --json; echo $?",
+      "stdout": "2\n",
+      "stderr": "rg: ripgrep requires at least one pattern to execute a search\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --type-list --files | sort",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; rg --files --no-json | sort",
+      "stdout": "a.ts\ncrlf.txt\ndocs/node_modules/g.js\nkeep.log\npats\nsrc/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\nsrc/i.tsx\nu16.txt\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf -- '# mine\\n--sort=path\\n\\n  -i\\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg FOO src; echo $?",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf -- '--sort=path\\n-i\\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg -s FOO src; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf -- '--sort=path\\n-i\\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg --no-config FOO src; echo $?",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; printf -- '-g\\n!*.tsx\\n--sort\\npath\\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg -l foo src; echo $?",
+      "stdout": "src/b.js\nsrc/deep/c.ts\nsrc/deep/d.rs\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; RIPGREP_CONFIG_PATH=../none rg --sort path foo src; echo $?",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n0\n",
+      "stderr": "rg: failed to read the file specified in RIPGREP_CONFIG_PATH: ../none: No such file or directory (os error 2)\n",
+      "status": 0
+    },
+    {
+      "cmd": "cd t; RIPGREP_CONFIG_PATH= rg --sort path foo src; echo $?",
+      "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n0\n",
+      "stderr": "",
+      "status": 0
+    }
+  ]
+}

@@ -96,7 +96,15 @@ encoding_rs = "0.8.44"
 fancy-regex = { version = "0.20.2", features = ["leftmost_longest"] }
 flate2 = "1.1.11"
 foldhash = "0.2"
+globset = "0.4.22"
+grep-cli = "0.1.13"
+grep-matcher = "0.1.10"
+grep-printer = "0.3.2"
+grep-regex = "0.1.15"
+grep-searcher = "0.1.18"
+ignore = "0.4.35"
 jiff = "0.2.46"
+lexopt = "0.3"
 libm = "0.2"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 memchr = "2"
@@ -107,6 +115,7 @@ same-file = "1.0.6"
 serde_json = "1"
 # Checks downloaded updates (crate::update); already in the tree through uucore.
 sha2 = { version = "0.11", default-features = false }
+termcolor = "1.4"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "macros", "time"] }
 unicode-width = "0.2"
 uucore = { version = "0.12.0", default-features = false }
@@ -135,7 +144,7 @@ strip = true
 # Owner and group names (crate::ls), process groups and signals; already in the
 # tree through tokio and uucore.
 libc = "0.2"
-tokio = { version = "1", default-features = false, features = ["signal"] }
+tokio = { version = "1", default-features = false, features = ["io-util", "net", "signal"] }
 # `fetch`'s HTTP client off Windows (Windows has WinHTTP built in): default
 # features, so rustls with aws-lc-rs, Mozilla's roots (webpki-roots) and gzip.
 ureq = "3.6"

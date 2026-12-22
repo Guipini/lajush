@@ -1,0 +1,216 @@
+# fd 10.5.2. It writes what it finds in any order, so the probes sort; lajush's order is that of the paths.
+mkdir -p t/.git/x t/.hid t/build t/d1/sub t/d2/empty t/node_modules/x t/src/deep; cd t; printf '/node_modules\n*.log\n!keep.log\nbuild/\n' > .gitignore; printf 'd2/skip.md\n' > .fdignore; printf '*.tmp\n' > .ignore; for f in .hid/h.ts a.ts A.MD b.md build/z d1/a.ts d1/sub/y.txt d2/skip.md d2/x.txt x.tmp x.log keep.log node_modules/x/e.js src/deep/c.ts src/i.tsx 'sp ace.txt'; do echo $f > "$f"; done; : > d1/none
+cd t; fd | sort
+cd t; fd . | sort
+cd t; fd -H | sort
+cd t; fd -I | sort
+cd t; fd -HI | sort
+cd t; fd -u | sort
+cd t; fd -uu | sort
+cd t; fd --hidden --no-ignore ts | sort
+cd t; fd ts | sort
+cd t; fd TS | sort
+cd t; fd md | sort
+cd t; fd MD | sort
+cd t; fd -i MD | sort
+cd t; fd -s md | sort
+cd t; fd '^a' | sort
+cd t; fd 'x$' | sort
+cd t; fd '\.ts$' | sort
+cd t; fd -g '*.ts' | sort
+cd t; fd -g '*.{ts,tsx}' | sort
+cd t; fd -g 'a*' | sort
+cd t; fd -g 'src' | sort
+cd t; fd -p 'src/deep' | sed 's|.*/t/||' | sort
+cd t; fd -p -g '**/deep/*' | sort
+cd t; fd -p -g '**/src/**' | sort
+cd t; fd -F '.ts' | sort
+cd t; fd -F 'a.t' | sort
+cd t; fd -e ts | sort
+cd t; fd -e .ts -e md | sort
+cd t; fd -e TS | sort
+cd t; fd a -e ts | sort
+cd t; fd -t f | sort
+cd t; fd -t d | sort
+cd t; fd -t e | sort
+cd t; fd -t d -t e | sort
+cd t; fd -t f -t e | sort
+cd t; fd -t l | sort
+cd t; fd --type file --type directory | sort
+cd t; fd . d1 | sort
+cd t; fd . d1/ | sort
+cd t; fd . ./d1 | sort
+cd t; fd . d1 d2 | sort
+cd t; fd ts d1 src | sort
+cd t; fd . d1 --max-depth 1 | sort
+cd t; fd -d 1 | sort
+cd t; fd --min-depth 2 | sort
+cd t; fd --exact-depth 2 | sort
+cd t; fd --min-depth 2 --max-depth 2 -t f | sort
+cd t; fd -E d1 | sort
+cd t; fd -E '*.ts' -E d2 | sort
+cd t; fd -E 'src/deep' | sort
+cd t; fd -E '/a.ts' | sort
+cd t; fd -a ts d1 | sed 's|.*/t/|T/|' | sort
+cd t; fd -0 ts | sort -z | tr '\0' '|'
+cd t; fd ts -x echo | sort
+cd t; fd ts -x echo {} {/} {//} {.} {/.} | sort
+cd t; fd ts -x echo a{}b | sort
+cd t; fd -e ts -X echo | tr ' ' '\n' | sort
+cd t; fd -e ts -X echo x {/} | tr ' ' '\n' | sort
+cd t; fd txt -x echo '[{/}]' ';' --max-depth 1 | sort
+cd t; fd 'sp ace' -x wc -c
+cd t; fd ts d1 -x false; echo $?
+cd t; fd -q ts; echo $?
+cd t; fd -q nothing; echo $?
+cd t; fd nothing; echo $?
+cd t; fd ts nowhere; echo $?
+cd t; fd ts nowhere d1; echo $?
+cd t; fd '('; echo $?
+cd t; fd -1 none
+cd t; fd --max-results 1 none
+cd t; fd --strip-cwd-prefix -g '*.md' | sort
+cd t; fd --no-ignore-vcs | sort
+cd t; fd -c never md | sort
+cd t; fd -j 1 md | sort
+cd t; fd --threads=2 md | sort
+cd t; fd --no-require-git md | sort
+cd t/d1; fd | sort
+cd t/d1; fd . .. | sort
+cd t/src; fd ts .. | sort
+cd t; fd --base-directory d1 | sort
+cd t; fd --search-path d1 ts | sort
+cd t; fd --and ts a | sort
+cd t; fd ts --and i | sort
+cd t; fd --prune . d1 | sort
+cd t; fd -t f --prune s | sort
+cd t; fd --size +3b -t f -e md | sort
+cd t; fd -S -4b -e md | sort
+cd t; fd --size 5b -t f | sort
+cd t; fd --size +1k | sort
+cd t; fd --size 0b | sort
+cd t; fd --changed-within 1d -e md | sort
+cd t; fd --changed-before 1d -e md | sort
+cd t; fd --newer a.ts nothing | sort
+cd t; fd --format '<{/}>' -e md | sort
+cd t; fd --path-separator '#' ts d1 | sort
+cd t; fd --ignore-file .fdignore -I md | sort
+cd t; fd --no-hidden md | sort
+cd t; fd -HI --exclude node_modules e | sort
+cd t; fd -tf -td -d1 | sort
+cd t; fd -tx | sort
+cd t; fd -ets | sort
+cd t; fd --glob '*.md' --extension md | sort
+cd t; fd --regex '^b' | sort
+cd t; fd -t z; echo $?
+cd t; fd --max-depth x; echo $?
+cd t; fd --batch-size 1 -e md -X echo got | sort
+cd t; fd --one-file-system md | sort
+cd t; fd --full-path 'd1/sub' | sort
+mkdir -p g/a; cd g; echo '*.x' > .gitignore; echo 1 > 1.x; echo 1 > a/2.x; echo 1 > a/3.y; fd | sort
+cd g; fd --no-require-git | sort
+# Templates, several commands, and options that cannot go together.
+cd t; fd -j 1 -e md -x echo a ';' -x echo b {/.} | sort
+cd t; fd -j 1 -e md -x sh -c 'echo $0; exit 3' ';' -x echo never | sort; echo ${PIPESTATUS[0]}
+cd t; fd -e md -X echo one ';' -X echo two {} three | tr ' ' '\n' | sort
+cd t; fd -e md -X echo {} {/} 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -e md -X {} 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -e md -x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -e md -x zz_no_such; echo $?
+cd t; fd -e md -X zz_no_such; echo $?
+cd t; fd b.md -x echo '{{}} {{{}}} a{b} {}}'
+cd t; fd --format '{{}} {} {/} {//} {.} {/.} {}}' -e ts | sort
+cd t; fd --format '' -d 1 -e md | sort
+cd t; fd --format '{}' -t d --path-separator '#' | sort
+cd t; fd -0 --format x -e md | tr '\0' '|'
+cd t; fd -0 b.md -x echo | tr '\0' '|'
+cd t; fd --batch-size 1 md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --batch-size 2 -d 1 -t f -X echo n | wc -l
+cd t; fd -x echo -q | sort
+cd t; fd -q -x echo 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -x echo ';' -q 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --max-results 2 -l 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -X echo ';' -1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -a -l 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -x a ';' -X b 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -l --format x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -F x -g 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -g --exact x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --exact -F x 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd x --search-path d1 d2 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --exact-depth 1 --min-depth 1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --quiet=1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --search-path=d1 --strip-cwd-prefix 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -1 -X echo 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --max-results 0 md | sort
+cd t; fd -q --max-results 1 md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -d 1 --exact-depth 1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --prune --size 1b 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -g -F a 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --exact a.ts | sort
+cd t; fd --exact A.TS | sort
+cd t; fd --exact -i A.TS | sort
+cd t; fd --exact a | sort
+cd t; fd -g --regex a.t | sort
+cd t; fd -l -0 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd a d1 --search-path d2 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --strip-cwd-prefix a d1 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --strip-cwd-prefix=never md | sort
+cd t; fd --strip-cwd-prefix=auto -0 md | tr '\0' '\n' | sort
+cd t; fd --strip-cwd-prefix -e md -x echo | sort
+cd t; fd --strip-cwd-prefix=x md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --bogus 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -y 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -e 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -E -H 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -S 5 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -S x -e md 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -c red 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd -j 0 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --hidden=yes 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --changed-within soon 2>&1 | sed '/^$/,$d'; echo ${PIPESTATUS[0]}
+cd t; fd --changed-within 1970-01-02 -e md | sort
+cd t; fd --changed-before '2001-01-01 10:00:00' -e md | sort
+cd t; fd --changed-within @1 --changed-before 2001-01-01T00:00:00Z -e md | sort
+# Patterns that cannot match, and what fd says of them.
+cd t; fd src/deep; echo $?
+cd t; fd '^\.hid'; echo $?
+cd t; fd -g '.hid*'; echo $?
+cd t; fd -H '^\.hid' | sort
+cd t; fd -H -g '.*' -d 1 | sort
+cd t; fd -g '{a'; echo $?
+cd t; fd -E '{a' b.md; echo $?
+cd t; fd -F '(' ; echo $?
+cd t; fd '[A-Z]' | sort
+cd t; fd '\Sts' | sort
+cd t; fd '(?i)A.MD' | sort
+cd t; fd '' d1 | sort
+cd t; fd -- -x; echo $?
+# Folders, files of rules and depths.
+cd t; fd . d1// | sort
+cd t; fd . ./ | sort
+cd t; fd . a.ts; echo $?
+cd t; fd -C d1 -e txt -x echo | sort
+cd t; fd -C nowhere; echo $?
+cd t; fd -C d1 . sub | sort
+cd t; fd -a -C d1 txt | sed 's|.*/t/|T/|' | sort
+cd t; fd --no-ignore-parent . d2 | sort
+cd t; fd --ignore-contain none | sort
+cd t; fd --ignore-contain none . d1 | sort
+cd t; fd --ignore-file nosuch md | sort
+cd t; printf '/a.ts\nd1/a.ts\nsub\n' > ../rules; fd --ignore-file ../rules | sort; fd --ignore-file ../rules . d1 | sort
+cd t; mkdir -p home/.config/fd; echo b.md > home/.config/fd/ignore; export HOME=$PWD/home APPDATA=$PWD/home/.config; fd md | sort; fd --no-global-ignore-file md | sort; fd -I md | sort; fd --no-ignore-vcs md | sort; rm home/.config/fd/ignore; rmdir home/.config/fd home/.config home
+cd t; fd --prune -g 'd*' | sort
+cd t; fd --prune --min-depth 2 sub | sort
+cd t; fd -t e -t d | sort
+cd t; fd -t x | sort
+cd t; fd --min-depth 0 -d 1 | sort
+cd t; fd -d 0 | sort
+cd t; fd -H --no-hidden md | sort
+cd t; fd -u --ignore -d 1 | sort
+cd t; fd -u --no-hidden -d 1 | sort
+cd t; fd -p 't/d1/' | sort
+cd t; fd -p '^src'; echo $?
+cd t; fd -p -F '/d1/sub' | sort
+cd t; fd ts --and '^a' --and 's$' | sort
+cd t; fd --and -x ts; echo $?

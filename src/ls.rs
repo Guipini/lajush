@@ -2536,6 +2536,30 @@ pub(crate) mod win {
         Some(unsafe { CStr::from_ptr(pwd.pw_name) }.to_string_lossy().into_owned())
     }
 
+    /// The number of a user, if the system knows the name. @param name: the user's.
+    pub(crate) fn user_id(name: &str) -> Option<u32> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let mut buf = vec![0u8; 16 * 1024];
+        // SAFETY: as in `user_name`.
+        let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: as in `user_name`; `name` ends in a NUL.
+        let rc = unsafe { libc::getpwnam_r(name.as_ptr(), &raw mut pwd, buf.as_mut_ptr().cast(), buf.len(), &raw mut found) };
+        (rc == 0 && !found.is_null()).then_some(pwd.pw_uid)
+    }
+
+    /// The number of a group, if the system knows the name. @param name: the group's.
+    pub(crate) fn group_id(name: &str) -> Option<u32> {
+        let name = std::ffi::CString::new(name).ok()?;
+        let mut buf = vec![0u8; 16 * 1024];
+        // SAFETY: as in `user_name`.
+        let mut grp: libc::group = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::group = std::ptr::null_mut();
+        // SAFETY: as in `user_name`; `name` ends in a NUL.
+        let rc = unsafe { libc::getgrnam_r(name.as_ptr(), &raw mut grp, buf.as_mut_ptr().cast(), buf.len(), &raw mut found) };
+        (rc == 0 && !found.is_null()).then_some(grp.gr_gid)
+    }
+
     /// The name of group `gid`, if the system knows one.
     fn group_name(gid: u32) -> Option<String> {
         let mut buf = vec![0u8; 16 * 1024];
