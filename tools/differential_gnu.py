@@ -379,7 +379,6 @@ JQ_STREAM_CASES = [
     ["jq", "--seq", "--stream-errors", "-c", "[input_filename,input_line_number,.]", "seq.json", "seqbad.json"],
     ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "missing", "seqbad.json"],
     ["jq", "--seq", "--stream-errors", "-c", ".", "seq.json", "tree", "seqbad.json"],
-    ["jq", "--seq", "--stream-errors", "-c", ".", "tree"],
     ["jq", "--seq", "--stream-errors", "-c", 'if (.[0]|type)=="string" then error("x") else . end', "seqbad.json"],
 ]
 JQ_ENV_CASES = [
@@ -406,6 +405,10 @@ JQ_ENV_CASES = [
     ({"NO_COLOR": ""}, ["jq", "-C", "-n", "1"]),
     ({"TERM": "dumb"}, ["jq", "-C", "-n", "1"]),
     ({"JQ_COLORS": "1:2:3:4:5:6:7:8"}, ["jq", "-C", "-n", "1|debug"]),
+]
+FOLDER_CASES = [
+    (["jq", ".", "in.json", "tree"], 2, b'{\n  "a": 1\n}\n', b"jq: error: Is a directory\n"),
+    (["jq", "--seq", "--stream-errors", "-c", ".", "tree"], 2, b'\x1e["Unfinished abandoned text at EOF at line 1, column 0",[]]\n', b"jq: error: Is a directory\n"),
 ]
 YQ_COLOR_CASES = [
     (["yq", "-C", "-c", ".", "doc.yaml"], 0, b'\x1b[1;39m{\x1b[0m\x1b[1;34m"a"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;39m1\x1b[0m\x1b[1;39m,\x1b[0m\x1b[1;34m"name"\x1b[0m\x1b[1;39m:\x1b[0m\x1b[0;32m"x"\x1b[0m\x1b[1;39m}\x1b[0m\n', b""),
@@ -830,7 +833,7 @@ def main(argv=None):
                 failure = compare_env(lajush, env, argv, cwd)
                 if failure:
                     failures.append(failure)
-        for argv, status, stdout, stderr in YQ_COLOR_CASES + REDACT_CASES:
+        for argv, status, stdout, stderr in FOLDER_CASES + YQ_COLOR_CASES + REDACT_CASES:
             failure = check_exact(lajush, argv, cwd, status, stdout, stderr)
             if failure:
                 failures.append(failure)

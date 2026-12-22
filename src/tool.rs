@@ -10,16 +10,24 @@ use brush_core::openfiles::OpenFiles;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text};
 
+/// Opens an input operand when it is called.
+pub(crate) type Opener = Box<dyn FnOnce() -> io::Result<Box<dyn Read>>>;
+
 /// What a command reads and writes.
 pub(crate) struct Io<'a> {
     pub out: BufWriter<Box<dyn Write>>,
     /// Whether standard output is a terminal, for colour defaults.
     pub out_is_tty: bool,
+    /// Whether standard input is a terminal.
+    pub in_is_tty: bool,
     pub err: Box<dyn Write>,
     stdin: Box<dyn Read>,
     open_device: &'a dyn Fn(&str) -> Option<Box<dyn Read>>,
-    absolute: &'a dyn Fn(&str) -> PathBuf,
+    /// Makes a name absolute against the shell's folder.
+    pub absolute: &'a dyn Fn(&str) -> PathBuf,
     env: &'a dyn Fn(&str) -> Option<String>,
+    /// The variables a command started here would get.
+    pub environment: &'a dyn Fn() -> Vec<(String, String)>,
 }
 
 impl Io<'_> {
@@ -34,20 +42,31 @@ impl Io<'_> {
         (self.env)(name)
     }
 
-    /// Opens an input operand: `-` is stdin, `/dev/…` a shell descriptor or
-    /// the null device, anything else a file.
+    /// @param name: an input operand: `-` is stdin, `/dev/…` a shell descriptor or the null device, anything else a file.
     pub fn open(&mut self, name: &str) -> io::Result<Box<dyn Read + '_>> {
         if name == "-" {
             return Ok(Box::new(&mut self.stdin));
         }
+        self.opener(name)()
+    }
+
+    /// @param name: an input operand other than `-`. @returns what opens it, once it is called.
+    pub fn opener(&self, name: &str) -> Opener {
         if let Some(dev) = (self.open_device)(name) {
-            return Ok(dev);
+            return Box::new(move || Ok(dev));
         }
         let path = self.path(name);
-        if path.is_dir() {
-            return Err(io::Error::new(io::ErrorKind::IsADirectory, "Is a directory"));
-        }
-        Ok(Box::new(std::fs::File::open(path)?))
+        Box::new(move || {
+            if path.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::IsADirectory, "Is a directory"));
+            }
+            Ok(Box::new(std::fs::File::open(path)?))
+        })
+    }
+
+    /// Standard input itself, for a reader that keeps it; nothing is left to read here.
+    pub fn take_stdin(&mut self) -> Box<dyn Read> {
+        std::mem::replace(&mut self.stdin, Box::new(io::empty()))
     }
 
     /// All of an input operand.
@@ -80,17 +99,25 @@ pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, 
     let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(f) as Box<dyn Read>) };
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
+    let environment = || {
+        let exported = context.shell.env().iter_exported();
+        exported.map(|(name, variable)| (name.clone(), variable.value().to_cow_str(context.shell).into_owned())).collect()
+    };
+    let mut terminals = [false; 2];
+    for (terminal, fd) in terminals.iter_mut().zip([OpenFiles::STDIN_FD, OpenFiles::STDOUT_FD]) {
+        *terminal = context.try_fd(fd).is_some_and(|file| file.is_terminal());
+    }
+    let [in_is_tty, out_is_tty] = terminals;
     let mut io = Io {
         out: BufWriter::with_capacity(64 * 1024, Box::new(context.stdout())),
-        out_is_tty: match context.try_fd(OpenFiles::STDOUT_FD) {
-            Some(file) => file.is_terminal(),
-            None => false,
-        },
+        out_is_tty,
+        in_is_tty,
         err: Box::new(context.stderr()),
         stdin: Box::new(context.stdin()),
         open_device: &open_device,
         absolute: &absolute,
         env: &env,
+        environment: &environment,
     };
     let status = run(&mut io, args);
     match io.out.flush() {
