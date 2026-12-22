@@ -9,8 +9,11 @@ use pcre2_sys as sys;
 const STACK: usize = 32 << 10;
 /// Beyond this a pattern is taken to have run away.
 const MOST: usize = 1 << 30;
+/// The smallest page of memory there is.
+const PAGE: usize = 4 << 10;
 
 /// A compiled pattern, with room for one search at a time.
+/// On ARM64 PCRE2 10.46 reads the 16 bytes around the end of a text too (`ffcs` in `pcre2_jit_neon_inc.h`), so a text whose end may be no memory is copied first: an empty one, which Rust may place at address 1, and one that ends with a page.
 pub(crate) struct Pcre {
     code: NonNull<sys::pcre2_code_8>,
     found: NonNull<sys::pcre2_match_data_8>,
@@ -103,6 +106,13 @@ impl Pcre {
 
     /// The first match in a line. @param line: the line, without its end. @param at: where to start. @returns its start and end, or what stopped the search.
     pub(crate) fn find(&self, line: &[u8], at: usize) -> Result<Option<(usize, usize)>, String> {
+        let copy;
+        let line = if line.is_empty() || line.as_ptr_range().end.addr().is_multiple_of(PAGE) {
+            copy = [line, b"\0"].concat();
+            &copy[..line.len()]
+        } else {
+            line
+        };
         let options = if at == 0 { 0 } else { sys::PCRE2_NOTBOL };
         loop {
             let mut stack = self.stack.borrow_mut();
@@ -129,6 +139,42 @@ impl Pcre {
                 sys::PCRE2_ERROR_HEAPLIMIT => Err("exceeded PCRE's heap limit".to_owned()),
                 code => Err(format!("internal PCRE error: {code}")),
             };
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::{PAGE, Pcre};
+
+    #[test]
+    fn a_text_may_end_where_memory_does() {
+        // SAFETY: the page size of this system is asked for; two pages of new memory are mapped, the second is made unreadable, and only the first is used.
+        let text = unsafe {
+            let page = usize::try_from(libc::sysconf(libc::_SC_PAGESIZE)).unwrap();
+            assert!(page.is_multiple_of(PAGE));
+            let (access, kind) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS);
+            let memory = libc::mmap(std::ptr::null_mut(), 2 * page, access, kind, -1, 0);
+            assert_ne!(memory, libc::MAP_FAILED);
+            let memory = memory.cast::<u8>();
+            assert_eq!(libc::mprotect(memory.add(page).cast(), page, libc::PROT_NONE), 0);
+            memory.write_bytes(b'o', page);
+            std::slice::from_raw_parts(memory, page)
+        };
+        for pattern in ["o$", "(?i)ox", "ox?$", "[oO]x", "ab", "o", ""] {
+            let pcre = Pcre::new(pattern.as_bytes(), false, false, false).unwrap();
+            for len in 0..40 {
+                let line = &text[text.len() - len..];
+                let want = match pattern {
+                    "" => Some((0, 0)),
+                    "o" => (len > 0).then_some((0, 1)),
+                    "o$" | "ox?$" => (len > 0).then(|| (len - 1, len)),
+                    _ => None,
+                };
+                assert_eq!(pcre.find(line, 0), Ok(want), "{pattern} {len}");
+                assert!(pcre.find(line, len).is_ok_and(|found| found.is_none() || pattern.is_empty()));
+            }
+            assert_eq!(pcre.find(b"", 0), Ok(pattern.is_empty().then_some((0, 0))));
         }
     }
 }
