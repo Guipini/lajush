@@ -511,6 +511,11 @@ published version.
     1024, and a command asked for once more after it gives its output.
   - `LAJUSH_OUTPUT_CAP` and `--cap` say how much of a stream is shown whole,
     and default to 30,000.
+  - Past 4096 bytes, three or more search hits in one file, and four or more
+    paths in one folder, stand under that name once instead of repeating it
+    on every line, and a line says so; nothing is left out. Over real
+    outputs `grep -rn` and `rg -n` got 11 to 19 % smaller, `find` 40 to 45 %.
+    `LAJUSH_FOLD=off` turns it off.
 - `sort` reads the key of each line once, not at each comparison, and sorts on
   up to eight processors, as GNU's does; `--parallel` says how many. For
   400,000 lines on four processors `sort -n` takes 93 ms, not 547 (GNU's: 155),

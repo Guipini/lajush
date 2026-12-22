@@ -147,6 +147,11 @@ pub(crate) fn fit_reply(outcomes: &mut [Option<Outcome>], notes: &[Option<Note>]
         }
     }
     output::fit(&mut streams, reply_room(room.whole), room, files);
+    for (text, _) in streams.iter_mut().filter(|_| room.fold) {
+        if let Some(short) = crate::group::grouped(text) {
+            **text = short;
+        }
+    }
 }
 
 /// Serves MCP on this process's stdin and stdout until stdin ends, itself

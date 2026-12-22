@@ -2838,7 +2838,7 @@ fn spread(quotes: Vec<Quote>, cut: Option<(u64, u64)>, limit: usize) -> Vec<Quot
 
 /// The file a line starts with, as in `src/a.rs:12:…`: a name with no spaces holding a `.` or `/`, before a `:`; a drive letter's colon is part of the name. @param line: the line.
 /// A name whose segment after the last `.` is all ASCII digits is not a file: it is an IP address (`192.168.1.1`), a dotted date (`2026.12.13`) or a version (`1.2.3`). Real files with an all-digit last segment (`data.001`, `libfoo.so.1`) are refused too: rare in grep and compiler output, and far cheaper than summarising every one-server log as "1 file". A hostname still passes (`server01.example.com`, segment `com` is not digits): this rule does not fix hostnames.
-fn file_named(line: &[u8]) -> Option<&[u8]> {
+pub(crate) fn file_named(line: &[u8]) -> Option<&[u8]> {
     // @param from: where to look from.
     let colon = |from: usize| memchr(b':', &line[from..]).map(|i| from + i);
     let mut end = colon(0)?;

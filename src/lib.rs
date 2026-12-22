@@ -34,6 +34,7 @@ pub mod frame;
 pub(crate) mod getopt;
 pub(crate) mod gnu_regex;
 pub mod grep;
+pub(crate) mod group;
 pub mod gzip;
 pub mod head;
 pub mod hook;

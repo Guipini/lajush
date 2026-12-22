@@ -92,13 +92,25 @@ An agent that gets half an answer asks again, and every further turn costs more 
   ```
 
   The command prints as much as a reply shows whole, so its answer is not cut again. The file holds all of the output.
-- **Routine lines are counted.** In a stream past 4096 bytes, eight or more lines in a row that only say that a step went well (`test … ok`, `Compiling …`, `--- PASS: …`, `✓ … (3 ms)`, `Downloading …`) become the first of them and a count, and so does one line that repeats. A line that names an error or a warning is never one of them. Source code, listings, search results and data come as they are, unless they hold one and the same line eight times in a row. `LAJUSH_FOLD=off` shows every line.
+- **Routine lines are counted.** In a stream past 4096 bytes, eight or more lines in a row that only say that a step went well (`test … ok`, `Compiling …`, `--- PASS: …`, `✓ … (3 ms)`, `Downloading …`) become the first of them and a count, and so does one line that repeats. A line that names an error or a warning is never one of them. Source code and data come as they are, unless they hold one and the same line eight times in a row. `LAJUSH_FOLD=off` shows every line.
 
   ```text
   running 472 tests
   test awk::run::tests::awk_patterns_become_gnu_ere ... ok
   [... 471 more lines like it; all output in "/tmp/lajush-output/lajush-output-7-1.txt" ...]
   test result: ok. 472 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+  ```
+- **A name that lines in a row share is said once.** In a stream past 4096 bytes, three or more hits of a search in one file (`src/fold.rs:12:…`, with their lines of context) stand under that file's name, and so do four or more paths in one folder, as `find` and `git ls-files` print them. Nothing is left out: the heading is just what was taken off, and one line says so. It is done only where it saves 400 bytes or more, and `LAJUSH_FOLD=off` turns it off too. What a command writes to a pipe or a file is never touched.
+
+  ```text
+  [each line under a heading was printed with that heading in front of it, up to the next blank line]
+  src/fold.rs:
+  12:const RUN: u64 = 8;
+  85:            if self.count < RUN {
+
+  src/jq/
+  ast.rs
+  lex.rs
   ```
 - **One reply holds at most 48,000 bytes of output**, stdout and stderr and all commands of a `run_batch` together. Only when they pass that are the longest cut, one after another, until all fit; the others stay whole. The tools tell Claude Code (`anthropic/maxResultSizeChars`) to take their answers as they are, since it puts answers past 50,000 characters in a file otherwise.
 - **The same output again**, at least 4096 bytes of it, is a note that names a file holding it, and output that changed can come as the changed lines. An agent that has not seen the first answer asks once more and gets the output.
