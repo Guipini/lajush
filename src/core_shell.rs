@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::{CallTimeout, Config};
 use crate::exec_core::{Call, Others, Prepared, Readers};
-use crate::output::Capped;
+use crate::output::{Capped, Room};
 use crate::proto::chunk_capacity;
 use crate::psub::{Containment, Launcher};
 use crate::session::{Outcome, Status, Stream, death_status_at};
@@ -84,19 +84,19 @@ impl CoreSession {
     }
 
     /// @param command: command line; @param cwd: folder; @param timeout: limit.
-    /// @param cancel: stop flag; @param cap: output cap per stream.
+    /// @param cancel: stop flag; @param room: how much of each stream is shown.
     pub(crate) fn run_capped(
         &mut self,
         command: &str,
         cwd: Option<&str>,
         timeout: Option<CallTimeout>,
         cancel: &Arc<AtomicBool>,
-        cap: usize,
+        room: Room,
     ) -> Outcome {
         let files = self.config.output_files.clone();
         let redact = self.config.redact_secrets;
         let (mut stdout, mut stderr) =
-            (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
+            (Capped::with_files(room, &files).redacting(redact), Capped::with_files(room, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),

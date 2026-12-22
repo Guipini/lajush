@@ -29,6 +29,7 @@ pub mod fetch;
 pub mod file;
 pub mod find;
 pub(crate) mod fnmatch;
+pub(crate) mod fold;
 pub mod frame;
 pub(crate) mod getopt;
 pub(crate) mod gnu_regex;

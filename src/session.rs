@@ -43,7 +43,7 @@ use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 use crate::config::{CallTimeout, Config};
 use crate::frame::{read_frame, write_frame};
 use crate::job::Job;
-use crate::output::{Capped, KeptFile};
+use crate::output::{Capped, KeptFile, Room};
 use crate::proto::{Reply, Request};
 
 /// Replies queued between a worker's frame reader and the session; small,
@@ -290,27 +290,26 @@ impl Session {
         drop(retired);
     }
 
-    /// Runs `command` in `cwd` (the worker's own when `None`), stopping it
-    /// after `timeout` (the configured one when `None`) or once `cancel` is
-    /// set. Each output stream is kept to the configured cap.
+    /// Runs a command, each output stream held to the configured room.
+    /// @param command: the command line. @param cwd: its folder, the worker's own when `None`. @param timeout: its limit, the configured one when `None`. @param cancel: once set, stops it.
     pub fn run(&mut self, command: &str, cwd: Option<&str>, timeout: Option<CallTimeout>, cancel: Option<&AtomicBool>) -> Outcome {
-        self.run_capped(command, cwd, timeout, cancel, self.config.output_cap)
+        self.run_capped(command, cwd, timeout, cancel, self.config.room())
     }
 
     /// @param command: command line; @param cwd: folder; @param timeout: limit.
-    /// @param cancel: stop flag; @param cap: output cap per stream.
+    /// @param cancel: stop flag; @param room: how much of each stream is shown.
     pub fn run_capped(
         &mut self,
         command: &str,
         cwd: Option<&str>,
         timeout: Option<CallTimeout>,
         cancel: Option<&AtomicBool>,
-        cap: usize,
+        room: Room,
     ) -> Outcome {
         let files = self.config.output_files.clone();
         let redact = self.config.redact_secrets;
         let (mut stdout, mut stderr) =
-            (Capped::with_files(cap, &files).redacting(redact), Capped::with_files(cap, &files).redacting(redact));
+            (Capped::with_files(room, &files).redacting(redact), Capped::with_files(room, &files).redacting(redact));
         let (status, start) = self.run_raw(command, cwd, timeout, cancel, &mut |stream, bytes| match stream {
             Stream::Stdout => stdout.push(bytes),
             Stream::Stderr => stderr.push(bytes),

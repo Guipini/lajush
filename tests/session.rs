@@ -143,16 +143,18 @@ fn huge_output_is_cut_and_returns() {
     let dir = std::env::temp_dir().join(format!("lajush_session_huge_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut s = session(&[("LAJUSH_OUTPUT_DIR", dir.to_str().unwrap())]);
-    let o = s.run("yes | head -c 100000000", None, None, None);
+    let o = s.run("seq 10000000 21111111", None, None, None);
     assert!(matches!(o.status, Status::Done { .. }), "{o:?}");
-    // `[... lines A-B of 50000000 cut; the first 16777216 bytes are in "…" ...]`
     let marker = o.stdout.split("[... lines ").nth(1).unwrap_or_else(|| panic!("{}", &o.stdout[..200]));
-    let (range, rest) = marker.split_once(" of 50000000 cut; the first 16777216 bytes are in \"").unwrap();
+    let (range, rest) = marker.split_once(" of 11111112 cut; the first 16777216 bytes are in \"").unwrap();
     let (a, b) = range.split_once('-').unwrap();
-    assert!(b.parse::<u64>().unwrap() - a.parse::<u64>().unwrap() > 49_000_000, "{range}");
+    assert!(b.parse::<u64>().unwrap() - a.parse::<u64>().unwrap() > 11_100_000, "{range}");
     let path = rest.split_once('"').unwrap().0;
     assert_eq!(std::fs::metadata(path).unwrap().len(), 16 * 1024 * 1024);
     assert!(o.stdout.len() < 9 * 1024);
+    let o = s.run("yes | head -c 100000000", None, None, None);
+    let want = "y\n[... 49999999 more of the same line; the first 16777216 bytes are in \"";
+    assert!(o.stdout.starts_with(want) && o.stdout.lines().count() == 2, "{}", o.stdout);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -332,23 +334,17 @@ fn a_single_forked_session_round_trips() {
     assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
 }
 
+/// A worker started before the config is read runs with the config attached after it: its 10-byte output cap, not the 30,000 of the placeholder, cuts the output.
+/// As with `single_forked` above, this runs the exec fallback under the multi-threaded harness; the fork backend is covered by the CLI tests.
 #[test]
 fn a_single_forked_early_session_runs_once_its_config_is_attached() {
-    // The eager fork: the worker starts before the config is read, and the
-    // config is attached after. The attached config differs from the
-    // placeholder's defaults where the call can see it — a 10-byte output
-    // cap against the placeholder's 4096 — so the capped output below
-    // proves the attach, not just the wiring. As with `single_forked`
-    // above, this runs the exec fallback under the multi-threaded
-    // harness, not the fork backend; the fork backend is covered by the
-    // CLI tests.
     let mut s = Session::single_forked_early(config(&[]).frame_limit, program(), false);
     s.set_config(config(&[("LAJUSH_OUTPUT_CAP", "10")]));
     let o = s.run("echo hi; echo oops >&2; exit 3", None, None, None);
     assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("hi\n", "oops\n", &Status::Done { exit: 3 }));
     let o = s.run("seq 1 20", None, None, None);
     assert_eq!(o.status, Status::Done { exit: 0 }, "{o:?}");
-    assert!(o.stdout.contains("cut"), "the attached 10-byte cap must cut this, not the placeholder's 4096: {}", o.stdout);
+    assert!(o.stdout.contains("cut"), "the attached 10-byte cap must cut this, not the placeholder's 30,000: {}", o.stdout);
     assert!(o.made > 10, "the command made more than the cap: {o:?}");
 }
 

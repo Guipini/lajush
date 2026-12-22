@@ -264,6 +264,11 @@ fn alive(pid: u32) -> bool {
         .is_ok_and(|s| s.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().next()).is_some_and(|state| state != "Z"))
 }
 
+/// What a model is sent of a tool: its `_meta` is for the client. @param tool: the tool as listed.
+fn description_and_schema(tool: &Value) -> String {
+    format!("{}{}{}", tool["name"], tool["description"], tool["inputSchema"])
+}
+
 #[test]
 fn lists_run_and_run_batch_with_fixed_schemas() {
     let mut c = Client::start();
@@ -334,8 +339,8 @@ fn lists_run_and_run_batch_with_fixed_schemas() {
     }
     // Sent to the model on every turn: kept short.
     assert!(description.len() <= 340, "{} bytes: {description:?}", description.len());
-    let bytes = serde_json::to_string(&reply).unwrap().len();
-    assert!(bytes <= 2200, "{bytes} bytes: {reply}");
+    let bytes: usize = tools.iter().map(|t| description_and_schema(t).len()).sum();
+    assert!(bytes <= 2000, "{bytes} bytes: {reply}");
 }
 
 /// A client shell tool's `run_in_background` and `description` are taken and
@@ -777,11 +782,11 @@ fn a_cancelled_batch_stops_every_command() {
 }
 
 #[test]
-fn tools_ask_claude_code_to_load_them_up_front() {
+fn tools_ask_claude_code_to_load_them_up_front_and_take_their_answers_whole() {
     let mut c = Client::start();
     let reply = c.request("tools/list", json!({}));
     for tool in reply["result"]["tools"].as_array().unwrap_or_else(|| panic!("{reply}")) {
-        assert_eq!(tool["_meta"], json!({"anthropic/alwaysLoad": true}), "{tool}");
+        assert_eq!(tool["_meta"], json!({"anthropic/alwaysLoad": true, "anthropic/maxResultSizeChars": 200_000}), "{tool}");
     }
 }
 
@@ -829,11 +834,8 @@ fn kept_ends(text: &str) -> (&str, &str) {
     (&text[..start + 1], &after[..after.rfind("\n[").unwrap_or(0) + 1])
 }
 
-/// Output past the cap keeps whole lines from its start and end, at most
-/// half the cap each, names the lines cut, and keeps all of it in a file
-/// the reply names, still there after the server ends (#54). Overwritten progress
-/// lines are dropped before the cap is counted. The cap is 4 KiB a stream
-/// by default.
+/// Output past the cap keeps whole lines from its start and end, at most half the cap each, names the lines cut and the command that prints as many of them as a reply shows whole, and keeps all of it in a file.
+/// The file is still there after the server ends (#54). Overwritten progress lines are dropped before the cap is counted.
 #[test]
 fn long_output_is_cut_by_lines_and_kept_whole_in_a_file() {
     let dir = scratch("spill");
@@ -854,9 +856,9 @@ fn long_output_is_cut_by_lines_and_kept_whole_in_a_file() {
     let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
     assert_eq!(head, (1..a).map(|i| format!("{i}\n")).collect::<String>(), "{line}");
     assert_eq!(tail, (b + 1..=2000).map(|i| format!("{i}\n")).collect::<String>(), "{line}");
-    // Short: the command that prints the part cut names the file once.
     let slashed = path.to_str().unwrap();
-    assert_eq!(line, format!("[... lines {a}-{b} of 2000 cut: sed -n '{a},{b}p' \"{slashed}\" ...]"));
+    let last = line.split_once(" next: ").and_then(|(r, _)| r.rsplit_once('-')).unwrap_or_else(|| panic!("{line}")).1;
+    assert_eq!(line, format!("[... lines {a}-{b} of 2000 cut, {a}-{last} next: sed -n '{a},{last}p' \"{slashed}\" ...]"));
     // One line longer than the cap: cut by bytes.
     let (text, _) = c.call(json!({"command": "printf '%05000d\\n' 7"}));
     let (line, path) = spill_marker(&text);
@@ -877,11 +879,83 @@ fn long_output_is_cut_by_lines_and_kept_whole_in_a_file() {
     let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
     assert!(!left.is_empty(), "kept files went with the server");
     assert!(left.iter().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t == full)), "{left:?}");
-    // The default cap.
-    let mut c = Client::start_env(0, &[("LAJUSH_OUTPUT_DIR", dir_text)]);
-    let (text, _) = c.call(json!({"command": "seq 1 20000"}));
-    let (head, tail) = kept_ends(&text);
-    assert!(head.len() <= 4096 && tail.len() <= 4096, "{} and {} bytes kept", head.len(), tail.len());
+}
+
+/// By default an output of up to 30,000 bytes comes back whole. Of a longer one 8,000 bytes do, and reading on with the command its cut names takes no more calls than its size asks for.
+#[test]
+fn an_answer_is_whole_and_so_is_every_part_asked_for_next() {
+    let dir = scratch("whole");
+    std::fs::write(dir.join("f.txt"), (1..=20_000).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
+    let mut c = Client::start_env(0, &[("LAJUSH_OUTPUT_DIR", dir.join("kept").to_str().unwrap())]);
+    // @param command: the command line.
+    let mut call = |command: &str| {
+        let (text, _) = c.call(json!({"command": command, "cwd": dir.to_str().unwrap()}));
+        text[..text.rfind("[exit 0").unwrap_or_else(|| panic!("{text}"))].to_owned()
+    };
+    let all = std::fs::read_to_string(dir.join("f.txt")).unwrap();
+    // @param from: the first line. @param to: the last line.
+    let lines = |from: usize, to: usize| all.split_inclusive('\n').skip(from - 1).take(to + 1 - from).collect::<String>();
+    for (command, whole) in [("head -c 30000 f.txt", &all[..30_000]), ("head -n 2000 f.txt", &lines(1, 2000))] {
+        assert_eq!(call(command).trim_end(), whole.trim_end(), "{command}");
+    }
+    let text = call("cat f.txt");
+    let (head, tail) = (text.split_once("[... ").unwrap().0, text.split_once(" ...]\n").unwrap().1);
+    assert!(text.len() < 8_300 && head.len() <= 4_000 && tail.len() <= 4_000, "{} bytes", text.len());
+    let (line, _) = spill_marker(&text);
+    let numbers: Vec<usize> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect();
+    let (first, end, step) = (numbers[0], numbers[1], numbers[4] + 1 - numbers[3]);
+    let command = line.split_once(" next: ").unwrap().1.strip_suffix(" ...]").unwrap();
+    let (mut read, mut calls, mut from) = (head.to_owned(), 0, first);
+    while from <= end {
+        let to = (from + step - 1).min(end);
+        let part = call(&command.replace(&format!("'{first},{}p'", first + step - 1), &format!("'{from},{to}p'")));
+        assert_eq!(part, lines(from, to), "lines {from}-{to}");
+        read.push_str(&part);
+        (calls, from) = (calls + 1, to + 1);
+    }
+    assert_eq!(read + tail, all);
+    assert_eq!(calls, all.len().div_ceil(29_000));
+}
+
+/// Lines that only say that a step went well are counted, in an output too
+/// long to be taken in at a glance; the first one stays, and every other line.
+#[test]
+fn routine_lines_are_counted() {
+    let dir = scratch("folded");
+    // @param from: the first test's number.
+    let passed = |from: usize| (from..from + 300).map(|i| format!("test a::t{i} ... ok\n")).collect::<String>();
+    let all = format!("{}test a::bad ... FAILED\n{}test result: FAILED\n", passed(0), passed(300));
+    std::fs::write(dir.join("f.txt"), &all).unwrap();
+    let vars = [("LAJUSH_OUTPUT_DIR", dir.join("kept").to_str().unwrap().to_owned()), ("LAJUSH_FOLD", "off".to_owned())];
+    let vars = vars.each_ref().map(|(name, value)| (*name, value.as_str()));
+    let ask = json!({"command": "cat f.txt", "cwd": dir.to_str().unwrap()});
+    let (text, _) = Client::start_env(0, &vars[..1]).call(ask.clone());
+    let (line, path) = spill_marker(&text);
+    assert_eq!(line, format!("[... 299 more lines like it; all output in \"{}\" ...]", path.to_str().unwrap()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), all);
+    let want = format!(
+        "test a::t0 ... ok\n{line}\ntest a::bad ... FAILED\ntest a::t300 ... ok\n[... 299 more lines like it ...]\n\
+         test result: FAILED\n[exit 0 · N ms]"
+    );
+    assert_eq!(mask(&text), want);
+    let (text, _) = Client::start_env(0, &vars).call(ask);
+    assert_eq!(mask(&text), format!("{all}[exit 0 · N ms]"));
+}
+
+/// The commands of a batch share one reply: those that fit stay whole, and
+/// the longest are cut until all of them do.
+#[test]
+fn a_batch_cuts_only_its_longest_outputs() {
+    let dir = scratch("batch_fit");
+    let mut c = Client::start_env(0, &[("LAJUSH_OUTPUT_DIR", dir.to_str().unwrap())]);
+    let small = (1..=2000).map(|i| format!("{i}\n")).collect::<String>();
+    let (text, _) = c.batch(json!({"commands": ["seq 1 2000", "seq 100001 104000", "seq 1 2000 >&2", "seq 100001 101000", "echo x"]}));
+    assert_eq!(text.matches("\n[... lines ").count(), 1, "{text}");
+    assert_eq!(text.matches(&small).count(), 2, "{text}");
+    assert!(text.len() < 48_000 + 500 && text.contains("\nx\n"), "{} bytes", text.len());
+    let long = format!("echo {}\necho y", "a".repeat(200));
+    let (text, _) = c.batch(json!({"commands": [long]}));
+    assert!(text.starts_with(&format!("[1] echo {}…\n{}\ny\n", "a".repeat(95), "a".repeat(200))), "{text}");
 }
 
 /// A file that would pass `LAJUSH_OUTPUT_FILE_CAP` keeps only its first
@@ -917,15 +991,14 @@ fn same_note(text: &str) -> Option<(String, PathBuf)> {
     Some((line.to_owned(), PathBuf::from(path)))
 }
 
-/// An output the same command in the same folder gave last time, past
-/// `LAJUSH_SAME_MIN` bytes (1024 by default), is not sent again: a note
-/// names a file holding it. The command still runs every time. A cut output
-/// counts as the same only when all of it is.
+/// An output the same command in the same folder gave last time, past `LAJUSH_SAME_MIN` bytes (4096 by default), is not sent again: a note names a file holding it. Asked for once more after that, it is sent.
+/// The command still runs every time. A cut output counts as the same only when all of it is.
 #[test]
 fn a_repeated_output_is_named_not_sent_again() {
     let dir = scratch("same");
     let out = scratch("same_out");
-    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_OUTPUT_CAP", "4000"), ("LAJUSH_CACHE", "off")];
+    let vars =
+        [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_OUTPUT_CAP", "4000"), ("LAJUSH_CACHE", "off"), ("LAJUSH_SAME_MIN", "1024")];
     let mut c = Client::start_env(0, &vars);
     let cwd = dir.to_str().unwrap();
     let mut call = |command: &str| c.call(json!({"command": command, "cwd": cwd})).0;
@@ -948,7 +1021,11 @@ fn a_repeated_output_is_named_not_sent_again() {
         assert!(ago.is_some_and(|n| n.parse::<u64>().is_ok()), "{line}");
         assert!(line.ends_with(&format!(" s ago: 500 lines, 1892 bytes, in \"{}\"]", path.display())), "{line}");
     }
-    expect("third run", &call("seq 1 500"), true);
+    let third = call("seq 1 500");
+    expect("third run", &third, false);
+    assert!(third.starts_with(&seq500), "{third}");
+    expect("fourth run", &call("seq 1 500"), true);
+    expect("fifth run", &call("seq 1 500"), false);
 
     std::fs::write(dir.join("f.txt"), "a".repeat(2000)).unwrap();
     expect("a file's first read", &call("cat f.txt"), false);
@@ -1015,7 +1092,7 @@ fn a_changed_output_is_sent_as_the_lines_that_changed() {
     let lines = |changed: usize| -> String {
         (1..=300).map(|i| if i == changed { "changed\n".to_owned() } else { format!("line {i}\n") }).collect()
     };
-    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_CACHE", "off")];
+    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_CACHE", "off"), ("LAJUSH_SAME_MIN", "1024")];
     let mut c = Client::start_env(0, &vars);
     let cwd = dir.to_str().unwrap();
     let mut call = |command: &str| c.call(json!({"command": command, "cwd": cwd})).0;
@@ -1070,7 +1147,7 @@ fn a_changed_output_is_sent_as_the_lines_that_changed() {
 fn a_changed_cut_output_shows_or_names_the_change() {
     let dir = scratch("delta_cut");
     let out = scratch("delta_cut_out");
-    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_CACHE", "off")];
+    let vars = [("LAJUSH_OUTPUT_DIR", out.to_str().unwrap()), ("LAJUSH_CACHE", "off"), ("LAJUSH_OUTPUT_CAP", "4096")];
     let mut c = Client::start_env(0, &vars);
     let cwd = dir.to_str().unwrap();
     let mut call = |command: &str| c.call(json!({"command": command, "cwd": cwd})).0;
@@ -1281,7 +1358,7 @@ fn a_shared_client_keeps_its_own_max_calls() {
 #[test]
 fn the_server_sums_up_its_calls_on_stderr_when_it_ends() {
     let dir = scratch("stats");
-    std::fs::write(dir.join("f.txt"), "x\n".repeat(2000)).unwrap();
+    std::fs::write(dir.join("f.txt"), (1000..2000).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
     age(&dir.join("f.txt"), 60);
     let mut child = Command::new(env!("CARGO_BIN_EXE_lajush"))
         .arg("mcp")
@@ -1323,7 +1400,7 @@ fn the_server_sums_up_its_calls_on_stderr_when_it_ends() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let summary = |l: &&str| l.starts_with("lajush: ") && l.contains(" calls");
     let line = stderr.lines().find(summary).unwrap_or_else(|| panic!("{stderr}"));
-    for part in ["2 calls", "1 answered from the cache", "1 same-output note", "output 8000 bytes"] {
+    for part in ["2 calls", "1 answered from the cache", "1 same-output note", "output 20000 bytes"] {
         assert!(line.contains(part), "{part:?} missing from {line:?}");
     }
 }

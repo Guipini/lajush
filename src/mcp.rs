@@ -52,8 +52,8 @@ macro_rules! description {
             "Run a bash command line on ",
             $system,
             "; returns stdout, stderr after `[stderr]`, then a status line. Fresh shell each call: `cd`, variables and \
-functions do not carry over; stdin empty. Long or repeated output may be cut or noted by reference, naming a file \
-with the rest. Parallel calls run side by side. Background work keeps running until the server exits; later output \
+functions do not carry over; stdin empty. Output is whole unless very long: then both ends and a command for \
+the next part; routine lines counted. Parallel calls run side by side. Background work keeps running until the server exits; later output \
 is dropped."
         )
     };
@@ -110,8 +110,44 @@ const QUEUE_PER_PLACE: usize = 4;
 /// Idle sessions kept for the next calls; extras are shut down.
 const IDLE_CAP: usize = 4;
 
-/// Least output kept per command of a batch, whatever its size.
-pub(crate) const MIN_BATCH_SHARE: usize = 2048;
+/// Least output shown of a long stream of a batch, whatever the batch's size.
+const MIN_BATCH_SHARE: usize = 2048;
+
+/// Most bytes of output in one reply, unless `LAJUSH_OUTPUT_CAP` asks for more: under the 50,000 characters past which
+/// Claude Code puts a tool's answer in a file.
+const REPLY: usize = 48_000;
+
+/// What the tools tell Claude Code of their longest answer (`anthropic/maxResultSizeChars`), so that it takes every answer
+/// as it is, also of a batch of many commands.
+const LONGEST_ANSWER: usize = 200_000;
+
+/// Most bytes of output in one reply. @param cap: most bytes of one stream shown whole.
+const fn reply_room(cap: usize) -> usize {
+    let room = cap.saturating_mul(8) / 5;
+    if room > REPLY { room } else { REPLY }
+}
+
+/// How much of each stream one of `count` commands in a reply shows. @param room: how much one alone shows. @param count: how many commands there are.
+pub(crate) fn room_for(room: output::Room, count: usize) -> output::Room {
+    output::Room { cut: (reply_room(room.whole) / count.max(1)).clamp(MIN_BATCH_SHARE, output::CUT).min(room.whole), ..room }
+}
+
+/// Holds the outcomes of one reply together to the room it has; the longest streams are cut first.
+/// @param outcomes: what the commands gave. @param notes: the note standing for each one's output, if any. @param room: how much of each stream is shown. @param files: where cut output is kept.
+pub(crate) fn fit_reply(outcomes: &mut [Option<Outcome>], notes: &[Option<Note>], room: output::Room, files: &output::OutputFiles) {
+    let mut streams = Vec::with_capacity(outcomes.len() * 2);
+    for (i, outcome) in outcomes.iter_mut().enumerate() {
+        let Some(outcome) = outcome else { continue };
+        let note = notes.get(i).and_then(Option::as_ref);
+        if note.is_none_or(|n| n.prepend) {
+            streams.push((&mut outcome.stdout, &mut outcome.stdout_file));
+        }
+        if note.is_none_or(|n| !n.covers_stderr) {
+            streams.push((&mut outcome.stderr, &mut outcome.stderr_file));
+        }
+    }
+    output::fit(&mut streams, reply_room(room.whole), room, files);
+}
 
 /// Serves MCP on this process's stdin and stdout until stdin ends, itself
 /// or through a relay (`LAJUSH_SHARED`, `LAJUSH_RELAY`).
@@ -511,11 +547,19 @@ impl Core {
     }
 
     /// Runs one command in a session of its own, or answers it from the cache.
-    fn run_command(&self, command: &str, cwd: Option<&str>, timeout: Option<CallTimeout>, cancel: &Arc<AtomicBool>, cap: usize) -> Outcome {
+    /// @param command: the command line. @param cwd: its folder. @param timeout: its limit. @param cancel: set when the call is cancelled. @param room: how much of its output is shown.
+    fn run_command(
+        &self,
+        command: &str,
+        cwd: Option<&str>,
+        timeout: Option<CallTimeout>,
+        cancel: &Arc<AtomicBool>,
+        room: output::Room,
+    ) -> Outcome {
         let wait = timeout.unwrap_or(self.config.timeout).get();
-        self.cache.answer(command, cwd, cap, wait, cancel, || {
+        self.cache.answer(command, cwd, room, wait, cancel, || {
             let mut session = self.take_session();
-            let outcome = session.run_capped(command, cwd, timeout, cancel, cap);
+            let outcome = session.run_capped(command, cwd, timeout, cancel, room);
             self.give_session(session);
             outcome
         })
@@ -995,13 +1039,17 @@ impl Server {
         if let Some(hit) = hit {
             self.core.stats.guessed(hit, hit && self.core.cache.would_keep(&run.command, run.cwd.as_deref()));
         }
-        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, self.core.config.output_cap);
+        let room = self.core.config.room();
+        let outcome = self.core.run_command(&run.command, run.cwd.as_deref(), run.timeout, flag, room);
         let cancelled = self.end(flag);
         // A cancelled request gets no reply.
         if outcome.status != Status::Cancelled && !cancelled {
-            let note = self.same.note(&run.command, run.cwd.as_deref(), &outcome);
-            let (text, is_error) = render(&outcome, note.as_ref(), false);
-            self.core.stats.count(Some(&outcome), note.as_ref(), text.len());
+            let note = [self.same.note(&run.command, run.cwd.as_deref(), &outcome)];
+            let mut outcome = [Some(outcome)];
+            fit_reply(&mut outcome, &note, room, &self.core.config.output_files);
+            let ([Some(outcome)], [note]) = (&outcome, &note) else { return };
+            let (text, is_error) = render(outcome, note.as_ref(), false);
+            self.core.stats.count(Some(outcome), note.as_ref(), text.len());
             self.send(&reply(&id, tool_result(&text, is_error)));
         }
     }
@@ -1020,7 +1068,7 @@ impl Server {
         self.default_cwd(&mut batch.cwd);
         let start = Instant::now();
         let count = batch.commands.len();
-        let share = (self.core.config.output_cap.saturating_mul(2) / count).max(MIN_BATCH_SHARE);
+        let room = room_for(self.core.config.room(), count);
         // This call's own place, and more while they are free.
         let extra = self.take_places(count.min(self.max_calls) - 1);
         let _places = PlacesGuard { server: self.clone(), count: extra };
@@ -1035,7 +1083,7 @@ impl Server {
                     if batch.commands[i] == "__panic" {
                         panic!("test panic in a batch slot");
                     }
-                    self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, share)
+                    self.core.run_command(&batch.commands[i], batch.cwd.as_deref(), batch.timeout, flag, room)
                 })) {
                     Ok(outcome) => outcome,
                     Err(_) => Outcome {
@@ -1064,7 +1112,7 @@ impl Server {
         });
         drop(_places);
         let cancelled = self.end(flag);
-        let outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let mut outcomes = outcomes.into_inner().unwrap_or_else(PoisonError::into_inner);
         let slots = slots.into_inner().unwrap_or_else(PoisonError::into_inner);
         // A cancelled request gets no reply.
         if cancelled {
@@ -1074,6 +1122,7 @@ impl Server {
         for (command, outcome) in batch.commands.iter().zip(&outcomes) {
             notes.push(outcome.as_ref().and_then(|o| self.same.note(command, batch.cwd.as_deref(), o)));
         }
+        fit_reply(&mut outcomes, &notes, room, &self.core.config.output_files);
         let (text, is_error) =
             render_batch(&batch.commands, &outcomes, &slots, &notes, start.elapsed().as_millis(), self.core.config.redact_secrets);
         for (outcome, note) in outcomes.iter().zip(&notes) {
@@ -1089,6 +1138,7 @@ impl Server {
         if method == "__panic" {
             panic!("test panic in answer");
         }
+        let meta = json!({"anthropic/alwaysLoad": true, "anthropic/maxResultSizeChars": LONGEST_ANSWER});
         let result = match method {
             "initialize" => {
                 trace(&format!("lajush: [{}ms] answering initialize", stamp_ms()));
@@ -1102,9 +1152,8 @@ impl Server {
             }
             "ping" => json!({}),
             "tools/list" => json!({"tools": [
-                // `_meta` asks a client that reads it to load the tool up front.
-                {"name": "run", "description": DESCRIPTION, "inputSchema": input_schema(), "_meta": {"anthropic/alwaysLoad": true}},
-                {"name": "run_batch", "description": BATCH_DESCRIPTION, "inputSchema": batch_schema(), "_meta": {"anthropic/alwaysLoad": true}}
+                {"name": "run", "description": DESCRIPTION, "inputSchema": input_schema(), "_meta": meta},
+                {"name": "run_batch", "description": BATCH_DESCRIPTION, "inputSchema": batch_schema(), "_meta": meta}
             ]}),
             _ => return self.send(&error(&id, METHOD_NOT_FOUND, &format!("method not found: {method}"))),
         };
@@ -1516,7 +1565,7 @@ pub(crate) fn render_batch(
     let mut text = String::new();
     let mut zero = 0;
     for (i, ((command, outcome), note)) in commands.iter().zip(outcomes).zip(notes).enumerate() {
-        text.push_str(&format!("[{}] {}\n", i + 1, output::redact_text(command, redact)));
+        text.push_str(&format!("[{}] {}\n", i + 1, output::redact_text(&heading(command), redact)));
         match (outcome, slots.get(i)) {
             (Some(outcome), _) => {
                 zero += usize::from(exited_zero(&outcome.status));
@@ -1530,6 +1579,16 @@ pub(crate) fn render_batch(
     text.push_str(&format!("[batch: {} commands, {zero} exited 0 · {ms} ms]", commands.len()));
     (text, zero == 0)
 }
+
+/// What names a command in a batch's reply: its first line, up to a length that tells it from the others. @param command: the command.
+fn heading(command: &str) -> String {
+    let line = command.trim().lines().next().unwrap_or_default();
+    let short: String = line.chars().take(HEADING).collect();
+    if short.len() < command.trim().len() { format!("{short}…") } else { short }
+}
+
+/// Most characters of a command in a batch's reply: the caller has the command.
+const HEADING: usize = 100;
 
 fn end_line(text: &mut String) {
     if !text.is_empty() && !text.ends_with('\n') {
