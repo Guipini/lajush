@@ -4167,7 +4167,7 @@ fn oracle_goldens_match() {
             }
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
-            let got = lajush_raw(&dir, &["run", &cmd], &[("TZ", "UTC")], None);
+            let got = lajush_raw(&dir, &["run", "--cap", "0", &cmd], &[("TZ", "UTC")], None);
             if (got.code, got.stdout.as_slice(), got.stderr.as_slice()) != (want_code, want_out.as_bytes(), want_err.as_bytes()) {
                 failures.push(format!(
                     "{tool}: {cmd}\n  gnu    {want_out:?} {want_err:?} [{want_code:?}]\n  lajush {:?} {:?} [{:?}]",
