@@ -555,6 +555,17 @@ published version.
 
 ### Fixed
 
+- A job left in the background no longer runs its next command early when
+  its shell ends. Lajush's own `sh` and `bash` stopped their engine on
+  the way out, which made the job's `sleep` fail at once, so
+  `sh -c '(sleep 60; rm -r build) &'` could remove `build` straight away
+  (19 of 96 such jobs on a busy machine; none now). Such a job now ends
+  with its shell instead; `docs/bash-exe.md` names the difference from
+  bash. What awk's `system()` and pipes and sed's `e` leave in the
+  background runs to its end while the command does.
+- What a command wrote before it ended is always in its reply. When other
+  work still held its output pipe, and the thread reading that pipe was
+  not scheduled in time, the last of it was dropped as late output.
 - The comment checker (`scripts/check_code_comments.py`) no longer reads
   whole unchanged modules because a line of the file that declares them
   changed: removing one `mod` line from `src/lib.rs` reported 7,800

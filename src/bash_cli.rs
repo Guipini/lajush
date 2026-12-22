@@ -257,7 +257,7 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
             }
         }
     });
-    crate::spawner::shutdown_runtime(runtime);
+    crate::spawner::leave_runtime(runtime);
     code
 }
 

@@ -217,6 +217,6 @@ pub fn run(command: &str) -> u8 {
             }
         }
     });
-    crate::spawner::shutdown_runtime(runtime);
+    crate::spawner::leave_runtime(runtime);
     code
 }
