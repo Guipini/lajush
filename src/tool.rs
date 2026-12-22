@@ -1,6 +1,7 @@
 //! A frame for smaller in-process commands (`cmp`, `rev`, `xxd`, …), whose
 //! functions take arguments and an [`Io`] and return the exit status.
 
+use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
@@ -9,7 +10,7 @@ use brush_core::commands::{CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFiles;
 
-use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text, system_file};
 use crate::stop::Watched;
 
 /// Opens an input operand when it is called.
@@ -24,6 +25,7 @@ pub(crate) struct Io<'a> {
     pub in_is_tty: bool,
     pub err: Box<dyn Write>,
     stdin: Box<dyn Read>,
+    stdin_file: &'a dyn Fn() -> Option<File>,
     open_device: &'a dyn Fn(&str) -> Option<Box<dyn Read>>,
     /// Makes a name absolute against the shell's folder.
     pub absolute: &'a dyn Fn(&str) -> PathBuf,
@@ -88,6 +90,16 @@ impl Io<'_> {
             }
             Ok(Box::new(Watched(std::fs::File::open(path)?)))
         })
+    }
+
+    /// What reads a name that stands for a device or a descriptor of the shell, if it is one. @param name: an input operand.
+    pub fn device(&self, name: &str) -> Option<Box<dyn Read>> {
+        (self.open_device)(name)
+    }
+
+    /// The file standard input is, for the questions only the system answers; none for the shell's own streams.
+    pub fn stdin_file(&self) -> Option<File> {
+        (self.stdin_file)()
     }
 
     /// Standard input itself, for a reader that keeps it; nothing is left to read here.
@@ -159,6 +171,7 @@ fn run_tool<SE: ShellExtensions>(
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let system = || crate::system::program(context);
+    let stdin_file = || context.try_fd(OpenFiles::STDIN_FD).and_then(system_file);
     let environment = || {
         let exported = context.shell.env().iter_exported();
         exported.map(|(name, variable)| (name.clone(), variable.value().to_cow_str(context.shell).into_owned())).collect()
@@ -174,6 +187,7 @@ fn run_tool<SE: ShellExtensions>(
         in_is_tty,
         err: Box::new(context.stderr()),
         stdin: Box::new(Watched(context.stdin())),
+        stdin_file: &stdin_file,
         open_device: &open_device,
         absolute: &absolute,
         env: &env,
