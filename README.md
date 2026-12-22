@@ -85,7 +85,7 @@ and confirm its `OK` line, place it in a stable directory on `PATH` as
 `lajush install`. On Windows arm64 the manual program is
 `lajush-windows-arm64.exe`, kept in its folder as `lajush.exe`.
 
-Install adds lajush as an MCP server to every agent client it finds, with a rule telling agents to use it and, where the client takes one, a hook that turns the client's own shell off, in every project. `lajush.exe uninstall` gives each file back as it was. [Agent clients](docs/clients.md) has the details, ZCode's hook switch included.
+Install adds lajush as an MCP server to every agent client it finds ([the list](docs/clients.md)), with a rule telling agents to use it and, where the client takes one, a hook that turns the client's own shell off, in every project. `lajush.exe uninstall` gives each file back as it was. [Agent clients](docs/clients.md) has the details, ZCode's hook switch included.
 
 ## Use
 

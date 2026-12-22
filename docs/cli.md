@@ -31,7 +31,7 @@ Options: `--cwd <dir>`, `--cap <bytes>`, `--timeout-ms <ms>`, `--file <path>`, `
 
 ## Client configuration
 
-Supported client identifiers in v0.0.10 are `claude-code`, `claude-desktop`, `cursor`, `devin`, `antigravity`, `zcode`, `omp`, `pi`, `codex`, `grok` and `opencode`. A dry run reports planned changes before configuration is modified.
+Supported client identifiers in v0.0.10 are `claude-code`, `claude-desktop`, `cursor`, `devin`, `antigravity`, `zcode`, `omp`, `pi`, `codex`, `grok` and `opencode`. Unreleased: `kilo`, `gemini`, `qwen`, `copilot-cli`, `droid`, `kiro`, `kimi`, `qoder`, `cline`, `amp` and `zed`. [Agent clients](clients.md) lists what each one gets. A dry run reports planned changes before configuration is modified.
 
 ## `usage`
 

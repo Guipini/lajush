@@ -576,6 +576,20 @@ pub fn depth_present(text: &str, path: &[&str]) -> Result<usize, String> {
     Ok(walk(text, path)?.len() - 1)
 }
 
+/// @param text: the file. @param path: a member's place. @param literal: JSON text.
+/// @returns whether the member is there and is written as `literal`.
+pub fn is_literal(text: &str, path: &[&str], literal: &str) -> Result<bool, String> {
+    let (key, objects) = path.split_last().expect("a path that names a member");
+    let found = walk(text, objects)?;
+    if found.len() <= objects.len() {
+        return Ok(false);
+    }
+    let holder = found.last().expect("the top object");
+    let what = objects.last().map_or_else(|| "the file".to_owned(), |name| format!("`{name}`"));
+    let Some(member) = holder.member(key, &what)? else { return Ok(false) };
+    Ok(&text[member.value.clone()] == literal)
+}
+
 /// Whether the top object has no members.
 pub fn is_empty(text: &str) -> Result<bool, String> {
     Ok(root(text)?.members.is_empty())
