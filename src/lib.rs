@@ -104,7 +104,6 @@ pub mod winpath;
 pub mod worker;
 pub mod xargs;
 pub mod xxd;
-pub(crate) mod yaml;
 pub mod zip;
 
 /// Every first argument the `lajush` CLI accepts as its own. A bundled command

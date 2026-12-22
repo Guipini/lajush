@@ -21,40 +21,29 @@ published version.
   list, as it already was for claude-code: by a rule in
   `~/.gemini/policies/lajush.toml`, and by `tools.disabled`. In Qwen Code each model
   request is 5 KB smaller for it (40,663 to 35,521 bytes).
-- The built-in `jq --seq --stream-errors` now follows jq 1.7: input
-  is read as stream values (`[path, leaf]`, `[path]` and
-  `[error, path]`) over the file list as one continuous stream,
-  each output preceded by a record separator except raw string
-  output, and a parse error is a filter input instead of an
-  `ignoring parse error` warning. The values pass through a
-  located queue providing jq's `input`, `inputs`,
-  `input_filename` and `input_line_number` in that mode: without
-  `-n` the first value is the filter input and the rest wait for
-  `input` / `inputs`, with `-n` the filter input is `null` and the
-  whole queue waits, `-s` without `-n` slurps the queue into the
-  filter input, with `-n -s` the filter input stays `null` and the
-  first `input` / `inputs` yields the slurped queue as one array
-  (exhausting it resets the location to `null` / 0), the location
-  is `null` / 0 before the first `input` under `-n` and otherwise
-  the location last read, and `input` past the end is jq's `break`
-  runtime error. A file is opened when a read reaches it, as in jq,
-  so a missing file is reported only once something reads it and
-  `-n` with a filter that reads no input reports nothing; a
-  file-read error lets the current filter (including explicit
-  reads) finish but stops the next top-level input. `--help` lists
-  `--stream-errors`. The reader is jq 1.7's own state machine, so
-  error texts, their places and paths match for damaged input too.
-  One difference is kept on purpose: jq 1.7 drops the records in a
-  last line that has no newline, and lajush reads them, as it does
-  for plain `--seq`. Known gaps: files and standard input are read
-  whole before the filter runs; there is no `--stream` in any
-  combination; `--stream-errors` without `--seq`, with `-R`, or in
-  `yq` is accepted and changes nothing. The GNU differential test
-  compares fixed and generated stream cases (damaged records, byte
-  order marks, bytes that are not UTF-8, lines longer than jq's
-  buffer, missing files) against native jq when it is jq 1.7 and
-  logs a skip otherwise. Unreleased and absent from v0.0.10.
-
+- The built-in `jq` and `yq` run on lajush's own jq, written for it, in
+  place of the jaq crates. It answers as jq 1.7.1 does, to the byte, with
+  the same messages and exit statuses: every CI run replays 538 answers
+  recorded from the official build of 1.7.1, and where jq 1.8 mended
+  1.7.1, lajush follows 1.8.1. `docs/commands.md` names those places and
+  the known gaps. New with it:
+  - all functions of both versions;
+  - modules: `import`, `include`, `-L`, `~/.jq` and `modulemeta`;
+  - `--stream`, and `--stream-errors` with and without `--seq`;
+  - input is read as the filter asks for it and output leaves as it is
+    made, so `yes 1 | jq . | head -n 2` ends, and a large file is not held
+    in memory;
+  - `-e`, `halt` and `halt_error` give jq's exit statuses, an output that
+    cannot be written is an error with status 2, and a reader that leaves
+    ends jq quietly;
+  - JSON or a filter that nests very deep is jq's error, or works; it
+    ended the whole shell process before;
+  - `yq` reads merge keys (`<<`), tags and YAML 1.2 numbers, gives the
+    documents before a broken one, and refuses aliases that blow up.
+- The built-in `jq --seq --stream-errors` reads its input as stream values
+  (`[path, leaf]`, `[path]` and `[error, path]`), with a parse error as an
+  input of the filter instead of an `ignoring parse error` warning, and
+  jq's texts, places and paths for damaged input.
 - The built-in `rg --colors` names what is wrong with a spec (output
   type, spec type, style, colour name, ansi256 number or RGB triple)
   as ripgrep does, instead of one format message for all of them. The
@@ -106,8 +95,7 @@ published version.
   redacted output, as the cleaned output path already left them
   out, and `lajush run --cap 0` remains an explicit uncut,
   unredacted stream. Previously `-C` and `-M` were accepted and
-  changed nothing, and `debug` and `stderr` printed nothing. Known
-  gaps: there is no `--stream` (see above). The GNU
+  changed nothing, and `debug` and `stderr` printed nothing. The GNU
   differential test compares these cases, including `JQ_COLORS` and `NO_COLOR` environments,
   against native `jq` and checks `yq` colour output exactly.
 
@@ -127,11 +115,7 @@ published version.
   Infinity clamped) and stops with the given
   status, and a `--seq` parse error is printed in input order
   around them. Previously `--seq` was accepted and
-  changed nothing, and `halt_error` printed nothing. Known gaps:
-  there is no `--stream` (see above for `--stream-errors`),
-  `--seq` does not reproduce jq's parsing depth limit and a missing
-  file in the middle of a `--seq` file list does not silently drop
-  the values after it as jq can. The GNU differential test compares
+  changed nothing, and `halt_error` printed nothing. The GNU differential test compares
   these cases against native `jq`, checks `yq --seq` output exactly,
   and compares 250,000 `--seq` parse errors and 1,000,000 `--seq`
   values across 1,000 files by checksum.
@@ -209,13 +193,7 @@ published version.
   written back as read before), and hex or a bare `1e` is still an
   error. Previously the strict JSON reader rejected every loose form
   with a usage or parse error. Filter literals follow jq too (`.5`
-  and `1.` are numbers, `+1` and `NaN` are still errors); a negated
-  exponent literal in a filter (`-1e3`) still writes back `-1E+3`
-  where jq writes `-1000`, a filter subtraction that cancels a
-  fraction (`.5-.5`) still writes back `0.0` where jq writes `0`, `NaN|tojson`/`NaN|tostring` still keep
-  jaq's `NaN` spelling where jq writes `null`, and an `Infinity`
-  read from the input still compares equal to the largest finite
-  literal where jq keeps them apart on `==`. Numbers or literals
+  and `1.` are numbers, `+1` and `NaN` are still errors). Numbers or literals
   written together with no separator (`[1+.5]`, `1NaN`) are errors,
   as in jq. The GNU differential
   test compares these cases against native `jq`.

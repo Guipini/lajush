@@ -1,0 +1,553 @@
+# jq 1.7.1. Where lajush follows a fix of jq 1.8 instead, or says more than jq, the rows are in tests/engine.rs.
+# Options, files and variables.
+printf '#!/usr/bin/jq -f\n# c\n.a+$x\n' > f.jq; printf '{"a":1}' > a.json; printf '{"a":2} {"a":3}' > b.json; printf 'x\ny' > r.txt; printf '.a' > g.jq; printf 'def f: .a; f' > h.jq
+echo '{"a":1}' | jq
+echo '{"a":1}' | jq -c
+jq -f f.jq --argjson x 2 a.json
+jq --argjson x 2 -f f.jq a.json b.json
+jq a.json -f f.jq --argjson x 2
+jq -rf g.jq a.json b.json
+jq --from-file h.jq a.json
+jq -f missing.jq a.json
+jq -n --arg a 1 --argjson b '{"c":[1]}' --rawfile c r.txt --slurpfile d b.json '$ARGS, $a, $b, $c, $d'
+jq -nc '$ARGS' --args a 'b c' 1
+jq -nc '$ARGS' --jsonargs 1 '"x"' '{"a":null}'
+jq -nc '[$__prog_args]' --args a
+A=1 B='x y' jq -n 'env.A,$ENV.B,(env|has("A"))'
+jq -n '$ENV|type'
+jq -n --arg a 1 '$a, $ENV.a, $ARGS.named.a'
+jq -c '[.,input_filename]' a.json b.json
+jq -s -c . a.json b.json
+jq -sR . a.json r.txt
+jq -R . r.txt a.json
+jq -nR '[inputs]' r.txt a.json
+jq -n 'input,input_line_number,(try input catch .)' a.json
+jq -n '[inputs.a]|add' a.json b.json
+jq -S . <<< '{"b":1,"a":{"d":1,"c":2}}'
+jq --tab -c . a.json
+jq -c --tab . a.json
+jq --indent 1 . a.json
+jq -j '.a,"x"' b.json
+jq -r '.a|tostring|@base64' b.json
+jq -a . <<< '"é😀"'
+jq -ra . <<< '"é😀"'
+jq -e .x a.json
+jq -e '.a>1' b.json
+jq '.a|error' a.json
+jq '{}|error' a.json
+jq 'error(null)' a.json
+jq '"x\n"|halt_error' a.json
+jq '{a:1}|halt_error(3)' a.json
+jq 'halt' a.json
+jq '.a' a.json nofile b.json
+jq '.[' a.json
+jq . <<< '{"a":1'
+jq . <<< '{a:1}'
+jq -c . <<< '[1,2'
+jq . <<< ''
+jq -s . <<< ''
+jq -c 'getpath(["a","b"])' a.json
+jq 'ltrimstr(1),(.a|tojson),@json,@html,@uri,@sh?' a.json
+jq -r '@sh "echo \(.)"' <<< '["a b","c'"'"'d",1]'
+jq -r '.[]|@csv,@tsv' <<< '[[1,"a\"b",null,true,"x\ty"]]'
+jq -r 'todate, (todate|fromdate), strftime("%A %d %b %Y"), (gmtime|mktime)' <<< '1700000000'
+jq 'input_filename' < a.json
+jq --seq -c . a.json
+jq --arg a 2>&1 | head -n 1
+jq --argjson a '{' . a.json 2>&1 | head -n 1
+jq --zzz . a.json 2>&1 | head -n 1
+jq -n '"\(1;2)"'
+jq 'limit(0;1,2),first(empty),nth(1;1,2,3)' a.json
+jq -c 'splits("a";null)' <<< '"banana"'
+jq -c '[.[]|tonumber?]' <<< '["1","x","0x10"," 2","nan"]'
+jq -c 'ascii_downcase,ascii_upcase,explode,(explode|implode),utf8bytelength,length' <<< '"aÉ😀"'
+jq -n '[1,2]|min,max,add,any,all,(map(.*2))' -c
+jq -c 'group_by(.a),unique_by(.a),min_by(.a),max_by(.a),sort_by(-.a)' <<< '[{"a":2},{"a":1,"b":1},{"a":1}]'
+jq -c 'to_entries,with_entries(.value+=1),keys,(del(.a)),has("a"),map_values(empty)' a.json
+jq -c 'paths,(tostream),([leaf_paths]),(path(..))' <<< '{"a":[1,{"b":2}]}'
+jq -c '.[1:],.[:1],.[-1:],.[1:2]=["x"],del(.[0,2]),(.[5]=1)' <<< '[1,2,3]'
+jq -c '.a as [$x,{b:$y}]|[$x,$y]' <<< '{"a":[1,{"b":2}]}'
+jq -n '@json "x\([1,"a"])", @uri "?q=\("a b&c")"' -r
+jq -n '[splits("a, b";", ")]?'
+jq -n '$__loc__,("a"|test("A";"i")),("aXbX"|gsub("X";"-")),("abc"|sub("(?<x>b)";"[\(.x)]")),("a1b2"|[scan("[0-9]")])' -c
+jq -n 'infinite,-infinite,nan,(nan<1),([nan]|sort),1e1000,100000000000000000000,1.000,1e2,0.1+0.2,3.0,1/3' -c
+jq -n '[limit(3;range(10))],[range(0;10;3)],[range(5;0;-2)],(5|IN(1,5)),INDEX({"a":1};.a),([1,2]|combinations?)' -c
+jq -n '"a,b"|ltrimstr("a"),rtrimstr("b"),split(","),(split(",")|join("-")),ascii,@text' -c
+jq -n 'getpath(["a",0,"b"]),([[1,2],[3]]|flatten,transpose),({"a":1}*{"a":{"b":2}}),input_line_number,(["a","b"]|index("b")),([1,2,1]|indices(1))' -c
+jq -n 'try error("x") catch ., (try error({a:1}) catch .a), ([.[]?]), (.a?), (1 as $x|2 as $y|[$x,$y]), (reduce range(5) as $i (0;.+$i)), [foreach range(5) as $i (0;.+$i;[$i,.])]' -c
+jq -n 'def fac: if .<=1 then 1 else .*(.-1|fac) end; 10|fac, ("abc"|ascii_downcase|ltrimstr("a")), (label $f|1,break $f,2), ([1,[2]]|getpath([1,0])), ("x"*3), ("x"*0), ({} + null), ([1,2,3]-[2]), (7%3), (-7%3), (5.9%2.1)' -c
+jq -n 'splits' ; echo $?
+jq -n '"2015-03-05T23:51:47Z"|strptime("%Y-%m-%dT%H:%M:%SZ"),fromdateiso8601,(strptime("%Y-%m-%dT%H:%M:%SZ")|mktime)' -c
+jq -n '[1,2,3]|.[1]=9|.[0]+=1|.[2]|=.*2|del(.[0])' -c
+jq -n 'env.PATH|type' ; jq -n 'input' ; echo $?
+jq -n '"test"|ltrimstr("te","t"),@base64d?,(@base64|@base64d),("YWJj"|@base64d),ascii(65)?,significand?,(5|significand,logb,gamma,exp10,frexp,trunc,round,ceil,floor,sqrt,pow(.;2),log2)' -c
+jq -n 'getpath(1)' ; jq -n '[]|first,last,nth(0)' ; jq -n 'limit(-1;1,2)'; jq -n 'ltrimstr' ; jq -n '{(1):2}' ; jq -n '[1]|.a' ; jq -n '{}|.[0]'; jq -n '"a"-1'; jq -n '{}+1'; jq -n '[]|join(1)' ; jq -n '[1,null,"a",true]|join("-")' ; jq -n '[[1]]|join(",")'
+# Everyday filters
+jq -nc '({}|.a.b=1), ({}|.a.b|=1), ({}|.a[0]="x"), (null|.[2]=1), ({}|.scripts.test="x"|.scripts), ({}|.a+=1), ({}|.a+=[1]), ({}|.a.b+=1), ({}|.a//="d")'
+jq -nc '({"a":[1,2,3]}|del(.a[0,1])), ({"a":[1,2,3]}|.a[1:]=[9]), ([3,1,2]|sort_by(-.)), ({"a":1}|has("b")), ({"a":null}|.a.b.c), ([1,2]|.[5]), ([1,2]|.["a"]?), ("abc"|.[0:1]), ("a,b"|split(","))'
+jq -nc '("a1b22"|[scan("[0-9]+")]), ("2024-01-02T03:04:05Z"|fromdate), ("test"|test("T";"i")), ("foo bar"|gsub("(?<x>o+)";"<\(.x)>")), ("foo bar"|sub("o";"0")), ([1,[2,[3]]]|flatten(1)), ([{"a":1,"b":2},{"a":1,"b":3}]|group_by(.a)), ([{"a":1,"b":2},{"a":1,"b":3}]|unique_by(.a)), ({"a":{"b":1}}|[paths])'
+jq -nc '({"a":{"b":1}}|tostream), ([1,2,3]|limit(2;.[])), ([limit(0;1,2)]), ("x"|ltrimstr("x")), ([1,2,3]|IN(2)), ([1,2,3]|any(.>2)), ([[1,2],[3,4]]|[combinations]), ({"a":1}*{"a":{"b":2}}), ({"a":{"c":1}}*{"a":{"b":2}})'
+jq -nc '([1,2,1]-[1]), ("abc"*0), ("ab"*2), ("a,b"/","), (input_filename), ($ENV|type), (env|type), ("aXbxc"|ascii_downcase), ("aXbxc"|[splits("x";"i")])'
+jq -nc '(@json "x\([1,2])"), ([1,2]|@sh), ("é"|@uri), ("aGk="|@base64d), (now|type), (1425599621|todate), (1425599621|strftime("%A, %B %d, %Y")), ("10:20"|strptime("%H:%M")), ({"b":1,"a":2}|keys,keys_unsorted)'
+jq -nc '({"b":1,"a":2}|with_entries(.value+=1)), ([1,2,3]|.[1:]|first), ([]|first), (first(empty)), ([1,2,3]|last), ([.[]?]), ({} | .a.b.c // "x"), ([1,null,2]|map(values)), (try error("x") catch .)'
+jq -nc '(try error({"a":1}) catch .a), ([1]|tostring), ([1,2]|.[-1]), ([1,2]|.[1.7]), ({"a":[{"b":1},{"b":2}]}|.a[].b|=.+1), ({"a":[1,2,3]}|.a|=map(select(.>1))), ([1,2,3]|.[]|=empty), ({"a":1}|to_entries[]|"\(.key)=\(.value)"), ([1,2]+null)'
+jq -nc '(null+1), ([]|add), ([1,2]|index(2)), ("abcb"|indices("b")), ([65]|implode), ("A"|explode), ({"a":[1,2]}|[..]), ([1,2,3]|until(length<2;.[1:])), ([range(5)]|.[2:4]=[])'
+jq -nc '([1,2,3]|walk(if type=="number" then .+1 else . end)), ($__loc__), ({"a":1}|.b.c?), (ltrimstr(1)), ([1,2]|join(",")), (reduce range(5) as $i (0;.+$i)), ([foreach range(5) as $i (0;.+$i;[$i,.])]), (label $f|1,break $f,2), (def f(x):x*2;f(3))'
+jq -nc '(def f($a;$b):$a+$b;f(1;2)), (. as [$a,{b:$c}]|$a), (if true then 1 end), (if . then 1 elif 1 then 2 else 3 end), ([.[]?]|length), ({a:1,"b":2,(["c"][0]):3,@base64 "x":4}), ({"a":1,"b":2}|{a,b:3}), ("\u00e9"|length,utf8bytelength), ([1,2,3]|contains([1]))'
+jq -nc '("foobar"|contains("bar")), ({"a":[1,"x"]}|contains({"a":["x"]})), ([1,2]|inside([1,2,3])), ([3,1]|min,max), ([{"a":3},{"a":1}]|min_by(.a)), ({"a":1,"b":null}|del(..|nulls)), ([1,2,3]|del(.[]|select(.>1))), ({"a":1}|.a as $x|$x+1), ("a"|ascii_downcase|@html)'
+jq -nc '([1,"a",null]|@tsv), ([1,"a\"",null]|@csv), ({"a":1}|@text), ("test"|[match("t";"g").offset]), ("abc"|capture("(?<x>b)")), ("a-b"|[splits("-")]), (getpath(["a","b"])), ([1,2,3]|.[1]|=empty), ("1 2"|[.,1]|tojson)'
+jq -nc '({"a":[1,{"b":2}]}|[paths(type=="number")]), (tojson), ([1,2,3]|tojson|fromjson), ("nan"|tonumber), ([nan]|tostring), ([.1,1e3]|tostring), (infinite|floor), ("aaa"|gsub("^a";"b")), ("aaa"|[match("a*?";"g").length])'
+jq -nc '(8|significand), ([1,[2]]|getpath([1,0])), (ltrimstr("a")), ({"a":1}|limit(1;.a,.b)), ([1,2,3,4]|.[1:3]), ([1,2,3]|first,last,nth(1)), (input_line_number), (get_search_list), ("x"|test("a|x"))'
+jq -nc '("é"|@json), ([1,2]|@json), ("a\tb"|@json), ({"x":"\u0000"}), ([limit(3;repeat(1))]), ([1|while(.<100;.*2)]), ([1|recurse(if .<3 then .+1 else empty end)]), ("2015-03-05T23:51:47Z"|strptime("%Y-%m-%dT%H:%M:%SZ")|mktime), (1|todate)'
+jq -nc '([1,2]|getpath([5])), (tojson as $x|$x), ({"a":{"b":2}}|to_entries), ($ENV.PAGER), (getpath([1])), ({"a":[3,1]}|.a|=sort), ({"a":"1"}|.a|=tonumber), ({"k":"v"}|with_entries(.key|="x"+.)), ([{"name":"a","value":1}]|from_entries)'
+jq -nc '([["a",1]]|map({(.[0]):.[1]})|add), ([1,2]|@base64), ([{"a":1}]|map(.a)|@csv), ([1,1,2]|unique|length), ("a b c"|split(" ";null)), ("a b"|split(" +";"g")), ([1,2,3,4,5]|.[2:]|length), (-5|abs), ("abc"|ascii_downcase|explode|map(.+1)|implode)'
+jq -nc '([1,2]|(.[0],.[1])=9), ({"a":1}|(.a,.b)|=5), ({"a":[1,2]}|.a[]+=1), ({"a":2}|.a*=3|.a-=1|.a/=5), ({"a":2}|.a%=2), ({"b":[1]}|.b[.b|length]=2)'
+jq -nc '[1,2,3]|to_entries|map(select(.value>1))|from_entries'
+jq -nc '[1,2]|.a'
+jq -nc '{"a":1}|.[0]'
+jq -nc '{"a":{"b":1}}|[leaf_paths]'
+jq -nc '[1,2]|combinations'
+jq -nc '[splits("a";"b")]'
+jq -nc 'error("x")'
+jq -nc 'error({"a":1})'
+jq -nc 'error(null)'
+jq -nc '{"a":"x"}|.a|tonumber'
+jq -nc '"1x"|tonumber'
+jq -nc '{}|tonumber'
+jq -nc '{}+1'
+jq -nc '"x"|ascii'
+jq -nc '{"a":1}|debug'
+jq -nc '[1]|isvalid(.[0])'
+jq -nc 'splits("a")'
+jq -nc '"abc"|.[1:2]|=ascii_upcase'
+jq -nc '{"a":[1]}|getpath(["a",0,"b"])'
+jq -nc '{"a":1}|.a|.b'
+jq -nc '"a"|.[0]'
+jq -nc '[1,2,3]|.["1"]'
+jq -nc 'ascii(65)'
+jq -nc '@base32 "a\(1)"'
+jq -nc '"a"|@base32|@base32d'
+jq -nc 'gsub("a";"b")'
+jq -nc 'halt_error'
+jq -nc '"bye\n"|halt_error(1)'
+jq -nc '{}|halt_error'
+jq -nc 'significand'
+jq -nc 'tojson|ascii'
+jq -nc 'splits'
+jq -nc '"2015-03-05T23:51:47Z"|dateadd("seconds";10)'
+jq -nc 'splits("a, b";", ")'
+jq -nc 'ascii_downcase'
+jq -nc 'abs'
+jq -nc 'toarray'
+jq -nc '[1]|toarray'
+# Numbers: what is written, and what arithmetic gives
+jq -nc '(6/2), (1/3), (1e17*1), (0.1+0.2), (3.0|.+0), (pow(2;64)), (pow(2;53)), (1e18+0), (123456789012345678+0)'
+jq -nc '(9007199254740993+0), (1e-5*1), (1e-7*1), (123456789012*1000000), (9223372036854775807+1), (4611686018427387904*4), (1.5e300*1), (5e-324*1), (16|sqrt)'
+jq -nc '(10|log10), ("12"|tonumber), ("1.50"|tonumber), ("1.50"|tonumber|.+0), (3.7|floor), (1e15*10), (1e16*10), (1e17*10), (123456789.125*1)'
+jq -nc '(1e-3*1), (7%3), (-7%3), (7%-3), (5.5%2), (5|-.), ([1.0,2.50]), (1700000000.5|todate), ([1,2]|add/length)'
+jq -nc '(4|exp2), (1.0), (1.10), (0*-1), (infinite), (nan), ([nan]|sort), (nan<nan), (3.0e0*1)'
+jq -nc '(100000000000000000000), (100000000000000000000+1), (-1|sqrt), (1e1000), ([1,1.0]|unique), (1==1.0), ({"a":1.0}|tojson), ({"a":1.0}|.a+=1), ([1.5,2.5]|map(.*2))'
+jq -nc '("abc"|length), ([0.1,0.2,0.3]|add), (1.0|tostring), (1.10|tostring), (1e2|tostring), (100|tojson), (3|.*1.0), (1000000*1000000), (12345678901234567890|tostring)'
+jq -nc '([range(0;1;0.25)]), ((1,2.0,3.50)|@text), ([1.0,1.5]|@csv), ([1e3]|join(",")), (1.0|round), (1.5|round), (-1.5|round), (2.5|trunc), ([3,1.0,2]|sort)'
+jq -nc '([3,1.0,2]|max), ([1.0,1]|index(1)), ("\(1.0) \(1.10) \(3*1.0)"), (1e3|floor), (1e19|floor), (1e-10+0), (1.7976931348623157e308*10), ("\(3*1.0)%"), ("a\("b\(6/2)c")d \(1.10)")'
+jq -nc '({"a\(4/2)":2}), ({"a2":5}|."a\(1+1)"), ({"a2":5}|.["a\(1+1)"]), (@json "x\(6/2) \("q")"), (@base64 "x\(6/2)"), (@text "x\(6/2)"), ([6/2,1.50,null,"a"]|join("-")), ([6/2,"a\"b"]|@csv), ([6/2,"a\tb"]|@tsv)'
+jq -nc '([6/2,"a b"]|@sh), ([nan]|tojson), (nan|tostring), ([infinite]|tojson), ("<\(6/2)>"|@html), ([1,[2.0,{"a":1e3}]]|tojson|fromjson), ("é\u007f"|tojson), (1e500|tojson), ([.1,1.]|tojson)'
+jq -nc '("\("\(1)")"), ("\\(1)"), ("x" as $x|"\($x)\("\\")"), (try error("\(6/2)") catch .), ([3.0,1]|tostring), (-1e3)'
+jq -nc '1/0'
+jq -nc '{"x":6/2}|@json'
+jq -nc '{"x":6/2}|tostring'
+jq -nc '{"a":6/2}|to_entries'
+# Dates
+jq -nc '("2015 UTC"|strptime("%Y %Z")), ("2015 10"|strptime("%Y %-m")), ("2015 10"|strptime("%Y %_m")), ("5"|strptime("%j")), ("20 15"|strptime("%C %y")), ("19"|strptime("%C")), ("3 pm"|strptime("%I %p")), ("mar"|strptime("%B")), ("2015-3-5"|strptime("%F"))'
+jq -nc '("2015W10"|strptime("%GW%V")), ("%"|strptime("%%")), (" a"|strptime(" a")), ("a b"|strptime("a%nb")), ("+08:00"|strptime("%z")), ("0"|strptime("%s")), ("Mon 10 2015"|strptime("%a %U %Y")), ("Mon 10 2015"|strptime("%a %W %Y")), ("2015-02-31"|strptime("%Y-%m-%d")|mktime)'
+jq -nc '([2015,14,40,25,61,61,0,0]|mktime,todate), (1e12|todate), (-1e11|todate), ([-5,0,1,0,0,0,0,0]|strftime("%Y %C %y %G %5Y %_5Y")), ([2015,-1,40,-3,0,0,9,-1]|strftime("%a %b %d %H %j %U %I|%3H|%_4d")), (1425599621|localtime|mktime), (1425599621|strftime("%A, %B %d, %Y")), ("10:20"|strptime("%H:%M")|mktime), (0|strftime("%5a|%-5a|%05a|%^B|%#p|%#a|%10F|%^c|%Od|%Ed|%:z|%-z|%6z|%_z"))'
+jq -nc '("2024-02-29T10:00:00Z"|fromdateiso8601), (now|type), (0|strftime("%6z|%_6z|%06z|%-6z|%6H|%_6H|%-6H|%6F|%06F|%-6d"))'
+jq -nc '"13"|strptime("%I")'
+jq -nc '"2015"|strptime("%Y%q")'
+jq -nc '"2015"|strptime("%Y%")'
+jq -nc '"+8"|strptime("%z")'
+jq -nc '"-0860"|strptime("%z")'
+jq -nc '"12"|strptime("%+")'
+jq -nc '"-5"|strptime("%s")'
+jq -nc '[2015,2]|mktime'
+jq -nc '1|mktime'
+jq -nc '-1|todate|fromdate'
+jq -nc '"x"|gmtime'
+jq -nc '1e18|gmtime'
+jq -nc '0|strftime("")'
+jq -nc '"a"|strftime("%Y")'
+jq -nc '[2015]|strftime("%Y")'
+jq -nc '["a"]|strftime([])'
+jq -nc '"2024-02-29T10:00:00.5Z"|fromdate'
+# Regular expressions
+jq -nc '("a\nb"|[match("^b";"g").offset]), ("a\nb"|[match("a$";"g").offset]), ("a\n"|test("a$")), ("a\n"|test("a\\z"), test("a\\Z")), ("a\nb"|test("a.b"), test("a.b";"s"), test("a.b";"m"), test("a.b";"p")), ("a\nb"|[match("^b";"gs").offset, match("a$";"gs").offset, match("^b";"gm").offset]), ("é1 ٣"|[match("\\d";"g").string],[match("\\w+";"g").string]), ("foo bar"|[match("(?<x>\\w+) (?<y>\\w+)").captures[]|.name]), ("ABC"|test("b";"i"), test("(?i)b"), test("(?i:b)C"))'
+jq -nc '("a b"|test("a b";"x"), test("a\\ b";"x")), ("aab"|[match("a|aa";"l").string]), ("aXbX"|[match("(?=X)";"g").offset]), ("xyz"|[match("\\h+";"g").string]), ("a.b"|[match("[[:alpha:]]";"g").string], test("\\Aa"), test("\\R")), ("foofoo"|test("(foo)\\1"), test("(?<n>foo)\\k<n>"), [match("(?<=foo)foo").offset]), ("aaa"|[match("a{,2}").string],[match("a{2}").string], [match("a++").string], [match("(?>a+)").string]), ("ab"|[match("";"gn").offset]), ("ab"|[match("x*";"gn").offset])'
+jq -nc '"test"|test("(")'
+jq -nc '"test"|test("*")'
+jq -nc '"test"|test("[")'
+jq -nc '"test"|test("a{2,1}")'
+jq -nc '"test"|test("\\")'
+jq -nc '"abc"|test("(?<1a>x)")'
+# Programs that do not compile, and the grammar
+echo '{"a":{"b":1},"b":2}' | jq -c '(def f: g; 1), (try error), (. as {a:$x} ?// [$x] | $x), (@foo "x"), ({a:1,}), ({"a":1|2}), ({a:(1+2)}), (.["a"]?.b), (1 as $x | 2 as $y | [$x,$y])'
+echo '{"a":{"b":1},"b":2}' | jq -c '(-1 as $x|$x), (- 1), (-(1)), (if . then 1 end), (if . then 1 elif 2 then 3 end), (.[]?), (try 1 catch 2 | 3), (1 // 2 // 3), (label $x | break $x)'
+echo '{"a":{"b":1},"b":2}' | jq -c '($__loc__), ({$__loc__}), ({@base64 "x":1}), ({if:1}), (.if), (.and), ({a:.b?}), ({a:-1}), ({a:not})'
+echo '{"a":{"b":1},"b":2}' | jq -c '("\u00e9\n"), (.1), (1.), (1e5), (.e1), (not), ("a" + "b"), (1 as $x | def f: $x; f), (def f($x): $x+x; f(1))'
+echo '{"a":{"b":1},"b":2}' | jq -c '(def f(a;b): a; f(1;error)), (.a??), (.a!=1), (1-1), (1 -1), ([.[]-1]?), (."a"), (."a"."b"), (.a."b")'
+echo '{"a":{"b":1},"b":2}' | jq -c '(."a\(1)"), (..[0]?), (..|1)'
+echo '{"a":{"b":1},"b":2}' | jq -c 'module {}; 1'
+echo '{"a":{"b":1},"b":2}' | jq -c 'module 1; 1'
+echo '{"a":{"b":1},"b":2}' | jq -c 'module {a:.b}; 1'
+echo '{"a":{"b":1},"b":2}' | jq -c 'import "a" as a {search:"."}; a::f'
+echo '{"a":{"b":1},"b":2}' | jq -c 'def f: 1;'
+echo '{"a":{"b":1},"b":2}' | jq -c 'def f: 1; def g: 2;'
+echo '{"a":{"b":1},"b":2}' | jq -c '1/0'
+echo '{"a":{"b":1},"b":2}' | jq -c '1%0'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a=1/0'
+echo '{"a":{"b":1},"b":2}' | jq -c 'a::b'
+echo '{"a":{"b":1},"b":2}' | jq -c 'f'
+echo '{"a":{"b":1},"b":2}' | jq -c '$x'
+echo '{"a":{"b":1},"b":2}' | jq -c 'def f: g; f'
+echo '{"a":{"b":1},"b":2}' | jq -c '[1,2'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 +'
+echo '{"a":{"b":1},"b":2}' | jq -c '"\(1"'
+echo '{"a":{"b":1},"b":2}' | jq -c 'reduce . as $x (0;1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.[1,2]=5'
+echo '{"a":{"b":1},"b":2}' | jq -c '. as [$a] | $b'
+echo '{"a":{"b":1},"b":2}' | jq -c 'limit(1)'
+echo '{"a":{"b":1},"b":2}' | jq -c '@foo'
+echo '{"a":{"b":1},"b":2}' | jq -c '"a" as $x | $x.b'
+echo '{"a":{"b":1},"b":2}' | jq -c '{,}'
+echo '{"a":{"b":1},"b":2}' | jq -c '[,]'
+echo '{"a":{"b":1},"b":2}' | jq -c '()'
+echo '{"a":{"b":1},"b":2}' | jq -c '{a:1+2}'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a?//1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.. a'
+echo '{"a":{"b":1},"b":2}' | jq -c '..a'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a["b"].c'
+echo '{"a":{"b":1},"b":2}' | jq -c '. as $x | $x[0]'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a.[0]'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 == 1 == 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 < 2 < 3'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a = 1 = 2'
+echo '{"a":{"b":1},"b":2}' | jq -c 'break $y'
+echo '{"a":{"b":1},"b":2}' | jq -c '%'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a % 2'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 as x | 2'
+echo '{"a":{"b":1},"b":2}' | jq -c '"abc'
+echo '{"a":{"b":1},"b":2}' | jq -c 'a b'
+echo '{"a":{"b":1},"b":2}' | jq -c '.foo bar'
+echo '{"a":{"b":1},"b":2}' | jq -c '.['
+echo '{"a":{"b":1},"b":2}' | jq -c '{'
+echo '{"a":{"b":1},"b":2}' | jq -c '{a'
+echo '{"a":{"b":1},"b":2}' | jq -c '{a:'
+echo '{"a":{"b":1},"b":2}' | jq -c '{(1):2}'
+echo '{"a":{"b":1},"b":2}' | jq -c '{1:2}'
+echo '{"a":{"b":1},"b":2}' | jq -c '{"a" "b"}'
+echo '{"a":{"b":1},"b":2}' | jq -c 'reduce'
+echo '{"a":{"b":1},"b":2}' | jq -c 'foreach . as $x (1;2;3;4)'
+echo '{"a":{"b":1},"b":2}' | jq -c '. as [] | 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '. as {} | 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '. as {a} | 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '$__prog_args'
+echo '{"a":{"b":1},"b":2}' | jq -c '{$x}'
+echo '{"a":{"b":1},"b":2}' | jq -c '{a:1 as $x|$x}'
+echo '{"a":{"b":1},"b":2}' | jq -c '. | | .'
+echo '{"a":{"b":1},"b":2}' | jq -c '; 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '"\x"'
+echo '{"a":{"b":1},"b":2}' | jq -c '1.2.3'
+echo '{"a":{"b":1},"b":2}' | jq -c '1e'
+echo '{"a":{"b":1},"b":2}' | jq -c '. e'
+echo '{"a":{"b":1},"b":2}' | jq -c '#c'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 #c'
+echo '{"a":{"b":1},"b":2}' | jq -c 'import "a" as a;'
+echo '{"a":{"b":1},"b":2}' | jq -c 'and'
+echo '{"a":{"b":1},"b":2}' | jq -c 'or 1'
+echo '{"a":{"b":1},"b":2}' | jq -c 'then'
+echo '{"a":{"b":1},"b":2}' | jq -c '1 and'
+echo '{"a":{"b":1},"b":2}' | jq -c 'def f(x): x; f(1;2)'
+echo '{"a":{"b":1},"b":2}' | jq -c '?'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a!'
+echo '{"a":{"b":1},"b":2}' | jq -c '!'
+echo '{"a":{"b":1},"b":2}' | jq -c '&'
+echo '{"a":{"b":1},"b":2}' | jq -c '. && 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '. || 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a-1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a -1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.a- 1'
+echo '{"a":{"b":1},"b":2}' | jq -c '.."a"'
+echo '{"a":{"b":1},"b":2}' | jq -c '."a"b'
+echo '{"a":{"b":1},"b":2}' | jq -c '...'
+# Modules: import, include, data files, search paths and what modulemeta tells.
+mkdir -p m/lib m/sub/jq m/sub2; printf 'def f: 1; def g(x): x+f; def h: nope; def f: 2;\n' > m/a.jq; printf 'def x: 1 +;\n' > m/bad.jq; printf 'x\n' > m/bad.json; printf 'import "a" as a; include "b" {search:"./lib"}; def z: a::f + b;\n' > m/c.jq; printf '1 2 {"a":3}\n' > m/d.json; printf 'def b: 40;\n' > m/lib/b.jq
+printf 'module {name:"m", v:1}; import "a" as a {q:1}; import "d" as $d; def m: 1; def n(a;b): 2;\n' > m/m.jq; printf 'def x: 1; 2\n' > m/main.jq; printf 'def self: 1;\n' > m/sub/jq/main.jq; printf 'def two: 2;\n' > m/sub2/sub2.jq; printf 'def u: nope;def v: 1;\n' > m/un.jq
+HOME=/nohome jq -L m -nc 'import "a" as a; a::f'
+HOME=/nohome jq -L m -nc 'import "a" as a; a::g(10)'
+HOME=/nohome jq -L m -nc 'import "a" as a; f'
+HOME=/nohome jq -L m -nc 'include "a"; f'
+HOME=/nohome jq -L m -nc 'include "a"; [f, g(1)]'
+HOME=/nohome jq -L m -nc 'include "a"; def f: 9; f'
+HOME=/nohome jq -L m -nc 'import "c" as c; c::z'
+HOME=/nohome jq -L m -nc 'import "c" as c; c::b'
+HOME=/nohome jq -L m -nc 'include "c"; z'
+HOME=/nohome jq -L m -nc 'include "c"; b'
+HOME=/nohome jq -L m -nc 'import "main" as m; 1'
+HOME=/nohome jq -L m -nc 'import "d" as $d; $d'
+HOME=/nohome jq -L m -nc 'import "d" as $d; $d::d'
+HOME=/nohome jq -L m -nc 'import "d" as $e; $e::d'
+HOME=/nohome jq -L m -nc 'import "d" as $e; $e::e'
+HOME=/nohome jq -L m -nc 'import "d" as $e {raw:true}; $e'
+HOME=/nohome jq -L m -nc 'import "nope" as $e; $e'
+HOME=/nohome jq -L m -nc 'import "nope" as $e {optional:true}; 1'
+HOME=/nohome jq -L m -nc 'import "nope" as e {optional:true}; 1'
+HOME=/nohome jq -L m -nc 'import "bad" as $e {optional:true}; 1'
+HOME=/nohome jq -L m -nc 'import "un" as u; u::v'
+HOME=/nohome jq -L m -nc 'import "sub" as s; s::self'
+HOME=/nohome jq -L m -nc 'import "sub2" as s; s::two'
+HOME=/nohome jq -L m -nc 'import "lib/b" as b; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:"lib"}; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:"./lib"}; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:["x","lib"]}; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:[1,"lib"]}; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:1}; b::b'
+HOME=/nohome jq -L m -nc 'import "b" as b {search:"~/lib"}; b::b'
+HOME=/nohome jq -L m -nc 'import "../a" as a; 1'
+HOME=/nohome jq -L m -nc 'import "a//b" as a; 1'
+HOME=/nohome jq -L m -nc 'import "a\\b" as a; 1'
+HOME=/nohome jq -L m -nc 'import "" as a; 1'
+HOME=/nohome jq -L m -nc 'import "." as a; 1'
+HOME=/nohome jq -L m -nc 'import "/a" as a; 1'
+HOME=/nohome jq -L m -nc 'import a as a; 1'
+HOME=/nohome jq -L m -nc 'import "a" as "a"; 1'
+HOME=/nohome jq -L m -nc 'import "a" as; 1'
+HOME=/nohome jq -L m -nc 'import "a" a; 1'
+HOME=/nohome jq -L m -nc 'import "a"; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a 1'
+HOME=/nohome jq -L m -nc 'import "a" as a . ; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a {a:.}; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a [1]; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a {a:-1}; 1'
+HOME=/nohome jq -L m -nc 'import "a\("b")" as a; 1'
+HOME=/nohome jq -L m -nc 'import @base64 "a" as a; 1'
+HOME=/nohome jq -L m -nc 'include "a" as a; 1'
+HOME=/nohome jq -L m -nc 'include "a" {search:"."}; f'
+HOME=/nohome jq -L m -nc 'include "nope"; include "nope2"; 1'
+HOME=/nohome jq -L m -nc 'include "a"; include "lib/b"; [f,b]'
+HOME=/nohome jq -L m -nc 'include "nope"; 1 +'
+HOME=/nohome jq -L m -nc 'include "bad"; include "nope"; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a; import "c" as a; [a::f,a::z]'
+HOME=/nohome jq -L m -nc 'include "a"; def z: f; z'
+HOME=/nohome jq -L m -nc 'def z: 1; include "a"; f'
+HOME=/nohome jq -L m -nc 'module {a:1}; include "a"; f'
+HOME=/nohome jq -L m -nc 'module {a:1};'
+HOME=/nohome jq -L m -nc 'module {a:1}; 1'
+HOME=/nohome jq -L m -nc 'module {a:1} 1'
+HOME=/nohome jq -L m -nc 'module; 1'
+HOME=/nohome jq -L m -nc 'module "a"; 1'
+HOME=/nohome jq -L m -nc 'module {a:-1}; 1'
+HOME=/nohome jq -L m -nc 'module {a:(1+1)}; 1'
+HOME=/nohome jq -L m -nc 'module {a:"\(1)"}; 1'
+HOME=/nohome jq -L m -nc 'import "a" as a; import "a" as b; [a::f,b::f]'
+HOME=/nohome jq -L m -nc 'import "a" as a::b; a::b::f'
+HOME=/nohome jq -L m -nc 'import "a" as a; a::f::g'
+HOME=/nohome jq -L m -nc 'import "a" as a; def a::f: 7; a::f'
+HOME=/nohome jq -L m -nc 'import "a" as map; map::f'
+HOME=/nohome jq -L m -nc 'import "a" as $a; $a'
+HOME=/nohome jq -L m -nc 'include "a"; map(f)'
+HOME=/nohome jq -L m -nc '"m"|modulemeta'
+HOME=/nohome jq -L m -nc '"c"|modulemeta'
+HOME=/nohome jq -L m -nc '"a"|modulemeta'
+HOME=/nohome jq -L m -nc '"nope"|modulemeta'
+HOME=/nohome jq -L m -nc '"main"|modulemeta'
+HOME=/nohome jq -L m -nc '1|modulemeta'
+HOME=/nohome jq -L m -nc '"d"|modulemeta'
+HOME=/nohome jq -L m -nc '"../a"|modulemeta'
+HOME=/nohome jq -L m -nc 'import "a" as a; import "d" as $d; $d[0]+a::f'
+HOME=/nohome jq -L m -nc 'import "d" as $d; . as $d | $d'
+HOME=/nohome jq -L m -nc 'import "d" as $d; def f: $d; f'
+HOME=/nohome jq -L m -nc 'import "a" as a; import "c" as c; "c"|modulemeta'
+HOME=/nohome jq -L m -nc 'include "b" {search:["./lib","./"]}; b'
+HOME=/nohome jq -L m -nc '{($__loc__|.line|tostring):1}'
+HOME=/nohome jq -L m -nc 'import "d" as $d; {($d):1}'
+HOME=/nohome jq -L m -nc 'def z: 1; )'
+HOME=/nohome jq -L m -nc 'def z: 1; ;'
+HOME=/nohome jq -L m -nc 'def z: 1; then'
+HOME=/nohome jq -L m -nc 'def z: 1; |'
+HOME=/nohome jq -L m -nc 'def z: 1; def'
+HOME=/nohome jq -L m -nc 'def z: 1; * 3'
+HOME=/nohome jq -L m -nc 'def z: 1; as'
+HOME=/nohome jq -L m -nc 'module {}; )'
+HOME=/nohome jq -L m -nc 'include "a"; )'
+HOME=/nohome jq -L m -nc 'include "a"; def z: 1; )'
+HOME=/nohome jq -L m -nc 'include "a"; ;'
+HOME=/nohome jq -L m -nc ')'
+HOME=/nohome jq -L m -nc ';'
+HOME=/nohome jq -L m -nc 'def z: 1; module {}; 1'
+HOME=/nohome jq -L m -nc 'include "a"; module {}; 1'
+HOME=/nohome jq -L m -nc 'module {}; module {}; 1'
+HOME=/nohome jq -L m -nc 'def z: 1; -'
+HOME=/nohome jq -L m -nc 'def z: 1; }'
+cd m && HOME=/nohome jq -nc 'include "a"; f'
+cd m && HOME=/nohome jq -L lib -L . -nc 'include "b"; include "a"; [b,f]'
+cd m && HOME=/nohome jq -L./lib -nc 'include "b"; b'
+cd m && HOME=/nohome jq -L -n 1 2>&1 | head -1
+printf 'import "a" as a; a::f\n' > m/run.jq; HOME=/nohome jq -L m -nf m/run.jq
+# What a number may look like, and what is kept of it.
+echo '-.5 .5 01 +1 1. 1.e3 .5e2 -1e3 1e3 01.500 00.50 -0.0 1e-5 1e999 123456789012345678901234567890 [01,.5,1.,+1] {"a":-.5} NaN nan Infinity -Infinity +inf [NaN,Infinity,-Infinity]' | jq -c .
+echo '{"b":NaN,"a":Infinity} {"a":NaN,"a":Infinity} {"a":Infinity,"a":NaN} {"a":NaN,"a":1,"b":Infinity} {"b":Infinity,"a":NaN,"b":1} "-.5 01 NaN"' | jq -c .
+echo '1e-9999999999 0e-9999999999 -1e-9999999999 0e-1000000000 1e-1147483646 12e-1147483647 123e-1147483647 999e-1147483647 5e-1147483647 499e-1147483649' | jq -c .
+for n in 1e 0x10 0X1p4 1a Infinityy infinit -.e3 .e3 1..2 --1 + -. '[1,]' '{a:1}' 01x 1e+ nanx tru nul '[1 2]' '{"a" 1}' '{"a":1 "b":2}' '[1}' '{1:2}' ']' '}' ':' ',' '"a' '[' '{' '{"a"' '{"a":' "'a'"; do echo "$n" | jq -c .; echo "$n: $?"; done
+for n in '[1+.5]' '{"a":1+2}' 1+.5 1NaN trueNaN nullInfinity 1-2 1true NaN-1 '[1-2]' 01NaN '2 1-2' '2 trueNaN' '[1]NaN' '"a"NaN' '1 -.5'; do printf '%s' "$n" | jq -c .; echo "$n: $?"; done
+for n in 01 1e 1+.5 1NaN NaN -1e3 0x10 '1 2' '' ' ' '[1' '"\x"'; do jq -nc --argjson x "$n" '$x' 2>&1 | head -n 1; done
+# Strings: escapes, surrogates, control characters and bytes that are no UTF-8.
+echo '"\u00e9\ud83d\ude00\udc00\ud83dx\ud83d\ud83d\ude00\n\/\b\f\r\t\"\\\u0000\u007f"' | jq -c '., length, utf8bytelength'
+for n in '"\x"' '"\u12"' '"\u12g4"' '"\"' '"\'; do printf '%s\n' "$n" | jq -c .; echo $?; done
+printf '"a\xffb" "\xc3(" "\xed\xa0\x80" "\xc0\xaf" "\xe2\x82" "\xf0\x9f(" "\xc3\xa9" {"\xff":1}' | jq -c .
+printf '"a\tb\x01"' | jq -c .
+printf '\xef\xbb\xbf{"a":1}' | jq -c .
+printf '\xef\xbb{"a":1}' | jq -c .
+# Text sequences: --seq in and out, and how a broken text is left.
+printf '\x1e1\n\x1e{"a":2}\n\x1e"hi"\n' | jq --seq -c .
+printf '1\n' | jq --seq -c .
+printf '\x1e1 2 bad 3\n\x1e} 4\n\x1e[1,,2]\n\x1e5\n' | jq --seq -c .
+printf '\x1e[1,\n\x1e2\n\x1e"abc\n\x1e3\n\x1e1\x1e4\n' | jq --seq -c .
+printf '\x1e{"a":' | jq --seq -c .
+printf '\x1e1\x002\n\x1e[1\x00,2]\n\x1e1\x00 2\n\x1etrue\x00false\n' | jq --seq -c .
+printf '\x1e"\\udc00"\n\x1e{"k\\udfff":1}\n\x1e"\\ud83d\\ude00"\n\x1e"\xf0\x9f\\n"\n\x1e"\xe2\\u00e9"\n' | jq --seq -c .
+printf '\x1e1\n' | jq -c .
+seq 3 | jq --seq .
+# --stream: paths and leaves, of what is read and of what fails.
+echo '{"a":[1,{"b":2}],"c":{}} [] 3 [[1],[2]] {"a":1,"a":2}' | jq -c --stream .
+echo '{"a":[1,{"b":2}]} [3]' | jq -c --stream -n '[inputs]'
+echo '{"a":[1,{"b":2}]} [3]' | jq -c --stream -s .
+echo '{"a":[1,{"b":2}]}' | jq -c --stream -n 'fromstream(inputs), fromstream(1|truncate_stream(inputs))'
+echo '{"a":[1,{"b":2}]} [3]' | jq -c --stream -n 'fromstream(1|truncate_stream(inputs))'
+echo '[1,[2,3]]' | jq -c 'tostream, [tostream], fromstream(tostream)'
+printf '[1,{"a":2,b}] 3' | jq -c --stream .
+printf '[1,{"a":2,b}] 3' | jq -c --stream-errors .
+printf '1\n2\n' | jq -c --stream-errors .
+printf '1\n' | jq --stream-errors -n -c input
+for n in '[1}' '[1 }' '{"a":1:2}' '{"a":"x":2}' '{[1]}' '{"a":1,[1]}' '{"a":}' '[1,}' '{"a":1,]' '[[1] [2]]' '[1 [2]]' '[1,2' '{"a":[1,n]}' '{"a":tru}' '[,1]' '{,}' '{"a",1}' '"a' '[1]]'; do echo "$n" | jq -c --stream .; echo "$n: $?"; done
+for n in '[1}' '[1 }' '{"a":1:2}' '{"a":"x":2}' '{[1]}' '{"a":1,[1]}' '{"a":}' '[1,}' '{"a":1,]' '[[1] [2]]' '[1 [2]]' '[1,2' '{"a":[1,n]}' '{"a":tru}' '[,1]' '{,}' '{"a",1}' '"a' '[1]]'; do printf '\x1e%s\n\x1e2\n' "$n" | jq --seq -c --stream-errors .; done
+printf '\x1e01\n\x1e-.5\n\x1eNaN\n\x1e"\\udc00"\n\x1e{"\xff":1}\n' | jq --seq --stream-errors -c .
+# Output: colours, indents, escapes and separators.
+echo '{"a":[1,"x",null,true,{}],"b":{"c":[]}}' | jq --tab .
+echo '{"a":[1,"x",null,true,{}],"b":{"c":[]}}' | jq --indent 3 .
+echo '{"a":[1,"x",null,true,{}],"b":{"c":[]}}' | jq --indent 7 -S .
+echo '{"é😀":"é😀\u007f"}' | jq -a .
+echo '{"é😀":"é😀\u007f"}' | jq -aj '.[],1'
+echo '"a" "b\u0000"' | jq --raw-output0 . | od -c
+printf '"a" "b"' | jq --raw-output0 . | od -c
+echo '{"a":1}' | JQ_COLORS='1:2:3:4:5:6:7:8' jq -M .
+echo '1 2 3' | jq 'if .==2 then error("no") else . end'; echo $?
+echo '1 2 3' | jq -e 'if .==3 then null else . end'; echo $?
+echo '{"a":"x"} {"a":{"b":1}} {"a":1}' | jq -c '.a|error'; echo $?
+echo '{"a":[1,2]}' | jq '.a.b'; echo $?
+jq . missing.json; echo $?
+jq -n '.['; echo $?
+# --seq --stream-errors: what input, inputs and -s read, and the place they name.
+printf '\x1e1\n\x1e2\n\x1e3\n' | jq --seq --stream-errors -c '[.,input]'
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq . j.json
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c . a missing b later
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e[1]' | jq --seq --stream-errors -c . - missing b later
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e[1]\n' | jq --seq --stream-errors -c . - missing b later
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c . missing b later
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq -c .b j.json
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e[1]' | jq --seq --stream-errors -c 'input|halt_error(7)' - missing missing2 b
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq -r .name j.json
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c '[.,input]' a missing b later
+printf '\x1e1\n\x1e2\n\x1e3\n' | jq --seq --stream-errors -n -c 'limit(2;inputs)'
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq '.b[]' < j.json
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c '[.,inputs]' a missing b later
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e[1]' | jq --seq --stream-errors -c '[.,input_filename,input_line_number]' - missing b
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -s -c . a missing b later
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq -c 'map_values(.)|keys' j.json
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1etrue' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -s -c '[.,inputs]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c 'input|halt' a missing b
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq -c '.b|map(.+1)' j.json
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c 'input|halt_error(7)' a missing b
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1etrue ' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; jq --seq --stream-errors -c 'halt' a missing b
+printf '{"a":1,"b":[1,2],"name":"x"}' > j.json; jq -e .missing j.json; echo $?
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; jq --seq --stream-errors -c input a missing
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -s -c '[input,input_filename,input_line_number]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; : > empty; jq --seq --stream-errors -c halt empty missing
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; jq --seq --stream-errors -c 'try input catch [.,input_filename,input_line_number]' a missing
+jq -n '1+2'
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -s -c '[input,input]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; printf '\x1e"a' > a; jq --seq --stream-errors -c halt a missing
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing
+jq -n --arg v hi '$v'
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -c '.'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; printf '\x1etrue' > a; jq --seq --stream-errors -c 'halt_error(7)' a missing
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; jq --seq --stream-errors -s -c '[.,input_filename,input_line_number]' a missing
+printf '\x1e1\n' | jq --seq --stream-errors -n -c 'input,input'
+jq -nc --argjson v '{"k":[1]}' '$v.k'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; printf '\x1e[]' > a; jq --seq --stream-errors -c halt a missing
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; jq --seq --stream-errors -s -c 'try input catch [.,input_filename,input_line_number]' a missing
+echo 1 2 3 | jq -s length
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -c 'input,error("x")'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; printf '\x1e"s"' > a; jq --seq --stream-errors -c halt a missing
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e{}\n' | jq --seq --stream-errors -c . a missing -
+echo '{"b":1,"a":2}' | jq -S -c .
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -c '[inputs]'; printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'
+printf '\x1e1\n' > a; printf '\x1e2\n\x1e3\n' > b; printf '\x1e[1,' > a; printf '2]\n' > b; jq --seq --stream-errors -c . a missing b
+echo '[[1,"a"]]' | jq -r '.[]|@csv'
+printf '\x1e1\n' | jq --seq -n -c 'input'
+printf '\x1e1\n' > a; printf '\x1e2\n' > b; printf '{"x":1}\n' > obj; printf '\x1e{}\n' | jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing -
+echo '[["a\tb",1,null,true]]' | jq -r '.[]|@tsv'
+printf '1\n2\n' | jq --stream-errors -c .
+jq -n '.[' 2> /dev/null; echo $?
+printf '\x1e1\n' | jq --stream --seq --stream-errors -c .
+jq . missing.json 2> /dev/null; echo $?
+printf 'a\nb\n' | jq --seq --stream-errors -R -c .
+printf '\x1e{"a":[1,2]}\n\x1e[]\n' | jq --seq --stream-errors -c .
+printf '\x1e{"a":[1,n]}\n\x1e2\n' | jq --seq --stream-errors -c .
+printf '\x1e[1,\n\x1e2\n' | jq --seq --stream-errors -s -c .
+printf '\x1e1\n' | jq --seq --stream-errors -r -c 'if .[1]==1 then "x" else . end'
+printf '\x1e1\n' > a.json; printf '\x1e2\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json
+printf '\x1e[1,' > a.json; printf '2]\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json
+printf '\x1e{"a":nu\x1e"\x1e1\n' | jq --seq --stream-errors -c .
+printf '\x1e[1,[]\x1e2\n' | jq --seq --stream-errors -c .
+printf '\x1e[1]' > a.json; printf '\n\x1e2\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json
+jq --seq --stream-errors -n -c . missing.json
+jq --seq --stream-errors -n -c '[inputs]' missing.json
+printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'
+printf '' | jq --seq --stream-errors -n -c 'input'
+printf '' > empty.json; jq --seq --stream-errors -n -c 'input' empty.json
+printf '' | jq --seq --stream-errors -n -s -c '[.,inputs]'
+printf '' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'
+printf '' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'
+printf '\x1e1\n\x1e2\n' | jq --seq --stream-errors -s -c 'input'
+printf '\x1e1\n\x1e2\n' > a.json; printf '\x1e3\n' > b.json; jq --seq --stream-errors -n -c '[input,input_filename,input_line_number,input,input_filename,input_line_number,input,input_filename,input_line_number]' a.json b.json
+printf '\x1e1\n\x1ebad\n\x1e2\n' | jq --seq --stream-errors -n -c '[inputs]'
+printf '\x1e1\n\x1ebad\n\x1e2\n' | jq --seq --stream-errors -n -c 'input,input,error("x")'
+printf '\x1e1\n\x1ebad\n\x1e2\n' | jq --seq -c .
+printf '\x1e1\n\x1ebad\n\x1e2\n' | jq --seq -c . 2>&1
+printf '1\nbad\n2\n' | jq -c .
+printf '1\n' | jq --stream-errors -n -c 'input'
+printf 'a\n' | jq --seq --stream-errors -R -n -c 'input'
+printf '1\n2\n' | jq -c .
+printf '' | jq -n -c .
+printf '1\n2\n' | jq -s -c .
+printf '\x1e1\n\x1e2\n' | jq --seq -c .
+printf 'a\nb\n' | jq -R -s -c .
+# Statuses: -e, halt, halt_error, error and a missing file.
+for f in 1 null false empty 'null,1' '1,null' error 'error("x")' 'error(null)' halt 'null,halt' '"a"|halt_error' '{}|halt_error' 'null|halt_error' '1|halt_error(3)' '"a"|halt_error(300)' '1|halt_error(-1)' '1|halt_error(-4)' '1|halt_error(-300)' '1|halt_error("a")' '1|halt_error(2.9)' '1|halt_error(-2.9)' '1|halt_error(1e10)' '1|halt_error(nan)' '1|halt_error(0)' '1|halt_error(-2147483648)' '1|halt_error(4294967297)'; do jq -ne "$f"; echo "-e $f: $?"; jq -n "$f"; echo "$f: $?"; done
+echo '1 2' | jq -e 'if .==1 then 1,error("x") else empty end'
+echo '1 2' | jq -e 'if .==1 then null,error("x") else empty end'
+echo '1 2' | jq -e 'if .==1 then 1 else empty end'
+echo '1 2' | jq -e 'if .==1 then null else empty end'
+echo '1 2' | jq 'if .==1 then error("x") else empty end'
+echo '1 2' | jq 'if .==1 then error("x") else . end'
+echo '1 2' | jq 'if .==2 then error("x") else . end'
+echo '1 2 3' | jq -e 'if .==2 then null else halt_error(-4) end'
+printf 'null x' | jq -e .
+printf 'null x' | jq .
+printf '\x1e1\n\x1ex\n' | jq --seq -e .
+printf '' | jq -e .
+printf '' | jq .

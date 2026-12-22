@@ -90,13 +90,14 @@ brush-coreutils-builtins = { version = "0.2", features = [
 ]}
 
 brush-parser = "0.5.0"
+bytes = "1"
 bzip2 = "0.6.1"
 encoding_rs = "0.8.44"
+fancy-regex = { version = "0.20.2", features = ["leftmost_longest"] }
 flate2 = "1.1.11"
-jaq-core = "3.1.2"
-jaq-json = "2.0.3"
-jaq-std = "3.0.4"
+foldhash = "0.2"
 jiff = "0.2.46"
+libm = "0.2"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
 memchr = "2"
 parse_datetime = "0.16.0"

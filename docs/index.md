@@ -2,7 +2,7 @@
 
 Status: current for v0.0.10
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 22 December 2026
 
 ## Start here
 
@@ -21,7 +21,7 @@ Review date: 16 December 2026
 - Troubleshooting: [Troubleshooting](troubleshooting.md).
 - Release history: [Changelog](../CHANGELOG.md), [v0.0.10 release notes](../release-notes/v0.0.10.md) and [v0.0.9 release notes](../release-notes/v0.0.9.md).
 - Build from source: Rust 1.99.0 and `cargo build --release`, as recorded in the project README.
-- Licence: [MIT](../LICENSE).
+- Licence: [MIT](../LICENSE). The built-in `jq` holds jq's own definitions of some functions, under [jq's licence](licenses/jq.txt).
 - Contribution process: [Contributing](../CONTRIBUTING.md).
 - Code comments, `@param` and documentation: [Code comment standard](code-comment-standard.md).
 - Vulnerability reporting: [Security policy](../SECURITY.md).
