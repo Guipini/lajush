@@ -4483,6 +4483,7 @@ fn job_commands_answer_as_bash_does() {
         ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
         ("(exit 3) & wait %1; echo $?; wait %1; echo $?".into(), "3\n127\n".into(), "wait: %1: no such job\n".into()),
         ("(exit 3) & jobs -p > ids; read p < ids; wait $p; echo $?; wait $p; echo $?".into(), "3\n3\n".into(), String::new()),
+        ("(exit 3) & jobs -p > ids; read p < ids; wait; wait $p 2> /dev/null; echo $?".into(), "127\n".into(), String::new()),
         ("(exit 3) & wait %1 %2; echo $?; wait; echo $?".into(), "127\n0\n".into(), "wait: %2: no such job\n".into()),
         (
             "wait 999999999; echo $?; wait abc; echo $?; wait -x; echo $?".into(),
