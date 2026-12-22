@@ -213,9 +213,11 @@ enum Sent {
 fn send<SE: ShellExtensions>(shell: &mut Shell<SE>, target: &str, signal: i32) -> Result<Sent, String> {
     if target.starts_with('%') {
         let (place, work) = crate::jobs::target(shell.jobs_mut(), target)?;
-        let done = if let Some(work) = work {
+        let done = if let Some(work) = work.as_ref().filter(|work| !(work.is_over() && work.is_new())) {
             let shape = crate::jobs::shape(shell, &shell.jobs().jobs[place].command_line);
             work.signal(signal, shape, |pid, signal| deliver(pid.into(), signal)).is_ok()
+        } else if work.is_some() {
+            true
         } else {
             let job = &mut shell.jobs_mut().jobs[place];
             match TrapSignal::try_from(signal) {

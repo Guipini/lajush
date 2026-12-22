@@ -584,8 +584,9 @@ published version.
   ended the processes it was asked about.
 - Work in the background answers to the shell as in bash. `kill %1` ends a job,
   whatever it is made of, where it said that it could not. `jobs` no longer
-  shows a job that is over as `Running` for good, and knows `-l`, `-n`, `-x` and
-  job specs. `jobs -p` prints an ID for each job, where it printed nothing, and
+  shows a job that is over as `Running` for good: it says how the job went, if the
+  shell has waited for no other process since. It knows `-l`, `-n`, `-x` and job
+  specs. `jobs -p` prints an ID for each job, where it printed nothing, and
   `kill` and `wait` take that ID, `kill` also in a later command of the same MCP
   session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
   yet implemented", and forgets the statuses of earlier jobs once it has waited
