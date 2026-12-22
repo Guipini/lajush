@@ -43,6 +43,7 @@ enum Kind {
     Regular,
     Folder,
     Link,
+    #[cfg(unix)]
     Other(&'static str),
 }
 
@@ -69,6 +70,17 @@ fn shown(name: &str) -> String {
 fn inside(folder: &str, name: &str) -> String {
     let slash = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     format!("{}/{name}", folder.trim_end_matches(slash))
+}
+
+/// A name as the file system has it. @param name: the name, with [`rawbytes`] for what is not UTF-8.
+fn on_disk(name: &str) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(rawbytes::encode(name).into_owned()))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(&*rawbytes::lossy(name))
 }
 
 /// The last part of a name. @param name: the name.
@@ -141,6 +153,7 @@ fn word(kind: Kind, meta: &Metadata) -> &'static str {
         Kind::Regular => "regular file",
         Kind::Folder => "directory",
         Kind::Link => "symbolic link",
+        #[cfg(unix)]
         Kind::Other(word) => word,
     }
 }
@@ -242,7 +255,7 @@ impl Run<'_, '_> {
                 }
                 if matches!(file.state, State::Found(_) | State::Device(_)) {
                     let part = last_part(&file.name).to_owned();
-                    let path = into.path.join(&*rawbytes::lossy(&part));
+                    let path = into.path.join(on_disk(&part));
                     *into = self.place(inside(&into.name, &part), path);
                 }
             }
@@ -416,7 +429,7 @@ impl Run<'_, '_> {
         let place = |folder: &Place, name: &Option<String>, other: &Option<String>| {
             let is_there = name.is_some();
             let name = name.as_ref().or(other.as_ref()).cloned().unwrap_or_default();
-            let path = folder.path.join(&*rawbytes::lossy(&name));
+            let path = folder.path.join(on_disk(&name));
             let name = inside(&folder.name, &name);
             if is_there { self.place(name, path) } else { Place { name, path, state: State::Missing } }
         };
