@@ -98,7 +98,8 @@ uninstall() {
     [ "$(basename "$output_dir")" = "lajush-output" ] && rm -rf "$output_dir"
     remaining=""
     for path in "$PROGRAM" "$LIB_DIR"; do
-        [ -e "$path" ] && remaining="$remaining $path"
+        [ -e "$path" ] || continue
+        remaining="$remaining $path"
     done
     if [ -n "$remaining" ]; then
         die "uninstall incomplete, still present:$remaining"

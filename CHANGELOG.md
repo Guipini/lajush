@@ -587,6 +587,11 @@ published version.
   again to update the entry.
 - `lajush uninstall` deletes a folder inside a client's own folder that
   it leaves empty, such as `~/.claude/rules` or `~/.grok/hooks`.
+- The one-line uninstall on Linux ends with its last message and status 0
+  when `sh` or `bash` is lajush's own copy, as it is with `~/.local/bin`
+  first in `PATH`. It removed everything, but then ended with status 1 and
+  said nothing. The installer test in CI now runs an update and an
+  uninstall with lajush's own `sh`.
 - A forced single-process `lajush run` on Linux
   (`LAJUSH_FORCE_SINGLE_PROCESS=1`, a test path) could hang at its
   very end: it parks its other threads before it exits, and one
