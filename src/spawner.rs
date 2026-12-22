@@ -32,6 +32,7 @@ use brush_core::tasks::TaskHandle;
 
 use crate::background::{self, Ends, Work};
 use crate::config;
+use crate::stop::Here;
 
 /// Starts brush's tasks on the blocking pool under one shared admission
 /// cap. Clones share the cap: a worker's template shell and every request
@@ -55,13 +56,8 @@ struct Admission {
     /// Tasks admitted and not yet finished, including any still queued
     /// on the blocking pool: the permit is taken before dispatch.
     active: AtomicUsize,
-    /// Set when the shell's engine is stopped for good (the MCP core's
-    /// in-process shell, [`crate::core_shell`]): a task that yields is
-    /// dropped where it stands instead of running its next command,
-    /// and no new task is admitted. A task that never yields cannot be
-    /// dropped this way; it keeps its thread, at lowered priority.
-    /// `None` where a process ends the shell instead (the worker, the
-    /// single-process run), so nothing there changes.
+    /// Set when the shell's engine is stopped for good (the MCP core's in-process shell, [`crate::core_shell`]): a task ends where it waits or next looks ([`crate::stop`]) instead of running its next command, and no new task is admitted.
+    /// `None` where a process ends the shell instead (the worker, the single-process run), so nothing there changes.
     stop: Option<Arc<StopGate>>,
     /// The blocking-pool threads running admitted tasks, named so a
     /// stopped engine can lower their priority (see `stop`).
@@ -117,6 +113,13 @@ impl ShellTaskSpawner {
             inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: Some(stop), threads: Some(threads) }),
             waited: Mutex::default(),
         }
+    }
+
+    /// A spawner for a shell that a command starts: what stops the command stops its tasks. @param here: what the command's thread does.
+    pub(crate) fn within(here: &Here) -> Self {
+        let gate = here.gate.clone();
+        let inner = Admission { cap: config::DEFAULT_SHELL_TASKS, active: AtomicUsize::new(0), stop: gate, threads: None };
+        Self { inner: Arc::new(inner), waited: Mutex::default() }
     }
 
     /// Notes how a job went. @param id: the job's ID. @param status: its status.
@@ -198,33 +201,13 @@ impl ShellTaskSpawner {
         F::Output: Send + 'static,
     {
         let runtime = tokio::runtime::Handle::current();
-        let stop = self.inner.stop.clone();
+        let here = Here { work: work.clone(), gate: self.inner.stop.clone() };
         let (job, part) = if whole { (work.clone(), None) } else { (None, work.clone()) };
         let ends = job.clone().map(Ends);
         let refused = job.clone();
         let run = move || {
             let _ends = ends;
-            let _place = background::enter(work.clone());
-            runtime.block_on(async move {
-                let stopped = async {
-                    match stop {
-                        Some(stop) => wait_stopped(stop).await,
-                        None => std::future::pending().await,
-                    }
-                };
-                let ended = async {
-                    match work {
-                        Some(work) => work.ended().await,
-                        None => std::future::pending().await,
-                    }
-                };
-                tokio::select! {
-                    biased;
-                    () = stopped => None,
-                    () = ended => None,
-                    output = future => Some(output),
-                }
-            })
+            here.run(future, |whole| runtime.block_on(whole))
         };
         match self.dispatch(run) {
             Ok(join) => TaskHandle::from_future(async move {
@@ -314,13 +297,7 @@ impl StopGate {
     }
 }
 
-/// Waits until `stop` is set: a stopped engine's tasks must fall
-/// promptly, before the external children being killed wake them
-/// into their next command.
-pub(crate) async fn wait_stopped(stop: Arc<StopGate>) {
-    stop.wait().await;
-}
-
+/// What the shell is told of a task that did not end by itself. @param err: how it ended.
 fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
     // An `exec` unwind (see [`crate::psub::ExecExit`]) is the shell
     // ending, not a task error: pass it through the join so it reaches
@@ -469,6 +446,7 @@ mod tests {
         });
     }
 
+    /// Tasks that never wait and never look whether they are to stop leave the timers alone.
     #[test]
     fn busy_tasks_do_not_starve_the_runtime_timer() {
         let spawner = ShellTaskSpawner::new(config::DEFAULT_SHELL_TASKS);
@@ -478,9 +456,6 @@ mod tests {
             for _ in 0..8 {
                 let stop = Arc::clone(&stop);
                 busy.push(spawner.spawn(async move {
-                    // A shell busy loop: never yields. The flag only lets
-                    // the test end; nothing in the shell can stop such a
-                    // task, which is the point of the exercise.
                     while !stop.load(Ordering::Relaxed) {
                         std::hint::spin_loop();
                     }

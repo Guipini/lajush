@@ -10,6 +10,7 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFiles;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, device, os_error_text};
+use crate::stop::Watched;
 
 /// Opens an input operand when it is called.
 pub(crate) type Opener = Box<dyn FnOnce() -> io::Result<Box<dyn Read>>>;
@@ -85,7 +86,7 @@ impl Io<'_> {
             if path.is_dir() {
                 return Err(io::Error::new(io::ErrorKind::IsADirectory, "Is a directory"));
             }
-            Ok(Box::new(std::fs::File::open(path)?))
+            Ok(Box::new(Watched(std::fs::File::open(path)?)))
         })
     }
 
@@ -102,7 +103,7 @@ impl Io<'_> {
         } else if let Some(device) = (self.open_device)(name) {
             device
         } else {
-            Box::new(std::fs::File::open((self.absolute)(name))?)
+            Box::new(Watched(std::fs::File::open((self.absolute)(name))?))
         };
         Ok((from, &mut self.out))
     }
@@ -153,7 +154,8 @@ fn run_tool<SE: ShellExtensions>(
     args: &[&str],
     run: fn(&mut Io, &[&str]) -> u8,
 ) -> Result<u8, PathBuf> {
-    let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(f) as Box<dyn Read>) };
+    // @param name: the device.
+    let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(Watched(f)) as Box<dyn Read>) };
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let system = || crate::system::program(context);
@@ -167,11 +169,11 @@ fn run_tool<SE: ShellExtensions>(
     }
     let [in_is_tty, out_is_tty] = terminals;
     let mut io = Io {
-        out: BufWriter::with_capacity(64 * 1024, Box::new(context.stdout())),
+        out: BufWriter::with_capacity(64 * 1024, Box::new(Watched(context.stdout()))),
         out_is_tty,
         in_is_tty,
         err: Box::new(context.stderr()),
-        stdin: Box::new(context.stdin()),
+        stdin: Box::new(Watched(context.stdin())),
         open_device: &open_device,
         absolute: &absolute,
         env: &env,

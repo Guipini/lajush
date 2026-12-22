@@ -1390,8 +1390,9 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
         blocks
     }
 
-    /// `print_dir`.
+    /// `print_dir`. @param name: the folder. @param realname: what it is shown as, if not so. @param command_line_arg: whether the command line names it.
     fn print_dir(&mut self, name: &str, realname: Option<&str>, command_line_arg: bool) -> io::Result<()> {
+        crate::stop::check();
         let o = self.o;
         let path = self.path(name);
         let entries = match std::fs::read_dir(&path) {

@@ -191,6 +191,7 @@ fn copy(from: &mut dyn Read, to: &mut dyn Write, bad: &dyn Fn(io::Error) -> Faul
     let mut buffer = vec![0; 64 * 1024];
     let mut total = 0;
     loop {
+        crate::stop::check();
         let n = match from.read(&mut buffer) {
             Ok(0) => return Ok(total),
             Ok(n) => n,
@@ -655,7 +656,7 @@ fn one(io: &mut Io, c: &Codec, o: &Options, name: &str) -> Result<u8, u8> {
     if !o.force && std::fs::symlink_metadata(&path).is_ok() && o.names != Some(true) {
         return taken(io, &target);
     }
-    let part = io.path(&format!("{target}.{}.part", std::process::id()));
+    let part = crate::stop::Unfinished(io.path(&format!("{target}.{}.part", std::process::id())));
     let made = match File::open(io.path(name)).map_err(Fault::Read) {
         Ok(mut from) => {
             make(&part).map_err(Fault::Write).and_then(|mut file| convert(c, o, &mut from, &mut file, stamp).map(|done| (file, done)))
@@ -665,7 +666,7 @@ fn one(io: &mut Io, c: &Codec, o: &Options, name: &str) -> Result<u8, u8> {
     let (file, done) = match made {
         Ok(made) => made,
         Err(fault) => {
-            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&*part);
             let Fault::Write(e) = fault else { return report(io, c, name, &fault) };
             io.complain(c.name, &format!("{target}: {}", os_error_text(&e)));
             return Ok(1);
@@ -682,15 +683,15 @@ fn one(io: &mut Io, c: &Codec, o: &Options, name: &str) -> Result<u8, u8> {
         }
     }
     if !o.force && std::fs::symlink_metadata(&path).is_ok() {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&*part);
         return taken(io, &target);
     }
     let placed = dress(&file, &meta, time).and_then(|()| {
         drop(file);
-        std::fs::rename(&part, &path)
+        std::fs::rename(&*part, &path)
     });
     if let Err(e) = placed {
-        let _ = std::fs::remove_file(&part);
+        let _ = std::fs::remove_file(&*part);
         io.complain(c.name, &format!("{target}: {}", os_error_text(&e)));
         return Ok(1);
     }

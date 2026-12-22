@@ -24,6 +24,7 @@ use regex_syntax::hir::{Hir, Look};
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
 use crate::fnmatch::fnmatch;
+use crate::stop::Watched;
 
 /// The `rg` builtin.
 pub struct Rg {
@@ -996,6 +997,7 @@ fn walk(o: &Options, dir: &Path, shown: &str, rel: &str, stack: &mut Vec<Rules>,
     };
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path, is_dir) in entries {
+        crate::stop::check();
         if name == ".git" || (!o.hidden && name.starts_with('.')) {
             continue;
         }
@@ -1385,7 +1387,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: Options) -> u
     let (mut matched, mut succeeded) = (false, false);
     if use_stdin {
         let mut data = Vec::new();
-        if let Err(e) = context.stdin().read_to_end(&mut data) {
+        if let Err(e) = Watched(context.stdin()).read_to_end(&mut data) {
             complain(&format!("<stdin>: {}", error_text(&e)));
             return 2;
         }
@@ -1400,7 +1402,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: Options) -> u
     for (path, shown, explicit) in &files {
         let data = if shown == "<stdin>" && path.as_os_str() == "-" {
             let mut data = Vec::new();
-            match context.stdin().read_to_end(&mut data) {
+            match Watched(context.stdin()).read_to_end(&mut data) {
                 Ok(_) => data,
                 Err(e) => {
                     complain(&format!("<stdin>: {}", error_text(&e)));
@@ -1409,7 +1411,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: Options) -> u
                 }
             }
         } else {
-            match std::fs::read(path) {
+            match crate::stop::read(path) {
                 Ok(d) => d,
                 Err(e) => {
                     complain(&format!("{shown}: {}", error_text(&e)));

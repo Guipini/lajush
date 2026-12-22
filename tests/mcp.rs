@@ -402,8 +402,44 @@ fn exec_does_not_end_the_server() {
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
 }
 
-/// A busy loop that never yields cannot be stopped in-process, but
-/// its call still times out and the next call runs in a fresh engine.
+/// Time a process has used, in hundredths of a second, from `/proc` (Linux). @param pid: the process.
+#[cfg(target_os = "linux")]
+fn time_used(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields = stat.rsplit_once(')').unwrap().1.split_whitespace().skip(11).take(2);
+    fields.map(|field| field.parse::<u64>().unwrap()).sum()
+}
+
+/// A command that is busy in the server ends when its time is up: none goes on using a processor.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_timeout_ends_a_busy_command() {
+    let mut c = Client::start_env(0, &[("LAJUSH_RELAY", "off")]);
+    for command in [
+        "while :; do :; done",
+        "awk 'BEGIN { while (1); }'",
+        "jq -n '[range(1e15)]'",
+        "cat /dev/zero | gzip > /dev/null",
+        "printf x | sed ':a; b a'",
+        "(while true; do :; done) & wait",
+    ] {
+        let (text, error) = c.call(json!({"command": command, "timeout_ms": 300}));
+        assert!(error && text.contains("timed out"), "{command}: {text}");
+    }
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let before = time_used(c.child.id());
+        std::thread::sleep(Duration::from_millis(500));
+        let used = time_used(c.child.id()) - before;
+        if used < 5 {
+            break;
+        }
+        assert!(Instant::now() < end, "something still runs: {used} hundredths of a second used in half a second");
+    }
+    assert!(c.call(json!({"command": "echo next"})).0.starts_with("next\n"));
+}
+
+/// The call of a busy loop times out, and the next call runs in a fresh engine.
 #[test]
 fn a_busy_loop_times_out_and_the_next_call_runs() {
     let mut c = Client::start();

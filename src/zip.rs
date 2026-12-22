@@ -167,7 +167,7 @@ impl Source {
         if meta.is_symlink() {
             return std::fs::read_link(&self.path).map(|to| to.to_string_lossy().replace('\\', "/").into_bytes());
         }
-        if meta.is_dir() { Ok(Vec::new()) } else { std::fs::read(&self.path) }
+        if meta.is_dir() { Ok(Vec::new()) } else { crate::stop::read(&self.path) }
     }
 }
 
@@ -479,11 +479,11 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
     }
     let mut part = target.clone().into_os_string();
     part.push(format!(".{}.part", std::process::id()));
-    let part = PathBuf::from(part);
+    let part = crate::stop::Unfinished(PathBuf::from(part));
     let mut whole = Vec::new();
     let mut file = None;
     if !to_stdout {
-        match std::fs::File::create_new(&part) {
+        match std::fs::File::create_new(&*part) {
             Ok(f) => file = Some(io::BufWriter::with_capacity(64 * 1024, f)),
             Err(e) => {
                 say(io, &format!("zip I/O error: {}\nzip error: Could not create output file ({archive})", os_error_text(&e)));
@@ -500,15 +500,15 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
             return Ok(io.out.write_all(&whole).and_then(|()| io.out.flush())?);
         }
         if let Ok(m) = std::fs::metadata(&target) {
-            std::fs::set_permissions(&part, m.permissions())?;
+            std::fs::set_permissions(&*part, m.permissions())?;
         }
         drop(old);
-        Ok(std::fs::rename(&part, &target)?)
+        Ok(std::fs::rename(&*part, &target)?)
     });
     match placed {
         Ok(()) => status,
         Err(trouble) => {
-            let _ = std::fs::remove_file(&part);
+            let _ = std::fs::remove_file(&*part);
             match trouble {
                 Trouble::Big => {
                     say(io, &format!("\nzip error: Entry too big to split, read, or write (lajush's zip writes no zip64: {archive})"));

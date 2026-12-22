@@ -244,11 +244,8 @@ pub fn current_thread_id() -> u64 {
     u64::from(unsafe { GetCurrentThreadId() })
 }
 
-/// Lowers thread `id` to idle priority, best-effort: a shell thread the
-/// MCP core could not stop (a busy loop that never yields, in a process
-/// that must live on) then burns only otherwise-idle processor time
-/// instead of starving the calls beside it. The thread is never raised
-/// again: its engine is retired for good when this is called.
+/// Lowers a thread to idle priority, best-effort: one the MCP core cannot stop, in a process that must live on, then uses only idle processor time instead of starving the calls beside it. It is never raised again: its engine is retired for good.
+/// @param id: the thread.
 pub fn lower_thread_priority(id: u64) {
     let Ok(id) = u32::try_from(id) else { return };
     // SAFETY: plain arguments; the handle is checked, then closed once.
