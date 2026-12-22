@@ -4102,6 +4102,15 @@ fn ascii_quotes(gnu: &str) -> String {
     gnu.replace(['\u{2018}', '\u{2019}'], "'")
 }
 
+/// Whether a row is about what Windows has not: modes, symbolic links, named pipes, `/proc`, and names with characters it forbids. @param tool: the command with goldens. @param cmd: the row.
+fn needs_unix(tool: &str, cmd: &str) -> bool {
+    match tool {
+        "patch" => [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|start| cmd.starts_with(start)),
+        "diff" | "cmp" => ["; l ", "mkfifo ", "/proc/", "'q\"", "'tab\t"].iter().any(|part| cmd.contains(part)),
+        _ => false,
+    }
+}
+
 fn copy_tree(from: &Path, to: &Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -4139,10 +4148,7 @@ fn oracle_goldens_match() {
         copy_tree(&root.join("fixtures"), &dir);
         for case in cases {
             let mut cmd = case["cmd"].as_str().unwrap().to_owned();
-            if cfg!(windows)
-                && tool == "patch"
-                && [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links))
-            {
+            if cfg!(windows) && needs_unix(&tool, &cmd) {
                 continue;
             }
             if ["patch", "rg", "fd"].contains(&&*tool) {
