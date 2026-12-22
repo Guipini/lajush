@@ -163,8 +163,12 @@ fn msys_drive_paths_name_windows_drives() {
 #[cfg(windows)]
 #[test]
 fn git_runs_aliases_without_its_launcher() {
-    let alias = r#"git -c alias.found='!command -v sh >/dev/null && echo found' found"#;
-    let o = run("git_direct", &format!("{alias}; MSYSTEM=MINGW64 {alias}"));
+    let alias = r#""$LAUNCHER" -c alias.found='!command -v sh >/dev/null && echo found' found"#;
+    let path = std::env::var_os("PATH").unwrap();
+    let launcher =
+        std::env::split_paths(&path).find(|d| d.ends_with("cmd") && d.join("git.exe").is_file()).expect("Git for Windows on PATH");
+    let command = format!("{alias}; MSYSTEM=MINGW64 {alias}");
+    let o = lajush_env(&fresh_dir("git_direct"), &["run", &command], &[("LAUNCHER", launcher.join("git.exe").to_str().unwrap())]);
     assert_eq!((o.code, o.stdout.as_str()), (Some(0), "found\nfound\n"), "stderr: {}", o.stderr);
 }
 
