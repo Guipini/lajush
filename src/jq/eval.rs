@@ -347,10 +347,10 @@ impl<'p> Machine<'p> {
                     None => return Ok(()),
                 },
                 Kind::Reduce(source, patterns, start, body) => {
-                    // jq hands its input over to the first start value; the source sees null for any later one.
-                    let mut of = input.clone();
+                    let mut only_first_start_sees_it = input.clone();
                     return self.eval(start, &scope, input, at, &mut |state, at| {
-                        let state = self.fold(source, patterns, body, &scope, std::mem::take(&mut of), at.clone(), state)?;
+                        let input = std::mem::take(&mut only_first_start_sees_it);
+                        let state = self.fold(source, patterns, body, &scope, input, at.clone(), state)?;
                         out(state, at)
                     });
                 }
@@ -1072,8 +1072,8 @@ impl<'p> Machine<'p> {
                 out(changed, at)
             }),
             Kind::UpdateOtherwise(paths, value) => self.each_or_one(value, scope, input, at, &mut |value, input, at| {
-                let mut otherwise = |old: Val| Ok(Some(if old.truthy() { old } else { value.clone() }));
-                let changed = self.modify(paths, scope, input, at.is_some(), &mut otherwise)?;
+                let changed =
+                    self.modify(paths, scope, input, at.is_some(), &mut |old| Ok(Some(if old.truthy() { old } else { value.clone() })))?;
                 out(changed, at)
             }),
             _ => Ok(()),
@@ -1092,8 +1092,8 @@ impl<'p> Machine<'p> {
         self.eval(term, scope, input.clone(), at, &mut |value, at| then(value, input.clone(), at))
     }
 
-    /// Runs what `|=` changes a place with. @param term: that. @param scope: the bindings there. @param input: what stands at the place.
-    /// @param at: the path of the whole, if one is asked for, which leads to no part of it. @returns its first value, if it has any.
+    /// @param term: what `|=` changes a place with. @param scope: the bindings there. @param input: what stands at the place.
+    /// @param at: the path of the whole, if one is asked for. @returns its first value, if any; of more, jq says that its paths are lost.
     fn first(&self, term: &'p Term, scope: &Scope<'p>, input: Val, at: At) -> Flow<Option<Val>> {
         if at.is_none() && self.single(term, scope) {
             return match self.one(term, scope, input) {
@@ -1105,16 +1105,14 @@ impl<'p> Machine<'p> {
         let (mut found, ended) = stopped(|out| self.eval(term, scope, input, at, out));
         let first = found.next();
         ended?;
-        // jq has given the value it changes away by then, and with it its list of paths.
         if found.next().is_some() {
             return Err(Stop::Raise(Val::from("Paths must be specified as an array")));
         }
         Ok(first.map(|(value, _)| value))
     }
 
-    /// @param paths: which places to change, as they are in the input. @param scope: the bindings there. @param input: what `.` is.
-    /// @param traced: whether a path is asked for, which no `|=` leads to: jq takes its result out of an array it made, and says so.
-    /// @param change: gives what to put there, or `None` to take it out. @returns the changed value.
+    /// @param paths: places to change, as they are in the input. @param scope: the bindings there. @param input: what `.` is.
+    /// @param traced: whether a path is asked for, which `|=` has none of. @param change: gives what to put there, or `None`. @returns the result.
     fn modify(
         &self,
         paths: &'p Term,

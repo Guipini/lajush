@@ -563,3 +563,15 @@ echo '{}' | jq -c 'del(del(.x.y))'
 for i in '"x"' '[1]' '[[1]]' '[false]'; do for f in 'first(. as $a ?// [$a] | 1)' '[limit(1; . as $a ?// [$a] | 1)]' 'first(. as [$a] ?// $a | $a)' 'first(.[]? as [$a] ?// $a | $a)' 'isempty(. as [$a] ?// $a | $a)' 'any(. as [$a] ?// $a | $a; .)' 'all(. as [$a] ?// $a | $a; .==1)' '[limit(2; . as [$a] ?// $a | $a)]' 'nth(0; . as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | empty)' '[limit(1; first(. as [$a] ?// $a | $a))]' 'first(. as [$a] ?// $a | $a)|error' 'isempty(. as [$a] ?// [[[$b]]] | $a // empty)|error'; do echo "$i" | jq -c "$f"; done; done
 # The source of `reduce` sees the input for the first start value only.
 for f in 'reduce .[] as $x (0,1; .+$x)' 'reduce (.[]?,7) as $x (0,1; .+$x)' 'reduce . as $x (0,1,2; [.,$x])' 'reduce any(.[0]?) as $x (.,.[]; .)'; do echo '[1,2]' | jq -c "$f"; done
+# Regular expressions: words and their ends, empty matches in and around characters of several bytes, look-behinds.
+jq -nc '("25 m² ok"|[scan("\\w+")], [match("\\b";"g").offset]), ("²³¹¼½¾ª"|[scan("\\w")], [scan("[\\w]")], [scan("\\p{Word}")]), ("a\u200cb"|[scan("\\w+")], [scan("[^\\w]")], [match("\\b";"g").offset])'
+jq -nc '("café"|gsub("\\W*";"-"), [match("\\b";"g").offset], [match(".??";"g").offset]), ("日本"|gsub("";"-"), [match("\\W?";"g")|[.offset,.length,.string]]), ("été"|[splits("\\s*")])'
+jq -nc '"bcb" | [match("(?=b(c))";"g")|.captures[0]|[.offset,.length,.string]], [match("(?=(?<n>b)c)";"g").captures[0].name], [match("(b)(?=c)";"g").captures[0].offset]'
+jq -nc '("aab abb"|[match("a+|b+";"gl").string], [match("(?:^|[^a])";"gl")|[.offset,.string]], [match("a+?b";"gl").string])'
+jq -nc '("x\u0301y 🇲🇾🇲🇾 👨\u200d👩\r\n"|[scan("\\X")|length], [match("\\y";"g").offset]), ("a\nb"|[scan("\\O")|length], [scan("\\N")]), ("vabc"|[scan("\\v")], [scan("\\o{141}\\x{62 63}")], [scan("[\\x{61-62}\\v]")])'
+jq -nc '"aab" | [match("(?<=a+)b","(?<=(?:aa)*)b","(?<=a?)b","(?<=(?i)a+)b","(?<=(a)\\1)b","(?<!(?<!a)a)b").offset]'
+jq -nc '"aab" | [("(?<=a|aa)b","(?<=(a|aa))b","(?<!(a))b","(?<=(?=a)a)b","(?<=$)b","(?<=(?>a+))b","(?<=\\R)b") as $p | try test($p) catch .]'
+jq -nc '"aab" | [("(?:^)*","(?=a)+","\\K*","(?i)*","(?:a|$)?","\\g<1>","(a\\g<1>)","\\x{61","\\x{61,62}","\\o{9}","(?(<n>)a)(?<n>b)") as $p | try test($p) catch .], [match("(?i:^)?a","(?>^)*a").offset]'
+jq -nc '"aab" | try test("(?<=[\\w-])b";"i") catch ., test("(?<=\\w)b";"i"), test("(?<=[a-z])b";"i"), test("(?<=[^a])b";"i")'
+# A group that stands in a `{0}` only ever runs where something else runs it, so there it may run itself.
+jq -nc '"aab ab" | [("(a\\g<1>){0}b","(?:(?<n>a\\g<n>)){0}b","(a\\g<1>){0}\\g<1>","(a\\g<1>?){0}\\g<1>b","((a\\g<1>)(b)){0}\\g<3>","(a\\g<2>){0}(b\\g<1>)","(?:(a)(b)){0}(b)\\3?") as $p | try [match($p;"g")|[.offset,.length,(.captures|length)]] catch .]'

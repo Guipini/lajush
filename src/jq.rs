@@ -9,6 +9,7 @@ mod modules;
 mod parse;
 mod read;
 mod regex;
+mod shape;
 mod single;
 mod stack;
 mod stream_parse;

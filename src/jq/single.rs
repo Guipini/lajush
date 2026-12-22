@@ -43,8 +43,7 @@ impl One {
 /// and whether a `?//` stands anywhere: it goes on with its next pattern where a function stops early; and [`makes_text`] of any path.
 struct Bodies(Vec<(One, usize, Vec<bool>)>, Cell<bool>, Cell<bool>);
 
-/// @param definitions: all of a program. Marks each of their terms.
-/// Starts from the best, as a function that calls itself gives no more values for it.
+/// @param definitions: all of a program, whose terms are marked, from the best on, as a function that calls itself gives no more values for it.
 /// @returns whether a path may lead through text that the program makes: jq then tells it from the same text of the input.
 pub(super) fn settle(definitions: &mut [Definition]) -> bool {
     let unknown = definitions.iter().map(|definition| (One::Yes, definition.parameters.len(), definition.parameters.clone()));
