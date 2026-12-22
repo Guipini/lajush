@@ -37,6 +37,20 @@ printf 'a"b"\\ c\n' | xargs -n1 echo
 printf 'a \0b c\nd\n' | xargs -n1 echo
 xargs -a words.txt -n2 echo
 xargs -0 -a list0.txt -n1 echo
+printf 'a\n   \nb\n' | xargs -I{} echo '<{}>'
+printf "a\n''\nb\n" | xargs -I{} echo '<{}>'
+printf 'a\0b,c' | xargs -d, -n1 echo x
+printf 'a\0b c\0d e\n' | xargs -n1 echo x
+printf 'a\0b c\0d\ne\n' | xargs -I{} echo '<{}>'
+printf '\0a b' | xargs -n1 echo x
+printf 'a \0 b' | xargs -n1 echo x
+printf 'a b c "d' | xargs -n2 echo; echo $?
+printf 'a b c "d' | xargs -x -n2 echo; echo $?
+printf 'a b' | xargs -d '\x20' echo; echo $?
+printf 'a b' | xargs -d '\400' echo; echo $?
+printf 'a b' | xargs -d '\8' echo; echo $?
+printf 'a b' | xargs -d '\xzz' echo; echo $?
+printf 'a\\b' | xargs -d '\' echo; echo $?
 # An end marker
 printf 'a b _ c\n' | xargs -E _ echo
 printf 'a b\n_\nc\n' | xargs -e_ echo
@@ -48,6 +62,8 @@ printf 'a\0_\0c\0' | xargs -0 -E _ echo
 printf 'a\n_\nc\n' | xargs -d '\n' -E _ echo
 printf "a '_' c\n" | xargs -E _ echo
 printf 'a b\n_\nc\n' | xargs -E _ -I{} echo '<{}>'
+printf 'a _' | xargs -E _ echo
+printf '_ a' | xargs -E _ echo x
 # How many to a command
 seq 7 | xargs -n3
 seq 7 | xargs -n 3 echo x
@@ -64,6 +80,12 @@ seq 5 | xargs -n x echo; echo $?
 seq 5 | xargs -n -1 echo; echo $?
 seq 5 | xargs -n 2x echo; echo $?
 seq 5 | xargs -L0 echo; echo $?
+seq 5 | xargs -n +2 echo; echo $?
+seq 5 | xargs -n ' 2' echo; echo $?
+seq 5 | xargs -n '' echo; echo $?
+seq 5 | xargs -n 99999999999999999999 echo; echo $?
+seq 5 | xargs -l0 echo; echo $?
+seq 5 | xargs --max-lines=0 echo; echo $?
 # How long a command
 seq 1 100000 | xargs | wc
 seq 20 | xargs -s 20 echo
@@ -134,6 +156,9 @@ printf 'a b\nc\n' | xargs -I{} -L1 echo x {}
 printf 'a b\nc\n' | xargs -L1 -I{} echo x {}
 printf 'a b\nc\n' | xargs -l -I{} echo x {}
 printf 'a b\nc\n' | xargs -i -l echo x {}
+printf 'a b\nc\n' | xargs -n1 -l echo x
+printf 'a b\nc\n' | xargs -I{} -I% echo x {} %
+printf 'a b\nc\n' | xargs -L1 -n2 -L1 echo x
 # No input, and words on the command line
 printf '' | xargs echo x
 printf ' \n\n' | xargs echo x
@@ -199,6 +224,7 @@ printf '1 9 5' | xargs -P2 -n1 --process-slot-var=S sh -c 'sleep 0.$0; echo $0 $
 printf 'a b' | xargs -n1 -P2 nosuch; echo $?
 seq 200 | xargs -P8 -n1 echo | sort -n | tail -1
 printf '5 1' | xargs -P0 -n1 sh -c 'sleep 0.$0; echo $0'
+echo a | xargs -P 99999999999 echo; echo $?
 # Input is read as it is needed
 yes | xargs -n1 echo | head -2
 yes a | xargs | head -c 20; echo

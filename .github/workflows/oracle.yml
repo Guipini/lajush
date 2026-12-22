@@ -99,7 +99,7 @@ jobs:
           TZ: UTC
         run: |
           set -euo pipefail
-          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/bin:$PATH"
+          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$FINDUTILS/xargs:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/bin:$PATH"
           out="$RUNNER_TEMP/goldens"
           mkdir -p "$out"
           for probes in tests/oracle/*.probes; do
