@@ -5093,6 +5093,7 @@ fn msys_drive_paths_name_drives_in_file_commands() {
     let (drive, rest) = text.split_once(':').unwrap();
     let m = format!("/{}{rest}", drive.to_ascii_lowercase());
     let listed = format!("{m}/b\n");
+    let found = format!("{m}/q\n{m}/q/r\n");
     let rows: Vec<(String, &str, &str, i32)> = vec![
         (format!("mkdir -p {m}/a && touch {m}/a/t && ls a"), "t\n", "", 0),
         (format!("echo b > b; ls {m}/b"), listed.as_str(), "", 0),
@@ -5106,6 +5107,9 @@ fn msys_drive_paths_name_drives_in_file_commands() {
         // The value of a `--name=value` option is a path too.
         (format!("mkdir n; echo o > o; cp --target-directory={m}/n o; cat n/o"), "o\n", "", 0),
         (format!("echo p > p; realpath -e {m}/p >/dev/null; echo $?"), "0\n", "", 0),
+        (format!("mkdir q; echo r > q/r; find {m}/q"), found.as_str(), "", 0),
+        (format!("echo s > s; find s -samefile {m}/s"), "s\n", "", 0),
+        (format!("echo t > t; find {m}/t -exec cat {{}} \\;"), "t\n", "", 0),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err, code)| (c.as_str(), *out, *err, *code)).collect();
     let bad = outcomes_differ(&d, &cases);
