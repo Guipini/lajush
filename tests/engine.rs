@@ -4537,17 +4537,20 @@ fn a_busy_command_ends_with_its_job() {
     let d = command_fixtures("busy");
     let reader = ">(cat > /dev/null; echo over > ended)";
     let look = "for i in $(seq 1000); do [ -s ended ] && break; sleep 0.02; done; cat ended; rm -f ended";
+    // @param command: a command to give zeros without an end. On Windows only lajush's own commands know `/dev/zero`, so `cat` reads it there.
+    let zeros = |command: &str| if cfg!(windows) { format!("cat /dev/zero | {command}") } else { format!("{command} < /dev/zero") };
+    let [tr, rg] = ["tr a b", "rg -a x -"].map(zeros);
     let busy = [
         "while :; do :; done",
         "f() { until false; do test a = b; done; }; f",
         "eval 'while true; do echo x; done'",
         "cat /dev/zero",
         "cut -c1 /dev/zero",
-        "tr a b < /dev/zero",
+        tr.as_str(),
         "sort /dev/zero",
         "grep x /dev/zero",
         "tail /dev/zero",
-        "rg x /dev/zero",
+        rg.as_str(),
         "rev /dev/zero",
         "gzip -c /dev/zero",
         "seq 1000000000000",
@@ -4565,7 +4568,7 @@ fn a_busy_command_ends_with_its_job() {
     let ended = |command: &str| format!("{{ {command}; }} > {reader} & sleep 0.1; kill %1; {look}");
     let scripts: Vec<String> = busy.iter().map(|command| ended(command)).collect();
     let mut rows: Vec<(&str, &str, &str, i32)> = scripts.iter().map(|script| (script.as_str(), "over\n", "", 0)).collect();
-    let unfinished = ["sed -i ':a; ba' new/a", "zip new/a.zip - < /dev/zero"];
+    let unfinished = ["sed -i ':a; ba' new/a", "zip new/a.zip - < <(cat /dev/zero)", "cat /dev/zero | zip new/a.zip -"];
     let left = unfinished.map(|command| format!("mkdir new; echo a > new/a; {}; ls -A new", ended(command)));
     rows.extend(left.iter().map(|script| (script.as_str(), "over\na\n", "", 0)));
     let bad = own_tools_differ(&d, &rows);

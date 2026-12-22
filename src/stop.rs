@@ -119,14 +119,18 @@ pub(crate) fn caught<T>(work: impl FnOnce() -> T) -> Option<T> {
     }
 }
 
-/// A file that [`check`]s whenever it is read or written.
+/// A file that [`check`]s whenever it is read or written, and at its end: a pipe also ends because its writer was told to stop, and what was read is not whole then.
 pub(crate) struct Watched<T>(pub(crate) T);
 
 impl<T: Read> Read for Watched<T> {
     /// @param buf: gets the bytes.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         check();
-        self.0.read(buf)
+        let read = self.0.read(buf);
+        if matches!(read, Ok(0)) {
+            check();
+        }
+        read
     }
 
     /// @param buf: gets the bytes, read straight into it.
@@ -136,6 +140,7 @@ impl<T: Read> Read for Watched<T> {
         loop {
             check();
             if (&mut self.0).take(STEP as u64).read_to_end(buf)? < STEP {
+                check();
                 return Ok(buf.len() - before);
             }
         }

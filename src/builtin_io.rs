@@ -32,12 +32,16 @@ pub(crate) enum Failure {
     Write(io::Error),
 }
 
-/// One read, retried when interrupted. A command told to stop does it here. @param from: the input. @param buf: gets the bytes.
+/// One read, retried when interrupted. A command told to stop does it here, also where its input ends for that. @param from: the input. @param buf: gets the bytes.
 pub(crate) fn read_some(from: &mut impl io::Read, buf: &mut [u8]) -> Result<usize, Failure> {
     crate::stop::check();
     loop {
         match from.read(buf) {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Ok(0) => {
+                crate::stop::check();
+                return Ok(0);
+            }
             r => return r.map_err(Failure::Read),
         }
     }
