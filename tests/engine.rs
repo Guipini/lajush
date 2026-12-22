@@ -461,6 +461,8 @@ fn dev_files_name_the_null_device_and_shell_descriptors() {
             ("grep x f.txt /dev/null", "f.txt:x\n"),
             ("sort /dev/null; uniq /dev/null; cut -c1 /dev/null; sed p /dev/null; awk 1 /dev/null; echo $?", "0\n"),
             ("echo hi | cat /dev/stdin", "hi\n"),
+            ("head -c 3 /dev/zero | od -An -tx1", " 00 00 00\n"),
+            ("head -c 70000 /dev/urandom | wc -c; head -c 9 /dev/random | wc -c", "70000\n9\n"),
             ("echo hi | cat - /dev/stdin", "hi\n"),
             ("echo hi | head -1 /dev/stdin; echo hi | tail -1 /dev/stdin", "hi\nhi\n"),
             ("echo hi | wc -l /dev/stdin", "1 /dev/stdin\n"),

@@ -21,6 +21,8 @@ published version.
   list, as it already was for claude-code: by a rule in
   `~/.gemini/policies/lajush.toml`, and by `tools.disabled`. In Qwen Code each model
   request is 5 KB smaller for it (40,663 to 35,521 bytes).
+- `/dev/zero`, `/dev/random` and `/dev/urandom` work on Windows for the
+  commands that run inside lajush, such as `head -c 32 /dev/urandom | xxd -p`.
 - The built-in `jq` and `yq` run on lajush's own jq, written for it, in
   place of the jaq crates. It answers as jq 1.7.1 does, to the byte, with
   the same messages and exit statuses: every CI run replays 557 answers

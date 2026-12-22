@@ -126,6 +126,7 @@ async fn build<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Opti
     let from: Box<dyn std::io::Read + Send> = match (from, &o.file) {
         (Ok(file), _) => Box::new(file),
         (Err(_), None) => Box::new(std::io::empty()),
+        (Err(_), Some(name)) if context.shell.absolute_path(name).is_dir() => Box::new(std::io::empty()),
         (Err(e), Some(name)) => {
             let _ = writeln!(err, "xargs: Cannot open input file '{name}': {}", os_error_text(&e));
             return FAILED;
