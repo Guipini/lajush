@@ -453,6 +453,23 @@ fn background_work_ends_with_the_run() {
     assert!(out.elapsed < Duration::from_secs(10), "{:?}", out.elapsed);
 }
 
+/// A program that detached itself (its parent gone, a session of its own) ends with a single-process run too, before its next step.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_detached_program_ends_with_a_single_process_run() {
+    let dir = std::env::temp_dir().join(format!("lajush_parity_detached_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for _ in 0..10 {
+        let command =
+            "setsid -f sh -c 'sleep 1; echo > late' >/dev/null 2>&1; (sh -c 'sleep 1; echo > late' >/dev/null 2>&1 &); echo started";
+        let out = run_backend(true, &["--cwd", dir.to_str().unwrap(), command], None, &[]);
+        assert_eq!((out.code, text(&out.stdout)), (Some(0), "started\n".into()), "{}", text(&out.stderr));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!dir.join("late").exists(), "a detached program went on");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Ending a timed-out command's program must not send its shell on to the next step, on either backend.
 #[test]
 fn a_timed_out_command_runs_no_next_step() {
