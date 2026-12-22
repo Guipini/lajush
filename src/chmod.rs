@@ -1,14 +1,10 @@
-//! `chmod` and `chown`, as far as Windows has a meaning for them. Windows
-//! files have no Unix modes or owners: `chmod` makes a file read-only when
-//! the mode leaves its owner no write permission (`444`, `a-w`, `u-w`) and
-//! writable when the mode gives it (`644`, `u+w`); other changes (`+x`) are
-//! accepted with nothing to do, as Git Bash accepts them. `chown` checks its
-//! files and changes nothing. Operands, `-R`, `-f` and messages are GNU's.
+//! `chmod` and `chown` for Windows, whose files have a read-only attribute but no Unix modes or owners.
+//! The operands, `-R`, `-f` and the messages are GNU's; see `docs/file-tools.md`.
 
 use std::io::Write;
 use std::path::Path;
 
-use crate::tool::{Io, tool};
+use crate::tool::{Io, tool, unknown_option};
 
 tool!(Chmod, "chmod", "change file modes (read-only on Windows)", run_chmod);
 tool!(Chown, "chown", "change file owners (nothing to change on Windows)", run_chown);
@@ -22,6 +18,7 @@ enum Owner {
 }
 
 /// Reads `mode` as chmod does; `None` if it is not a mode.
+/// @param mode: the mode operand.
 fn mode_effect(mode: &str) -> Option<Owner> {
     if !mode.is_empty() && mode.len() <= 4 && mode.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
         let bits = u32::from_str_radix(mode, 8).ok()?;
@@ -59,6 +56,8 @@ fn mode_effect(mode: &str) -> Option<Owner> {
     Some(effect)
 }
 
+/// Sets or clears the read-only attribute as `effect` says.
+/// @param path: the file. @param effect: what the mode does to the owner's write bit.
 fn set_writable(path: &Path, effect: Owner) -> std::io::Result<()> {
     if effect == Owner::Keep {
         return Ok(());
@@ -70,6 +69,7 @@ fn set_writable(path: &Path, effect: Owner) -> std::io::Result<()> {
 }
 
 /// `path` and, with `recursive`, everything under it, in order.
+/// @param path: where to begin. @param recursive: whether to enter folders. @param f: called with each.
 fn each(path: &Path, recursive: bool, f: &mut dyn FnMut(&Path) -> Result<(), ()>) -> Result<(), ()> {
     let mut result = f(path);
     if recursive && path.is_dir() {
@@ -85,6 +85,7 @@ fn each(path: &Path, recursive: bool, f: &mut dyn FnMut(&Path) -> Result<(), ()>
 }
 
 /// The options and operands of chmod/chown: (recursive, quiet, operands).
+/// @param args: the command line.
 fn split(args: &[&str]) -> Result<(bool, bool, Vec<String>), String> {
     let (mut recursive, mut quiet, mut operands, mut options) = (false, false, Vec::new(), true);
     for &a in args {
@@ -93,23 +94,26 @@ fn split(args: &[&str]) -> Result<(bool, bool, Vec<String>), String> {
             "-R" | "--recursive" if options => recursive = true,
             "-f" | "--silent" | "--quiet" if options => quiet = true,
             "-v" | "-c" | "--verbose" | "--changes" if options => {}
-            // `-w`, `-x`, `-rwx`: a mode, as GNU reads it.
             _ if options && a.len() > 1 && a.strip_prefix('-').is_some_and(|m| m.chars().all(|c| "rwxXst".contains(c))) => {
                 operands.push(a.to_owned());
             }
-            _ if options && a.starts_with('-') && a.len() > 1 => return Err(format!("invalid option -- '{}'", &a[1..])),
+            _ if options && a.starts_with('-') && a.len() > 1 => return Err(unknown_option(a, "Rfvc")),
             _ => operands.push(a.to_owned()),
         }
     }
     Ok((recursive, quiet, operands))
 }
 
+/// Reports a usage error; returns its status.
+/// @param io: the command's streams. @param tool: the name it runs by. @param message: what is wrong.
 fn usage(io: &mut Io, tool: &str, message: &str) -> u8 {
     io.complain(tool, message);
     let _ = writeln!(io.err, "Try '{tool} --help' for more information.");
     1
 }
 
+/// Runs chmod or chown; returns the status.
+/// @param io: the command's streams. @param args: the command line. @param tool: the name it runs by.
 fn run(io: &mut Io, args: &[&str], tool: &str) -> u8 {
     let (recursive, quiet, operands) = match split(args) {
         Ok(s) => s,
@@ -141,6 +145,7 @@ fn run(io: &mut Io, args: &[&str], tool: &str) -> u8 {
         }
         let mut errors = Vec::new();
         let done = each(&path, recursive, &mut |p| {
+            // @param e: why it failed.
             let why = |e: std::io::Error| format!("changing permissions of '{}': {}", p.display(), crate::builtin_io::os_error_text(&e));
             set_writable(p, effect).map_err(|e| errors.push(why(e)))
         });
@@ -156,10 +161,14 @@ fn run(io: &mut Io, args: &[&str], tool: &str) -> u8 {
     status
 }
 
+/// Runs `chmod`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run_chmod(io: &mut Io, args: &[&str]) -> u8 {
     run(io, args, "chmod")
 }
 
+/// Runs `chown`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run_chown(io: &mut Io, args: &[&str]) -> u8 {
     run(io, args, "chown")
 }

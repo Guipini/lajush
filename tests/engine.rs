@@ -3743,7 +3743,7 @@ fn grep_reports_errors_as_gnu_grep_does() {
     }
     // Not supported yet: named, before any output, status 2.
     for (script, named) in [("grep -P x a.txt", "-P"), ("grep --foo x a.txt", "'--foo'")] {
-        let o = lajush_in(&d, &["run", script]);
+        let o = lajush_in(&d, &["run", &format!("{OWN_TOOLS}{script}")]);
         assert_eq!((o.code, o.stdout.as_str()), (Some(2), ""), "{script}: stderr {}", o.stderr);
         assert!(o.stderr.starts_with("grep: ") && o.stderr.contains(named), "{script}: {:?}", o.stderr);
     }
@@ -4086,9 +4086,13 @@ fn oracle_version(tool: &str) -> &'static str {
         "awk" => "GNU Awk 5.4.2",
         "grep" => "(GNU grep) 3.12",
         "jq" => "jq-1.7.1",
+        "patch" => "GNU patch 2.8.1",
         _ => "(GNU coreutils) 9.12",
     }
 }
+
+/// Hides the system's programs, which on Linux some built-ins leave their command line to.
+const OWN_TOOLS: &str = "PATH=/nowhere; ";
 
 /// GNU quotes some names with U+2018 and U+2019 in UTF-8 locales; lajush
 /// always uses `'`. The one difference the goldens are allowed.
@@ -4132,11 +4136,17 @@ fn oracle_goldens_match() {
         let dir = fresh_dir(&format!("oracle_{tool}"));
         copy_tree(&root.join("fixtures"), &dir);
         for case in cases {
-            let cmd = case["cmd"].as_str().unwrap();
+            let mut cmd = case["cmd"].as_str().unwrap().to_owned();
+            if tool == "patch" {
+                if cfg!(windows) && [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)) {
+                    continue;
+                }
+                cmd.insert_str(0, OWN_TOOLS);
+            }
             let want_out = ascii_quotes(case["stdout"].as_str().unwrap());
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
-            let got = lajush_raw(&dir, &["run", cmd], &[("TZ", "UTC")], None);
+            let got = lajush_raw(&dir, &["run", &cmd], &[("TZ", "UTC")], None);
             if (got.code, got.stdout.as_slice(), got.stderr.as_slice()) != (want_code, want_out.as_bytes(), want_err.as_bytes()) {
                 failures.push(format!(
                     "{tool}: {cmd}\n  gnu    {want_out:?} {want_err:?} [{want_code:?}]\n  lajush {:?} {:?} [{:?}]",
@@ -4420,7 +4430,7 @@ fn patch_answers_as_gnu_does() {
         ),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), out.as_str(), "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -4459,7 +4469,7 @@ fn unzip_answers_as_info_zip_does() {
     );
     let extracted = "Archive:  t.zip\n  inflating: out/sub/big.txt         \n  inflating: out/a.txt               \nhello zip\n200\n";
     let replace = "replace sub/big.txt? [y]es, [n]o, [A]ll, [N]one, [r]ename:  NULL\n(EOF or read error, treating as \"[N]one\" ...)\n";
-    let bad = outcomes_differ_with(
+    let bad = own_tools_differ_with(
         &d,
         archive,
         &[
@@ -4949,7 +4959,7 @@ fn egrep_gzip_and_dos2unix_answer_as_git_bash_does() {
         ("printf 'a\\r\\n' > w.txt; dos2unix -q w.txt; echo $?", "0\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 11 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5024,10 +5034,12 @@ fn pgrep_and_pkill_find_processes_by_name() {
 fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
     let d = command_fixtures("tar");
     let tree = "mkdir -p d/s && printf 'a\\n' > d/a.txt && printf 'b\\n' > d/s/b.txt";
+    let chmod = [
+        ("printf 'x\\n' > f; chmod +x f; echo $?; chmod 644 f; echo $?; chmod -R u+w .; echo $?", "0\n0\n0\n", "", 0),
+        ("chmod +x nothere 2>&1; echo $?", "chmod: cannot access 'nothere': No such file or directory\n1\n", "", 0),
+    ];
+    let usage = [("chmod 2>&1; echo $?", "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n", "", 0)];
     let rows: Vec<(String, &str)> = vec![
-        ("printf 'x\\n' > f; chmod +x f; echo $?; chmod 644 f; echo $?; chmod -R u+w .; echo $?".to_owned(), "0\n0\n0\n"),
-        ("chmod 2>&1; echo $?".to_owned(), "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n"),
-        ("chmod +x nothere 2>&1; echo $?".to_owned(), "chmod: cannot access 'nothere': No such file or directory\n1\n"),
         (format!("{tree} && tar -cf t.tar d && tar -tf t.tar"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\n"),
         (format!("{tree} && tar -czf t.tgz d && rm -r d && tar -xzvf t.tgz && cat d/s/b.txt"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\nb\n"),
         (
@@ -5061,7 +5073,11 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
         ("printf 'caf\\xc3\\xa9\\n' | iconv -f utf-8 -t ascii 2>&1; echo $?".to_owned(), "caf\niconv: (stdin):1:3: cannot convert\n1\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let mut bad = own_tools_differ(&d, &cases);
+    bad.extend(outcomes_differ(&d, &chmod));
+    if cfg!(windows) {
+        bad.extend(outcomes_differ(&d, &usage));
+    }
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5073,8 +5089,8 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
 #[test]
 fn unzip_reads_what_windows_tar_wrote() {
     let d = command_fixtures("unzip_bsdtar");
-    let t = "echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQUAAgACABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba0vkAgBQSwcIB6Hq3QQAAAACAAAAUEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAAEACAAZC9zL3V4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrUEsDBBQACAAIAG5ui10AAAAAAAAAAAAAAAAJACAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQNAAdgjxtrYI8ba2CPG2tLSuICAFBLBwhnJgwDBQAAAAMAAABQSwECFAMUAAAAAABubotdAAAAAAAAAAAAAAAAAgAYAAAAAAAAAAAA/0EAAAAAZC91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECFAMUAAgACABubotdB6Hq3QQAAAACAAAABwAYAAAAAAAAAAAAtoFAAAAAZC9hLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAAEABgAAAAAAAAAAAD/QZkAAABkL3MvdXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAIAAgAbm6LXWcmDAMFAAAAAwAAAAkAGAAAAAAAAAAAALaB2wAAAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLBQYAAAAABAAEAC4BAAA3AQAAAAA= | base64 -d > t.zip; ";
-    let s = "echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba2EKUEsHCAeh6t0CAAAAAgAAAFBLAwQUAAAAAABubotdAAAAAAAAAAAAAAAABAAgAGQvcy91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAACQAgAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrYmIKUEsHCGcmDAMDAAAAAwAAAFBLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAACABgAAAAAAAAAAAD/QQAAAABkL3V4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIKAwoACAAAAG5ui10HoerdAgAAAAIAAAAHABgAAAAAAAAAAAC2gUAAAABkL2EudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAAAAAAbm6LXQAAAAAAAAAAAAAAAAQAGAAAAAAAAAAAAP9BlwAAAGQvcy91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECCgMKAAgAAABubotdZyYMAwMAAAADAAAACQAYAAAAAAAAAAAAtoHZAAAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsFBgAAAAAEAAQALgEAADMBAAAAAA== | base64 -d > s.zip; ";
+    let t = "export TZ=UTC-8; echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQUAAgACABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba0vkAgBQSwcIB6Hq3QQAAAACAAAAUEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAAEACAAZC9zL3V4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrUEsDBBQACAAIAG5ui10AAAAAAAAAAAAAAAAJACAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQNAAdgjxtrYI8ba2CPG2tLSuICAFBLBwhnJgwDBQAAAAMAAABQSwECFAMUAAAAAABubotdAAAAAAAAAAAAAAAAAgAYAAAAAAAAAAAA/0EAAAAAZC91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECFAMUAAgACABubotdB6Hq3QQAAAACAAAABwAYAAAAAAAAAAAAtoFAAAAAZC9hLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAAEABgAAAAAAAAAAAD/QZkAAABkL3MvdXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAIAAgAbm6LXWcmDAMFAAAAAwAAAAkAGAAAAAAAAAAAALaB2wAAAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLBQYAAAAABAAEAC4BAAA3AQAAAAA= | base64 -d > t.zip; ";
+    let s = "export TZ=UTC-8; echo UEsDBBQAAAAAAG5ui10AAAAAAAAAAAAAAAACACAAZC91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAABwAgAGQvYS50eHR1eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba2EKUEsHCAeh6t0CAAAAAgAAAFBLAwQUAAAAAABubotdAAAAAAAAAAAAAAAABAAgAGQvcy91eAsAAQQAAAAABAAAAABVVA0AB2CPG2tgjxtrYI8ba1BLAwQKAAgAAABubotdAAAAAAAAAAAAAAAACQAgAGQvcy9iLnR4dHV4CwABBAAAAAAEAAAAAFVUDQAHYI8ba2CPG2tgjxtrYmIKUEsHCGcmDAMDAAAAAwAAAFBLAQIUAxQAAAAAAG5ui10AAAAAAAAAAAAAAAACABgAAAAAAAAAAAD/QQAAAABkL3V4CwABBAAAAAAEAAAAAFVUBQABYI8ba1BLAQIKAwoACAAAAG5ui10HoerdAgAAAAIAAAAHABgAAAAAAAAAAAC2gUAAAABkL2EudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsBAhQDFAAAAAAAbm6LXQAAAAAAAAAAAAAAAAQAGAAAAAAAAAAAAP9BlwAAAGQvcy91eAsAAQQAAAAABAAAAABVVAUAAWCPG2tQSwECCgMKAAgAAABubotdZyYMAwMAAAADAAAACQAYAAAAAAAAAAAAtoHZAAAAZC9zL2IudHh0dXgLAAEEAAAAAAQAAAAAVVQFAAFgjxtrUEsFBgAAAAAEAAQALgEAADMBAAAAAA== | base64 -d > s.zip; ";
     let entries = "        0  2026-12-11 13:51   d/\n        2  2026-12-11 13:51   d/a.txt\n        0  2026-12-11 13:51   d/s/\n        3  2026-12-11 13:51   d/s/b.txt\n";
     let head = "Archive:  t.zip\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n";
     let list = format!("{head}{entries}---------                     -------\n        5                     4 files\n");
@@ -5107,7 +5123,7 @@ fn unzip_reads_what_windows_tar_wrote() {
         ("printf PK > bad.zip; unzip bad.zip 2>&1; echo $?".to_owned(), bad.to_owned()),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), out.as_str(), "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 13 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5129,7 +5145,7 @@ fn zip_writes_what_unzip_reads() {
         (format!("{tree}zip -q z.zip nothere 2> /dev/null; echo $?"), "12\n"),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 4 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5155,7 +5171,7 @@ fn xz_bzip2_and_tar_read_what_git_bash_wrote() {
     ];
     let wants = ["hello xz\n", "hello bz\n", "61\n122\n127\nlong\n", "61\n122\n127\nlong\n", "small\n", "small\n"];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().zip(wants).map(|(c, want)| (c.as_str(), want, "", 0)).collect();
-    let bad = outcomes_differ(&d, &cases);
+    let bad = own_tools_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of 6 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5166,7 +5182,7 @@ fn tar_keeps_members_inside_the_folder() {
     let d = command_fixtures("tar_climb");
     let climbs = "H4sIAAAAAAAAA+3OMQrCQBSE4Vd7ij1BmJfdvNTewyZgk0KFzQo5vhpvIEQt/q8ZmGam606r7UxPUYoppDG2dMm3/q03H7IiRi8xmNz7nC1p72Mv96VNNSU7ni/zdV5andqtfmP4P6yHXz8AAAAAAAAAAAAAAAAAAHziAUKP0UAAKAAA";
     let row = format!("echo {climbs} | base64 -d > e.tgz && mkdir -p w/o && cd w && tar -xzf ../e.tgz -C o >/dev/null 2>&1; ls -A");
-    let bad = outcomes_differ(&d, &[(row.as_str(), "o\n", "", 0)]);
+    let bad = own_tools_differ(&d, &[(row.as_str(), "o\n", "", 0)]);
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
 
@@ -5179,6 +5195,20 @@ fn command_fixtures(name: &str) -> TempDir {
 /// stdout, stderr or status differ from the expected ones.
 fn outcomes_differ(dir: &Path, cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
     outcomes_differ_with(dir, |_| {}, cases)
+}
+
+/// As [`outcomes_differ`], with lajush's own tools alone.
+/// @param dir: the folder to run in. @param cases: the rows.
+fn own_tools_differ(dir: &Path, cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
+    own_tools_differ_with(dir, |_| {}, cases)
+}
+
+/// As [`outcomes_differ_with`], with lajush's own tools alone.
+/// @param dir: the folder to run in. @param extra: adds files for each row. @param cases: the rows.
+fn own_tools_differ_with(dir: &Path, extra: impl Fn(&Path), cases: &[(&str, &str, &str, i32)]) -> Vec<String> {
+    let own: Vec<String> = cases.iter().map(|(script, ..)| format!("{OWN_TOOLS}{script}")).collect();
+    let own: Vec<_> = own.iter().zip(cases).map(|(script, (_, out, err, code))| (script.as_str(), *out, *err, *code)).collect();
+    outcomes_differ_with(dir, extra, &own)
 }
 
 /// As [`outcomes_differ`], with `extra` adding files after the fixtures are
@@ -5194,6 +5224,248 @@ fn outcomes_differ_with(dir: &Path, extra: impl Fn(&Path), cases: &[(&str, &str,
             (got != (Some(code), out, err)).then(|| format!("{script}\n  want: {:?}\n  got:  {got:?}", (code, out, err)))
         })
         .collect()
+}
+
+/// The rights of everything below a folder.
+/// @param dir: the folder.
+#[cfg(unix)]
+fn rights_below(dir: &Path) -> Rights {
+    use std::os::unix::fs::MetadataExt;
+    let mut found = Rights::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = path.symlink_metadata().unwrap();
+            if meta.is_dir() {
+                folders.push(path.clone());
+            }
+            found.insert(path.strip_prefix(dir).unwrap().to_owned(), (meta.mode(), meta.mtime(), std::fs::read_link(&path).ok()));
+        }
+    }
+    found
+}
+
+/// Makes files, folders and links in `d`, each with its own mode and time.
+/// @param dir: where to make them.
+#[cfg(unix)]
+fn tree_with_rights(dir: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let root = dir.join("d");
+    // @param seconds: since 1970.
+    let at = |seconds: u64| std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+    std::fs::create_dir_all(root.join("s/shut")).unwrap();
+    for (name, mode, time) in [
+        ("run.sh", 0o755, 1_600_000_000),
+        ("s/secret", 0o600, 1_600_086_402),
+        ("s/read only", 0o444, 1_600_172_804),
+        ("s/shut/f", 0o640, 1),
+    ] {
+        let path = root.join(name);
+        std::fs::write(&path, "x\n").unwrap();
+        std::fs::File::open(&path).unwrap().set_modified(at(time)).unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+    std::os::unix::fs::symlink("run.sh", root.join("link")).unwrap();
+    std::os::unix::fs::symlink("nowhere/at all", root.join("s/broken")).unwrap();
+    for (name, mode, time) in [("s/shut", 0o700, 1_500_000_000), ("s", 0o750, 1_500_003_600), ("", 0o755, 1_500_007_200)] {
+        std::fs::set_permissions(root.join(name), PermissionsExt::from_mode(mode)).unwrap();
+        std::fs::File::open(root.join(name)).unwrap().set_modified(at(time)).unwrap();
+    }
+}
+
+/// The mode, time and link target of everything below a folder, by name.
+#[cfg(unix)]
+type Rights = std::collections::BTreeMap<PathBuf, (u32, i64, Option<PathBuf>)>;
+
+/// What lajush's own `tar`, `zip` and `unzip` pack and unpack has the modes, times and links it had;
+/// Info-ZIP's format has no time for a link.
+#[cfg(unix)]
+#[test]
+fn own_archives_keep_modes_times_and_links() {
+    let dir = fresh_dir("own_rights");
+    tree_with_rights(&dir);
+    let want = rights_below(&dir.join("d"));
+    for (n, pack) in [
+        "tar -cf t.tar d && tar -xpf t.tar -C",
+        "tar -czf t.tgz d && tar -xpzf t.tgz -C",
+        "tar -cJf t.txz d && tar -xpf t.txz -C",
+        "zip -qry t.zip d && unzip -q t.zip -d",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}mkdir out{n} && {pack} out{n}")]);
+        assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "", ""), "{pack}");
+        let mut got = rights_below(&dir.join(format!("out{n}/d")));
+        if pack.starts_with("zip") {
+            got.iter_mut().filter(|(_, rights)| rights.2.is_some()).for_each(|(name, rights)| rights.1 = want[name].1);
+        }
+        assert_eq!(got, want, "{pack}");
+    }
+}
+
+/// What lajush's own tools write anew keeps its mode, and after `gzip` and the like its time.
+#[cfg(unix)]
+#[test]
+fn own_tools_keep_the_mode_of_what_they_rewrite() {
+    let dir = fresh_dir("own_rewrites");
+    tree_with_rights(&dir);
+    let want = rights_below(&dir.join("d"));
+    // @param command: runs in `d`. @returns the rights there after it.
+    let after = |command: &str| {
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cd d && {command}")]);
+        assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "", ""), "{command}");
+        rights_below(&dir.join("d"))
+    };
+    let (run, secret) = (Path::new("run.sh"), Path::new("s/secret"));
+    for tool in ["gzip", "xz", "bzip2"] {
+        let got = after(&format!("{tool} run.sh s/secret && {tool} -d run.sh.* s/secret.*"));
+        assert_eq!((&got[run], &got[secret]), (&want[run], &want[secret]), "{tool}");
+    }
+    let diff = r"printf -- '--- run.sh\n+++ run.sh\n@@ -1 +1 @@\n-x\n+z\n' | patch -s -p0";
+    for command in [diff, "sed -i s/z/y/ run.sh", "dos2unix -q run.sh"] {
+        assert_eq!(after(command)[run].0, 0o100_755, "{command}");
+    }
+}
+
+/// On Linux `chmod` is the system's: v0.0.10 answered 0 there and changed nothing.
+#[cfg(unix)]
+#[test]
+fn chmod_changes_modes() {
+    let dir = fresh_dir("chmod_modes");
+    let o = lajush_in(&dir, &["run", "umask 022; echo x > f; for m in +x 600 u+s,go=rX a-w; do chmod $m f; stat -c %a f; done"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "755\n600\n4644\n4444\n", ""));
+}
+
+/// A command line that a built-in does not know, or that needs all of the real program, goes as it
+/// stands to the one `PATH` names; where there is none, the built-in answers.
+#[cfg(unix)]
+#[test]
+fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
+    let dir = fresh_dir("handed_over");
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let program = "#!/bin/sh\nprintf '%s:' \"${0##*/}\"; printf ' <%s>' \"$@\"; echo; cat; echo oops >&2; exit 7\n";
+    for tool in ["cmp", "tar", "zip"] {
+        std::fs::write(bin.join(tool), program).unwrap();
+        std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(dir.join("a"), "a\n").unwrap();
+    // @param command: runs with those programs first in `PATH`.
+    let handed = |command: &str| {
+        let o = lajush_in(&dir, &["run", &format!("PATH={}:/usr/bin:/bin; {command}", bin.display())]);
+        (o.code.unwrap(), o.stdout, o.stderr)
+    };
+    // @param code: the status. @param out: standard output. @param err: standard error.
+    let expected = |code: i32, out: &str, err: &str| (code, out.to_owned(), err.to_owned());
+    assert_eq!(handed("echo in | cmp --frob 'a b' ''"), expected(7, "cmp: <--frob> <a b> <>\nin\n", "oops\n"));
+    assert_eq!(handed("cmp a a"), expected(0, "", ""));
+    assert_eq!(handed("tar cf x.tar a < /dev/null"), expected(7, "tar: <cf> <x.tar> <a>\n", "oops\n"));
+    assert_eq!(handed("x=$(echo in | zip -9 z a 2> /dev/null); echo \"$x $?\""), expected(0, "zip: <-9> <z> <a>\nin 7\n", ""));
+    let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cmp --frob a a; echo $?")]);
+    assert!(o.stdout == "2\n" && o.stderr.contains("--frob"), "{} {}", o.stdout, o.stderr);
+}
+
+/// A pipe, a device and a link are named by `file`, `stat` and `ls`, and not read.
+#[cfg(unix)]
+#[test]
+fn special_files_are_named_and_not_read() {
+    let dir = fresh_dir("special_files");
+    let script = "mkfifo p; ln -s p l; file p l /dev/null; stat -c '%F %t,%T' p l /dev/null; ls -l p /dev/null | cut -c1; chmod 4755 .; stat -c %A .";
+    let o = lajush_in(&dir, &["run", script]);
+    let want = concat!(
+        "p:         fifo (named pipe)\nl:         symbolic link to p\n/dev/null: character special (1/3)\n",
+        "fifo 0,0\nsymbolic link 0,0\ncharacter special file 1,3\nc\np\ndrwsr-xr-x\n"
+    );
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), want, ""));
+}
+
+/// A patch cannot write outside its folder by first planting a link where `patch` is about to write; 2.8.1 refuses the same.
+#[cfg(unix)]
+#[test]
+fn patch_writes_nothing_through_a_link_it_planted() {
+    // @param name: the link. @param to: what it names.
+    let link = |name: &str, to: &str| {
+        format!(
+            "diff --git a/{name} b/{name}\nnew file mode 120000\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{to}\n\\ No newline at end of file\n"
+        )
+    };
+    let git = "diff --git a/a b/a\nindex 1..2 100644\n";
+    // @param old: the line that is there, or not.
+    let hunk = |old: &str| format!("--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n one\n-{old}\n+evil\n");
+    let (fits, fails) = (hunk("two"), hunk("2"));
+    for (n, (options, patch)) in [
+        ("", format!("{}{fails}", link("a.rej", "../v"))),
+        ("", format!("{}{git}{fails}", link("a.rej", "../v"))),
+        ("", format!("{}{fails}", link("a.orig", "../v"))),
+        ("", format!("{}{git}{fails}", link("a.orig", "../new"))),
+        ("-b", format!("{}{fits}", link("a.orig", "../v"))),
+        ("-b", format!("{}--- /dev/null\n+++ b/n\n@@ -0,0 +1 @@\n+evil\n", link("n.orig", "../v"))),
+        ("-r x", format!("{}{fails}", link("x", "../v"))),
+        ("-o x", format!("{}{fits}", link("x", "../v"))),
+        ("-r d/rej", format!("{}{fails}", link("d", ".."))),
+        ("", format!("{}--- /dev/null\n+++ b/d/new\n@@ -0,0 +1 @@\n+evil\n", link("d", ".."))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = fresh_dir(&format!("planted_link_{n}"));
+        std::fs::create_dir(dir.join("in")).unwrap();
+        std::fs::write(dir.join("in/a"), "one\ntwo\n").unwrap();
+        std::fs::write(dir.join("v"), "safe\n").unwrap();
+        std::fs::write(dir.join("p"), &patch).unwrap();
+        let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cd in && patch -p1 {options} -i ../p")]);
+        let mut names: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["in", "p", "v"], "{options} {patch}\n{}{}", o.stdout, o.stderr);
+        assert_eq!(std::fs::read_to_string(dir.join("v")).unwrap(), "safe\n", "{options} {patch}\n{}{}", o.stdout, o.stderr);
+    }
+}
+
+/// A series that removes a file and makes it again leaves the new file, where GNU patch 2.8.1 reports a failed hunk and leaves none.
+#[test]
+fn patch_makes_a_file_again_that_it_removed() {
+    let dir = fresh_dir("patch_again");
+    std::fs::write(dir.join("a"), "one\n").unwrap();
+    std::fs::write(dir.join("p"), "--- a\n+++ /dev/null\n@@ -1 +0,0 @@\n-one\n--- /dev/null\n+++ a\n@@ -0,0 +1 @@\n+two\n").unwrap();
+    let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}patch -p0 -b -i p; cat a a.orig")]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "patching file a\npatching file a\ntwo\none\n", ""));
+}
+
+/// The times that the archive tools and `stat` show are in the zone `TZ` names in the shell.
+#[test]
+fn times_are_shown_in_the_zone_of_the_shell() {
+    let dir = fresh_dir("shell_zone");
+    std::fs::File::create(dir.join("f")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+    for (zone, day, time) in [
+        ("UTC", "13", "12:26"),
+        ("UTC-8", "13", "20:26"),
+        ("EST5EDT", "13", "08:26"),
+        ("XST5XDT", "13", "08:26"),
+        ("UTC-12", "14", "00:26"),
+        ("", "13", "12:26"),
+    ] {
+        let script =
+            format!("{OWN_TOOLS}export TZ={zone}; tar -cf - f | tar -tvf -; zip -q - f > z; unzip -l z | grep ' f$'; stat -c %y f; rm z");
+        let o = lajush_in(&dir, &["run", &script]);
+        let got: Vec<bool> = o.stdout.lines().map(|line| line.contains(&format!("2020-09-{day} {time}"))).collect();
+        assert_eq!((got, o.stderr.as_str()), (vec![true; 3], ""), "TZ={zone}: {}", o.stdout);
+    }
+}
+
+/// An option that a command does not know is worded as getopt does: a long one whole, else its first unknown letter.
+#[test]
+fn unknown_options_are_worded_as_getopt_does() {
+    let dir = fresh_dir("unknown_options");
+    std::fs::write(dir.join("a"), "a\n").unwrap();
+    for tool in ["cmp", "column", "diff", "file", "iconv", "patch", "stat", "strings"] {
+        for (option, words) in [("--frob", "unrecognized option '--frob'"), ("-@", "invalid option -- '@'")] {
+            let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}{tool} {option} a a")]);
+            assert_eq!(o.stderr.lines().next(), Some(format!("{tool}: {words}").as_str()), "{tool} {option}");
+            assert!(o.code != Some(0) && o.stdout.is_empty(), "{tool} {option}");
+        }
+    }
 }
 
 /// `diff` answers as GNU's (Git Bash) does.

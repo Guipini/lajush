@@ -1977,6 +1977,11 @@ impl<'h> Editor<'h> {
             return Err(Exit::panic(format!("couldn't flush {}: {}", temp.display(), describe(&e))));
         }
         if let Ok(m) = std::fs::metadata(&target) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let _ = std::os::unix::fs::chown(&temp, Some(m.uid()), Some(m.gid()));
+            }
             let _ = std::fs::set_permissions(&temp, m.permissions());
         }
         let extension = self.o.in_place.clone().unwrap_or_default();

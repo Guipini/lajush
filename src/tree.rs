@@ -144,13 +144,13 @@ fn walk(o: &Options, out: &mut dyn Write, dir: &Path, shown: &str, lead: &str, d
     Ok(())
 }
 
+/// Runs `tree`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = match parse(args) {
         Ok(o) => o,
         Err(message) => {
-            io.complain("tree", &message);
-            let _ = writeln!(io.err, "{USAGE}");
-            return 2;
+            return io.refuse(2, &format!("tree: {message}\n{USAGE}"));
         }
     };
     if o.roots.is_empty() {

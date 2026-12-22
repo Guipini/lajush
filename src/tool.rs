@@ -4,7 +4,8 @@
 use std::io::{self, BufWriter, Read, Write};
 use std::path::PathBuf;
 
-use brush_core::commands::ExecutionContext;
+use brush_core::ExecutionResult;
+use brush_core::commands::{CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFiles;
 
@@ -26,6 +27,9 @@ pub(crate) struct Io<'a> {
     /// Makes a name absolute against the shell's folder.
     pub absolute: &'a dyn Fn(&str) -> PathBuf,
     env: &'a dyn Fn(&str) -> Option<String>,
+    system: &'a dyn Fn() -> Option<PathBuf>,
+    /// The system's program the command line was left to.
+    left_to: Option<PathBuf>,
     /// The variables a command started here would get.
     pub environment: &'a dyn Fn() -> Vec<(String, String)>,
 }
@@ -40,6 +44,27 @@ impl Io<'_> {
     /// included), if set.
     pub fn env(&self, name: &str) -> Option<String> {
         (self.env)(name)
+    }
+
+    /// The time zone the shell's `TZ` names, else the system's.
+    pub fn time_zone(&self) -> jiff::tz::TimeZone {
+        crate::ls::time_zone(self.env("TZ").as_deref())
+    }
+
+    /// Leaves the command line to the system's own program of this name, before anything is read or written.
+    /// @returns whether there is one: the built-in then returns at once, its status unused.
+    pub fn leave_to_system(&mut self) -> bool {
+        self.left_to = (self.system)();
+        self.left_to.is_some()
+    }
+
+    /// Ends a command line the built-in cannot take: left to the system's program, or refused with `status` after `message` and a newline.
+    /// @param status: the status. @param message: what to say.
+    pub fn refuse(&mut self, status: u8, message: &str) -> u8 {
+        if !self.leave_to_system() {
+            let _ = writeln!(self.err, "{message}");
+        }
+        status
     }
 
     /// @param name: an input operand: `-` is stdin, `/dev/…` a shell descriptor or the null device, anything else a file.
@@ -69,6 +94,19 @@ impl Io<'_> {
         std::mem::replace(&mut self.stdin, Box::new(io::empty()))
     }
 
+    /// An input operand opened as [`Io::open`] does, and standard output to copy it to.
+    /// @param name: the file, or `-`.
+    pub fn open_beside_out(&mut self, name: &str) -> io::Result<(Box<dyn Read + '_>, &mut dyn Write)> {
+        let from: Box<dyn Read + '_> = if name == "-" {
+            Box::new(&mut self.stdin)
+        } else if let Some(device) = (self.open_device)(name) {
+            device
+        } else {
+            Box::new(std::fs::File::open((self.absolute)(name))?)
+        };
+        Ok((from, &mut self.out))
+    }
+
     /// All of an input operand.
     pub fn read_all(&mut self, name: &str) -> io::Result<Vec<u8>> {
         let mut bytes = Vec::new();
@@ -93,12 +131,32 @@ impl Io<'_> {
     }
 }
 
-/// @param context: execution context. @param args: command arguments.
-/// @param run: command function; a closed pipe gives [`BROKEN_PIPE_STATUS`].
-pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[&str], run: fn(&mut Io, &[&str]) -> u8) -> u8 {
+/// Runs a built-in made of `run`, or the system's program it leaves its command line to.
+/// @param context: execution context; @param args: command arguments; @param run: the command's function.
+pub(crate) async fn run_builtin<SE: ShellExtensions>(
+    context: ExecutionContext<'_, SE>,
+    args: Vec<CommandArg>,
+    run: fn(&mut Io, &[&str]) -> u8,
+) -> Result<ExecutionResult, brush_core::Error> {
+    let texts = crate::builtin_io::arg_texts(&args);
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    match run_tool(&context, &texts, run) {
+        Ok(status) => Ok(ExecutionResult::new(status)),
+        Err(program) => crate::system::run(context, program, args).await,
+    }
+}
+
+/// The status of `run`, or the system's program it left the command line to.
+/// @param context: execution context; @param args: command arguments; @param run: command function; a closed pipe gives [`BROKEN_PIPE_STATUS`].
+fn run_tool<SE: ShellExtensions>(
+    context: &ExecutionContext<'_, SE>,
+    args: &[&str],
+    run: fn(&mut Io, &[&str]) -> u8,
+) -> Result<u8, PathBuf> {
     let open_device = |name: &str| -> Option<Box<dyn Read>> { device(context, name).map(|f| Box::new(f) as Box<dyn Read>) };
     let absolute = |name: &str| context.shell.absolute_path(name);
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
+    let system = || crate::system::program(context);
     let environment = || {
         let exported = context.shell.env().iter_exported();
         exported.map(|(name, variable)| (name.clone(), variable.value().to_cow_str(context.shell).into_owned())).collect()
@@ -117,16 +175,30 @@ pub(crate) fn run_tool<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, 
         open_device: &open_device,
         absolute: &absolute,
         env: &env,
+        system: &system,
+        left_to: None,
         environment: &environment,
     };
     let status = run(&mut io, args);
-    match io.out.flush() {
+    if let Some(program) = io.left_to.take() {
+        return Err(program);
+    }
+    Ok(match io.out.flush() {
         Ok(()) => status,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => BROKEN_PIPE_STATUS,
         Err(e) => {
             let _ = writeln!(io.err, "write error: {}", os_error_text(&e));
             1
         }
+    })
+}
+
+/// How getopt words the first thing it does not know in an argument.
+/// @param arg: the argument. @param known: the letters that may stand together before it.
+pub(crate) fn unknown_option(arg: &str, known: &str) -> String {
+    match arg.strip_prefix("--") {
+        Some(long) => format!("unrecognized option '--{long}'"),
+        None => format!("invalid option -- '{}'", arg[1..].chars().find(|c| !known.contains(*c)).unwrap_or('-')),
     }
 }
 
@@ -164,13 +236,13 @@ macro_rules! tool {
         impl<SE: brush_core::extensions::ShellExtensions> brush_core::builtins::Builtin<SE> for $name {
             type Error = brush_core::Error;
 
+            /// Runs the tool.
+            /// @param context: the running command.
             async fn execute(
                 self,
                 context: brush_core::commands::ExecutionContext<'_, SE>,
             ) -> Result<brush_core::ExecutionResult, Self::Error> {
-                let args = crate::builtin_io::arg_texts(&self.args);
-                let args: Vec<&str> = args.iter().map(String::as_str).collect();
-                Ok(brush_core::ExecutionResult::new(crate::tool::run_tool(&context, &args, $run)))
+                crate::tool::run_builtin(context, self.args, $run).await
             }
         }
     };

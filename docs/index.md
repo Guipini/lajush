@@ -11,6 +11,7 @@ Review date: 22 December 2026
 - Model Context Protocol reference: [MCP](mcp.md).
 - Agent client setup: [Agent clients](clients.md).
 - Built-in commands and compatibility gaps: [Commands](commands.md).
+- Archives, `patch`, file modes and small commands: [File tools](file-tools.md).
 - Standing in for Git Bash: [As `bash.exe`](bash-exe.md).
 - Configuration: [Configuration](configuration.md).
 - Architecture: [Architecture](architecture.md).

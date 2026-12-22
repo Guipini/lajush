@@ -68,9 +68,8 @@ pub fn is_bundled(name: &str) -> bool {
     !crate::SUBCOMMANDS.contains(&name) && registry().contains_key(name)
 }
 
-/// If the first of `args` (argv without argv\[0\]) names a bundled command and
-/// is not one of [`crate::SUBCOMMANDS`], runs it with `args` as its argv and
-/// returns its exit code; otherwise returns `None`.
+/// If the first of `args` (argv without argv\[0\]) names a bundled command and is not one of [`crate::SUBCOMMANDS`], runs it with `args` as its argv and returns its exit code; otherwise returns `None`.
+/// @param args: the process's arguments.
 pub fn dispatch(args: &[OsString]) -> Option<i32> {
     let name = args.first()?.to_str()?;
     if !is_bundled(name) {
@@ -82,7 +81,36 @@ pub fn dispatch(args: &[OsString]) -> Option<i32> {
     if name == "cp" && args.iter().any(|a| a.eq_ignore_ascii_case("NUL")) {
         return Some(quiet_broken_pipe(name, || cp_with_null(*func, args)));
     }
-    Some(quiet_broken_pipe(name, || func(args.to_vec())))
+    let mut args = args.to_vec();
+    if name == "touch" && touches_links_now(&args) {
+        args.push("--date=now".into());
+    }
+    Some(quiet_broken_pipe(name, || func(args)))
+}
+
+/// Whether these arguments of `touch` give links themselves the present time. uutils would write its mark for "now" there as if it were a time (in 1970).
+/// @param args: `touch`'s arguments.
+fn touches_links_now(args: &[OsString]) -> bool {
+    let mut links = false;
+    let mut value = false;
+    for arg in args.iter().skip(1).map(|a| a.to_string_lossy()).take_while(|a| a != "--") {
+        if std::mem::take(&mut value) {
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            if ["d", "r"].iter().any(|first| long.starts_with(first)) {
+                return false;
+            }
+            links |= long.starts_with("no-d");
+        } else if let Some(short) = arg.strip_prefix('-') {
+            if short.contains(['d', 'r', 't']) {
+                return false;
+            }
+            links |= short.contains('h');
+        }
+        value = arg == "--time";
+    }
+    links
 }
 
 /// Runs a bundled command as a GNU program runs when its reader goes away
@@ -331,6 +359,20 @@ mod tests {
         assert_eq!(given("cp", "/cd/x"), "/cd/x");
         assert_eq!(given("cp", "dir/f"), "dir/f");
         assert_eq!(given("cp", "-r"), "-r");
+    }
+
+    #[test]
+    fn a_link_touched_without_a_time_is_told_apart() {
+        // @param line: `touch`'s arguments.
+        let now = |line: &str| touches_links_now(&line.split(' ').map(OsString::from).collect::<Vec<_>>());
+        for line in
+            ["touch -h l", "touch -cmh l", "touch l --no-dereference", "touch --no-deref l", "touch -h --time atime l", "touch -h -- -d"]
+        {
+            assert!(now(line), "{line}");
+        }
+        for line in ["touch f", "touch -c f", "touch -hd 2020-01-01 l", "touch -h --date=now l", "touch -h --ref f l", "touch -- -h"] {
+            assert!(!now(line), "{line}");
+        }
     }
 
     #[test]

@@ -2273,6 +2273,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         }
     }
 
+    /// Evaluates a test on an entry.
+    /// @param t: the test. @param e: the entry.
     fn test(&mut self, t: &mut Test, e: &mut Entry) -> bool {
         match t {
             Test::True => true,
@@ -2329,8 +2331,17 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
                     e.meta().is_file() && e.meta().len() == 0
                 }
             }
+            #[cfg(unix)]
+            Test::Readable => crate::system::may(&e.fs, libc::R_OK),
+            #[cfg(unix)]
+            Test::Writable => crate::system::may(&e.fs, libc::W_OK),
+            #[cfg(unix)]
+            Test::Executable => crate::system::may(&e.fs, libc::X_OK),
+            #[cfg(windows)]
             Test::Readable => true,
+            #[cfg(windows)]
             Test::Writable => e.is_dir() || !e.meta().permissions().readonly(),
+            #[cfg(windows)]
             Test::Executable => e.is_dir() || ls::exec_extension(&rawbytes::encode(match_name(&e.path))),
             Test::Links(cmp, n) => e.stat(false).is_some_and(|s| cmp.holds(*n, s.nlink)),
             Test::Inum(cmp, n) => e.stat(false).is_some_and(|s| cmp.holds(*n, s.ino)),
@@ -2546,20 +2557,23 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
     }
 
     /// A `-ls` line, as GNU's `list_file` writes it.
+    /// @param e: the entry.
     fn ls_line(&mut self, e: &mut Entry) -> Vec<u8> {
         let mode = e.mode_string();
         let size = e.meta().len();
         let mtime = e.time(Which::Modify);
-        let (ino, blocks, nlink, owner, group) = match e.stat(true) {
+        let (ino, blocks, nlink, owner, group, device) = match e.stat(true) {
             Some(s) => (
                 s.ino,
                 s.blocks.div_ceil(2),
                 s.nlink,
                 s.owner.clone().unwrap_or_else(|| s.owner_id.to_string()),
                 s.group.clone().unwrap_or_else(|| s.group_id.to_string()),
+                s.device(),
             ),
-            None => (0, 0, 1, "?".into(), "?".into()),
+            None => (0, 0, 1, "?".into(), "?".into(), None),
         };
+        let size = device.map_or_else(|| size.to_string(), |(major, minor)| format!("{major:>3}, {minor:>3}"));
         let now = nanos(self.host.now);
         let six_months = 31_556_952 / 2 * NANOS;
         let recent = now - six_months < mtime && mtime <= now;

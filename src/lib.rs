@@ -9,6 +9,7 @@ pub mod bundled;
 pub mod cache;
 pub mod cat;
 pub(crate) mod cfmt;
+#[cfg(windows)]
 pub mod chmod;
 pub mod cli;
 pub mod cmp;
@@ -86,6 +87,7 @@ pub mod stamp;
 pub mod startup_trace;
 pub mod stat;
 pub mod strings;
+pub(crate) mod system;
 pub mod tail;
 pub mod tar;
 pub mod timeout;

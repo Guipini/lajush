@@ -1,0 +1,1402 @@
+{
+  "oracle": {
+    "version": "GNU patch 2.8.1",
+    "path": "/home/runner/work/_temp/gnu/patch-2.8.1/src/patch",
+    "locale": "C.UTF-8",
+    "commit": "356d97605fc403bce0eccb76e67089a787acb807"
+  },
+  "cases": [
+    {
+      "cmd": "printf '%s\\n' 'make() { rm -rf \"$1\"; mkdir -p \"$1/s\"; (cd \"$1\" && seq 20 > a && printf \"one\\ntwo\\nthree\\n\" > b && printf \"q\\n\" > s/c && printf x > nonl && printf \"one\\r\\ntwo\\r\\nthree\\r\\n\" > crlf && : > empty && printf \"l1\\n\" > plain); }' 't() { make w; make o; cd w || exit; [ -z \"$links\" ] || { ln -s .. out; ln -s s in; }; printf \"%b\" \"$2\" | patch $1 2>&1; echo \"status $?\"; { find .; cd ../o; find .; cd ../w; } | sort -u | while IFS= read -r f; do if [ ! -e \"$f\" ]; then echo \"$f gone\"; elif [ -L \"$f\" ]; then echo \"$f -> $(readlink \"$f\")\"; elif [ -d \"$f\" ]; then [ -d \"../o/$f\" ] || echo \"$f/\"; elif ! cmp -s \"$f\" \"../o/$f\"; then echo \"$f: $(tr \"\\n\" \"|\" < \"$f\")\"; fi; done; }' 'm() { umask 022; t \"$1\" \"$2\"; stat -c \"%a %n\" b plain n1 n2 z 2> /dev/null; }' 'l() { links=1; t \"$1\" \"$2\"; ls ..| grep -x \"out\\|new\\|z\"; }' > t.sh",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n 4\\n X\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 2.\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n X\\n 5\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 1.\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n X\\n Y\\n 6\\n-7\\n+seven\\n 8\\n 9\\n Z\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 2.\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n X\\n Y\\n Z\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,7 +4,7 @@| X| Y| Z|-7|+seven| 8| 9| 10|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -F3' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n X\\n Y\\n Z\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 3.\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -F0' '--- a/a\\n+++ b/a\\n@@ -4,7 +4,7 @@\\n X\\n 5\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,7 +4,7 @@| X| 5| 6|-7|+seven| 8| 9| 10|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -8,7 +8,7 @@\\n X\\n 5\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 1 (offset -4 lines).\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -9,7 +9,7 @@\\n 4\\n 5\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 (offset -5 lines).\nstatus 0\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -9,7 +9,7 @@\\n 4\\n 5\\n 6\\n-7\\n+seven\\n 8\\n 9\\n 10\\n@@ -13,4 +13,5 @@\\n 13\\n 14\\n+x\\n 15\\n 16\\n@@ -18 +20 @@\\n-99\\n+98\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 (offset -5 lines).\nHunk #3 FAILED at 19.\n1 out of 3 hunks FAILED -- saving rejects to file a.rej\nstatus 1\n./a: 1|2|3|4|5|6|seven|8|9|10|11|12|13|14|x|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -19 +21 @@|-99|+98|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@ fn x\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@ fn x| 4|-55|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --no-backup-if-mismatch' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@ fn x\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@ fn x| 4|-55|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -z .bak' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.bak: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -o out' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file out (read from a)\nstatus 0\n./out: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -o -' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file - (read from a)\n1\n2\n3\n4\n5a\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -N' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5a\\n+5\\n 6\\n'",
+      "stdout": "patching file a\nReversed (or previously applied) patch detected!  Skipping patch.\n1 out of 1 hunk ignored -- saving rejects to file a.rej\nstatus 1\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-5a|+5| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -t' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5a\\n+5\\n 6\\n'",
+      "stdout": "patching file a\nReversed (or previously applied) patch detected!  Assuming -R.\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5a\\n+5\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-5a|+5| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --dry-run' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "checking file a\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -s' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "status 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -s' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-55|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r -' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --dry-run' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "checking file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -1,3 +1,4 @@\\n+0\\n 1\\n 2\\n 3\\n@@ -18,3 +19,4 @@\\n 18\\n 19\\n 20\\n+21\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -5,3 +5,4 @@\\n+0\\n 1\\n 2\\n 3\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 1 (offset -4 lines).\nstatus 0\n./a: 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -l' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -l' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n   4\\n-5  \\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 4 with fuzz 1.\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5a\\n+5\\n 6\\n'",
+      "stdout": "patching file a\nReversed (or previously applied) patch detected!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored -- saving rejects to file a.rej\nstatus 1\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-5a|+5| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -1,3 +1,2 @@\\n 1\\n-2\\n 3\\n@@ -10,3 +9,4 @@\\n 10\\n 11\\n+new\\n 12\\n'",
+      "stdout": "patching file a\nHunk #2 succeeded at 9 with fuzz 1.\nstatus 0\n./a: 1|3|4|5|6|7|8|9|10|11|new|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -1,3 +1,2 @@\\n 1\\n-2\\n 3\\n@@ -8,3 +7,4 @@\\n 10\\n 11\\n+new\\n 12\\n@@ -14,2 +14,3 @@\\n 14\\n+q\\n 15\\n'",
+      "stdout": "patching file a\nHunk #2 succeeded at 9 with fuzz 1 (offset 2 lines).\nstatus 0\n./a: 1|3|4|5|6|7|8|9|10|11|new|12|13|14|q|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nmisordered hunks! output would be garbled\nHunk #2 FAILED at 4.\n1 out of 2 hunks FAILED -- saving rejects to file a.rej\nstatus 1\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-5|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -10,3 +10,3 @@\\n 10\\n-11\\n+11a\\n 12\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nmisordered hunks! output would be garbled\nHunk #2 FAILED at 4.\n1 out of 2 hunks FAILED -- saving rejects to file a.rej\nstatus 1\n./a: 1|2|3|4|5|6|7|8|9|10|11a|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-5|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -19,2 +19,3 @@\\n 19\\n 20\\n+21\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -15,2 +15,3 @@\\n 19\\n 20\\n+21\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 19 (offset 4 lines).\nstatus 0\n./a: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -15,2 +15,3 @@\\n 16\\n 17\\n+21\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 15 with fuzz 2.\nstatus 0\n./a: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|21|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -1,2 +1,3 @@\\n+0\\n 4\\n 5\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 1 with fuzz 2.\nstatus 0\n./a: 0|1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-55|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r rr' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-55\\n+5a\\n 6\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file rr\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./rr: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-55|+5a| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- /dev/null\\n+++ b/b\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "The next patch would create the file b,\nwhich already exists!  Applying it anyway.\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- /dev/null|+++ b|@@ -0,0 +1 @@|+hi|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- /dev/null\\n+++ b/new/deep/f\\n@@ -0,0 +1,2 @@\\n+hi\\n+x\\n'",
+      "stdout": "patching file new/deep/f\nstatus 0\n./new/\n./new/deep/\n./new/deep/f: hi|x|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ /dev/null\\n@@ -1,2 +0,0 @@\\n-one\\n-two\\n'",
+      "stdout": "patching file b\nNot deleting file b as content differs from patch\nstatus 1\n./b: three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/nope\\n+++ b/nope\\n@@ -1 +1 @@\\n-l1\\n+l2\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/nope\n|+++ b/nope\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/nonl\\n+++ b/nonl\\n@@ -1 +1 @@\\n-x\\n\\\\ No newline at end of file\\n+y\\n'",
+      "stdout": "patching file nonl\nstatus 0\n./nonl: y|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/nonl\\n+++ b/nonl\\n@@ -1 +1 @@\\n-x\\n+y\\n'",
+      "stdout": "patching file nonl\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file nonl.rej\nstatus 1\n./nonl.orig: x\n./nonl.rej: --- nonl|+++ nonl|@@ -1 +1 @@|-x|+y|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n--- a/a\\n+++ b/a\\n@@ -1 +1 @@\\n-1\\n+I\\n'",
+      "stdout": "patching file b\npatching file a\nstatus 0\n./a: I|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\r\\n+++ b/b\\r\\n@@ -1,3 +1,3 @@\\r\\n one\\r\\n-two\\r\\n+2\\r\\n three\\r\\n'",
+      "stdout": "(Stripping trailing CRs from patch; use --binary to disable.)\npatching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'nothing here\\n'",
+      "stdout": "patch: **** Only garbage was found in the patch input.\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/../../evil\\n+++ b/../../evil\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "Ignoring potentially dangerous file name ../../evil\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/../../evil\n|+++ b/../../evil\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n'",
+      "stdout": "patching file b\nHunk #1 succeeded at 1 with fuzz 1.\nstatus 0\n./b: one|2|three|\n./b.orig: one|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '' '--- s/c\\n+++ s/c\\n@@ -1 +1 @@\\n-q\\n+r\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you should have used the -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- s/c\n|+++ s/c\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-d s' '--- s/c\\n+++ s/c\\n@@ -1 +1 @@\\n-q\\n+r\\n'",
+      "stdout": "patching file c\nstatus 0\n./s/c: r|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-d s -p0' '--- c.orig\\n+++ c\\n@@ -1 +1 @@\\n-q\\n+r\\n'",
+      "stdout": "patching file c\nstatus 0\n./s/c: r|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --binary' '--- a/crlf\\r\\n+++ b/crlf\\r\\n@@ -1,3 +1,3 @@\\r\\n one\\r\\n-two\\r\\n+2\\r\\n three\\r\\n'",
+      "stdout": "patching file crlf\nstatus 0\n./crlf: one\r|2\r|three\r|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/crlf\\n+++ b/crlf\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "patching file crlf\nHunk #1 FAILED at 1 (different line endings).\n1 out of 1 hunk FAILED -- saving rejects to file crlf.rej\nstatus 1\n./crlf.orig: one\r|two\r|three\r|\n./crlf.rej: --- crlf|+++ crlf|@@ -1,3 +1,3 @@| one|-two|+2| three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/crlf\\n+++ b/crlf\\n@@ -1,3 +1,3 @@\\n one\\r\\n-two\\r\\n+2\\r\\n three\\r\\n'",
+      "stdout": "patching file crlf\nstatus 0\n./crlf: one\r|2\r|three\r|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/new\\t1970-01-01 00:00:00.000000000 +0000\\n+++ b/new\\t2026-01-01 00:00:00.000000000 +0000\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching file new\nstatus 0\n./new: hi|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/s/c\\t2026-01-01 00:00:00.000000000 +0000\\n+++ b/s/c\\t1970-01-01 01:00:00.000000000 +0100\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "patching file s/c\nstatus 0\n./s gone\n./s/c gone\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/s/c\\n+++ b/s/c\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "patching file s/c\nstatus 0\n./s/c: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -E' '--- a/s/c\\n+++ b/s/c\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "patching file s/c\nstatus 0\n./s gone\n./s/c gone\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- /dev/null\\n+++ b/b\\n@@ -0,0 +1,3 @@\\n+one\\n+two\\n+three\\n'",
+      "stdout": "The next patch would create the file b,\nwhich already exists!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -N' '--- /dev/null\\n+++ b/b\\n@@ -0,0 +1,3 @@\\n+one\\n+two\\n+three\\n'",
+      "stdout": "The next patch would create the file b,\nwhich already exists!  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- /dev/null\\n+++ b/empty\\n@@ -0,0 +1 @@\\n+one\\n'",
+      "stdout": "patching file empty\nstatus 0\n./empty: one|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/new\\n+++ b/new\\n@@ -0,0 +1 @@\\n+one\\n'",
+      "stdout": "patching file new\nstatus 0\n./new: one|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,9 +1,9 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "patching file b\npatch: **** unexpected end of file in patch\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\nxtwo\\n+2\\n three\\n'",
+      "stdout": "patching file b\npatch: **** malformed patch at line 5: xtwo\n\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,4 +1,4 @@\\n one\\n-two\\n+2\\n three\\n\\n'",
+      "stdout": "patching file b\nHunk #1 succeeded at 1 with fuzz 1.\nstatus 0\n./b: one|2|three|\n./b.orig: one|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n-- \\n2.40.0\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'From: x\\nSubject: y\\n\\n---\\n b | 2 +-\\n\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n-- \\n2.40.0\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff -ruN a/b b/b\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\ndiff -ruN a/zz b/zz\\n--- a/zz\\n+++ b/zz\\n@@ -1 +1 @@\\n-1\\n+2\\ndiff -ruN a/a b/a\\n--- a/a\\n+++ b/a\\n@@ -1 +1 @@\\n-1\\n+I\\n'",
+      "stdout": "patching file b\ncan't find file to patch at input line 12\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|diff -ruN a/zz b/zz\n|--- a/zz\n|+++ b/zz\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\npatching file a\nstatus 1\n./a: I|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'Index: b\\n===================================================================\\n--- b\\t(revision 1)\\n+++ b\\t(working copy)\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "can't find file to patch at input line 5\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|Index: b\n|===================================================================\n|--- b\t(revision 1)\n|+++ b\t(working copy)\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p0' 'Index: b\\n===================================================================\\n--- b\\t(revision 1)\\n+++ b\\t(working copy)\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b.orig\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- /abs/b\\n+++ /abs/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- /abs/b\n|+++ /abs/b\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p0 -f' '--- /abs/b\\n+++ /abs/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\n'",
+      "stdout": "Ignoring potentially dangerous file name /abs/b\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- /abs/b\n|+++ /abs/b\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -s' '--- a/nope\\n+++ b/nope\\n@@ -1 +1 @@\\n-l1\\n+l2\\n'",
+      "stdout": "The text leading up to this was:\n--------------------------\n|--- a/nope\n|+++ b/nope\n--------------------------\nFile to patch: \nSkip this patch? [y] \n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -t' '--- a/nope\\n+++ b/nope\\n@@ -1 +1 @@\\n-l1\\n+l2\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/nope\n|+++ b/nope\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/s/c\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-zz\\n'",
+      "stdout": "patching file s/c\nReversed (or previously applied) patch detected!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored -- saving rejects to file s/c.rej\nstatus 1\n./s/c.rej: --- s/c|+++ /dev/null|@@ -1 +0,0 @@|-zz|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/nope\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-zz\\n'",
+      "stdout": "The next patch would delete the file nope,\nwhich does not exist!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p5' '--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/b\n|+++ b/b\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -i nofile' 'x'",
+      "stdout": "patch: **** Can't open patch file nofile : No such file or directory\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -d nodir' 'x'",
+      "stdout": "patch: **** Can't change to directory nodir : No such file or directory\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'a nofile' 'x'",
+      "stdout": "patch: **** Can't open patch file nofile : No such file or directory\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-Q' 'x'",
+      "stdout": "patch: invalid option -- 'Q'\npatch: Try 'patch --help' for more information.\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p' 'x'",
+      "stdout": "patch: option requires an argument -- 'p'\npatch: Try 'patch --help' for more information.\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '--strip=x' 'x'",
+      "stdout": "patch: **** strip count x is not a number\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '--frob' 'x'",
+      "stdout": "patch: unrecognized option '--frob'\npatch: Try 'patch --help' for more information.\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'b' '2c2\\n< two\\n---\\n> 2\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '*** a/b\\t2020\\n--- b/b\\t2020\\n***************\\n*** 1,3 ****\\n  one\\n! two\\n  three\\n--- 1,3 ----\\n  one\\n! 2\\n  three\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'b' '1d0\\n< one\\n3a4,5\\n> four\\n> five\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: two|three|four|five|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'nonl' '1c1\\n< x\\n\\\\ No newline at end of file\\n---\\n> y\\n'",
+      "stdout": "patching file nonl\nstatus 0\n./nonl: y|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '*** a/b\\t2020\\n--- b/b\\t2020\\n***************\\n*** 1,3 ****\\n  one\\n- two\\n  three\\n--- 1,2 ----\\n***************\\n*** 3 ****\\n--- 2,3 ----\\n  three\\n+ four\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|three|four|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '*** a/b\\t2020\\n--- b/b\\t2020\\n***************\\n*** 1,3 ****\\n  one\\n! twox\\n  three\\n--- 1,3 ----\\n  one\\n! 2\\n  three\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: *** b\t2020|--- b\t2020|***************|*** 1,3 ****|  one|! twox|  three|--- 1,3 ----|  one|! 2|  three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '*** /dev/null\\n--- b/new\\n***************\\n*** 0 ****\\n--- 1,2 ----\\n+ one\\n+ two\\n'",
+      "stdout": "patching file new\nstatus 0\n./new: one|two|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5a\\n+5\\n 6\\n'",
+      "stdout": "patching file a\nstatus 0\n./a: 1|2|3|4|5a|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R' 'diff --git a/z b/a\\nsimilarity index 100%\\nrename from z\\nrename to a\\n'",
+      "stdout": "patching file z (renamed from a)\nstatus 0\n./a gone\n./z: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-R b' '2c2\\n< 2\\n---\\n> two\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/a b/z\\nsimilarity index 100%\\nrename from a\\nrename to z\\n'",
+      "stdout": "patching file z (renamed from a)\nstatus 0\n./a gone\n./z: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/a b/cc\\nsimilarity index 100%\\ncopy from a\\ncopy to cc\\n'",
+      "stdout": "patching file cc (copied from a)\nstatus 0\n./cc: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/a b/b\\nsimilarity index 100%\\nrename from a\\nrename to b\\n'",
+      "stdout": "patching file b (renamed from a)\nstatus 0\n./a gone\n./b: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/gone b/b\\nsimilarity index 100%\\nrename from gone\\nrename to b\\n'",
+      "stdout": "patching file b (already renamed from gone)\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/a b/b\\nrename from a\\nrename to b\\ndiff --git a/b b/a\\nrename from b\\nrename to a\\n'",
+      "stdout": "patching file b (renamed from a)\npatching file a (renamed from b)\nstatus 0\n./a: one|two|three|\n./b: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/a b/a\\n--- a/a\\n+++ b/a\\n@@ -1 +1 @@\\n-1\\n+I\\ndiff --git a/a b/a\\n--- a/a\\n+++ b/a\\n@@ -1 +1 @@\\n-I\\n+II\\n'",
+      "stdout": "patching file a\npatching file a\nstatus 0\n./a: II|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -o out' 'diff --git a/a b/a\\n--- a/a\\n+++ b/a\\n@@ -1 +1 @@\\n-1\\n+I\\ndiff --git a/b b/b\\n--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "patching file out (read from a)\npatching file out (read from b)\nstatus 0\n./out: I|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|1|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/gone b/gone2\\nrename from gone\\nrename to gone2\\n'",
+      "stdout": "Cannot rename file without two valid file names\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --dry-run' 'diff --git a/a b/z\\nrename from a\\nrename to z\\n'",
+      "stdout": "checking file z (renamed from a)\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' 'diff --git a/a b/z\\nrename from a\\nrename to z\\n'",
+      "stdout": "patching file z (renamed from a)\nstatus 0\n./a gone\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./z: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./z.orig: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/crlf b/b\\nrename from crlf\\nrename to b\\n'",
+      "stdout": "patching file b (already renamed from crlf)\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/a b/n/z\\nsimilarity index 90%\\nrename from a\\nrename to n/z\\nindex 111..222 100644\\n--- a/a\\n+++ b/n/z\\n@@ -1,3 +1,3 @@\\n-1\\n+one\\n 2\\n 3\\n'",
+      "stdout": "patching file n/z (renamed from a)\nstatus 0\n./a gone\n./n/\n./n/z: one|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/b b/b\\nold mode 100644\\nnew mode 100755\\n'",
+      "stdout": "patching file b\nstatus 0\n755 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/n1 b/n1\\nnew file mode 100644\\nindex 000..e69\\n'",
+      "stdout": "patching file n1\nstatus 0\n./n1: \n644 b\n644 plain\n644 n1\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/n2 b/n2\\nnew file mode 100755\\nindex 000..e69\\n--- /dev/null\\n+++ b/n2\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching file n2\nstatus 0\n./n2: hi|\n644 b\n644 plain\n755 n2\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/s/c b/s/c\\ndeleted file mode 100644\\nindex 111..000\\n--- a/s/c\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "patching file s/c\nstatus 0\n./s gone\n./s/c gone\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/empty b/empty\\ndeleted file mode 100644\\nindex e69..000\\n'",
+      "stdout": "patching file empty\nstatus 0\n./empty gone\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/lnk b/lnk\\nnew file mode 120000\\nindex 000..e69\\n--- /dev/null\\n+++ b/lnk\\n@@ -0,0 +1 @@\\n+b\\n\\\\ No newline at end of file\\n'",
+      "stdout": "patching symbolic link lnk\nstatus 0\n./lnk -> b\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/bin b/bin\\nindex 111..222 100644\\nBinary files a/bin and b/bin differ\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|diff --git a/bin b/bin\n|index 111..222 100644\n|Binary files a/bin and b/bin differ\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\nstatus 1\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/bin b/bin\\nnew file mode 100644\\nindex 000..222\\nGIT binary patch\\nliteral 3\\nKcmZ\\n\\nliteral 0\\nHcm\\n\\n'",
+      "stdout": "File bin: git binary diffs are not supported.\nstatus 1\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' '--- a/plain\\n+++ b/plain\\n@@ -1 +1 @@\\n-l1\\n+l2\\n'",
+      "stdout": "patching file plain\nstatus 0\n./plain: l2|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 -b' 'diff --git a/n1 b/n1\\nnew file mode 100644\\nindex 000..e69\\n--- /dev/null\\n+++ b/n1\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching file n1\nstatus 0\n./n1: hi|\n./n1.orig: \n644 b\n644 plain\n644 n1\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 -R' 'diff --git a/plain b/plain\\nnew file mode 100644\\n--- /dev/null\\n+++ b/plain\\n@@ -0,0 +1 @@\\n+l1\\n'",
+      "stdout": "patching file plain\nstatus 0\n./plain gone\n644 b\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 -R' 'diff --git a/dd b/dd\\ndeleted file mode 100755\\n--- a/dd\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-l1\\n'",
+      "stdout": "patching file dd\nstatus 0\n./dd: l1|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 -R' 'diff --git a/b b/b\\nold mode 100644\\nnew mode 100755\\n'",
+      "stdout": "patching file b\nstatus 0\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git \"a/n\\\\303\\\\251\" \"b/n\\\\303\\\\251\"\\nnew file mode 100644\\n--- /dev/null\\n+++ \"b/n\\\\303\\\\251\"\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching file né\nstatus 0\n./né: hi|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/a b c b/a b c\\nnew file mode 100644\\n--- /dev/null\\n+++ b/a b c\\t\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching file 'a b c'\nstatus 0\n./a b c: hi|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/lnk b/lnk\\nnew file mode 120000\\nindex 000..e69\\n--- /dev/null\\n+++ b/lnk\\n@@ -0,0 +1 @@\\n+b\\n\\\\ No newline at end of file\\ndiff --git a/b b/b\\n--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "patching symbolic link lnk\npatching file b\nstatus 0\n./b: 1|two|three|\n./lnk -> b\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/b b/b\\nold mode 100644\\nnew mode 100755\\nindex 1..2\\n--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-onex\\n+1\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1 +1 @@|-onex|+1|\n755 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/b b/b\\nindex 1..2 100755\\n--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "patching file b\nstatus 0\n./b: 1|two|three|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/s b/s\\nindex 1..2 100755\\n--- a/s\\n+++ b/s\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "File s is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file s.rej\nstatus 1\n./s.rej: --- s|+++ s|@@ -1 +1 @@|-one|+1|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/bin b/bin\\nindex 1..2 100644\\nBinary files a/bin and b/bin differ\\ndiff --git a/b b/b\\n--- a/b\\n+++ b/b\\n@@ -1 +1 @@\\n-one\\n+1\\n'",
+      "stdout": "can't find file to patch at input line 4\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|diff --git a/bin b/bin\n|index 1..2 100644\n|Binary files a/bin and b/bin differ\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\npatching file b\nstatus 1\n./b: 1|two|three|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/b b/b\\nindex 1..2 100644\\nBinary files a/b and b/b differ\\n'",
+      "stdout": "patching file b\nstatus 0\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/n1 b/n1\\nold mode 100644\\nnew mode 100755\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|diff --git a/n1 b/n1\n|old mode 100644\n|new mode 100755\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\nstatus 1\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 --dry-run' 'diff --git a/b b/b\\ndeleted file mode 100644\\n--- a/b\\n+++ /dev/null\\n@@ -1,3 +0,0 @@\\n-one\\n-two\\n-three\\n'",
+      "stdout": "checking file b\nstatus 0\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1 -b' 'diff --git a/s/c b/s/c\\ndeleted file mode 100644\\n--- a/s/c\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "patching file s/c\nstatus 0\n./s/c gone\n./s/c.orig: q|\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; m '-p1' 'diff --git a/plain b/a\\ncopy from plain\\ncopy to a\\n'",
+      "stdout": "patching file a\nstatus 0\n644 b\n644 plain\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- /dev/null\\n+++ b/../../out\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "Ignoring potentially dangerous file name ../../out\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ b/../../out\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R' '--- a/../../out\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-hi\\n'",
+      "stdout": "Ignoring potentially dangerous file name ../../out\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/../../out\n|+++ /dev/null\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R -f' 'diff --git a/../../out b/../../out\\ndeleted file mode 100644\\n--- a/../../out\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-hi\\n'",
+      "stdout": "Ignoring potentially dangerous file name ../../out\ncan't find file to patch at input line 5\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|diff --git a/../../out b/../../out\n|deleted file mode 100644\n|--- a/../../out\n|+++ /dev/null\n--------------------------\nNo file to patch.  Skipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/nope\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-x\\n'",
+      "stdout": "The next patch would delete the file nope,\nwhich does not exist!  Applying it anyway.\npatching file nope\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file nope.rej\nstatus 1\n./nope.orig: \n./nope.rej: --- nope|+++ /dev/null|@@ -1 +0,0 @@|-x|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/no/pe\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-x\\n'",
+      "stdout": "The next patch would delete the file no/pe,\nwhich does not exist!  Applying it anyway.\npatching file no/pe\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file no/pe.rej\nstatus 1\n./no/\n./no/pe.orig: \n./no/pe.rej: --- no/pe|+++ /dev/null|@@ -1 +0,0 @@|-x|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R' '--- /dev/null\\n+++ b/nope\\n@@ -0,0 +1 @@\\n+x\\n'",
+      "stdout": "The next patch, when reversed, would delete the file nope,\nwhich does not exist!  Ignore -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' ''",
+      "stdout": "status 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' '--- /dev/null\\n+++ b/out/new\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "Invalid file name out/new -- skipping patch\nstatus 1\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' '--- a/out/u1.txt\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-x\\n'",
+      "stdout": "The next patch would delete the file out/u1.txt,\nwhich does not exist!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/b b/out/b\\nrename from b\\nrename to out/b\\n'",
+      "stdout": "Invalid file name out/b -- skipping patch\nstatus 1\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/q b/q\\nnew file mode 120000\\n--- /dev/null\\n+++ b/q\\n@@ -0,0 +1 @@\\n+..\\n\\\\ No newline at end of file\\ndiff --git a/q/z b/q/z\\nnew file mode 100644\\n--- /dev/null\\n+++ b/q/z\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching symbolic link q\nInvalid file name q/z -- skipping patch\nstatus 1\n./in -> s\n./out -> ..\n./q -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' '--- a/in/c\\n+++ b/in/c\\n@@ -1 +1 @@\\n-q\\n+r\\n'",
+      "stdout": "patching file in/c\nstatus 0\n./in -> s\n./out -> ..\n./s/c: r|\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/a.rej b/a.rej\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/a.rej\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching symbolic link a.rej\npatching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatch: **** Can't reopen file a.rej : Too many levels of symbolic links\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej gone\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 --no-backup-if-mismatch' 'diff --git a/a.rej b/a.rej\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/a.rej\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\ndiff --git a/a b/a\\nindex 1111111..2222222 100644\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching symbolic link a.rej\npatching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatch: **** Can't reopen file a.rej : Too many levels of symbolic links\nstatus 2\n./a.rej gone\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/a.orig b/a.orig\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/a.orig\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching symbolic link a.orig\npatching file a\nHunk #1 FAILED at 4.\npatch: **** Can't create file a.orig : Too many levels of symbolic links\nstatus 2\n./a.orig gone\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/a.orig b/a.orig\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/a.orig\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -2,3 +2,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching symbolic link a.orig\npatching file a\nHunk #1 succeeded at 4 (offset 2 lines).\nstatus 0\n./a: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -b' 'diff --git a/a.orig b/a.orig\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/a.orig\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching symbolic link a.orig\npatching file a\nstatus 0\n./a: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig.orig: \n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -b' 'diff --git a/n.orig b/n.orig\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/n.orig\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching symbolic link n.orig\npatching file n\nstatus 0\n./in -> s\n./n: hi|\n./n.orig: \n./n.orig.orig: \n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -r x' 'diff --git a/x b/x\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/x\\n@@ -0,0 +1 @@\\n+../z\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching symbolic link x\npatching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file x\npatch: **** Can't create file x : Too many levels of symbolic links\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n./x gone\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -r x' 'diff --git a/x b/x\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/x\\n@@ -0,0 +1 @@\\n+s/c\\n\\\\ No newline at end of file\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching symbolic link x\npatching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file x\npatch: **** Can't create file x : Too many levels of symbolic links\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n./x -> s/c\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -b' 'diff --git a/x b/x\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/x\\n@@ -0,0 +1 @@\\n+s\\n\\\\ No newline at end of file\\n--- /dev/null\\n+++ b/x/n\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "patching symbolic link x\npatching file x/n\nstatus 0\n./in -> s\n./out -> ..\n./s/n: hi|\n./s/n.orig: \n./x -> s\n./x.orig: \n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -r out/z' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file out/z\npatch: **** Can't create file out/z : Invalid cross-device link\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -r in/z' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file in/z\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n./s/z: --- a|+++ a|@@ -4,3 +4,3 @@| x|-y|+five| z|\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -o out/z' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patch: **** Can't create file out/z : Invalid cross-device link\nstatus 2\n./in -> s\n./out -> ..\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 -o in/z' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching file in/z (read from a)\nstatus 0\n./in -> s\n./out -> ..\n./s/z: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": ". ./t.sh; l '-r out/z a' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file out/z\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-o out/z a' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patch: **** Can't create file out/z : Invalid cross-device link\nstatus 2\n./in -> s\n./out -> ..\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-r in/z a' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file in/z\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./in -> s\n./out -> ..\n./s/z: --- a|+++ a|@@ -4,3 +4,3 @@| x|-y|+five| z|\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-o in/z a' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching file in/z (read from a)\nstatus 0\n./in -> s\n./out -> ..\n./s/z: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1' 'diff --git a/x b/x\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/x\\n@@ -0,0 +1 @@\\n+a\\n\\\\ No newline at end of file\\n--- a/x\\n+++ b/x\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching symbolic link x\nFile x is not a regular file -- refusing to patch\n1 out of 1 hunk ignored -- saving rejects to file x.rej\nstatus 1\n./in -> s\n./out -> ..\n./x -> a\n./x.rej: --- x|+++ x|@@ -4,3 +4,3 @@| 4|-5|+five| 6|\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 --follow-symlinks' 'diff --git a/x b/x\\nnew file mode 120000\\nindex 0000000..1111111\\n--- /dev/null\\n+++ b/x\\n@@ -0,0 +1 @@\\n+a\\n\\\\ No newline at end of file\\n--- a/x\\n+++ b/x\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "patching symbolic link x\npatching file x\nstatus 0\n./in -> s\n./out -> ..\n./x: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; l '-p1 --follow-symlinks' '--- a/out/w/a\\n+++ b/out/w/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "can't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/out/w/a\n|+++ b/out/w/a\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\n1 out of 1 hunk ignored\nstatus 1\n./in -> s\n./out -> ..\nz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r x' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n--- a/b\\n+++ b/b\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file x\npatching file b\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file x\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b.orig: one|two|three|\n./x: --- a|+++ a|@@ -4,3 +4,3 @@| x|-y|+five| z|--- b|+++ b|@@ -4,3 +4,3 @@| x|-y|+five| z|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r b' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n--- a/s/c\\n+++ b/s/c\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file b\npatching file s/c\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file b\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: --- a|+++ a|@@ -4,3 +4,3 @@| x|-y|+five| z|--- s/c|+++ s/c|@@ -4,3 +4,3 @@| x|-y|+five| z|\n./s/c.orig: q|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r s' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file s\npatch: **** Can't create file s : Is a directory\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r no/x' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED -- saving rejects to file no/x\npatch: **** Can't create file no/x : No such file or directory\nstatus 2\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r -' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -s -r x' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "1 out of 1 hunk FAILED -- saving rejects to file x\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./x: --- a|+++ a|@@ -4,3 +4,3 @@| x|-y|+five| z|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r x --dry-run' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n x\\n-y\\n+five\\n z\\n'",
+      "stdout": "checking file a\nHunk #1 FAILED at 4.\n1 out of 1 hunk FAILED\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r x --verbose' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-five\\n+5\\n 6\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/a\n|+++ b/a\n--------------------------\npatching file a\nReversed (or previously applied) patch detected!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\nHunk #1 ignored at 4.\n1 out of 1 hunk ignored -- saving rejects to file x\ndone\nstatus 1\n./x: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-five|+5| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-o x b' ''",
+      "stdout": "patching file x (read from b)\nstatus 0\n./x: one|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-o x nope' ''",
+      "stdout": "patching file x (read from nope)\nstatus 0\n./x: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-o x' ''",
+      "stdout": "status 0\n./x: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-o - b' ''",
+      "stdout": "patching file - (read from b)\none\ntwo\nthree\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --dry-run -o x' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "checking file x (read from a)\nstatus 0\n./x: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --dry-run -o -' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\n'",
+      "stdout": "checking file - (read from a)\n1\n2\n3\n4\nfive\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n16\n17\n18\n19\n20\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-o x s' ''",
+      "stdout": "File s is not a regular file -- refusing to patch\nstatus 1\n./x: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' 'hello\\n--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-5\\n+five\\n 6\\njunk\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+2\\n three\\nend\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|hello\n|--- a/a\n|+++ b/a\n--------------------------\npatching file a\nHunk #1 succeeded at 4.\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|junk\n|--- a/b\n|+++ b/b\n--------------------------\npatching file b\nHunk #1 succeeded at 1.\nHmm...  Ignoring the trailing garbage.\ndone\nstatus 0\n./a: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: one|2|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' 'junk\\n'",
+      "stdout": "Hmm...  I can't seem to find a patch in there anywhere.\npatch: **** Only garbage was found in the patch input.\nstatus 2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' ''",
+      "stdout": "Hmm...  I can't seem to find a patch in there anywhere.\nstatus 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' '--- a/a\\n+++ b/a\\n@@ -2,3 +2,3 @@\\n x\\n-y\\n+five\\n 6\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/a\n|+++ b/a\n--------------------------\npatching file a\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\ndone\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -2,3 +2,3 @@| x|-y|+five| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' '--- a/zz\\r\\n+++ b/zz\\r\\n@@ -1 +1 @@\\r\\n-a\\r\\n+b\\r\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\n(Stripping trailing CRs from patch; use --binary to disable.)\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- a/zz\r\n|+++ b/zz\r\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\nHunk #1 ignored at 1.\n1 out of 1 hunk ignored\ndone\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' '--- a/a\\n+++ b/a\\n@@ -4,3 +4,3 @@\\n 4\\n-five\\n+5\\n 6\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/a\n|+++ b/a\n--------------------------\npatching file a\nReversed (or previously applied) patch detected!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\nHunk #1 ignored at 4.\n1 out of 1 hunk ignored -- saving rejects to file a.rej\ndone\nstatus 1\n./a.rej: --- a|+++ a|@@ -4,3 +4,3 @@| 4|-five|+5| 6|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '--verbose a' '5c5\\n< 5\\n---\\n> five\\n'",
+      "stdout": "Hmm...  Looks like a normal diff to me...\npatching file a\nHunk #1 succeeded at 5.\ndone\nstatus 0\n./a: 1|2|3|4|five|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' 'diff --git a/b b/c\\nrename from b\\nrename to c\\ndiff --git a/s/c b/s/c\\ndeleted file mode 100644\\n--- a/s/c\\n+++ /dev/null\\n@@ -1 +0,0 @@\\n-q\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|diff --git a/b b/c\n|rename from b\n|rename to c\n--------------------------\npatching file c (renamed from b)\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|diff --git a/s/c b/s/c\n|deleted file mode 100644\n|--- a/s/c\n|+++ /dev/null\n--------------------------\npatching file s/c\nHunk #1 succeeded at 1.\ndone\nRemoving file b\nRemoving file s/c\nRemoved empty directory s\nstatus 0\n./b gone\n./c: one|two|three|\n./s gone\n./s/c gone\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' '--- /dev/null\\n+++ b/../../out\\n@@ -0,0 +1 @@\\n+hi\\n'",
+      "stdout": "Hmm...Ignoring potentially dangerous file name ../../out\n  Looks like a unified diff to me...\ncan't find file to patch at input line 3\nPerhaps you used the wrong -p or --strip option?\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ b/../../out\n--------------------------\nFile to patch: \nSkip this patch? [y] \nSkipping patch.\nHunk #1 ignored at 1.\n1 out of 1 hunk ignored\ndone\nstatus 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-b b' '--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N0\\n--- a/a\\n+++ b/a\\n@@ -10,3 +10,3 @@\\n-10\\n+N31\\n 11\\n 12\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 FAILED at 10.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- c|+++ c|@@ -1 +1 @@|-q|+N0|--- a|+++ a|@@ -10,3 +10,3 @@|-10|+N31| 11| 12|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-b b' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-one\\n+N6\\n two\\n three\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N33\\ndiff --git a/s/c b/s/c\\nindex 1..2 100644\\n--- a/s/c\\n+++ b/s/c\\n@@ -2,1 +2,1 @@\\n-Q0\\n+N91\\n'",
+      "stdout": "patching file b\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b: N6|two|three|\n./b.orig: one|two|three|\n./b.rej: --- c|+++ c|@@ -1 +1 @@|-q|+N33|--- c|+++ c|@@ -2 +2 @@|-Q0|+N91|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n Q0\\n-Q1\\n+N95\\n Q2\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n-Q0\\n+N63\\n Q1\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1,3 +1,3 @@| Q0|-Q1|+N95| Q2|--- b|+++ b|@@ -1,2 +1,2 @@|-Q0|+N63| Q1|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -11,3 +11,3 @@\\n-10\\n+N78\\n 11\\n 12\\n--- a/a\\n+++ b/a\\n@@ -8,4 +8,4 @@\\n Q7\\n Q8\\n-Q9\\n+N28\\n Q10\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 10 (offset -1 lines).\npatching file a\nHunk #1 FAILED at 8.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a: 1|2|3|4|5|6|7|8|9|N78|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -8,4 +8,4 @@| Q7| Q8|-Q9|+N28| Q10|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n-one\\n+N53\\n two\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n N53\\n-two\\n+N80\\n'",
+      "stdout": "patching file b\npatching file b\nHunk #1 succeeded at 1 with fuzz 1.\nstatus 0\n./b: N53|N80|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/a\\n+++ b/a\\n@@ -13,2 +13,2 @@\\n 12\\n-13\\n+N78\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n two\\n-three\\n+N39\\n--- a/a\\n+++ b/a\\n@@ -2,2 +2,2 @@\\n 2\\n-3\\n+N15\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 12 with fuzz 1 (offset -1 lines).\npatching file b\npatching file a\nHunk #1 succeeded at 2 with fuzz 1.\nstatus 0\n./a: 1|2|N15|4|5|6|7|8|9|10|11|12|N78|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: one|two|N39|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n-two\\n+N21\\n three\\n--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n Q1\\n-Q2\\n+N58\\n--- a/a\\n+++ b/a\\n@@ -11,2 +11,2 @@\\n 11\\n-12\\n+N41\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "patching file b\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file a\nHunk #1 succeeded at 11 with fuzz 1.\npatching file n\nstatus 1\n./a: 1|2|3|4|5|6|7|8|9|10|11|N41|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: one|N21|three|\n./b.rej: --- b|+++ b|@@ -2,2 +2,2 @@| Q1|-Q2|+N58|\n./n: n1|n2|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' '--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n-Q1\\n+N20\\n Q2\\n--- a/b\\n+++ b/b\\n@@ -2,3 +2,3 @@\\n-one\\n+N97\\n two\\n three\\ndiff --git a/s/c b/s/c\\nindex 1..2 100644\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N71\\n--- a/b\\n+++ b/b\\n@@ -3,1 +3,1 @@\\n-two\\n+N80\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 succeeded at 1 (offset -1 lines).\npatching file s/c\npatching file b\nHunk #1 succeeded at 2 (offset -1 lines).\nstatus 1\n./b: N97|N80|three|\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -2,2 +2,2 @@|-Q1|+N20| Q2|\n./s/c: N71|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-one\\n+N73\\n two\\n three\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N69\\n--- a/a\\n+++ b/a\\n@@ -6,3 +6,3 @@\\n-6\\n+N47\\n 7\\n 8\\n--- a/a\\n+++ b/a\\n@@ -2,2 +2,2 @@\\n 1\\n-2\\n+N40\\n'",
+      "stdout": "patching file b\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file a\npatching file a\nHunk #1 succeeded at 1 with fuzz 1 (offset -1 lines).\nstatus 1\n./a: 1|N40|3|4|5|N47|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: N73|two|three|\n./s/c.orig: q|\n./s/c.rej: --- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N69|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-one\\n+N82\\n two\\n three\\n--- a/a\\n+++ b/a\\n@@ -6,1 +6,1 @@\\n-6\\n+N32\\n--- a/b\\n+++ b/b\\n@@ -3,2 +3,2 @@\\n two\\n-three\\n+N27\\n--- a/a\\n+++ b/a\\n@@ -9,3 +9,3 @@\\n 9\\n 10\\n-11\\n+N83\\n'",
+      "stdout": "patching file b\npatching file a\npatching file b\nHunk #1 succeeded at 2 (offset -1 lines).\npatching file a\nHunk #1 succeeded at 9 with fuzz 2.\nstatus 0\n./a: 1|2|3|4|5|N32|7|8|9|10|N83|12|13|14|15|16|17|18|19|20|\n./b: N82|two|N27|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --no-backup-if-mismatch' '--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N70\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N86\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n Q0\\n Q1\\n-Q2\\n+N19\\n'",
+      "stdout": "patching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.rej: --- b|+++ b|@@ -1,3 +1,3 @@| Q0| Q1|-Q2|+N19|\n./s/c.rej: --- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N70|--- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N86|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' '--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n-Q0\\n+N52\\n Q1\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/b\n|+++ b/b\n--------------------------\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ b/n\n--------------------------\npatching file n\nHunk #1 succeeded at 1.\ndone\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -2,2 +2,2 @@|-Q0|+N52| Q1|\n./n: n1|n2|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n one\\n-two\\n+N8\\ndiff --git a/b b/b\\ndeleted file mode 100644\\n--- a/b\\n+++ /dev/null\\n@@ -1,3 +0,0 @@\\n-one\\n-N8\\n-three\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|diff --git a/b b/b\n|index 1..2 100644\n|--- a/b\n|+++ b/b\n--------------------------\npatching file b\nHunk #1 succeeded at 1 with fuzz 1.\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|diff --git a/b b/b\n|deleted file mode 100644\n|--- a/b\n|+++ /dev/null\n--------------------------\npatching file b\nHunk #1 succeeded at 1.\ndone\nRemoving file b\nstatus 0\n./b gone\n./b.orig: one|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose -b' '--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/a\\n+++ b/a\\n@@ -2,3 +2,3 @@\\n 2\\n 3\\n-4\\n+N46\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ b/n\n--------------------------\npatching file n\nHunk #1 succeeded at 1.\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/a\n|+++ b/a\n--------------------------\npatching file a\nHunk #1 succeeded at 2 with fuzz 2.\ndone\nstatus 0\n./a: 1|2|3|N46|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./n: n1|n2|\n./n.orig: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 --verbose -b' '--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/s/c\\n+++ /dev/null\\n@@ -1,1 +0,0 @@\\n-q\\ndiff --git a/s/c b/s/c\\nnew file mode 100644\\n--- /dev/null\\n+++ b/s/c\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "Hmm...  Looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- /dev/null\n|+++ b/n\n--------------------------\npatching file n\nHunk #1 succeeded at 1.\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|--- a/s/c\n|+++ /dev/null\n--------------------------\npatching file s/c\nHunk #1 succeeded at 1.\nHmm...  The next patch looks like a unified diff to me...\nThe text leading up to this was:\n--------------------------\n|diff --git a/s/c b/s/c\n|new file mode 100644\n|--- /dev/null\n|+++ b/s/c\n--------------------------\npatching file s/c\nHunk #1 succeeded at 1.\ndone\nstatus 0\n./n: n1|n2|\n./n.orig: \n./s/c: n1|n2|\n./s/c.orig: q|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -E' '--- a/s/c\\n+++ b/s/c\\n@@ -2,1 +2,1 @@\\n-q\\n+N98\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N39\\ndiff --git a/s/c b/s/c\\nindex 1..2 100644\\n--- a/s/c\\n+++ b/s/c\\n@@ -2,1 +2,1 @@\\n-N98\\n+N80\\n'",
+      "stdout": "patching file s/c\nHunk #1 succeeded at 1 (offset -1 lines).\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file s/c\nHunk #1 succeeded at 1 (offset -1 lines).\nstatus 1\n./s/c: N80|\n./s/c.orig: q|\n./s/c.rej: --- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N39|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -E' '--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\ndiff --git a/n b/n\\nindex 1..2 100644\\n--- a/n\\n+++ b/n\\n@@ -1,2 +1,2 @@\\n Q0\\n-Q1\\n+N29\\ndiff --git a/b b/b\\ndeleted file mode 100644\\n--- a/b\\n+++ /dev/null\\n@@ -1,3 +0,0 @@\\n-one\\n-two\\n-three\\n--- a/n\\n+++ b/n\\n@@ -2,1 +2,1 @@\\n-n2\\n+N91\\n'",
+      "stdout": "patching file n\npatching file n\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file n.rej\npatching file b\npatching file n\nstatus 1\n./b gone\n./n: n1|N91|\n./n.rej: --- n|+++ n|@@ -1,2 +1,2 @@| Q0|-Q1|+N29|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -N' '--- a/a\\n+++ b/a\\n@@ -15,2 +15,2 @@\\n-15\\n+N88\\n 16\\ndiff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -6,2 +6,2 @@\\n 5\\n-6\\n+N37\\n'",
+      "stdout": "patching file a\npatching file a\nHunk #1 succeeded at 5 with fuzz 1 (offset -1 lines).\nstatus 0\n./a: 1|2|3|4|5|N37|7|8|9|10|11|12|13|14|N88|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -N' '--- a/a\\n+++ b/a\\n@@ -1,4 +1,4 @@\\n Q0\\n-Q1\\n+N89\\n Q2\\n Q3\\ndiff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -20,2 +20,2 @@\\n Q18\\n-Q19\\n+N97\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-Q0\\n+N94\\n Q1\\n Q2\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file a\nHunk #1 FAILED at 20.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file n\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -1,4 +1,4 @@| Q0|-Q1|+N89| Q2| Q3|--- a|+++ a|@@ -20,2 +20,2 @@| Q18|-Q19|+N97|\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1,3 +1,3 @@|-Q0|+N94| Q1| Q2|\n./n: n1|n2|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R -f' '--- a/s/c\\n+++ /dev/null\\n@@ -1,1 +0,0 @@\\n-q\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "The next patch, when reversed, would create the file s/c,\nwhich already exists!  Applying it anyway.\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\nThe next patch, when reversed, would delete the file n,\nwhich does not exist!  Applying it anyway.\npatching file n\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file n.rej\nstatus 1\n./n.orig: \n./n.rej: --- n|+++ /dev/null|@@ -1,2 +0,0 @@|-n1|-n2|\n./s/c.orig: q|\n./s/c.rej: --- /dev/null|+++ s/c|@@ -0,0 +1 @@|+q|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -R -f' 'diff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -13,2 +13,2 @@\\n-Q11\\n+N62\\n Q12\\ndiff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -17,2 +17,2 @@\\n-Q15\\n+N22\\n Q16\\n--- a/a\\n+++ b/a\\n@@ -8,2 +8,2 @@\\n-7\\n+N30\\n 8\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 13.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file a\nHunk #1 FAILED at 17.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file a\nHunk #1 FAILED at 8.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -13,2 +13,2 @@|-N62|+Q11| Q12|--- a|+++ a|@@ -17,2 +17,2 @@|-N22|+Q15| Q16|--- a|+++ a|@@ -8,2 +8,2 @@|-N30|+7| 8|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' 'diff --git a/a b/m\\nrename from a\\nrename to m\\ndiff --git a/a b/a\\nnew file mode 100644\\n--- /dev/null\\n+++ b/a\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "patching file m (renamed from a)\npatching file a\nstatus 0\n./a: n1|n2|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./m: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./m.orig: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' 'diff --git a/n b/n\\nnew file mode 100644\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/n\\n+++ b/n\\n@@ -1,2 +1,2 @@\\n-n1\\n+N70\\n n2\\n'",
+      "stdout": "patching file n\npatching file n\nstatus 0\n./n: N70|n2|\n./n.orig: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-two\\n+N20\\n three\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N78\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n one\\n-N20\\n+N70\\n three\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N2\\n'",
+      "stdout": "patching file b\npatching file s/c\npatching file b\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\nstatus 1\n./b: one|N70|three|\n./b.orig: one|two|three|\n./s/c: N78|\n./s/c.orig: q|\n./s/c.rej: --- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N2|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' '--- a/a\\n+++ b/a\\n@@ -3,3 +3,3 @@\\n 3\\n-4\\n+N51\\n 5\\n--- a/b\\n+++ b/b\\n@@ -2,1 +2,1 @@\\n-one\\n+N85\\ndiff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,1 +1,1 @@\\n-N85\\n+N73\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n Q0\\n-Q1\\n+N64\\n'",
+      "stdout": "patching file a\npatching file b\nHunk #1 succeeded at 1 (offset -1 lines).\npatching file b\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./a: 1|2|3|N51|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b: N73|two|three|\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1,2 +1,2 @@| Q0|-Q1|+N64|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b' '--- a/a\\n+++ b/a\\n@@ -6,2 +6,2 @@\\n 6\\n-7\\n+N51\\ndiff --git a/s/c b/s/c\\nindex 1..2 100644\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N5\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-N5\\n+N83\\ndiff --git a/b b/n\\nrename from b\\nrename to n\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 6 with fuzz 1.\npatching file s/c\npatching file s/c\npatching file n (renamed from b)\nstatus 0\n./a: 1|2|3|4|5|6|N51|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b gone\n./b.orig: one|two|three|\n./n: one|two|three|\n./n.orig: \n./s/c: N83|\n./s/c.orig: q|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -N' 'diff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -13,4 +13,4 @@\\n 12\\n-13\\n+N5\\n 14\\n 15\\n--- a/a\\n+++ b/a\\n@@ -13,2 +13,2 @@\\n Q11\\n-Q12\\n+N82\\n'",
+      "stdout": "patching file a\nHunk #1 succeeded at 12 (offset -1 lines).\npatching file a\nHunk #1 FAILED at 13.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a: 1|2|3|4|5|6|7|8|9|10|11|12|N5|14|15|16|17|18|19|20|\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -13,2 +13,2 @@| Q11|-Q12|+N82|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -N' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -2,3 +2,3 @@\\n one\\n-two\\n+N69\\n three\\ndiff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n-Q0\\n+N93\\n Q1\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n one\\n-N69\\n+N29\\n'",
+      "stdout": "patching file b\nHunk #1 succeeded at 1 (offset -1 lines).\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 succeeded at 1 with fuzz 1.\nstatus 1\n./b: one|N29|three|\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1,2 +1,2 @@|-Q0|+N93| Q1|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -R -t' '--- a/b\\n+++ b/b\\n@@ -1,1 +1,1 @@\\n-one\\n+N47\\n--- a/b\\n+++ b/b\\n@@ -3,2 +3,2 @@\\n-two\\n+N35\\n three\\n'",
+      "stdout": "patching file b\nUnreversed patch detected!  Ignoring -R.\npatching file b\nUnreversed patch detected!  Ignoring -R.\nHunk #1 succeeded at 2 (offset -1 lines).\nstatus 0\n./b: N47|N35|three|\n./b.orig: one|two|three|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -R -t' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-Q0\\n+N9\\n Q1\\n Q2\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n Q1\\n-Q2\\n+N14\\ndiff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n-Q0\\n+N90\\n Q1\\n Q2\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nThe next patch, when reversed, would delete the file n,\nwhich does not exist!  Ignoring -R.\npatching file n\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b.orig: one|two|three|\n./b.rej: --- b|+++ b|@@ -1,3 +1,3 @@|-N9|+Q0| Q1| Q2|--- b|+++ b|@@ -2,2 +2,2 @@| Q1|-N14|+Q2|--- b|+++ b|@@ -1,3 +1,3 @@|-N90|+Q0| Q1| Q2|\n./n: n1|n2|\n./n.orig: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -z .o' '--- a/a\\n+++ b/a\\n@@ -9,4 +9,4 @@\\n 9\\n-10\\n+N31\\n 11\\n 12\\n--- a/a\\n+++ b/a\\n@@ -18,3 +18,3 @@\\n 18\\n 19\\n-20\\n+N39\\n'",
+      "stdout": "patching file a\npatching file a\nstatus 0\n./a: 1|2|3|4|5|6|7|8|9|N31|11|12|13|14|15|16|17|18|19|N39|\n./a.o: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -b -z .o' '--- a/b\\n+++ b/b\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N67\\n--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n Q0\\n-Q1\\n+N21\\ndiff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -1,1 +1,1 @@\\n-one\\n+N43\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\npatching file b\npatching file n\nstatus 1\n./b: N43|two|three|\n./b.o: one|two|three|\n./b.rej: --- b|+++ b|@@ -1 +1 @@|-Q0|+N67|--- b|+++ b|@@ -2,2 +2,2 @@| Q0|-Q1|+N21|\n./n: n1|n2|\n./n.o: \n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n-one\\n+N89\\n two\\n--- a/b\\n+++ b/b\\n@@ -2,1 +2,1 @@\\n-Q1\\n+N19\\n'",
+      "stdout": "patching file b\npatching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file b.rej\nstatus 1\n./b: N89|two|three|\n./b.rej: --- b|+++ b|@@ -2 +2 @@|-Q1|+N19|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -f' '--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N84\\n--- a/b\\n+++ b/b\\n@@ -3,1 +3,1 @@\\n-three\\n+N36\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N73\\n--- a/s/c\\n+++ b/s/c\\n@@ -2,1 +2,1 @@\\n-q\\n+N36\\n'",
+      "stdout": "patching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file b\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file s/c.rej\npatching file s/c\nHunk #1 succeeded at 1 (offset -1 lines).\nstatus 1\n./b: one|two|N36|\n./s/c: N36|\n./s/c.orig: q|\n./s/c.rej: --- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N84|--- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N73|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -o x' 'diff --git a/s/c b/s/c\\nindex 1..2 100644\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N65\\ndiff --git a/s/c b/s/c\\ndeleted file mode 100644\\n--- a/s/c\\n+++ /dev/null\\n@@ -1,1 +0,0 @@\\n-N65\\n--- a/b\\n+++ /dev/null\\n@@ -1,3 +0,0 @@\\n-one\\n-two\\n-three\\n'",
+      "stdout": "patching file x (read from s/c)\npatching file x (read from s/c)\nReversed (or previously applied) patch detected!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored -- saving rejects to file x.rej\npatching file x (read from b)\nstatus 1\n./x: N65|\n./x.rej: --- s/c|+++ s/c|@@ -1 +0,0 @@|-N65|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -o x' '--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n Q0\\n-Q1\\n+N24\\n Q2\\ndiff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -10,5 +10,5 @@\\n 10\\n 11\\n-12\\n+N31\\n 13\\n 14\\n--- a/a\\n+++ b/a\\n@@ -3,4 +3,4 @@\\n 3\\n-4\\n+N19\\n 5\\n 6\\n--- a/b\\n+++ b/b\\n@@ -1,3 +1,3 @@\\n Q0\\n Q1\\n-Q2\\n+N72\\n'",
+      "stdout": "patching file x (read from b)\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file x.rej\npatching file x (read from a)\npatching file x (read from a)\npatching file x (read from b)\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file x.rej\nstatus 1\n./x: one|two|three|1|2|3|4|5|6|7|8|9|10|11|N31|13|14|15|16|17|18|19|20|1|2|3|N19|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|one|two|three|\n./x.rej: --- b|+++ b|@@ -1,3 +1,3 @@| Q0|-Q1|+N24| Q2|--- b|+++ b|@@ -1,3 +1,3 @@| Q0| Q1|-Q2|+N72|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r rej' '--- a/b\\n+++ b/b\\n@@ -2,2 +2,2 @@\\n-Q1\\n+N30\\n Q2\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N44\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file rej\npatching file s/c\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file rej\nstatus 1\n./b.orig: one|two|three|\n./rej: --- b|+++ b|@@ -2,2 +2,2 @@|-Q1|+N30| Q2|--- s/c|+++ s/c|@@ -1 +1 @@|-Q0|+N44|\n./s/c.orig: q|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -r rej' '--- a/b\\n+++ b/b\\n@@ -1,1 +1,1 @@\\n-Q0\\n+N27\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/a\\n+++ b/a\\n@@ -2,2 +2,2 @@\\n Q1\\n-Q2\\n+N41\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n Q0\\n-Q1\\n+N45\\n'",
+      "stdout": "patching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file rej\npatching file n\npatching file a\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file rej\npatching file b\nHunk #1 FAILED at 1.\n1 out of 1 hunk FAILED -- saving rejects to file rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./b.orig: one|two|three|\n./n: n1|n2|\n./rej: --- b|+++ b|@@ -1 +1 @@|-Q0|+N27|--- a|+++ a|@@ -2,2 +2,2 @@| Q1|-Q2|+N41|--- b|+++ b|@@ -1,2 +1,2 @@| Q0|-Q1|+N45|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -t' '--- a/a\\n+++ b/a\\n@@ -18,2 +18,2 @@\\n-18\\n+N63\\n 19\\n--- a/a\\n+++ b/a\\n@@ -3,1 +3,1 @@\\n-Q2\\n+N18\\ndiff --git a/b b/b\\ndeleted file mode 100644\\n--- a/b\\n+++ /dev/null\\n@@ -1,3 +0,0 @@\\n-one\\n-two\\n-three\\n'",
+      "stdout": "patching file a\npatching file a\nHunk #1 FAILED at 3.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file b\nstatus 1\n./a: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|N63|19|20|\n./a.rej: --- a|+++ a|@@ -3 +3 @@|-Q2|+N18|\n./b gone\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t '-p1 -t' '--- a/b\\n+++ b/b\\n@@ -3,1 +3,1 @@\\n-three\\n+N75\\ndiff --git a/a b/a\\nindex 1..2 100644\\n--- a/a\\n+++ b/a\\n@@ -11,2 +11,2 @@\\n Q9\\n-Q10\\n+N11\\n--- a/s/c\\n+++ b/s/c\\n@@ -1,1 +1,1 @@\\n-q\\n+N79\\n--- a/b\\n+++ b/b\\n@@ -1,2 +1,2 @@\\n one\\n-two\\n+N52\\n'",
+      "stdout": "patching file b\npatching file a\nHunk #1 FAILED at 11.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file s/c\npatching file b\nHunk #1 succeeded at 1 with fuzz 1.\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- a|+++ a|@@ -11,2 +11,2 @@| Q9|-Q10|+N11|\n./b: one|N52|N75|\n./s/c: N79|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'a' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -2,3 +2,3 @@\\n Q0\\n-Q1\\n+N7\\n Q2\\ndiff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -3,1 +3,1 @@\\n-three\\n+N59\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\npatching file a\nHunk #1 FAILED at 3.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- b|+++ b|@@ -2,3 +2,3 @@| Q0|-Q1|+N7| Q2|--- b|+++ b|@@ -3 +3 @@|-three|+N59|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ". ./t.sh; t 'a' 'diff --git a/b b/b\\nindex 1..2 100644\\n--- a/b\\n+++ b/b\\n@@ -2,3 +2,3 @@\\n one\\n-two\\n+N66\\n three\\ndiff --git a/n b/n\\nnew file mode 100644\\n--- /dev/null\\n+++ b/n\\n@@ -0,0 +1,2 @@\\n+n1\\n+n2\\n--- a/b\\n+++ b/b\\n@@ -2,1 +2,1 @@\\n-one\\n+N39\\n'",
+      "stdout": "patching file a\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nThe next patch would create the file a,\nwhich already exists!  Assume -R? [n] \nApply anyway? [n] \nSkipping patch.\n1 out of 1 hunk ignored\npatching file a\nHunk #1 FAILED at 2.\n1 out of 1 hunk FAILED -- saving rejects to file a.rej\nstatus 1\n./a.orig: 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|\n./a.rej: --- b|+++ b|@@ -2,3 +2,3 @@| one|-two|+N66| three|--- b|+++ b|@@ -2 +2 @@|-one|+N39|\n",
+      "stderr": "",
+      "status": 0
+    }
+  ]
+}

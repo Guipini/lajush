@@ -5,7 +5,7 @@
 use std::io::{self, Write};
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
-use crate::tool::{Io, broken_pipe, tool};
+use crate::tool::{Io, broken_pipe, tool, unknown_option};
 
 tool!(Strings, "strings", "print the printable character runs in files", run);
 
@@ -15,6 +15,8 @@ struct Options {
     names: bool,
 }
 
+/// Runs `strings`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = Options { min: 4, radix: None, names: false };
     let mut files = Vec::new();
@@ -60,11 +62,10 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 None => Err("option requires an argument -- 't'".to_owned()),
             },
             _ if a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit()) => set_min(&mut o, &a[1..]),
-            _ => Err(format!("invalid option -- '{}'", a.trim_start_matches('-'))),
+            _ => Err(unknown_option(a, "")),
         };
         if let Err(message) = parsed {
-            io.complain("strings", &message);
-            return 1;
+            return io.refuse(1, &format!("strings: {message}"));
         }
     }
     if files.is_empty() {

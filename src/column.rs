@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use unicode_width::UnicodeWidthStr;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
-use crate::tool::{Io, broken_pipe, tool};
+use crate::tool::{Io, broken_pipe, tool, unknown_option};
 
 tool!(Column, "column", "columnate lists", run);
 
@@ -24,6 +24,8 @@ struct Options {
     across: bool,
 }
 
+/// Runs `column`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = Options { table: false, seps: None, out_sep: "  ".to_owned(), width: 80, across: false };
     let mut files = Vec::new();
@@ -61,8 +63,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 }
             },
             _ => {
-                io.complain("column", &format!("invalid option -- '{}'", a.trim_start_matches('-')));
-                return 1;
+                return io.refuse(1, &format!("column: {}", unknown_option(a, "")));
             }
         }
     }

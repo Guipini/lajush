@@ -17,7 +17,7 @@ use std::io::Write;
 
 use regex_automata::meta::Regex;
 
-use crate::tool::{Io, tool};
+use crate::tool::{Io, tool, unknown_option};
 
 tool!(Pgrep, "pgrep", "list processes by name", run_pgrep);
 tool!(Pkill, "pkill", "end processes by name", run_pkill);
@@ -52,6 +52,8 @@ fn signal_of(text: &str) -> Option<usize> {
     crate::kill::signal_number(text)
 }
 
+/// Reads the options; `Err` says what is wrong with them.
+/// @param args: the command line. @param killall: whether it is `killall`.
 fn parse(args: &[&str], killall: bool) -> Result<Options, String> {
     let mut o = Options::default();
     let mut i = 0;
@@ -91,7 +93,7 @@ fn parse(args: &[&str], killall: bool) -> Result<Options, String> {
                 Some(n) if killall || a[1..].chars().next().is_some_and(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) => {
                     o.signal = Some(n);
                 }
-                _ => return Err(format!("invalid option -- '{}'", a.trim_start_matches('-'))),
+                _ => return Err(unknown_option(a, "")),
             },
             _ => o.patterns.push(a.to_owned()),
         }

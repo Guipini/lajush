@@ -312,11 +312,16 @@ fn complain<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, message: &s
 impl<SE: ShellExtensions> Builtin<SE> for Fd {
     type Error = brush_core::Error;
 
+    /// Runs `fd`.
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args = crate::builtin_io::arg_texts(&self.args);
         let o = match parse(&args) {
             Ok(o) => o,
             Err(message) => {
+                if let Some(program) = crate::system::program(&context) {
+                    return crate::system::run(context, program, self.args).await;
+                }
                 complain(&context, &message);
                 return Ok(ExecutionResult::new(2));
             }

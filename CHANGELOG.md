@@ -326,6 +326,14 @@ published version.
 
 ### Security
 
+- The built-in `patch` writes nothing outside its folder. A patch whose
+  names held `..` or were absolute, or that went through a symbolic link,
+  could create, change or remove files elsewhere. Such names are refused as
+  GNU patch 2.8.1 refuses them, also with `-R` (CVE-2026-115207 in GNU
+  patch), and rejects and old versions never go through a link.
+- The built-in `tar` and `unzip` write nothing through a symbolic link that
+  the same archive made. On Linux `sed -i`, `gzip` and the like set a
+  file's mode before anyone else can read its new content.
 - The release workflow now attests SLSA build provenance for every
   release asset (both programs, both installer scripts and
   `SHA256SUMS`) before publishing, using the SHA-pinned
@@ -555,6 +563,38 @@ published version.
 
 ### Fixed
 
+- File modes, owners, links and times on Linux. `chmod` and `chown` answered
+  0 there and changed nothing, so `chmod +x f && ./f` failed: they are the
+  system's now. `tar`, `zip`, `unzip`, `patch`, `xz`, `bzip2` and most of
+  `gzip` are left to the system's programs where there are any. Lajush's
+  own, for machines without them, keep modes, links and times: links from a
+  `tar` came out as empty files, and programs lost their `x`.
+- On Linux a built-in no longer refuses what the system can do: a command
+  line with an option it does not know (`grep -P`, `diff --color`,
+  `stat -f`) goes to the system's program as it stands.
+  `docs/file-tools.md` is new and lists who answers, every option and the
+  gaps.
+- The built-in `patch` answers as GNU patch 2.8.1 does; every CI run replays
+  232 answers recorded from it. New are fuzz, git's renames, copies, modes
+  and links, context diffs, `-F`, `-o`, `-r`, `-z`, `--read-only` and
+  `--follow-symlinks`; `-f`, `-t`, `-l`, `-b` and `--verbose` do what they
+  say, where they were taken and ignored. `--posix` and `-Z`, ignored before, are refused.
+- The built-in `zip` takes `-x`, `-i`, `-y`, `-D`, `-X`, `-u`, `-f`, `-d`
+  and `-@`, and `unzip` takes `-v`, `-Z1`, `-c`, `-C`, `-u`, `-f` and `-D`.
+  `tar` takes `-a`, `-h`, `-m`, `-p`, `-P`, `-T`, `-X`, `--mode`, `--owner`,
+  `--group` and `--mtime`. `gzip`, `xz` and `bzip2` take `-l`, `-r`, `-n`,
+  `-N` and `-S`, keep a file's time, leave links alone as GNU gzip does, and
+  read and write as they go.
+- `file` names a pipe, device or socket on Linux instead of reading it: on
+  a pipe it waited for ever. `stat`, `ls -l` and `find` there show device
+  numbers and set-ID bits, and `find -readable`, `-writable` and
+  `-executable` ask the system. `touch -h` gives a link the present time;
+  it was 1970.
+- `tar`, `zip`, `unzip` and `gzip -l` show and read times in the zone the
+  shell's `TZ` names; an empty or unknown `TZ` is UTC, as in glibc.
+- `cmp -s` says nothing of a missing file, and `cmp`, `file`, `iconv`,
+  `stat`, `strings` and `column` name an unknown long option whole
+  (`unrecognized option '--frob'`), as GNU's do.
 - A job left in the background no longer runs its next command early when
   its shell ends. Lajush's own `sh` and `bash` stopped their engine on
   the way out, which made the job's `sleep` fail at once, so
