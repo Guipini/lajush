@@ -17,6 +17,7 @@
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, describe, device, os_error_text};
 use crate::gnu_regex::{self, Syntax};
 use crate::posix_match::Regex;
+use crate::stop::{Unfinished, Watched};
 use crate::utf8;
 use brush_core::ExecutionResult;
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
@@ -25,7 +26,7 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// GNU sed's exit statuses.
@@ -803,7 +804,9 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(src: Box<dyn Read>) -> Reader {
+    /// @param src: the input.
+    fn new(src: impl Read + 'static) -> Reader {
+        let src = Box::new(crate::stop::Watched(src));
         Reader { src, buf: vec![0; CHUNK], pos: 0, end: 0, eof: false, error: None }
     }
 
@@ -892,7 +895,7 @@ struct Outputs {
     stdout: BufWriter<Box<dyn Write>>,
     stderr: Box<dyn Write>,
     /// The file being edited in place: its temporary name and writer.
-    temp: Option<(PathBuf, BufWriter<File>)>,
+    temp: Option<(Unfinished, BufWriter<File>)>,
     files: Vec<WriteFile>,
     main_missing: bool,
     stdout_missing: bool,
@@ -1086,7 +1089,7 @@ impl<'h> Editor<'h> {
         }
     }
 
-    /// Reports how the run ended; returns the status.
+    /// Reports how the run ended. @param result: how. @returns the status.
     fn finish(&mut self, result: Res<u8>) -> u8 {
         let mut result = result;
         // Closing: everything written so far goes out, even after an error.
@@ -1106,7 +1109,7 @@ impl<'h> Editor<'h> {
             Err(exit) => {
                 if let Some((path, w)) = self.out.temp.take() {
                     drop(w);
-                    let _ = std::fs::remove_file(path);
+                    let _ = std::fs::remove_file(&*path);
                 }
                 if let Some(message) = &exit.message {
                     let _ = writeln!(self.out.stderr, "sed: {message}");
@@ -1206,15 +1209,16 @@ impl<'h> Editor<'h> {
         Ok(())
     }
 
+    /// Reads a script file. @param name: the file; `-` is standard input.
     fn compile_file(&mut self, name: &str) -> Res<()> {
         let read = if name == "-" {
             let mut text = Vec::new();
-            (self.host.stdin)().read_to_end(&mut text).map(|_| text)
-        } else if let Some(mut file) = (self.host.device)(name) {
+            Watched((self.host.stdin)()).read_to_end(&mut text).map(|_| text)
+        } else if let Some(file) = (self.host.device)(name) {
             let mut text = Vec::new();
-            file.read_to_end(&mut text).map(|_| text)
+            Watched(file).read_to_end(&mut text).map(|_| text)
         } else {
-            std::fs::read((self.host.path)(name))
+            crate::stop::read(&(self.host.path)(name))
         };
         let text = read.map_err(|e| Exit::panic(format!("couldn't open file {name}: {}", os_error_text(&e))))?;
         // Read as text, the way GNU sed for Windows opens a script.
@@ -1920,7 +1924,7 @@ impl<'h> Editor<'h> {
         if self.o.in_place.is_none()
             && let Some(file) = (self.host.device)(&name)
         {
-            self.input.reader = Some(Reader::new(Box::new(file)));
+            self.input.reader = Some(Reader::new(file));
             return Ok(());
         }
         let mut path = (self.host.path)(&name);
@@ -1933,7 +1937,7 @@ impl<'h> Editor<'h> {
                 return Err(Exit::panic(format!("couldn't edit {}: not a regular file", self.input.name)));
             }
             // Opened, as on GNU/Linux, but every read fails.
-            let mut reader = Reader::new(Box::new(io::empty()));
+            let mut reader = Reader::new(io::empty());
             reader.error = Some(io::Error::other("Is a directory"));
             self.input.reader = Some(reader);
             return Ok(());
@@ -1954,11 +1958,11 @@ impl<'h> Editor<'h> {
             let dir = path.parent().map_or_else(|| PathBuf::from("."), PathBuf::from);
             let (temp, w) = temp_file(&dir)
                 .map_err(|(t, e)| Exit::panic(format!("couldn't open temporary file {}: {}", t.display(), os_error_text(&e))))?;
-            self.out.temp = Some((temp, BufWriter::with_capacity(CHUNK, w)));
+            self.out.temp = Some((Unfinished(temp), BufWriter::with_capacity(CHUNK, w)));
             self.out.main_missing = false;
             self.input.target = Some(path);
         }
-        self.input.reader = Some(Reader::new(Box::new(file)));
+        self.input.reader = Some(Reader::new(file));
         Ok(())
     }
 
@@ -1973,19 +1977,20 @@ impl<'h> Editor<'h> {
         let flushed = w.flush();
         drop(w);
         if let Err(e) = flushed {
-            let _ = std::fs::remove_file(&temp);
+            let _ = std::fs::remove_file(&*temp);
             return Err(Exit::panic(format!("couldn't flush {}: {}", temp.display(), describe(&e))));
         }
         if let Ok(m) = std::fs::metadata(&target) {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let _ = std::os::unix::fs::chown(&temp, Some(m.uid()), Some(m.gid()));
+                let _ = std::os::unix::fs::chown(&*temp, Some(m.uid()), Some(m.gid()));
             }
-            let _ = std::fs::set_permissions(&temp, m.permissions());
+            let _ = std::fs::set_permissions(&*temp, m.permissions());
         }
         let extension = self.o.in_place.clone().unwrap_or_default();
-        let rename = |from: &PathBuf, to: &PathBuf| {
+        // @param from: the file. @param to: its new name.
+        let rename = |from: &Path, to: &Path| {
             std::fs::rename(from, to)
                 .map_err(|e| Exit::panic(format!("cannot rename {} to {}: {}", from.display(), to.display(), os_error_text(&e))))
         };
@@ -2109,6 +2114,7 @@ impl<'h> Editor<'h> {
     fn execute_program(&mut self) -> Res<Option<u8>> {
         let mut pc = 0;
         while pc < self.cmds.len() {
+            crate::stop::turn();
             if self.o.debug {
                 self.out.raw(b"COMMAND: ", Out::Stdout)?;
                 self.debug_command(pc)?;
@@ -2786,15 +2792,15 @@ impl<'h> Editor<'h> {
     }
 }
 
-/// A reader for `name`, if it can be opened.
+/// A reader, if the file can be opened. @param host: the shell. @param name: the file.
 fn open_reader(host: &Host<'_>, name: &str) -> Option<Reader> {
     if name == "/dev/stdin" {
         return Some(Reader::new((host.stdin)()));
     }
     if let Some(file) = (host.device)(name) {
-        return Some(Reader::new(Box::new(file)));
+        return Some(Reader::new(file));
     }
-    File::open((host.path)(name)).ok().map(|f| Reader::new(Box::new(f)))
+    File::open((host.path)(name)).ok().map(Reader::new)
 }
 
 /// `q` and `Q`'s exit status.
@@ -2869,8 +2875,8 @@ fn version_newer(a: &[u8], b: &[u8]) -> bool {
     parts(a) > parts(b)
 }
 
-/// A new file for an in-place edit in `dir`: `sedXXXXXX`.
-fn temp_file(dir: &std::path::Path) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
+/// A new file for an in-place edit: `sedXXXXXX`. @param dir: where.
+fn temp_file(dir: &Path) -> Result<(PathBuf, File), (PathBuf, io::Error)> {
     let mut seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()) as u64
         ^ u64::from(std::process::id()).rotate_left(32);
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";

@@ -1,36 +1,5 @@
-//! The MCP core's shell, in the core process itself: no worker process.
-//!
-//! A [`CoreSession`] keeps one warm shell engine ready, as a
-//! [`crate::session::Session`] kept one warm worker: a runtime, a
-//! template shell cloned fresh for every call, output readers, and the
-//! next call's shell copy prepared while it waits. The engine builds on
-//! a thread of its own when the session is made, so `initialize` and
-//! the client's first messages overlap the shell build instead of
-//! waiting on it, exactly as the worker's start overlapped them; what
-//! is gone is the second process — its image load sat on every cold
-//! start while the core waited for it to say it was ready.
-//!
-//! Containment is the worker's where it can be, and recorded where it
-//! cannot. Programs the shell starts are contained per engine
-//! ([`crate::psub::Containment`]): a timeout, a cancellation, retiring
-//! past the cap, or the session ending ends them and their trees. A
-//! call that leaves work running retires its engine (one kept,
-//! oldest stopped first), and a replacement builds at once, so the
-//! next call is warm. A recoverable panic in the shell reports the
-//! shell died and the next call runs in a fresh engine.
-//!
-//! What cannot be contained in one process, accepted by the owner when
-//! the worker was removed: a hard crash, an abort, or a command ending
-//! its own shell process (`kill -9 $$`, `taskkill /F /PID $$`, another
-//! program ending the core) ends the whole MCP session and every call
-//! running beside it, where a worker's death was one call's outcome.
-//! A shell stretch that never yields (a busy loop) likewise cannot be
-//! stopped from outside: its call still times out or cancels and the
-//! next call runs in a fresh engine, but the abandoned thread keeps
-//! its processor at lowered priority until the core ends, and repeated
-//! busy-loop timeouts leave one such thread each. Programs that break
-//! out of their containment in the moment they start are named in
-//! [`crate::psub::Containment`].
+//! The MCP core's shell, in the core process itself. A [`CoreSession`] keeps one warm shell engine ready: a runtime, a template shell cloned fresh for every call, output readers, and the next call's shell copy prepared while it waits. The engine builds on a thread of its own when the session is made, so `initialize` and the client's first messages overlap the build instead of waiting on it. Programs the shell starts are contained per engine ([`crate::psub::Containment`]): a timeout, a cancellation, retiring past the cap or the end of the session ends them and their trees. A call that leaves work running retires its engine (one kept, oldest stopped first), and a replacement builds at once, so the next call is warm. A recoverable panic in the shell reports that the shell died, and the next call runs in a fresh engine.
+//! What cannot be contained in one process, accepted by the owner when the worker was removed: a hard crash, an abort, or a command ending its own shell process (`kill -9 $$`, `taskkill /F /PID $$`, another program ending the core) ends the whole MCP session and every call running beside it, where a worker's death was one call's outcome. A command that is busy in this process looks for itself whether it is to end ([`crate::stop`]). What never looks (a loop of nothing but arithmetic or assignments, or one very large brace expansion) cannot be stopped from outside: its call still times out or cancels and the next call runs in a fresh engine, but the abandoned thread keeps its processor at the lowest priority until the core ends, and each such timeout leaves one. Programs that break out of their containment in the moment they start are named in [`crate::psub::Containment`].
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,9 +63,7 @@ impl CoreSession {
         self.current.as_ref().is_some_and(|engine| !engine.shared.done.load(Ordering::Acquire))
     }
 
-    /// Stops every engine this session still holds, background work
-    /// included, without waiting for a thread that cannot be stopped
-    /// (a busy loop; see the module documentation).
+    /// Stops every engine this session still holds, background work included, without waiting for a thread that cannot be stopped (see the module documentation).
     pub(crate) fn shutdown(&mut self) {
         if let Some(mut engine) = self.current.take() {
             engine.stop();
@@ -382,12 +349,8 @@ impl Engine {
         }
     }
 
-    /// Stops the engine for good: shell tasks that yield are dropped
-    /// where they stand, the programs it started are ended, its later
-    /// output is dropped, and a thread that cannot be stopped (a busy
-    /// loop) is lowered to idle priority. Never waits: the engine
-    /// thread ends itself once it can, and one that cannot is left at
-    /// lowered priority until the core ends.
+    /// Stops the engine for good: its commands end where they wait or next look, the programs it started are ended and its later output is dropped.
+    /// Never waits: a thread that cannot be stopped (see the module documentation) is left at the lowest priority until the core ends.
     fn stop(&mut self) {
         if self.stopped {
             return;
@@ -406,11 +369,8 @@ impl Engine {
         self.events = None;
     }
 
-    /// Stops, then waits a bounded moment for the engine thread to
-    /// end: a timed-out or cancelled call's reply should not leave
-    /// the old engine's threads still ending beside its replacement
-    /// (the soak sampled exactly that overlap). A busy loop outlasts
-    /// the bound and is left lowered, as [`Engine::stop`] leaves it.
+    /// Stops, then waits a bounded moment for the engine thread to end: the reply of a timed-out or cancelled call should not leave the old engine's threads still ending beside its replacement, as the soak saw.
+    /// What cannot be stopped outlasts the bound, and is left as [`Engine::stop`] leaves it.
     fn stop_and_wait(&mut self) {
         self.stop();
         let until = Instant::now() + Duration::from_millis(500);
@@ -468,8 +428,9 @@ fn engine_main(
     }
     crate::startup_trace::mark("core-shell-ready-sent");
     let shared_loop = shared.clone();
+    let _before = crate::stop::Here { work: None, gate: Some(shared.stop.clone()) }.enter();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        runtime.block_on(async {
+        let calls = async {
             loop {
                 let request = tokio::select! {
                     biased;
@@ -532,7 +493,8 @@ fn engine_main(
                     next = Prepared::from_template(&template, None).ok();
                 }
             }
-        })
+        };
+        crate::stop::caught(|| runtime.block_on(calls));
     }));
     if outcome.is_err() {
         // The shell panicked, or exec'd a program that has ended: the
@@ -644,13 +606,8 @@ async fn wait_until_idle(readers: &Readers, spawner: &crate::spawner::ShellTaskS
     }
 }
 
-/// Ends an engine thread: the runtime is shut down, waiting a bounded
-/// moment for its threads to actually end — with no wait they linger
-/// in the blocking pool's keep-alive, and retired engines pile threads
-/// up in the core process (the soak's thread growth; a worker's threads
-/// died with its process). A task that cannot be dropped (a busy loop)
-/// outlasts the bound and keeps its thread, lowered. The engine is
-/// marked done so its session can reap or replace it.
+/// Ends an engine thread: the runtime is shut down, waiting a bounded moment for its threads to end, for else they linger in the blocking pool's keep-alive and pile up in the core process, and the engine is marked done so its session can reap or replace it.
+/// @param runtime: the engine's runtime; a task on it that cannot be stopped outlasts the bound and keeps its thread. @param shared: the engine.
 fn end_engine(runtime: tokio::runtime::Runtime, shared: &Shared) {
     runtime.shutdown_timeout(Duration::from_millis(250));
     shared.done.store(true, Ordering::Release);

@@ -21,6 +21,7 @@ use std::io::{self, BufWriter, Read, Write};
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, describe, device, gnu_quote, maybe_quote, os_error_text, quote};
 use crate::getopt::{Item, Spec, argmatch, scan};
+use crate::stop::Watched;
 
 const SPEC: Spec = Spec {
     flags: "bcCdfghimMnrRsuVz",
@@ -1360,8 +1361,9 @@ impl Order {
         Ordering::Equal
     }
 
-    /// GNU's `compare`.
+    /// GNU's `compare`. @param a: a line. @param b: another.
     fn compare(&self, a: &[u8], b: &[u8]) -> Ordering {
+        crate::stop::turn();
         if !self.keys.is_empty() {
             let diff = self.keycompare(a, b);
             if diff != Ordering::Equal || self.unique || self.stable {
@@ -1612,24 +1614,27 @@ impl<SE: ShellExtensions> Io<'_, '_, SE> {
         self.context.shell.absolute_path(name)
     }
 
-    /// One input's bytes; `-` is standard input.
+    /// One input's bytes; `-` is standard input. @param name: the input. @param what: what to say of one that cannot be opened.
     fn read(&self, name: &str, what: &str) -> Result<Vec<u8>, Fatal> {
         let mut data = Vec::new();
         let failed = |e: io::Error| Fatal(format!("{what}: {}: {}", maybe_quote(name), os_error_text(&e)));
         if name == "-" {
-            self.context.stdin().read_to_end(&mut data).map_err(|e| Fatal(format!("read failed: -: {}", os_error_text(&e))))?;
+            Watched(self.context.stdin()).read_to_end(&mut data).map_err(|e| Fatal(format!("read failed: -: {}", os_error_text(&e))))?;
             return Ok(data);
         }
-        if let Some(mut file) = device(self.context, name) {
-            file.read_to_end(&mut data).map_err(|e| Fatal(format!("read failed: {}: {}", maybe_quote(name), os_error_text(&e))))?;
+        if let Some(file) = device(self.context, name) {
+            Watched(file)
+                .read_to_end(&mut data)
+                .map_err(|e| Fatal(format!("read failed: {}: {}", maybe_quote(name), os_error_text(&e))))?;
             return Ok(data);
         }
         let path = self.path(name);
         if std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
             return Err(Fatal(format!("read failed: {}: Is a directory", maybe_quote(name))));
         }
-        let mut file = File::open(&path).map_err(failed)?;
-        file.read_to_end(&mut data).map_err(|e| Fatal(format!("read failed: {}: {}", maybe_quote(name), os_error_text(&e))))?;
+        let file = File::open(&path).map_err(failed)?;
+        let _ = data.try_reserve_exact(file.metadata().map_or(0, |m| usize::try_from(m.len()).unwrap_or(0)));
+        Watched(file).read_to_end(&mut data).map_err(|e| Fatal(format!("read failed: {}: {}", maybe_quote(name), os_error_text(&e))))?;
         Ok(data)
     }
 }

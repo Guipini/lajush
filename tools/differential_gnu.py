@@ -628,8 +628,8 @@ def compare(lajush, argv, cwd, stdin=b"", sort_lines=False, normalise_location=F
     return None
 
 
-def compare_env(lajush, env, argv, cwd, native_tool=None):
-    """@param lajush: binary. @param env: environment. @param argv: native command. @param cwd: folder. @param native_tool: binary to run natively in place of argv[0]. @returns failure text or None."""
+def compare_env(lajush, env, argv, cwd, native_tool=None, fold=None):
+    """@param lajush: binary. @param env: environment. @param argv: native command. @param cwd: folder. @param native_tool: binary to run natively in place of argv[0]. @param fold: pattern whose matches in stdout are taken out of both. @returns failure text or None."""
     native_env = dict(os.environ)
     native_env.pop("JQ_COLORS", None)
     native_env.pop("NO_COLOR", None)
@@ -639,9 +639,14 @@ def compare_env(lajush, env, argv, cwd, native_tool=None):
     prefix = " ".join(f"{name}={shlex.quote(value)}" for name, value in env.items())
     command = prefix + " " + " ".join(shlex.quote(word) for word in argv)
     ours = run([lajush, "run", command], cwd)
-    if native != ours:
+    if native != ours and not (fold and folded(fold, native) == folded(fold, ours)):
         return f"{command}: native {native!r} vs lajush {ours!r}"
     return None
+
+
+def folded(pattern, result):
+    """@param pattern: what to take out of stdout. @param result: (status, stdout, stderr). @returns the result without it."""
+    return result[0], pattern.sub(b"", result[1]), result[2]
 
 
 STREAM_TOKENS = [
@@ -654,6 +659,10 @@ STREAM_FILTERS = [
     ["-n", "[inputs,input_line_number,input_filename]"], ["-n", "[input,input_line_number,input]"],
     ["-s", "[.,inputs,input_line_number,input_filename]"], ["-n", "-s", "[inputs,input_line_number]"],
 ]
+
+
+LONE_N = re.compile(rb"(?:^|[\s\x1e\[\]{},:\"\xbf])n(?=[\s\x1e\[\]{},:\"])")
+NUMERIC = re.compile(rb"(?<=Invalid )numeric (?=literal)")
 
 
 def stream_value(source, depth=0):
@@ -679,7 +688,8 @@ def stream_input(source):
 
 
 def check_generated_streams(lajush, cwd, stream_jq, count=300):
-    """@param lajush: binary. @param cwd: folder. @param stream_jq: native jq 1.7. @param count: generated inputs; jq 1.7 drops a last line without a newline, so each ends with one. @returns failure texts."""
+    """@param lajush: binary. @param cwd: folder. @param stream_jq: native jq 1.7. @param count: generated inputs; jq 1.7 drops a last line without a newline, so each ends with one. @returns failure texts.
+    For a word that is only `n`, jq 1.7 picks "Invalid literal" or "Invalid numeric literal" by the byte after it, which is whatever its memory held (jq 1.8 looks at the length first), so either will do there."""
     source = random.Random(1719)
     failures = []
     names = ["gen0.json", "gen1.json"]
@@ -690,9 +700,10 @@ def check_generated_streams(lajush, cwd, stream_jq, count=300):
         if index % 5 == 0:
             files.insert(source.randrange(len(files) + 1), "missing.json")
         argv = ["jq", "--seq", "--stream-errors", "-c", *source.choice(STREAM_FILTERS), *files]
-        failure = compare_env(lajush, {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, argv, cwd, stream_jq)
+        inputs = [Path(cwd, name).read_bytes() for name in files if name in names]
+        fold = NUMERIC if any(LONE_N.search(text) for text in inputs) else None
+        failure = compare_env(lajush, {"LC_ALL": "C.UTF-8", "LANG": "C.UTF-8"}, argv, cwd, stream_jq, fold)
         if failure:
-            inputs = [Path(cwd, name).read_bytes() for name in files if name in names]
             failures.append(f"generated stream {index} {inputs!r}: {failure}")
     return failures
 

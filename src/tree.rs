@@ -111,7 +111,8 @@ fn entries(o: &Options, dir: &Path) -> std::io::Result<Vec<Entry>> {
     Ok(list)
 }
 
-/// Writes `dir`'s entries below the line prefix `lead`.
+/// Writes a folder's entries. @param o: the options. @param out: where to. @param dir: the folder. @param shown: its name as shown. @param lead: the prefix of each line.
+/// @param depth: how deep it is. @param counts: counts what is written.
 fn walk(o: &Options, out: &mut dyn Write, dir: &Path, shown: &str, lead: &str, depth: usize, counts: &mut Counts) -> std::io::Result<()> {
     if o.level.is_some_and(|l| depth > l) {
         return Ok(());
@@ -121,6 +122,7 @@ fn walk(o: &Options, out: &mut dyn Write, dir: &Path, shown: &str, lead: &str, d
     };
     let last_index = list.len().saturating_sub(1);
     for (k, e) in list.iter().enumerate() {
+        crate::stop::check();
         let last = k == last_index;
         let branch = if o.no_indent {
             ""

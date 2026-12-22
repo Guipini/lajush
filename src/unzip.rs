@@ -192,6 +192,7 @@ impl Archive {
         let mut crc = flate2::Crc::new();
         let mut buffer = vec![0; 64 * 1024];
         loop {
+            crate::stop::check();
             let n = match from.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(n) => n,

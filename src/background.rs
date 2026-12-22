@@ -31,8 +31,6 @@ thread_local! {
     static CHILD: Cell<u64> = Cell::new(next_child());
     /// What [`CHILD`] was before a shell was copied, as long as nothing else has changed it since.
     static COPIED: Cell<Option<u64>> = const { Cell::new(None) };
-    /// The work this thread does.
-    static CURRENT: RefCell<Option<Arc<Work>>> = const { RefCell::new(None) };
     /// While [`look`] asks a job whose work it is: the answer.
     static ASKED: RefCell<Option<Option<Arc<Work>>>> = const { RefCell::new(None) };
 }
@@ -230,21 +228,7 @@ pub(crate) struct Shape {
 
 /// The work this thread does, if it is a job's.
 pub(crate) fn current() -> Option<Arc<Work>> {
-    CURRENT.with_borrow(Clone::clone)
-}
-
-/// Makes `work` this thread's until the answer is dropped. @param work: the work, if it is a job's.
-pub(crate) fn enter(work: Option<Arc<Work>>) -> Place {
-    Place(CURRENT.replace(work))
-}
-
-/// What a thread did before [`enter`].
-pub(crate) struct Place(Option<Arc<Work>>);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        CURRENT.set(self.0.take());
-    }
+    crate::stop::Here::now().work
 }
 
 /// Marks work as over when it is dropped, a panic included.

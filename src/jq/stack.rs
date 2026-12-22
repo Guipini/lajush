@@ -56,15 +56,18 @@ unsafe impl<T> Send for Handed<T> {}
 #[cold]
 #[inline(never)]
 pub(super) fn grow<T>(body: impl FnOnce() -> T) -> Option<T> {
+    crate::stop::check();
     let waiting = WAITING.get();
     let on = apart();
     if waiting == THREADS {
         return None;
     }
     let body = Handed(body);
+    let what = crate::stop::Here::now();
     std::thread::scope(|scope| {
         let run = move || {
             let body = body;
+            let _before = what.enter();
             FLOOR.set(here() - NEXT + SPARE);
             WAITING.set(waiting + 1);
             Handed(telling_apart(on, body.0))

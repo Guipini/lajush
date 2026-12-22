@@ -591,6 +591,16 @@ published version.
   session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
   yet implemented", and forgets the statuses of earlier jobs once it has waited
   for all.
+- A busy command that runs inside lajush stops when its time is up, its call
+  is cancelled or its job is killed: `while :; do :; done`,
+  `awk 'BEGIN { while (1); }'`, `jq -n '[range(1e12)]'`, `cat /dev/zero`,
+  `grep`, `sort`, `find`, `gzip` and the like. Each such time-out left a thread
+  that used a whole processor until the server ended. The reply comes at the
+  time limit too, where it came half a second later, and a file that `sed -i`,
+  `gzip` or `zip` had not finished goes with it. `docs/file-tools.md` names the
+  few things that still cannot be stopped.
+- What awk's `system()` and pipes and sed's `e` run belongs to the job that awk
+  or sed is part of, so `kill %1` ends it.
 - A job past the limit of concurrent shell tasks is told as such by `wait`,
   where it said `task error`.
 - `disown` and `logout` failed with status 99 and no message; `disown` works

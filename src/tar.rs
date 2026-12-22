@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::builtin_io::os_error_text;
 use crate::fnmatch::fnmatch;
 use crate::gzip::{BZIP2, Codec, GZIP, XZ};
+use crate::stop::Watched;
 use crate::tool::{Io, tool};
 
 tool!(Tar, "tar", "make, list and unpack archives", run);
@@ -684,7 +685,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         Box::new(io::Cursor::new(bytes))
     } else {
         match File::open(io.path(&file)) {
-            Ok(f) => Box::new(f),
+            Ok(f) => Box::new(Watched(f)),
             Err(e) => return fatal(io, &format!("{file}: Cannot open: {}", os_error_text(&e))),
         }
     };
@@ -1286,7 +1287,7 @@ fn store(list: &[(PathBuf, Member)], codec: Option<&'static Codec>, to: Box<dyn 
         let mut from = None;
         if m.kind == Kind::File {
             match File::open(path) {
-                Ok(f) => from = Some(f.take(m.size)),
+                Ok(f) => from = Some(Watched(f).take(m.size)),
                 Err(e) => {
                     trouble.push(format!("{}: Cannot open: {}", m.name, os_error_text(&e)));
                     continue;

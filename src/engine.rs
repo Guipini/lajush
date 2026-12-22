@@ -110,6 +110,7 @@ async fn build_shell(
         .await?;
     crate::startup_trace::mark("shell-brush-built");
     let builtins = shell.builtins_mut();
+    crate::stop::watch(builtins);
     // In-process versions first: the shim loop only fills names still free.
     builtins.register_if_absent("basename", program::<crate::pathname::Basename>());
     builtins.register_if_absent("cat", program::<crate::cat::Cat>());

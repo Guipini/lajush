@@ -234,6 +234,8 @@ struct Found {
     is_dir: bool,
 }
 
+/// Searches a folder and those below it. @param s: what is searched for. @param dir: the folder. @param shown: its name as shown. @param rel: its path from the start. @param depth: how deep it is.
+/// @param stack: the ignore rules above it. @param git: whether it is in a git repository. @param out: gets what is found.
 #[allow(clippy::too_many_arguments)]
 fn walk(s: &Search, dir: &Path, shown: &str, rel: &str, depth: usize, stack: &mut Vec<Rules>, git: bool, out: &mut Vec<Found>) {
     let o = s.o;
@@ -262,6 +264,7 @@ fn walk(s: &Search, dir: &Path, shown: &str, rel: &str, depth: usize, stack: &mu
     };
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     for (name, path, is_dir, is_link) in entries {
+        crate::stop::check();
         if name == ".git" || (!o.hidden && name.starts_with('.')) {
             continue;
         }
