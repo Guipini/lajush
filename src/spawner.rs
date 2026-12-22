@@ -46,6 +46,7 @@ pub struct ShellTaskSpawner {
 impl Clone for ShellTaskSpawner {
     /// A shell that is made from another has none of its jobs.
     fn clone(&self) -> Self {
+        background::copied();
         Self { inner: Arc::clone(&self.inner), waited: Mutex::default() }
     }
 }
@@ -362,7 +363,7 @@ impl TaskSpawner for ShellTaskSpawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.dispatch_future(future, Some(Arc::default()), true)
+        self.dispatch_future(future, Some(Arc::new(Work::new())), true)
     }
 
     /// @param future: a part of the job that this thread does, if it does one.
@@ -371,6 +372,7 @@ impl TaskSpawner for ShellTaskSpawner {
         F: Future + Send + 'static,
         F::Output: Send + Sync + 'static,
     {
+        background::child();
         // Admitted and dispatched now, so the caller may go on at once,
         // exactly as the default spawner's blocking path behaved.
         std::future::ready(self.dispatch_future(future, background::current(), false))

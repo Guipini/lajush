@@ -2,7 +2,7 @@
 //! bundled GNU coreutils.
 
 use brush_builtins::ShellBuilderExt;
-use brush_core::builtins::Registration;
+use brush_core::builtins::{Builtin, Registration};
 use brush_core::extensions::ShellExtensionsImpl;
 
 use crate::bundled;
@@ -87,6 +87,11 @@ pub async fn new_named_shell_with_spawner(
     build_shell(name, args, spawner, crate::psub::Launcher::default()).await
 }
 
+/// A command that bash runs as a program.
+fn program<B: Builtin<Extensions> + Send>() -> Registration<Extensions> {
+    Registration::of::<crate::background::Program<B>>()
+}
+
 /// Builds a shell with every built-in command registered.
 /// @param name: `$0`, `bash` when not given; @param args: `$1` and on; @param spawner: admits its tasks; @param launcher: starts its programs.
 async fn build_shell(
@@ -106,39 +111,39 @@ async fn build_shell(
     crate::startup_trace::mark("shell-brush-built");
     let builtins = shell.builtins_mut();
     // In-process versions first: the shim loop only fills names still free.
-    builtins.register_if_absent("basename", Registration::of::<crate::pathname::Basename>());
-    builtins.register_if_absent("cat", Registration::of::<crate::cat::Cat>());
-    builtins.register_if_absent("dirname", Registration::of::<crate::pathname::Dirname>());
-    builtins.register_if_absent("cut", Registration::of::<crate::cut::Cut>());
-    builtins.register_if_absent("head", Registration::of::<crate::head::Head>());
-    builtins.register_if_absent("grep", Registration::of::<crate::grep::Grep>());
-    builtins.register_if_absent("egrep", Registration::of::<crate::grep::Grep>());
-    builtins.register_if_absent("fgrep", Registration::of::<crate::grep::Grep>());
-    builtins.register_if_absent("sort", Registration::of::<crate::sort::Sort>());
-    builtins.register_if_absent("ls", Registration::of::<crate::ls::Ls>());
-    builtins.register_if_absent("sed", Registration::of::<crate::sed::Sed>());
-    builtins.register_if_absent("seq", Registration::of::<crate::seq::Seq>());
-    builtins.register_if_absent("tail", Registration::of::<crate::tail::Tail>());
-    builtins.register_if_absent("tr", Registration::of::<crate::tr::Tr>());
-    builtins.register_if_absent("uniq", Registration::of::<crate::uniq::Uniq>());
-    builtins.register_if_absent("wc", Registration::of::<crate::wc::Wc>());
-    builtins.register_if_absent("find", Registration::of::<crate::find::Find>());
-    builtins.register_if_absent("timeout", Registration::of::<crate::timeout::Timeout>());
-    builtins.register_if_absent("awk", Registration::of::<crate::awk::Awk>());
-    builtins.register_if_absent("rev", Registration::of::<crate::rev::Rev>());
-    builtins.register_if_absent("strings", Registration::of::<crate::strings::Strings>());
-    builtins.register_if_absent("cygpath", Registration::of::<crate::cygpath::Cygpath>());
-    builtins.register_if_absent("xxd", Registration::of::<crate::xxd::Xxd>());
-    builtins.register_if_absent("column", Registration::of::<crate::column::Column>());
-    builtins.register_if_absent("file", Registration::of::<crate::file::File>());
-    builtins.register_if_absent("stat", Registration::of::<crate::stat::StatCmd>());
-    builtins.register_if_absent("cmp", Registration::of::<crate::cmp::Cmp>());
-    builtins.register_if_absent("which", Registration::of::<crate::which::Which>());
-    builtins.register_if_absent("xargs", Registration::of::<crate::xargs::Xargs>());
-    builtins.register_if_absent("diff", Registration::of::<crate::diff::Diff>());
-    builtins.register_if_absent("rg", Registration::of::<crate::rg::Rg>());
+    builtins.register_if_absent("basename", program::<crate::pathname::Basename>());
+    builtins.register_if_absent("cat", program::<crate::cat::Cat>());
+    builtins.register_if_absent("dirname", program::<crate::pathname::Dirname>());
+    builtins.register_if_absent("cut", program::<crate::cut::Cut>());
+    builtins.register_if_absent("head", program::<crate::head::Head>());
+    builtins.register_if_absent("grep", program::<crate::grep::Grep>());
+    builtins.register_if_absent("egrep", program::<crate::grep::Grep>());
+    builtins.register_if_absent("fgrep", program::<crate::grep::Grep>());
+    builtins.register_if_absent("sort", program::<crate::sort::Sort>());
+    builtins.register_if_absent("ls", program::<crate::ls::Ls>());
+    builtins.register_if_absent("sed", program::<crate::sed::Sed>());
+    builtins.register_if_absent("seq", program::<crate::seq::Seq>());
+    builtins.register_if_absent("tail", program::<crate::tail::Tail>());
+    builtins.register_if_absent("tr", program::<crate::tr::Tr>());
+    builtins.register_if_absent("uniq", program::<crate::uniq::Uniq>());
+    builtins.register_if_absent("wc", program::<crate::wc::Wc>());
+    builtins.register_if_absent("find", program::<crate::find::Find>());
+    builtins.register_if_absent("timeout", program::<crate::timeout::Timeout>());
+    builtins.register_if_absent("awk", program::<crate::awk::Awk>());
+    builtins.register_if_absent("rev", program::<crate::rev::Rev>());
+    builtins.register_if_absent("strings", program::<crate::strings::Strings>());
+    builtins.register_if_absent("cygpath", program::<crate::cygpath::Cygpath>());
+    builtins.register_if_absent("xxd", program::<crate::xxd::Xxd>());
+    builtins.register_if_absent("column", program::<crate::column::Column>());
+    builtins.register_if_absent("file", program::<crate::file::File>());
+    builtins.register_if_absent("stat", program::<crate::stat::StatCmd>());
+    builtins.register_if_absent("cmp", program::<crate::cmp::Cmp>());
+    builtins.register_if_absent("which", program::<crate::which::Which>());
+    builtins.register_if_absent("xargs", program::<crate::xargs::Xargs>());
+    builtins.register_if_absent("diff", program::<crate::diff::Diff>());
+    builtins.register_if_absent("rg", program::<crate::rg::Rg>());
     #[cfg(windows)]
-    builtins.register_if_absent("ps", Registration::of::<crate::ps::Ps>());
+    builtins.register_if_absent("ps", program::<crate::ps::Ps>());
     builtins.register("disown", Registration::of::<crate::jobs::Disown>());
     builtins.register("jobs", Registration::of::<crate::jobs::Jobs>());
     builtins.register("kill", Registration::of::<crate::kill::Kill>());
@@ -146,43 +151,43 @@ async fn build_shell(
     builtins.register("suspend", Registration::of::<crate::jobs::Suspend>());
     builtins.register("wait", Registration::of::<crate::jobs::Wait>());
     #[cfg(windows)]
-    builtins.register_if_absent("pgrep", Registration::of::<crate::pgrep::Pgrep>());
+    builtins.register_if_absent("pgrep", program::<crate::pgrep::Pgrep>());
     #[cfg(windows)]
-    builtins.register_if_absent("pkill", Registration::of::<crate::pgrep::Pkill>());
+    builtins.register_if_absent("pkill", program::<crate::pgrep::Pkill>());
     #[cfg(windows)]
-    builtins.register_if_absent("killall", Registration::of::<crate::pgrep::Killall>());
-    builtins.register_if_absent("patch", Registration::of::<crate::patch::Patch>());
-    builtins.register_if_absent("unzip", Registration::of::<crate::unzip::Unzip>());
-    builtins.register_if_absent("jq", Registration::of::<crate::jq::Jq>());
-    builtins.register_if_absent("yq", Registration::of::<crate::jq::Yq>());
-    builtins.register_if_absent("zip", Registration::of::<crate::zip::Zip>());
-    builtins.register_if_absent("fd", Registration::of::<crate::fd::Fd>());
-    builtins.register_if_absent("gzip", Registration::of::<crate::gzip::Gzip>());
-    builtins.register_if_absent("tree", Registration::of::<crate::tree::Tree>());
+    builtins.register_if_absent("killall", program::<crate::pgrep::Killall>());
+    builtins.register_if_absent("patch", program::<crate::patch::Patch>());
+    builtins.register_if_absent("unzip", program::<crate::unzip::Unzip>());
+    builtins.register_if_absent("jq", program::<crate::jq::Jq>());
+    builtins.register_if_absent("yq", program::<crate::jq::Yq>());
+    builtins.register_if_absent("zip", program::<crate::zip::Zip>());
+    builtins.register_if_absent("fd", program::<crate::fd::Fd>());
+    builtins.register_if_absent("gzip", program::<crate::gzip::Gzip>());
+    builtins.register_if_absent("tree", program::<crate::tree::Tree>());
     #[cfg(windows)]
-    builtins.register_if_absent("chmod", Registration::of::<crate::chmod::Chmod>());
+    builtins.register_if_absent("chmod", program::<crate::chmod::Chmod>());
     #[cfg(windows)]
-    builtins.register_if_absent("chown", Registration::of::<crate::chmod::Chown>());
-    builtins.register_if_absent("gunzip", Registration::of::<crate::gzip::Gunzip>());
-    builtins.register_if_absent("zcat", Registration::of::<crate::gzip::Zcat>());
-    builtins.register_if_absent("xz", Registration::of::<crate::gzip::Xz>());
-    builtins.register_if_absent("unxz", Registration::of::<crate::gzip::Unxz>());
-    builtins.register_if_absent("xzcat", Registration::of::<crate::gzip::Xzcat>());
-    builtins.register_if_absent("bzip2", Registration::of::<crate::gzip::Bzip2>());
-    builtins.register_if_absent("bunzip2", Registration::of::<crate::gzip::Bunzip2>());
-    builtins.register_if_absent("bzcat", Registration::of::<crate::gzip::Bzcat>());
-    builtins.register_if_absent("tar", Registration::of::<crate::tar::Tar>());
-    builtins.register_if_absent("iconv", Registration::of::<crate::iconv::Iconv>());
-    builtins.register_if_absent("dos2unix", Registration::of::<crate::dos2unix::Dos2unix>());
-    builtins.register_if_absent("unix2dos", Registration::of::<crate::dos2unix::Unix2dos>());
+    builtins.register_if_absent("chown", program::<crate::chmod::Chown>());
+    builtins.register_if_absent("gunzip", program::<crate::gzip::Gunzip>());
+    builtins.register_if_absent("zcat", program::<crate::gzip::Zcat>());
+    builtins.register_if_absent("xz", program::<crate::gzip::Xz>());
+    builtins.register_if_absent("unxz", program::<crate::gzip::Unxz>());
+    builtins.register_if_absent("xzcat", program::<crate::gzip::Xzcat>());
+    builtins.register_if_absent("bzip2", program::<crate::gzip::Bzip2>());
+    builtins.register_if_absent("bunzip2", program::<crate::gzip::Bunzip2>());
+    builtins.register_if_absent("bzcat", program::<crate::gzip::Bzcat>());
+    builtins.register_if_absent("tar", program::<crate::tar::Tar>());
+    builtins.register_if_absent("iconv", program::<crate::iconv::Iconv>());
+    builtins.register_if_absent("dos2unix", program::<crate::dos2unix::Dos2unix>());
+    builtins.register_if_absent("unix2dos", program::<crate::dos2unix::Unix2dos>());
     for &name in crate::bash_cli::SHELL_NAMES {
-        builtins.register_if_absent(name, Registration::of::<crate::bundled::Shim>());
+        builtins.register_if_absent(name, program::<crate::bundled::Shim>());
     }
-    builtins.register_if_absent("fetch", Registration::of::<crate::fetch::Fetch>());
-    builtins.register_if_absent("peek", Registration::of::<crate::peek::Peek>());
-    builtins.register_if_absent("websearch", Registration::of::<crate::websearch::Websearch>());
+    builtins.register_if_absent("fetch", program::<crate::fetch::Fetch>());
+    builtins.register_if_absent("peek", program::<crate::peek::Peek>());
+    builtins.register_if_absent("websearch", program::<crate::websearch::Websearch>());
     for name in bundled::shim_names(|name| builtins.get(name).is_some()) {
-        builtins.register(*name, Registration::of::<bundled::Shim>());
+        builtins.register(*name, program::<bundled::Shim>());
     }
     crate::startup_trace::mark("shell-registered");
     Ok(shell)

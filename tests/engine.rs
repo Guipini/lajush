@@ -4464,6 +4464,8 @@ fn job_commands_answer_as_bash_does() {
     let usage = "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n";
     let disown = "disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n";
     let wait = "wait: usage: wait [-fn] [-p var] [id ...]\n";
+    let spin = "spin() { s=${EPOCHREALTIME/./}; while ((${EPOCHREALTIME/./} - s < 500000)); do :; done; }; ";
+    let three = "[1]+  Exit 3                  ( exit 3 )\n";
     let first = "[1]-  Running                 sleep 5 &\n";
     let second = "[2]+  Running                 sleep 6 &\n";
     let rows: Vec<(String, String, String)> = vec![
@@ -4481,6 +4483,24 @@ fn job_commands_answer_as_bash_does() {
         (format!("{two}jobs %sl; echo $?"), "1\n".into(), "jobs: sl: ambiguous job spec\njobs: %sl: no such job\n".into()),
         ("set -m; (exit 3) & sleep 0.4; jobs; jobs".into(), "[1]+  Exit 3                  ( exit 3 )\n".into(), String::new()),
         ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
+        (format!("{spin}(exit 3) & spin; jobs -r; jobs; echo -; jobs %1; echo $?"), format!("{three}-\n1\n"), "jobs: %1: no such job\n".into()),
+        (format!("{spin}(exit 3) & spin; jobs -p > ids; read p < ids; jobs; wait $p; echo $?"), format!("{three}3\n"), String::new()),
+        (format!("{spin}(exit 3) & spin; (:); jobs; jobs -p; (exit 3) & spin; cat < /dev/null; jobs; wait %1; echo $?"), "3\n".into(), String::new()),
+        (
+            format!("{spin}(exit 3) & spin; sleep 5 & jobs; echo -; jobs"),
+            "[1]   Exit 3                  ( exit 3 )\n[2]+  Running                 sleep 5 &\n-\n[2]+  Running                 sleep 5 &\n".into(),
+            String::new(),
+        ),
+        (
+            format!("{spin}sleep 5 & (exit 3) & spin; jobs %%; jobs %%; jobs -n"),
+            "[2]+  Exit 3                  ( exit 3 )\n[1]+  Running                 sleep 5 &\n".into(),
+            String::new(),
+        ),
+        (
+            format!("{spin}(exit 3) & (exit 4) & spin; jobs"),
+            "[1]-  Exit 3                  ( exit 3 )\n[2]+  Exit 4                  ( exit 4 )\n".into(),
+            String::new(),
+        ),
         ("(exit 3) & wait %1; echo $?; wait %1; echo $?".into(), "3\n127\n".into(), "wait: %1: no such job\n".into()),
         ("(exit 3) & jobs -p > ids; read p < ids; wait $p; echo $?; wait $p; echo $?".into(), "3\n3\n".into(), String::new()),
         ("(exit 3) & jobs -p > ids; read p < ids; wait; wait $p 2> /dev/null; echo $?".into(), "127\n".into(), String::new()),

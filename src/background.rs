@@ -1,15 +1,19 @@
 //! Work a shell started with `&`: the programs that run in it, whether it is over, and what ends it. See `docs/file-tools.md`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brush_core::ExecutionResult;
+use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
+use brush_core::commands::ExecutionContext;
 use brush_core::jobs::{Job, JobState};
 use tokio::sync::Notify;
+
+use crate::engine::Extensions;
 
 /// The first ID of work that is no process: above every process ID of Linux, and none that Windows gives, for those are multiples of 4.
 const FIRST_ID: i64 = (1 << 30) + 1;
@@ -23,6 +27,10 @@ const START: Duration = Duration::from_secs(1);
 const HARMLESS: [i32; 8] = [17, 18, 19, 20, 21, 22, 23, 28];
 
 thread_local! {
+    /// Changes with each program, subshell or pipeline that the shell on this thread waits for; no two threads ever have the same number.
+    static CHILD: Cell<u64> = Cell::new(next_child());
+    /// What [`CHILD`] was before a shell was copied, as long as nothing else has changed it since.
+    static COPIED: Cell<Option<u64>> = const { Cell::new(None) };
     /// The work this thread does.
     static CURRENT: RefCell<Option<Arc<Work>>> = const { RefCell::new(None) };
     /// While [`look`] asks a job whose work it is: the answer.
@@ -32,11 +40,30 @@ thread_local! {
 /// Work that has an ID of [`FIRST_ID`] or above, for `kill` in any shell of this process.
 static NAMED: Mutex<Vec<(i64, Weak<Work>)>> = Mutex::new(Vec::new());
 
+fn next_child() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Notes that the shell on this thread runs something bash has a process of its own for, and waits for it.
+pub(crate) fn child() {
+    CHILD.set(next_child());
+    COPIED.set(None);
+}
+
+/// Notes that the shell on this thread is copied: for a subshell that it waits for, unless [`Work::new`] says that it is for a job.
+pub(crate) fn copied() {
+    let before = CHILD.replace(next_child());
+    COPIED.set(Some(before));
+}
+
 /// The work of one job.
-#[derive(Default)]
 pub(crate) struct Work {
     state: Mutex<State>,
     changed: Notify,
+    began: Instant,
+    /// What [`CHILD`] was when it began.
+    child: u64,
 }
 
 #[derive(Default)]
@@ -50,6 +77,8 @@ struct State {
     /// What `timeout` runs in it: a signal goes to all of it, as GNU's `timeout` passes on the one it gets.
     timed: Vec<Weak<crate::job::Job>>,
     over: bool,
+    /// When it was over, or a signal ended it.
+    end: Option<Instant>,
     /// The signal that ended it.
     ended_by: Option<i32>,
     id: Option<i64>,
@@ -60,6 +89,25 @@ struct State {
 }
 
 impl Work {
+    /// Work that the shell on this thread starts now.
+    pub(crate) fn new() -> Self {
+        if let Some(before) = COPIED.take() {
+            CHILD.set(before);
+        }
+        Self { state: Mutex::default(), changed: Notify::new(), began: Instant::now(), child: CHILD.get() }
+    }
+
+    /// Whether the shell on this thread waited for nothing since it started this. Until then `jobs` lists work that is over: when bash's shell
+    /// next waits for a process, it hears of every other that ended, and its list loses them.
+    pub(crate) fn is_new(&self) -> bool {
+        self.child == CHILD.get()
+    }
+
+    /// Whether it was over before other work began. @param later: the other.
+    pub(crate) fn is_before(&self, later: &Self) -> bool {
+        self.state().end.is_some_and(|end| end <= later.began)
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -165,6 +213,7 @@ impl Work {
         }
         if signal != 0 && !HARMLESS.contains(&signal) && !(shape.programs > 0 && state.started >= shape.programs) {
             state.ended_by = Some(signal);
+            state.end = Some(Instant::now());
             drop(state);
             self.changed.notify_waiters();
         }
@@ -203,7 +252,10 @@ pub(crate) struct Ends(pub(crate) Arc<Work>);
 
 impl Drop for Ends {
     fn drop(&mut self) {
-        self.0.state().over = true;
+        let mut state = self.0.state();
+        state.over = true;
+        state.end.get_or_insert_with(Instant::now);
+        drop(state);
         self.0.changed.notify_waiters();
     }
 }
@@ -269,5 +321,30 @@ pub(crate) fn look(job: &mut Job) -> Look {
         (None, Ok(None)) if matches!(job.state, JobState::Done) => Look::Gone,
         (None, Ok(None)) => Look::Programs,
         (None, Err(e)) => Look::Over(Err(e)),
+    }
+}
+
+/// A command that is a program where bash is the shell, so that bash waits for a process when it runs; here it is a builtin.
+pub(crate) struct Program<B>(B);
+
+impl<B: ParseArgs> ParseArgs for Program<B> {
+    /// @param name: the command. @param content_type: what is asked for. @param options: how.
+    fn content(name: &str, content_type: ContentType, options: &ContentOptions) -> Result<String, brush_core::Error> {
+        B::content(name, content_type, options)
+    }
+
+    /// @param invocation: the command line.
+    fn parse(invocation: Invocation<'_>) -> Result<Self, UsageError> {
+        B::parse(invocation).map(Self)
+    }
+}
+
+impl<B: Builtin<Extensions> + Send> Builtin<Extensions> for Program<B> {
+    type Error = B::Error;
+
+    /// @param context: the running command.
+    async fn execute(self, context: ExecutionContext<'_, Extensions>) -> Result<ExecutionResult, Self::Error> {
+        child();
+        self.0.execute(context).await
     }
 }

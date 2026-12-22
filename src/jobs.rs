@@ -49,6 +49,20 @@ impl Row {
     fn is_stopped(&self) -> bool {
         matches!(self.kind, Kind::Programs { stopped: true })
     }
+
+    /// Whether `jobs` shows it: one that is over only with job control, or where the shell cannot have heard of its end before. @param control: whether there is job control.
+    fn is_listed(&self, control: bool) -> bool {
+        match &self.kind {
+            Kind::Work(work) => control || !work.is_over() || work.is_new(),
+            Kind::Programs { .. } => true,
+            Kind::Over(_) => control,
+        }
+    }
+
+    /// Whether it was over before another began. @param later: the other.
+    fn is_before(&self, later: &Self) -> bool {
+        matches!((&self.kind, &later.kind), (Kind::Work(work), Kind::Work(later)) if work.is_before(later))
+    }
 }
 
 /// Takes jobs that are done with off the end of the shell's list, so that a later job can have their numbers. @param jobs: the list.
@@ -82,19 +96,21 @@ fn rows(jobs: &mut JobManager) -> Vec<Row> {
     rows
 }
 
-/// The places in `rows` of the current job, which `+` marks, and of the one before it: the newest, stopped ones first, as bash picks them.
-/// @param rows: the jobs. @param all: whether those that are over count.
-fn current(rows: &[Row], all: bool) -> [Option<usize>; 2] {
-    let mut newest: Vec<usize> = (0..rows.len()).filter(|&i| all || !rows[i].is_over()).collect();
+/// The places in `rows` of the current job, which `+` marks, and of the one before it: the newest, stopped ones first, as bash picks them. One that
+/// was over when the current one began is not that. @param rows: the jobs.
+fn current(rows: &[Row]) -> [Option<usize>; 2] {
+    let mut newest: Vec<usize> = (0..rows.len()).collect();
     newest.sort_by_key(|&i| std::cmp::Reverse((rows[i].is_stopped(), rows[i].id)));
-    [newest.first().copied(), newest.get(1).copied()]
+    let first = newest.first().copied();
+    let before = newest.into_iter().skip(1).find(|&i| first.is_none_or(|first| !rows[i].is_before(&rows[first])));
+    [first, before]
 }
 
 /// Finds the job that a job spec names, with or without its `%`; `Err` is what to say of an ambiguous one before "no such job".
 /// @param rows: the jobs. @param spec: the job spec.
 fn find(rows: &[Row], spec: &str) -> Result<Option<usize>, String> {
     let name = spec.strip_prefix('%').unwrap_or(spec);
-    let [newest, before] = current(rows, true);
+    let [newest, before] = current(rows);
     let part = name.strip_prefix('?');
     // @param row: a job.
     let matches = |row: &Row| part.map_or_else(|| row.text.starts_with(name), |part| row.text.contains(part));
@@ -382,7 +398,7 @@ async fn with_id(shell: &Shell, rows: &[Row], pid: i64) -> Option<usize> {
 impl Builtin<Extensions> for Jobs {
     type Error = brush_core::Error;
 
-    /// Leaves out a job that is over unless there is job control, as bash does; `wait` can still ask for its status. @param context: the running command.
+    /// Leaves out a job that is over once the shell has waited for another process, unless there is job control, as bash does; `wait` can still ask for its status. @param context: the running command.
     async fn execute(self, mut context: ExecutionContext<'_, Extensions>) -> Result<ExecutionResult, Self::Error> {
         const SYNOPSIS: &str = "jobs [-lnprs] [jobspec ...] or jobs -x command [args]";
         let texts = crate::builtin_io::arg_texts(&self.args);
@@ -391,11 +407,13 @@ impl Builtin<Extensions> for Jobs {
             Ok(options) => options,
             Err(why) => return Ok(misused(&context, &why, SYNOPSIS)),
         };
-        let rows = rows(context.shell.jobs_mut());
+        let control = context.shell.options().enable_job_control;
+        let mut rows = rows(context.shell.jobs_mut());
+        rows.retain(|row| row.is_listed(control));
         if options.has('x') {
             return run_with_ids(context, &rows, options.rest).await;
         }
-        let marks = current(&rows, false);
+        let marks = current(&rows);
         let mut status = 0;
         let mut shown = Vec::new();
         for spec in options.rest {
@@ -407,25 +425,19 @@ impl Builtin<Extensions> for Jobs {
         if options.rest.is_empty() {
             shown.extend(0..rows.len());
         }
-        let control = context.shell.options().enable_job_control;
         let mut out = context.stdout();
-        let mut told = Vec::new();
+        let mut rows: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
         for at in shown {
-            let row = &rows[at];
-            if row.is_over() && !(control && !options.has('r') && !options.has('s')) {
-                continue;
-            }
-            if options.has('r') && row.is_stopped() || options.has('s') && !row.is_stopped() {
+            let Some(row) = &rows[at] else { continue };
+            let over = row.is_over();
+            if options.has('r') && (over || row.is_stopped()) || options.has('s') && !row.is_stopped() {
                 continue;
             }
             if let Kind::Work(work) = &row.kind
                 && work.show()
                 && options.has('n')
+                && !over
             {
-                continue;
-            }
-            if row.is_over() {
-                told.push(at);
                 continue;
             }
             let id = if options.has('p') || options.has('l') { id_of(context.shell, row).await.to_string() } else { String::new() };
@@ -434,27 +446,27 @@ impl Builtin<Extensions> for Jobs {
                 continue;
             }
             let pid = if id.is_empty() { id } else { id + " " };
+            if over {
+                if let Some(row) = rows[at].take() {
+                    tell(&mut context, row, mark(marks, at), &pid).await?;
+                }
+                continue;
+            }
             let text = &row.text;
             let (state, text) = if row.is_stopped() { ("Stopped", text.clone()) } else { ("Running", format!("{text} &")) };
             writeln!(out, "{}", line(row.id, mark(marks, at), &pid, state, &text))?;
-        }
-        let marks = current(&rows, true);
-        for (at, row) in rows.into_iter().enumerate() {
-            if told.contains(&at) {
-                tell(&mut context, row, mark(marks, at)).await?;
-            }
         }
         Ok(ExecutionResult::new(status))
     }
 }
 
-/// Shows how a job went, and takes it off the list. @param context: the running command. @param row: the job. @param mark: its mark.
-async fn tell(context: &mut ExecutionContext<'_, Extensions>, row: Row, mark: char) -> Result<u8, brush_core::Error> {
+/// Shows how a job went, and takes it off the list. @param context: the running command. @param row: the job. @param mark: its mark. @param pid: its ID, if that is shown.
+async fn tell(context: &mut ExecutionContext<'_, Extensions>, row: Row, mark: char, pid: &str) -> Result<u8, brush_core::Error> {
     let id = row.id;
     let text = row.text.clone();
     let signal = if let Kind::Work(work) = &row.kind { work.ended_by() } else { None };
     let status = settle(context, row).await;
-    writeln!(context.stdout(), "{}", line(id, mark, "", &ending(status, signal), &text))?;
+    writeln!(context.stdout(), "{}", line(id, mark, pid, &ending(status, signal), &text))?;
     Ok(status)
 }
 
@@ -572,8 +584,8 @@ async fn finish(context: &mut ExecutionContext<'_, Extensions>, row: Row, variab
     if context.shell.options().enable_job_control {
         let rows = rows(context.shell.jobs_mut());
         let place = rows.iter().position(|other| other.id == row.id);
-        let mark = mark(current(&rows, true), place.unwrap_or(usize::MAX));
-        return tell(context, row, mark).await;
+        let mark = mark(current(&rows), place.unwrap_or(usize::MAX));
+        return tell(context, row, mark, "").await;
     }
     Ok(settle(context, row).await)
 }

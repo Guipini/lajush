@@ -227,6 +227,7 @@ impl Launcher {
 impl ProcessLauncher for Launcher {
     /// @param request: the program.
     fn spawn(&self, mut request: LaunchRequest) -> Result<ChildProcess, std::io::Error> {
+        background::child();
         let mut found = Vec::new();
         for (i, arg) in request.args.iter_mut().enumerate() {
             if cfg!(windows) && arg == "/dev/null" {
