@@ -344,9 +344,12 @@ impl Path {
             let (xs, ys, ahead, back) = (&self.xs[..x.1 as usize], &self.ys[..y.1 as usize], &mut self.ahead[..], &self.back[..]);
             let mut at = (zero + high) as usize;
             let last = (zero + low) as usize;
+            let mut above = ahead[at + 1];
             loop {
                 let diagonal = at as isize - zero;
-                let from = ahead[at + 1].max(ahead[at - 1] + 1);
+                let below = ahead[at - 1];
+                let from = above.max(below + 1);
+                above = below;
                 let reach = along(xs, ys, from, diagonal);
                 long |= reach - from > LONG;
                 ahead[at] = reach;
@@ -373,9 +376,12 @@ impl Path {
             let (xs, ys, ahead, back) = (&self.xs[..], &self.ys[..], &self.ahead[..], &mut self.back[..]);
             let mut at = (zero + back_high) as usize;
             let last = (zero + back_low) as usize;
+            let mut above = back[at + 1];
             loop {
                 let diagonal = at as isize - zero;
-                let from = back[at - 1].min(back[at + 1] - 1);
+                let below = back[at - 1];
+                let from = below.min(above - 1);
+                above = below;
                 let reach = against((xs, ys), from, diagonal, x.0.max(y.0 + diagonal));
                 long |= from - reach > LONG;
                 back[at] = reach;

@@ -18,6 +18,7 @@ use crate::fnmatch::fnmatch;
 use crate::ls::{quoteaf, quotef};
 use crate::stop::Watched;
 use crate::tool::Io;
+use crate::utf8::step;
 
 /// How much of a file is looked at for a NUL byte, which makes it a binary one.
 const HEAD: usize = 4096;
@@ -92,27 +93,27 @@ fn last_part(name: &str) -> &str {
 
 /// A name in the header of a file, in quotes with C's escapes where it needs them. @param name: the name.
 pub(super) fn header_name(name: &str) -> String {
-    let escape = |c: char| match c {
-        '\u{7}' => Some('a'),
-        '\u{8}' => Some('b'),
-        '\t' => Some('t'),
-        '\n' => Some('n'),
-        '\u{b}' => Some('v'),
-        '\u{c}' => Some('f'),
-        '\r' => Some('r'),
-        '"' | '\\' => Some(c),
-        _ => None,
-    };
-    if !name.chars().any(|c| c <= ' ' || escape(c).is_some()) {
-        return name.to_owned();
-    }
+    let bytes = rawbytes::encode(name);
     let mut out = String::from('"');
-    for c in name.chars() {
-        match escape(c) {
-            Some(letter) => out.extend(['\\', letter]),
-            None if c < ' ' => out.push_str(&format!("\\{:03o}", c as u32)),
-            None => out.push(c),
+    let mut at = 0;
+    while at < bytes.len() {
+        let (n, c) = step(&bytes[at..]);
+        match c {
+            Some('\u{7}') => out.push_str("\\a"),
+            Some('\u{8}') => out.push_str("\\b"),
+            Some('\t') => out.push_str("\\t"),
+            Some('\n') => out.push_str("\\n"),
+            Some('\u{b}') => out.push_str("\\v"),
+            Some('\u{c}') => out.push_str("\\f"),
+            Some('\r') => out.push_str("\\r"),
+            Some(c @ ('"' | '\\')) => out.extend(['\\', c]),
+            Some(c) if crate::ls::printable_char(c) => out.push(c),
+            _ => out.extend(bytes[at..at + n].iter().map(|byte| format!("\\{byte:03o}"))),
         }
+        at += n;
+    }
+    if out[1..] == *name && !name.contains(' ') {
+        return name.to_owned();
     }
     out.push('"');
     out
@@ -546,7 +547,7 @@ impl Run<'_, '_> {
                 State::Missing | State::Failed(_) => SystemTime::UNIX_EPOCH,
             };
             let line = match o.labels.get(at) {
-                Some(label) => format!("{} {}", marks[at], header_name(label)),
+                Some(label) => format!("{} {label}", marks[at]),
                 None => format!("{} {}\t{}", marks[at], names[at], stamp(self.io, time)),
             };
             match &o.look.palette {

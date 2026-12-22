@@ -5716,6 +5716,23 @@ fn diff_answers_as_gnu_does() {
     assert!(bad.is_empty(), "{} of 14 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// A folder's files are opened under the names it gives, also where those are not UTF-8, and named as GNU 3.12 names them; a shell command cannot make such a file for the recorded answers.
+#[cfg(target_os = "linux")]
+#[test]
+fn diff_opens_files_whose_names_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = fresh_dir("diff_raw_names");
+    for (folder, name, text) in [("p", b"a\xffb".as_slice(), "1\n"), ("q", b"a\xffb", "2\n"), ("p", b"za\xffb", "3\n")] {
+        std::fs::create_dir_all(d.join(folder)).unwrap();
+        std::fs::write(d.join(folder).join(std::ffi::OsStr::from_bytes(name)), text).unwrap();
+    }
+    let o = lajush_in(&d, &["run", "diff -r p q; diff -rq p q; diff -ru p q | sed -n '2,3s/\t.*//p'"]);
+    let alone = "Only in p: 'za'$'\\377''b'\n";
+    let changed = "diff -r \"p/a\\377b\" \"q/a\\377b\"\n1c1\n< 1\n---\n> 2\n";
+    let brief = "Files 'p/a'$'\\377''b' and 'q/a'$'\\377''b' differ\n";
+    assert_eq!(o.stdout, format!("{changed}{alone}{brief}{alone}--- \"p/a\\377b\"\n+++ \"q/a\\377b\"\n"), "stderr: {}", o.stderr);
+}
+
 /// White space at the end of a line does not count under `-Z`, however much there is, and `-E` counts beside it: GNU 3.12 fails in both, so its recorded answers say nothing of them.
 #[test]
 fn diff_leaves_out_all_white_space_at_the_end_of_lines() {
