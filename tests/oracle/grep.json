@@ -3,7 +3,7 @@
     "version": "grep (GNU grep) 3.12",
     "path": "/home/runner/work/_temp/gnu/grep-3.12/src/grep",
     "locale": "C.UTF-8",
-    "commit": "f426337e41668eef9e03c3424ab54aa6f167515a"
+    "commit": "97621e9fdf7a571a4ee2bda547e7e686b44c32c4"
   },
   "cases": [
     {
@@ -472,6 +472,120 @@
       "cmd": "grep --color 'match a' ctx.txt",
       "stdout": "match a\n",
       "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo bar\\nfoobar baz\\n\\n\"version\": \"1.2.3\",\\n\\tTODO: fix\\nprice $5.00 and $10\\nlast' > p; for p in '(?<=foo)bar' 'foo(?!bar)' '\"version\":\\s*\"\\K[^\"]+' '\\d+' '\\bfoo\\b' '^\\s*$' '^' '$' '' '(\\w)\\1' '(?i)todo' '\\$\\d+(?:\\.\\d\\d)?' 'x*' '.*' '.+?' 'a|b|' '(?x) f o o' '\\t' '\\Alast' 't\\z' 't\\Z' '(foo|foobar)' '(?|f(o)|b(a))' '\\h+\\S' '\\R' '[^a-z\\n]+' '(?<n>o)\\g{n}' '\\Qfix\\E' 'a(*SKIP)r|z' '\\Gfoo' '(?s).+' '(?m)^b' '\\x66oo' '(?:a+)+$'; do echo \"== $p\"; grep -nP -e \"$p\" p; echo $?; grep -obP -e \"$p\" p; done",
+      "stdout": "== (?<=foo)bar\n2:foobar baz\n0\n11:bar\n== foo(?!bar)\n1:foo bar\n0\n0:foo\n== \"version\":\\s*\"\\K[^\"]+\n4:\"version\": \"1.2.3\",\n0\n32:1.2.3\n== \\d+\n4:\"version\": \"1.2.3\",\n6:price $5.00 and $10\n0\n32:1\n34:2\n36:3\n58:5\n60:00\n68:10\n== \\bfoo\\b\n1:foo bar\n0\n0:foo\n== ^\\s*$\n3:\n0\n== ^\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== $\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== \n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== (\\w)\\1\n1:foo bar\n2:foobar baz\n6:price $5.00 and $10\n0\n1:oo\n9:oo\n60:00\n== (?i)todo\n5:\tTODO: fix\n0\n41:TODO\n== \\$\\d+(?:\\.\\d\\d)?\n6:price $5.00 and $10\n0\n57:$5.00\n67:$10\n== x*\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n49:x\n== .*\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n0:foo bar\n8:foobar baz\n20:\"version\": \"1.2.3\",\n40:\tTODO: fix\n51:price $5.00 and $10\n71:last\n== .+?\n1:foo bar\n2:foobar baz\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n0:f\n1:o\n2:o\n3: \n4:b\n5:a\n6:r\n8:f\n9:o\n10:o\n11:b\n12:a\n13:r\n14: \n15:b\n16:a\n17:z\n20:\"\n21:v\n22:e\n23:r\n24:s\n25:i\n26:o\n27:n\n28:\"\n29::\n30: \n31:\"\n32:1\n33:.\n34:2\n35:.\n36:3\n37:\"\n38:,\n40:\t\n41:T\n42:O\n43:D\n44:O\n45::\n46: \n47:f\n48:i\n49:x\n51:p\n52:r\n53:i\n54:c\n55:e\n56: \n57:$\n58:5\n59:.\n60:0\n61:0\n62: \n63:a\n64:n\n65:d\n66: \n67:$\n68:1\n69:0\n71:l\n72:a\n73:s\n74:t\n== a|b|\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n4:b\n5:a\n11:b\n12:a\n15:b\n16:a\n63:a\n72:a\n== (?x) f o o\n1:foo bar\n2:foobar baz\n0\n0:foo\n8:foo\n== \\t\n5:\tTODO: fix\n0\n40:\t\n== \\Alast\n7:last\n0\n71:last\n== t\\z\n7:last\n0\n74:t\n== t\\Z\n7:last\n0\n74:t\n== (foo|foobar)\n1:foo bar\n2:foobar baz\n0\n0:foo\n8:foo\n== (?|f(o)|b(a))\n1:foo bar\n2:foobar baz\n0\n0:fo\n4:ba\n8:fo\n11:ba\n15:ba\n== \\h+\\S\n1:foo bar\n2:foobar baz\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n0\n3: b\n14: b\n30: \"\n40:\tT\n46: f\n56: $\n62: a\n66: $\n== \\R\n1\n== [^a-z\\n]+\n1:foo bar\n2:foobar baz\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n0\n3: \n14: \n20:\"\n28:\": \"1.2.3\",\n40:\tTODO: \n56: $5.00 \n66: $10\n== (?<n>o)\\g{n}\n1:foo bar\n2:foobar baz\n0\n1:oo\n9:oo\n== \\Qfix\\E\n5:\tTODO: fix\n0\n47:fix\n== a(*SKIP)r|z\n1:foo bar\n2:foobar baz\n0\n5:ar\n12:ar\n17:z\n== \\Gfoo\n1:foo bar\n2:foobar baz\n0\n0:foo\n8:foo\n== (?s).+\n1:foo bar\n2:foobar baz\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n0:foo bar\n8:foobar baz\n20:\"version\": \"1.2.3\",\n40:\tTODO: fix\n51:price $5.00 and $10\n71:last\n== (?m)^b\n1\n== \\x66oo\n1:foo bar\n2:foobar baz\n0\n0:foo\n8:foo\n== (?:a+)+$\n1\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "for o in -c -v -w -x -i -ob -l -L '-on -w' '-A1 -n' '-m1 -o' -q '-vn -x' '-vo' -H '-B1 -v' -T; do for p in 'foo' 'fo+|bar' '^$' 'b(?=a)' '(?<!o)b\\w*'; do echo \"== $o $p\"; grep -P $o -e \"$p\" p; echo $?; done; done",
+      "stdout": "== -c foo\n2\n0\n== -c fo+|bar\n2\n0\n== -c ^$\n1\n0\n== -c b(?=a)\n2\n0\n== -c (?<!o)b\\w*\n2\n0\n== -v foo\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -v fo+|bar\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -v ^$\nfoo bar\nfoobar baz\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -v b(?=a)\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -v (?<!o)b\\w*\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -w foo\nfoo bar\n0\n== -w fo+|bar\nfoo bar\n0\n== -w ^$\n\n0\n== -w b(?=a)\n1\n== -w (?<!o)b\\w*\nfoo bar\nfoobar baz\n0\n== -x foo\n1\n== -x fo+|bar\n1\n== -x ^$\n\n0\n== -x b(?=a)\n1\n== -x (?<!o)b\\w*\n1\n== -i foo\nfoo bar\nfoobar baz\n0\n== -i fo+|bar\nfoo bar\nfoobar baz\n0\n== -i ^$\n\n0\n== -i b(?=a)\nfoo bar\nfoobar baz\n0\n== -i (?<!o)b\\w*\nfoo bar\nfoobar baz\n0\n== -ob foo\n0:foo\n8:foo\n0\n== -ob fo+|bar\n0:foo\n4:bar\n8:foo\n11:bar\n0\n== -ob ^$\n0\n== -ob b(?=a)\n4:b\n11:b\n15:b\n0\n== -ob (?<!o)b\\w*\n4:bar\n15:baz\n0\n== -l foo\np\n0\n== -l fo+|bar\np\n0\n== -l ^$\np\n0\n== -l b(?=a)\np\n0\n== -l (?<!o)b\\w*\np\n0\n== -L foo\n0\n== -L fo+|bar\n0\n== -L ^$\n0\n== -L b(?=a)\n0\n== -L (?<!o)b\\w*\n0\n== -on -w foo\n1:foo\n0\n== -on -w fo+|bar\n1:foo\n1:bar\n0\n== -on -w ^$\n0\n== -on -w b(?=a)\n1\n== -on -w (?<!o)b\\w*\n1:bar\n2:baz\n0\n== -A1 -n foo\n1:foo bar\n2:foobar baz\n3-\n0\n== -A1 -n fo+|bar\n1:foo bar\n2:foobar baz\n3-\n0\n== -A1 -n ^$\n3:\n4-\"version\": \"1.2.3\",\n0\n== -A1 -n b(?=a)\n1:foo bar\n2:foobar baz\n3-\n0\n== -A1 -n (?<!o)b\\w*\n1:foo bar\n2:foobar baz\n3-\n0\n== -m1 -o foo\nfoo\n0\n== -m1 -o fo+|bar\nfoo\nbar\n0\n== -m1 -o ^$\n0\n== -m1 -o b(?=a)\nb\n0\n== -m1 -o (?<!o)b\\w*\nbar\n0\n== -q foo\n0\n== -q fo+|bar\n0\n== -q ^$\n0\n== -q b(?=a)\n0\n== -q (?<!o)b\\w*\n0\n== -vn -x foo\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== -vn -x fo+|bar\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== -vn -x ^$\n1:foo bar\n2:foobar baz\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== -vn -x b(?=a)\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== -vn -x (?<!o)b\\w*\n1:foo bar\n2:foobar baz\n3:\n4:\"version\": \"1.2.3\",\n5:\tTODO: fix\n6:price $5.00 and $10\n7:last\n0\n== -vo foo\n0\n== -vo fo+|bar\n0\n== -vo ^$\n0\n== -vo b(?=a)\n0\n== -vo (?<!o)b\\w*\n0\n== -H foo\np:foo bar\np:foobar baz\n0\n== -H fo+|bar\np:foo bar\np:foobar baz\n0\n== -H ^$\np:\n0\n== -H b(?=a)\np:foo bar\np:foobar baz\n0\n== -H (?<!o)b\\w*\np:foo bar\np:foobar baz\n0\n== -B1 -v foo\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -B1 -v fo+|bar\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -B1 -v ^$\nfoo bar\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -B1 -v b(?=a)\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -B1 -v (?<!o)b\\w*\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\n0\n== -T foo\nfoo bar\nfoobar baz\n0\n== -T fo+|bar\nfoo bar\nfoobar baz\n0\n== -T ^$\n\n0\n== -T b(?=a)\nfoo bar\nfoobar baz\n0\n== -T (?<!o)b\\w*\nfoo bar\nfoobar baz\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'caf\\303\\251 \\331\\2433 A1_\\302\\240x\\n\\303\\211T\\303\\211\\n' > u; for p in '\\w+' '\\d+' '[\\d]+' '[[:digit:]]+' '[[:alpha:]]+' '[[:upper:]]+' '\\bx' '\\s' '.' '\\X' '\\W' '\\D+' 'caf.' '\\p{L}+' '\\P{L}' '\\N{U+E9}' '\\xe9' '(?a)\\w+' '(*UCP)\\w+'; do echo \"== $p\"; grep -noP -e \"$p\" u; echo $?; grep -coiP -e \"$p\" u; done; grep -oiP '\\303\\251t' u; grep -owP 'caf\\w' u; grep -xP '\\w+' u",
+      "stdout": "== \\w+\n1:café\n1:٣3\n1:A1_\n1:x\n2:ÉTÉ\n0\n2\n== \\d+\n1:3\n1:1\n0\n1\n== [\\d]+\n1:3\n1:1\n0\n1\n== [[:digit:]]+\n1:٣3\n1:1\n0\n1\n== [[:alpha:]]+\n1:café\n1:A\n1:x\n2:ÉTÉ\n0\n2\n== [[:upper:]]+\n1:A\n2:ÉTÉ\n0\n2\n== \\bx\n1:x\n0\n1\n== \\s\n1: \n1: \n1: \n0\n1\n== .\n1:c\n1:a\n1:f\n1:é\n1: \n1:٣\n1:3\n1: \n1:A\n1:1\n1:_\n1: \n1:x\n2:É\n2:T\n2:É\n0\n2\n== \\X\n1:c\n1:a\n1:f\n1:é\n1: \n1:٣\n1:3\n1: \n1:A\n1:1\n1:_\n1: \n1:x\n2:É\n2:T\n2:É\n0\n2\n== \\W\n1: \n1: \n1: \n0\n1\n== \\D+\n1:café ٣\n1: A\n1:_ x\n2:ÉTÉ\n0\n2\n== caf.\n1:café\n0\n1\n== \\p{L}+\n1:café\n1:A\n1:x\n2:ÉTÉ\n0\n2\n== \\P{L}\n1: \n1:٣\n1:3\n1: \n1:1\n1:_\n1: \n0\n1\n== \\N{U+E9}\n1:é\n0\n2\n== \\xe9\n1:é\n0\n2\n== (?a)\\w+\n1:caf\n1:3\n1:A1_\n1:x\n2:T\n0\n2\n== (*UCP)\\w+\n1:café\n1:٣3\n1:A1_\n1:x\n2:ÉTÉ\n0\n2\ncafé\nÉTÉ\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'one\\ntwo\\0foo\\nbar\\0\\0x\\n\\0' > z; for p in '^foo' 'o$' 'two$' 'bar$' '^$' 'e\\nt' '.+' '(?s).+' 'x\\Z' 'x\\z' '(?m)^bar$'; do echo \"== $p\"; grep -zcP -e \"$p\" z; grep -zoP -e \"$p\" z | tr '\\0' '|'; echo; done",
+      "stdout": "== ^foo\n1\nfoo|\n== o$\n1\no|\n== two$\n1\ntwo|\n== bar$\n1\nbar|\n== ^$\n1\n\n== e\\nt\n1\ne\nt|\n== .+\n3\none|two|foo|bar|x|\n== (?s).+\n3\none\ntwo|foo\nbar|x\n|\n== x\\Z\n1\nx|\n== x\\z\n0\n\n== (?m)^bar$\n1\nbar|\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for p in '(' ')' '[' '[z-a]' '*a' 'a**' 'a{2,1}' 'x{65536}' '(?<n' '(?<=a+)b' '(?=a\\K)' '(a)\\2' '\\8' '\\p{Foo}' '[[:foo:]]' '(?z)' '\\i' '\\u0041' '\\x{110000}' '(?P>x)' '(?R)' '\\'; do grep -P -e \"$p\" p; echo $?; done",
+      "stdout": "2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n",
+      "stderr": "grep: missing closing parenthesis\ngrep: unmatched closing parenthesis\ngrep: missing terminating ] for character class\ngrep: range out of order in character class\ngrep: quantifier does not follow a repeatable item\ngrep: quantifier does not follow a repeatable item\ngrep: numbers out of order in {} quantifier\ngrep: number too big in {} quantifier\ngrep: syntax error in subpattern name (missing terminator?)\ngrep: length of lookbehind assertion is not limited\ngrep: \\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)\ngrep: reference to non-existent subpattern\ngrep: reference to non-existent subpattern\ngrep: unknown property after \\P or \\p\ngrep: unknown POSIX class name\ngrep: unrecognized character after (? or (?-\ngrep: unrecognized character follows \\\ngrep: PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u\ngrep: character code point value in \\x{} or \\o{} is too large\ngrep: reference to non-existent subpattern\ngrep: (standard input): exceeded PCRE's backtracking limit\ngrep: \\ at end of pattern\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'a\\nb\\n' > two; printf 'fo+\\n' > one; grep -P -f two p; grep -P -f one p; grep -P -f /dev/null p; grep -vP -f /dev/null p; grep -P -e foo -e foo p; grep -P -e foo -e bar p; echo $?",
+      "stdout": "foo bar\nfoobar baz\nfoo bar\nfoobar baz\n\n\"version\": \"1.2.3\",\n\tTODO: fix\nprice $5.00 and $10\nlast\nfoo bar\nfoobar baz\n2\n",
+      "stderr": "grep: the -P option only supports a single pattern\ngrep: the -P option only supports a single pattern\n",
+      "status": 0
+    },
+    {
+      "cmd": "grep -F -P a p; grep -G -E a p; grep -PP TODO p; grep -FF TODO p; grep -E --basic-regexp a p; echo $?",
+      "stdout": "\tTODO: fix\n\tTODO: fix\n2\n",
+      "stderr": "grep: conflicting matchers specified\ngrep: conflicting matchers specified\ngrep: conflicting matchers specified\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\0bar\\nfoo\\n' > b; grep -P 'o\\x00b' b; grep -aoP 'o\\x00b' b | tr '\\0' '|'; grep -cP foo b; grep -P foo b p; echo $?",
+      "stdout": "o|b\n2\np:foo bar\np:foobar baz\n0\n",
+      "stderr": "grep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'ab%.0s' $(seq 5000) > l; echo >> l; printf 'a%.0s' $(seq 40) >> l; echo b >> l; grep -cP '(?:ab)+$' l; grep -cP '(ab|ba)*$' l; grep -P '(a+)+c' l; echo $?; grep -oP 'ab' l | wc -l; grep -oP '(?<=b)a' l | wc -l",
+      "stdout": "2\n2\n1\n5001\n4999\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\r\\nbar\\r\\n' > r; for p in 'foo$' '\\r$' 'foo.$' '\\R'; do grep -cP \"$p\" r; done",
+      "stdout": "0\n2\n1\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "grep -v '' none; echo $?; grep -f /dev/null none; echo $?; grep -vf /dev/null p none; echo $?; grep -xv '' none p; echo $?; grep -m0 '\\(' none; echo $?; grep -Lm0 '\\(' none; echo $?; grep -Lm0 x none p; echo $?; grep -Lv '' none p; echo $?; grep -c -m0 x p; echo $?; grep -v -e '' -e '' none; echo $?; grep -v -e '' -e x none; echo $?; grep -qv '' none; echo $?; grep -lm0 x p; echo $?",
+      "stdout": "1\n1\np:foo bar\np:foobar baz\np:\np:\"version\": \"1.2.3\",\np:\tTODO: fix\np:price $5.00 and $10\np:last\n2\np:foo bar\np:foobar baz\np:\"version\": \"1.2.3\",\np:\tTODO: fix\np:price $5.00 and $10\np:last\n2\n1\n2\np\n2\np\n2\n1\n1\n2\n1\n1\n",
+      "stderr": "grep: none: No such file or directory\ngrep: none: No such file or directory\ngrep: Unmatched ( or \\(\ngrep: none: No such file or directory\ngrep: none: No such file or directory\ngrep: none: No such file or directory\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\0foo\\nx\\0foo' > b; grep -c foo b; grep -c 'foo$' b; grep -c '^foo' b; grep -c '' b; grep -vc foo b; grep -c '^$' b; grep -vc '^$' b; echo $?",
+      "stdout": "3\n3\n3\n4\n1\n0\n4\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\0bar\\n' > b; grep 'foo$' b; echo $?; grep '^bar' b; echo $?; grep 'o.b' b; echo $?; grep 'o[^x]b' b; echo $?; grep -x foo b; echo $?; grep -F -x foo b; echo $?; grep -o 'foo$' b; echo $?; grep -q '^bar' b; echo $?; grep -l '^bar' b; echo $?; grep -L '^bar' b; echo $?",
+      "stdout": "0\n0\n1\n1\n0\n0\n0\n0\nb\n0\n0\n",
+      "stderr": "grep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'one\\nfoo\\nbar\\0x\\nfoo\\nzz\\n' > b; grep foo b; grep -n foo b; grep -c foo b; grep -v foo b; grep -A1 one b; grep zz b; echo $?; grep one b; echo $?; grep -m1 foo b; echo $?; grep -m2 foo b; echo $?; grep -mc foo b; grep -cm1 foo b; grep -ob foo b",
+      "stdout": "2\n0\n0\n0\n0\n1\n",
+      "stderr": "grep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: b: binary file matches\ngrep: invalid max count\ngrep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\0bar\\n' > b; grep -a 'foo$' b; echo $?; grep -a '^bar' b; echo $?; grep -ac '' b; grep -a 'o.b' b | tr '\\0' '|'; grep -I foo b; echo $?; grep -Ic foo b; echo $?; grep -IL foo b; echo $?; grep -Il foo b; echo $?; grep -Iv foo b; echo $?",
+      "stdout": "1\n1\n1\nfoo|bar\n1\n0\n1\nb\n1\n1\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\0\\0\\0a\\0\\0\\n\\0' > b; grep -c '' b; grep -c '^$' b; grep -c . b; grep -vc a b; grep a b; echo $?; grep -v a b; echo $?; grep -zc '' b; grep -zc a b",
+      "stdout": "7\n6\n1\n6\n0\n0\n6\n1\n",
+      "stderr": "grep: b: binary file matches\ngrep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "(yes abcdefgh | head -c 100000; printf 'foo\\n'; printf 'x\\0foo\\n') > b; grep foo b; grep -c foo b; grep -c '^foo' b; grep -b foo b",
+      "stdout": "2\n1\n",
+      "stderr": "grep: b: binary file matches\ngrep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "(yes abcdefgh | head -c 40000; printf '\\nfoo\\0'; yes abcdefgh | head -c 40000; printf '\\nfoo\\n') > b; grep foo b; grep -n foo b; grep -c foo b; grep -c 'foo$' b; grep -vc abc b; echo $?",
+      "stdout": "2\n2\n2\n0\n",
+      "stderr": "grep: b: binary file matches\ngrep: b: binary file matches\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'foo\\0bar\\n' | grep foo; printf 'foo\\0bar\\n' | grep -c 'foo$'; printf 'foo\\0bar\\n' | grep -H -c 'foo$'; echo $?",
+      "stdout": "1\n(standard input):1\n0\n",
+      "stderr": "grep: (standard input): binary file matches\n",
       "status": 0
     }
   ]
