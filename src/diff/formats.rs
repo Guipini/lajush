@@ -249,6 +249,7 @@ fn directive(format: &[u8], number: impl Fn(u8) -> Option<usize>) -> Option<(Vec
             return None;
         }
         let end = format[at..].iter().skip(1).position(|&b| b == b'\'')? + 1;
+        // @param b: a byte.
         let octal = |b: &u8| (b'0'..=b'7').contains(b);
         let byte = match &format[at..at + end] {
             [b'\\', value @ ..] if (1..=3).contains(&value.len()) && value.iter().all(octal) => {

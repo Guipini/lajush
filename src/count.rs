@@ -22,7 +22,7 @@ pub(crate) fn size(size: &str) -> Option<u64> {
     Some(number.checked_mul(factor).map_or(u64::MAX, |v| u64::try_from(v).unwrap_or(u64::MAX)))
 }
 
-/// The multiplier a size suffix stands for; `None` if it is not one.
+/// The multiplier a size suffix stands for; `None` if it is not one. @param suffix: the suffix.
 pub(crate) fn suffix_factor(suffix: &str) -> Option<u128> {
     if suffix.is_empty() {
         return Some(1);

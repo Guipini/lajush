@@ -15,7 +15,7 @@ use super::show::{Page, Style};
 use super::text::{Text, lower, without_returns};
 use crate::builtin_io::{fill, os_error_text};
 use crate::fnmatch::fnmatch;
-use crate::ls::{quoteaf, quotef};
+use crate::ls::{quotearg, quotef};
 use crate::stop::Watched;
 use crate::tool::Io;
 use crate::utf8::step;
@@ -69,6 +69,7 @@ fn shown(name: &str) -> String {
 
 /// A name inside a folder. @param folder: the folder. @param name: the name.
 fn inside(folder: &str, name: &str) -> String {
+    // @param c: a character.
     let slash = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     format!("{}/{name}", folder.trim_end_matches(slash))
 }
@@ -86,6 +87,7 @@ fn on_disk(name: &str) -> PathBuf {
 
 /// The last part of a name. @param name: the name.
 fn last_part(name: &str) -> &str {
+    // @param c: a character.
     let slash = |c: char| c == '/' || (cfg!(windows) && c == '\\');
     let name = name.trim_end_matches(slash);
     name.rsplit(slash).next().unwrap_or(name)
@@ -246,7 +248,9 @@ impl Run<'_, '_> {
     /// Compares two places; returns the status. @param a: the first. @param b: the second. @param above: the folders they are in, unless they are operands.
     fn pair(&mut self, mut a: Place, mut b: Place, above: Option<&Trail>) -> io::Result<u8> {
         if above.is_none() {
+            // @param place: a place.
             let folder = |place: &Place| matches!(&place.state, State::Found(meta) if meta.is_dir());
+            // @param place: a place.
             let absent = |place: &Place| matches!(place.state, State::Missing);
             let taken = (self.may_be_missing(0) && absent(&a)) || (self.may_be_missing(1) && absent(&b));
             if folder(&a) != folder(&b) && !taken {
@@ -591,5 +595,5 @@ pub(super) fn patterns(io: &mut Io, name: &str) -> Result<Vec<Vec<char>>, String
 
 /// A switch as the line that names two files shows it. @param word: an argument.
 pub(super) fn switch(word: &str) -> String {
-    format!(" {}", if word.is_empty() { quoteaf(b"") } else { shown(word) })
+    format!(" {}", rawbytes::decode(&quotearg(&rawbytes::encode(word), crate::ls::Style::Shell, None)))
 }

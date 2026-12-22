@@ -229,6 +229,7 @@ impl<'p, W: Write> Page<'p, W> {
     pub fn sides(&self, hunk: &[Change]) -> (bool, bool) {
         if let Some(trifles) = &self.look.trifles {
             let (a, b) = (self.a, self.b);
+            // @param change: a change.
             let covered = |change: &Change| {
                 (change.a.0..change.a.1).all(|at| trifles.cover(a.body(at))) && (change.b.0..change.b.1).all(|at| trifles.cover(b.body(at)))
             };
@@ -358,6 +359,7 @@ impl<'p, W: Write> Page<'p, W> {
         self.begin()?;
         self.place(&format!("{}{letter}{}", span(',', change.a), span(',', change.b)))?;
         self.put(b"\n")?;
+        // @param part: what a color is for.
         let part = |part| self.look.palette.is_some().then_some(part);
         let (deleted, added) = (part(Part::Deleted), part(Part::Added));
         for at in change.a.0..change.a.1 {

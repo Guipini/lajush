@@ -309,7 +309,7 @@ impl Given {
         }
     }
 
-    /// The number of lines of context.
+    /// The number of lines of context. @param style: the letter of the form.
     fn lines_around(&self, style: char) -> usize {
         let short = self.short_context.filter(|&short| matches!(style, 'c' | 'u') && (short > self.context || !self.is_explicit));
         short.unwrap_or(self.context)

@@ -3,7 +3,7 @@
     "version": "cmp (GNU diffutils) 3.12",
     "path": "/home/runner/work/_temp/gnu/diffutils-3.12/src/cmp",
     "locale": "C.UTF-8",
-    "commit": "7fde4008793ff6d7256e4cbf168bd89af29ca6c6"
+    "commit": "96e957d834dfdadb962025500bec5a1999b18ecf"
   },
   "cases": [
     {

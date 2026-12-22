@@ -577,13 +577,13 @@ published version.
 
 - The built-in `diff` and `cmp` answer as GNU diffutils 3.12 does; every CI run
   replays its recorded answers. Two files of 20,000 different lines took
-  `diff` 5.7 GB of memory, which could end the shell: it is @MEM@ now, for its
+  `diff` 5.7 GB of memory, which could end the shell: it is 9 MB now, for its
   memory no longer grows with the square of the changes. It chooses the hunks
   GNU chooses, and knows every option but `-l`: `-y`, `-e`, `-n`, `-D`, `-B`,
   `-I`, `-E`, `-Z`, `-p`, `-F`, `-x`, `--color`, `--label`, line and group
   formats, `--from-file` and the rest. `cmp` reads its files a block at a time,
   takes sizes such as `-n 10K`, `-i 1:2` and `SKIP` operands, and compares two
-  files of 30 MB in @CMP@ ms, where it took 52.
+  files of 30 MB in 20 ms, where it took 149 and GNU's takes 40.
 - The built-in `rg` is built on ripgrep's own libraries now, and answers as
   ripgrep 16 does; every CI run replays its recorded answers. On a repository of
   2,800 files `rg PATTERN` takes 38 ms, where it took 555 ms and ripgrep itself

@@ -233,6 +233,7 @@ impl Input {
 
     /// Whether both are the same file at the same place. @param other: the other file.
     fn is_same(&self, other: &Self) -> bool {
+        // @param input: an input.
         let handle = |input: &Self| same_file::Handle::from_file(input.file.as_ref()?.try_clone().ok()?).ok();
         self.position().is_some() && self.position() == other.position() && handle(self).is_some_and(|this| Some(this) == handle(other))
     }
@@ -245,6 +246,7 @@ enum Fault {
 }
 
 impl From<io::Error> for Fault {
+    /// @param e: the failure.
     fn from(e: io::Error) -> Self {
         Self::Write(e)
     }
@@ -328,8 +330,10 @@ fn compare(io: &mut Io, o: &Options, inputs: &mut [Input; 2]) -> Result<bool, Fa
 
 /// Opens the files and compares them; returns whether they are the same. @param io: the command's streams. @param o: what is asked.
 fn files(io: &mut Io, o: &Options) -> Result<bool, Fault> {
+    // @param name: an operand.
     let is_input = |name: &String| matches!(&**name, "-" | "/dev/stdin" | "/dev/fd/0");
     let one_name = o.names[0] == o.names[1] || o.names.iter().all(is_input);
+    // @param at: which operand.
     let mut open = |at: usize| Input::open(io, &o.names[at]).map_err(|e| Fault::Read(at, e));
     let mut inputs = [open(0)?, open(1)?];
     if one_name && o.skip[0] == o.skip[1] {
