@@ -4083,6 +4083,7 @@ fn oracle_version(tool: &str) -> &'static str {
         "sed" => "(GNU sed) 4.10",
         "find" | "xargs" => "(GNU findutils) 4.11.0",
         "awk" => "GNU Awk 5.4.2",
+        "diff" | "cmp" => "(GNU diffutils) 3.12",
         "grep" => "(GNU grep) 3.12",
         "jq" => "jq-1.7.1",
         "patch" => "GNU patch 2.8.1",
@@ -4105,13 +4106,14 @@ fn ascii_quotes(gnu: &str) -> String {
     gnu.replace(['\u{2018}', '\u{2019}'], "'")
 }
 
-/// Whether the program itself answers a command line otherwise on Windows than on Linux, where the answers were recorded: `fd` looks for a pattern of hidden names only on Unix, and Windows has its own words for a `*` in a path.
+/// Whether the program itself answers a command line otherwise on Windows than on Linux, where the answers were recorded: `fd` looks for a pattern of hidden names only on Unix, Windows has its own words for a `*` in a path, and it has no modes, named pipes, `/proc` or names with some of the characters.
 /// @param tool: the program. @param cmd: the command line.
 fn is_other_on_windows(tool: &str, cmd: &str) -> bool {
     match tool {
         "fd" => ["cd t; fd '^\\.hid'; echo $?", "cd t; fd -g '.hid*'; echo $?"].contains(&cmd),
         "rg" => cmd.starts_with("cd t; rg foo src/*.ts "),
         "patch" => [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)),
+        "diff" | "cmp" => ["; l ", "mkfifo ", "/proc/", "'q\"", "'tab\t", "'y/m:n'", " < h1;"].iter().any(|part| cmd.contains(part)),
         _ => false,
     }
 }
@@ -4165,7 +4167,7 @@ fn oracle_goldens_match() {
             }
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
-            let got = lajush_raw(&dir, &["run", &cmd], &[("TZ", "UTC")], None);
+            let got = lajush_raw(&dir, &["run", "--cap", "0", &cmd], &[("TZ", "UTC")], None);
             if (got.code, got.stdout.as_slice(), got.stderr.as_slice()) != (want_code, want_out.as_bytes(), want_err.as_bytes()) {
                 failures.push(format!(
                     "{tool}: {cmd}\n  gnu    {want_out:?} {want_err:?} [{want_code:?}]\n  lajush {:?} {:?} [{:?}]",
@@ -5556,7 +5558,7 @@ fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let program = "#!/bin/sh\nprintf '%s:' \"${0##*/}\"; printf ' <%s>' \"$@\"; echo; cat; echo oops >&2; exit 7\n";
-    for tool in ["cmp", "tar", "zip"] {
+    for tool in ["cmp", "diff", "tar", "zip"] {
         std::fs::write(bin.join(tool), program).unwrap();
         std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
@@ -5570,6 +5572,7 @@ fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
     let expected = |code: i32, out: &str, err: &str| (code, out.to_owned(), err.to_owned());
     assert_eq!(handed("echo in | cmp --frob 'a b' ''"), expected(7, "cmp: <--frob> <a b> <>\nin\n", "oops\n"));
     assert_eq!(handed("cmp a a"), expected(0, "", ""));
+    assert_eq!(handed("diff --color=always a a; echo in | diff -l - a"), expected(7, "diff: <-l> <-> <a>\nin\n", "oops\n"));
     assert_eq!(handed("tar cf x.tar a < /dev/null"), expected(7, "tar: <cf> <x.tar> <a>\n", "oops\n"));
     assert_eq!(handed("x=$(echo in | zip -9 z a 2> /dev/null); echo \"$x $?\""), expected(0, "zip: <-9> <z> <a>\nin 7\n", ""));
     let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cmp --frob a a; echo $?")]);
@@ -5711,6 +5714,47 @@ fn diff_answers_as_gnu_does() {
         ],
     );
     assert!(bad.is_empty(), "{} of 14 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// A folder's files are opened under the names it gives, also where those are not UTF-8, and named as GNU 3.12 names them; a shell command cannot make such a file for the recorded answers.
+#[cfg(target_os = "linux")]
+#[test]
+fn diff_opens_files_whose_names_are_not_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    let d = fresh_dir("diff_raw_names");
+    for (folder, name, text) in [("p", b"a\xffb".as_slice(), "1\n"), ("q", b"a\xffb", "2\n"), ("p", b"za\xffb", "3\n")] {
+        std::fs::create_dir_all(d.join(folder)).unwrap();
+        std::fs::write(d.join(folder).join(std::ffi::OsStr::from_bytes(name)), text).unwrap();
+    }
+    let o = lajush_in(&d, &["run", "diff -r p q; diff -rq p q; diff -ru p q | sed -n '2,3s/\t.*//p'"]);
+    let alone = "Only in p: 'za'$'\\377''b'\n";
+    let changed = "diff -r \"p/a\\377b\" \"q/a\\377b\"\n1c1\n< 1\n---\n> 2\n";
+    let brief = "Files 'p/a'$'\\377''b' and 'q/a'$'\\377''b' differ\n";
+    assert_eq!(o.stdout, format!("{changed}{alone}{brief}{alone}--- \"p/a\\377b\"\n+++ \"q/a\\377b\"\n"), "stderr: {}", o.stderr);
+}
+
+/// White space at the end of a line does not count under `-Z`, however much there is, and `-E` counts beside it: GNU 3.12 fails in both, so its recorded answers say nothing of them.
+#[test]
+fn diff_leaves_out_all_white_space_at_the_end_of_lines() {
+    let d = fresh_dir("diff_trailing");
+    // @param dir: the folder of a row.
+    let files = |dir: &Path| {
+        std::fs::write(dir.join("a"), "b\na  \n\na  \na\tb\n\na\nb\na  b\n").unwrap();
+        std::fs::write(dir.join("b"), "b\n  \na\na  \na\tb\na\tb\n\na\na\nb\n").unwrap();
+    };
+    let changes = "2d1\n< a  \n4a4,5\n> a  \n> a\tb\n7a9\n> a\n9d10\n< a  b\n";
+    let bad = outcomes_differ_with(
+        &d,
+        files,
+        &[
+            ("diff -Z a b", changes, "", 1),
+            ("diff -E -Z a b", changes, "", 1),
+            ("printf 'x \\v\\f\\r \\n' | diff -Z - <(echo x)", "", "", 0),
+            ("printf 'a\\tb  \\n' | diff -E -Z - <(echo 'a       b')", "", "", 0),
+            ("printf 'a\\tb  \\n' | diff -q -Z - <(echo 'a       b') > /dev/null", "", "", 1),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 5 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// `cmp` answers as GNU's (Git Bash) does.

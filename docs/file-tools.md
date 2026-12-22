@@ -18,7 +18,7 @@ On **Linux** a built-in takes nothing away from the system:
 | `kill` | The shell's own, as in bash. |
 | `tar`, `zip`, `unzip`, `patch`, `xz`, `unxz`, `xzcat`, `bzip2`, `bunzip2`, `bzcat`, `gzip`, `gunzip` | The program `PATH` names, when there is one: archives and patches depend on all it can do. Where there is none, as in a small container, lajush's own. |
 | `zcat`, `gzip -dc`, `gunzip -c`, `gzip -d` in a pipe | lajush, in-process. |
-| `cmp`, `column`, `diff`, `dos2unix`, `unix2dos`, `fd`, `file`, `grep`, `iconv`, `rg`, `stat`, `strings`, `tree`, `which`, `xargs`, `xxd` | lajush, in-process. A command line with an option it does not know goes to the system's program as it stands (`grep --color=always`, `diff --color`), before anything is read. Where there is none, it is refused with the command's own message and status. |
+| `cmp`, `column`, `diff`, `dos2unix`, `unix2dos`, `fd`, `file`, `grep`, `iconv`, `rg`, `stat`, `strings`, `tree`, `which`, `xargs`, `xxd` | lajush, in-process. A command line with an option it does not know goes to the system's program as it stands (`grep --color=always`, `diff -l`), before anything is read. Where there is none, it is refused with the command's own message and status. |
 
 The program gets the same arguments, streams, folder and environment. To hide the system's programs from one command, give it another `PATH`: `(PATH=/nowhere; tar -tf a.tar)`.
 
@@ -76,14 +76,24 @@ Nothing is written outside the folder, whatever names the patch holds and whatev
 
 Not there: ed scripts, binary patches, `--merge`, `--posix`, `-D`, `-Y`, `-B`, `-V`, `-g`, `-T`, `-Z`.
 
+## `diff` and `cmp`
+
+As GNU diffutils 3.12, to the byte: every CI run replays the answers recorded from it, which are the hunks it chooses, its messages and its statuses (0 same, 1 different, 2 trouble).
+
+`diff` takes every output form (normal, `-u`, `-c`, `-y`, `-e`, `-f`, `-n`, `-D NAME`, `--line-format` and the rest), what to leave out (`-i`, `-E`, `-Z`, `-b`, `-w`, `-B`, `-I RE`, `--strip-trailing-cr`), folders (`-r`, `-N`, `-x`, `-X`, `-S`, `--no-dereference`, `--from-file`, `--to-file`), `-p`, `-F RE`, `--label`, `--color`, `--palette`, `-d`, `-H` and their long names. The search is Myers' with GNU's limits, so that where several sets of changes are equally short it chooses the one GNU does; its memory grows with the number of lines, not with the number of changes. A file with a NUL byte near its start is binary: two such files are read only up to the first difference.
+
+`cmp` takes `-b`, `-i SKIP[:SKIP]`, `-l`, `-n LIMIT`, `-s`, the `SKIP` operands and sizes such as `10K` or `2MB`. It reads both files a block at a time, whatever their size.
+
+Differences from GNU 3.12: names and values in messages stand between `'`, not curly quotes. `diff -Z` takes lines that end in several white-space characters for alike, as its manual says and GNU 3.10 does, where 3.12 reports some of them as changed even when they are the same; and `-E` still counts beside `-Z`. A control character before a tab takes up no column for `-E`, as for `-t`; 3.12 takes one off for it. `-l`, which pages with `pr`, and `--sdiff-merge-assist` go to the system's `diff`. `--help` is worded otherwise.
+
 ## Small commands
 
 | Command | What it takes |
 |---|---|
-| `cmp` | `-l`, `-s`, `-b`, `-n N`, `-i SKIP`, as GNU diffutils. Status 0 same, 1 different, 2 trouble. |
+| `cmp` | Every option of GNU diffutils 3.12: see [`diff` and `cmp`](#diff-and-cmp). |
 | `column` | `-t` with `-s` and `-o`, `-c N`, `-x`, as util-linux. |
 | `cygpath` | Between `/c/dir/f`, `C:\dir\f` (`-w`) and `C:/dir/f` (`-m`), `-a`, `-p`, as MSYS2 for drive paths. |
-| `diff` | Normal, `-u`, `-U N`, `-c`, `-C N`, `-q`, `-s`, `-r`, `-N`, `-i`, `-w`, `-b`, `--strip-trailing-cr`, as GNU diffutils; where several edit scripts are equally short GNU may choose another. |
+| `diff` | Every option of GNU diffutils 3.12 but `-l`: see [`diff` and `cmp`](#diff-and-cmp). |
 | `dos2unix`, `unix2dos` | Files in place, or a filter without files; `-q`. A file with a NUL byte is skipped. |
 | `fd` | Every option of fd 10.5.2, with its statuses and messages (not the usage line below them); CI replays its recorded answers. Results come in path order, and `-x` runs commands at the same time but writes what they say in that order. `--color=always` writes no colors, and `--hyperlink` goes to the system's `fd`. |
 | `file` | The kinds agents meet: text and its line ends, scripts, common images, archives and programs, devices, pipes and sockets; anything else is `data`. `-b`, `-i`, `-L`, `-h`. |

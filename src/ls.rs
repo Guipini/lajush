@@ -2136,8 +2136,8 @@ fn text_width(bytes: &[u8]) -> usize {
     width
 }
 
-/// `c32isprint` in `C.UTF-8`.
-fn printable_char(c: char) -> bool {
+/// `c32isprint` in `C.UTF-8`. @param c: a character.
+pub(crate) fn printable_char(c: char) -> bool {
     !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}')
 }
 

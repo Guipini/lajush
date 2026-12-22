@@ -217,10 +217,8 @@ fn write_tag_file(path: &Path, tag: &str) -> std::io::Result<()> {
     result
 }
 
-/// Whether `a` and `b` are the same file under two names (as a hard
-/// link is): equal device and inode on Unix, equal volume serial and
-/// file index on Windows. `canonicalize` does not see hard links, so
-/// this is the check for them.
+/// Whether two names are one file or folder, hard links included, which `canonicalize` does not see: equal device and inode on Unix, equal volume serial and file index on Windows.
+/// @param a: the first name. @param b: the second.
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
@@ -230,16 +228,7 @@ pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     }
     #[cfg(windows)]
     {
-        // `MetadataExt::file_index` is unstable (rust-lang/rust#63010),
-        // so compare the stable identity the `same-file` crate already
-        // provides (volume serial + file index, via
-        // GetFileInformationByHandle): a hard link is still the same
-        // file. No new dependency: the crate is already used by cat.rs.
-        let (Ok(fa), Ok(fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
-        let (Ok(ha), Ok(hb)) = (::same_file::Handle::from_file(fa), ::same_file::Handle::from_file(fb)) else {
-            return false;
-        };
-        ha == hb
+        ::same_file::is_same_file(a, b).unwrap_or(false)
     }
     #[cfg(not(any(unix, windows)))]
     {
