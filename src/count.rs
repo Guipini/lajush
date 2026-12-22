@@ -23,7 +23,7 @@ pub(crate) fn size(size: &str) -> Option<u64> {
 }
 
 /// The multiplier a size suffix stands for; `None` if it is not one.
-fn suffix_factor(suffix: &str) -> Option<u128> {
+pub(crate) fn suffix_factor(suffix: &str) -> Option<u128> {
     if suffix.is_empty() {
         return Some(1);
     }

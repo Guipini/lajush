@@ -5,9 +5,9 @@ use brush_core::commands::ExecutionContext;
 use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFile;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read};
 #[cfg(windows)]
-use std::io::{Read, Write};
+use std::io::Write;
 
 /// Bytes read and written at a time.
 pub(crate) const CHUNK: usize = 64 * 1024;
@@ -181,16 +181,33 @@ pub(crate) fn maybe_quote(name: &str) -> String {
     if name.is_empty() || name.starts_with(['~', '#', '!']) || name.contains(special) { quote(name) } else { name.to_string() }
 }
 
-/// A handle on `file` if it is a regular file; `None` for pipes, consoles
-/// and devices. It shares the file position with `file`.
+/// Fills a block; returns how much there was. @param from: what to read. @param block: where the bytes go.
+pub(crate) fn fill(from: &mut dyn Read, block: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < block.len() {
+        match from.read(&mut block[filled..]) {
+            Ok(0) => break,
+            Ok(count) => filled += count,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(filled)
+}
+
+/// A handle on an open file if it is a regular file; none for pipes, consoles and devices. It shares the file's position. @param file: the open file.
 pub(crate) fn regular_file(file: Option<OpenFile>) -> Option<File> {
-    let file = match file? {
-        OpenFile::File(f) => f.try_clone().ok()?,
-        OpenFile::Stdin(s) => clone_std(s)?,
-        OpenFile::Stdout(s) => clone_std(s)?,
-        _ => return None,
-    };
-    file.metadata().ok()?.is_file().then_some(file)
+    system_file(file?).filter(|file| file.metadata().is_ok_and(|meta| meta.is_file()))
+}
+
+/// A handle on what an open file is to the system; none for the shell's own streams. It shares the file's position. @param file: the open file.
+pub(crate) fn system_file(file: OpenFile) -> Option<File> {
+    match file {
+        OpenFile::File(f) => f.try_clone().ok(),
+        OpenFile::Stdin(s) => clone_std(s),
+        OpenFile::Stdout(s) => clone_std(s),
+        _ => None,
+    }
 }
 
 /// The open file a device name stands for on Linux, for Windows has no such files: `None` for any other name, and for a descriptor
