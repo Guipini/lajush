@@ -228,7 +228,7 @@ echo a | xargs -P 99999999999 echo; echo $?
 # Input is read as it is needed
 yes | xargs -n1 echo | head -2
 yes a | xargs | head -c 20; echo
-yes a | xargs -P4 -n1 echo | head -2
+yes a | xargs -P4 -n1 echo 2>/dev/null | head -2
 (echo a; sleep 0.5; echo b >&2; echo b) | xargs -n1 echo 2>&1
 printf 'a\nb\nc\n' | (xargs -n1 sh -c 'exit 255'; echo $?)
 # Long names, and errors in options

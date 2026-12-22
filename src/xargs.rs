@@ -1,26 +1,46 @@
-//! `xargs`: builds command lines from standard input (or `-a FILE`) and runs
-//! them, as GNU findutils' `xargs` does. Each command runs in a copy of the
-//! calling shell (a subshell, no new process), so lajush's in-process
-//! commands, functions and programs on `PATH` all run as typed; its stdin is
-//! the null device, its output goes where xargs' goes.
+//! `xargs`, as GNU findutils 4.11.0's: makes command lines of its input and runs them, up to `-P` at a time.
 //!
-//! Input: words split on blanks with quotes and backslashes (default), lines
-//! (`-I`, `-L`), NUL-ended items (`-0`) or items ended by `-d CHAR`.
-//! Options: `-n N`, `-L N`, `-I R`/`-i`, `-0`, `-d C`, `-a FILE`, `-E EOF`,
-//! `-r`, `-t`, `-p` (as `-t`: there is no terminal), `-P N` (run in turn),
-//! `-s N` and `-x`. Status: 0, 123 if a command exited 1–125, 124 if one
-//! exited 255, 126 or 127 if one could not run.
+//! A command is a program, or the built-in that stands for one, in a copy of the shell: processes run by themselves,
+//! in-process commands on threads of their own when more than one may run. Input is read as commands need it.
+//! There is no terminal to ask at: `-p` and `-o` fail as GNU's do without one. See `docs/file-tools.md`.
 
-use std::io::{Read, Write};
+mod input;
+mod options;
 
-use brush_core::ExecutionResult;
+use std::future::{Future, poll_fn};
+use std::io::Write;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{CommandArg, ExecutionContext};
-use brush_core::extensions::ShellExtensions;
+use brush_core::extensions::{ShellExtensions, TaskSpawner};
 use brush_core::openfiles::{OpenFile, OpenFiles};
-use brush_core::rawbytes;
+use brush_core::variables::{ShellValue, ShellVariable};
+use brush_core::{ExecutionParameters, ExecutionResult, Shell, rawbytes};
 
 use crate::builtin_io::os_error_text;
+use crate::launch::{Ended, is_process, run};
+use input::{Fault, Input, Item};
+use options::{Options, SPEC, Stop};
+
+const VERSION: &str = "xargs (GNU findutils) 4.11.0";
+const USAGE: &str = include_str!("xargs/usage.txt");
+const QUOTE_RULE: &str = "by default quotes are special to xargs unless you use the -0 option";
+const NUL_WARNING: &str = "xargs: WARNING: a NUL character occurred in the input.  It cannot be passed through in the argument list.  Did you mean to use the --null option?";
+
+/// The bytes of a command line, unless `-s` says otherwise: GNU's choice.
+const DEFAULT_CHARS: usize = 128 * 1024;
+/// The bytes GNU leaves free in the system's own limit.
+const HEADROOM: usize = 2048;
+
+/// The status when something is wrong with the command line, the input or a command's length.
+const FAILED: u8 = 1;
+/// The statuses for commands that failed, one that ended with 255, and one that a signal ended.
+const COMMAND_FAILED: u8 = 123;
+const COMMAND_SAID_STOP: u8 = 124;
+const COMMAND_KILLED: u8 = 125;
 
 /// The `xargs` builtin.
 pub struct Xargs {
@@ -40,460 +60,511 @@ impl ParseArgs for Xargs {
     }
 }
 
-#[derive(Clone, PartialEq, Debug)]
-enum Split {
-    /// Blanks, quotes and backslashes.
-    Words,
-    /// Items ended by this byte, taken as they are.
-    By(u8),
-}
-
-#[derive(Debug)]
-struct Options {
-    split: Split,
-    max_args: Option<usize>,
-    max_lines: Option<usize>,
-    replace: Option<String>,
-    arg_file: Option<String>,
-    eof: Option<String>,
-    no_empty: bool,
-    verbose: bool,
-    max_chars: Option<usize>,
-    command: Vec<String>,
-}
-
-/// Parses the options before the command. `Err` carries GNU's message.
-fn parse(args: &[String]) -> Result<Options, String> {
-    let mut o = Options {
-        split: Split::Words,
-        max_args: None,
-        max_lines: None,
-        replace: None,
-        arg_file: None,
-        eof: None,
-        no_empty: false,
-        verbose: false,
-        max_chars: None,
-        command: Vec::new(),
-    };
-    let mut i = 0;
-    let number = |name: &str, v: &str| -> Result<usize, String> {
-        v.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| format!("invalid number \"{v}\" for -{name} option"))
-    };
-    while i < args.len() {
-        let a = args[i].as_str();
-        if a == "--" {
-            i += 1;
-            break;
-        }
-        if !a.starts_with('-') || a == "-" {
-            break;
-        }
-        i += 1;
-        // Long options.
-        if let Some(long) = a.strip_prefix("--") {
-            let (key, value) = match long.split_once('=') {
-                Some((k, v)) => (k, Some(v.to_owned())),
-                None => (long, None),
-            };
-            let need = |i: &mut usize| -> Result<String, String> {
-                if let Some(v) = value.clone() {
-                    return Ok(v);
-                }
-                let v = args.get(*i).cloned().ok_or_else(|| format!("option '--{key}' requires an argument"))?;
-                *i += 1;
-                Ok(v)
-            };
-            match key {
-                "null" => o.split = Split::By(0),
-                "no-run-if-empty" => o.no_empty = true,
-                "verbose" | "interactive" => o.verbose = true,
-                "exit" | "open-tty" => {}
-                "replace" => {
-                    o.replace = Some(value.unwrap_or_else(|| "{}".to_owned()));
-                    o.max_lines = Some(1);
-                }
-                "eof" => o.eof = value,
-                "max-args" => o.max_args = Some(number("n", &need(&mut i)?)?),
-                "max-lines" => o.max_lines = Some(value.as_deref().map_or(Ok(1), |v| number("L", v))?),
-                "max-procs" => {
-                    let _ = need(&mut i)?;
-                }
-                "max-chars" => o.max_chars = Some(number("s", &need(&mut i)?)?),
-                "arg-file" => o.arg_file = Some(need(&mut i)?),
-                "delimiter" => o.split = Split::By(delimiter(&need(&mut i)?)?),
-                _ => return Err(format!("unrecognized option '{a}'")),
-            }
-            continue;
-        }
-        // Short options, possibly bundled; a valued one takes the rest.
-        let chars: Vec<char> = a[1..].chars().collect();
-        let mut k = 0;
-        while k < chars.len() {
-            let c = chars[k];
-            k += 1;
-            let rest: String = chars[k..].iter().collect();
-            let value = |i: &mut usize| -> Result<String, String> {
-                if !rest.is_empty() {
-                    return Ok(rest.clone());
-                }
-                let v = args.get(*i).cloned().ok_or_else(|| format!("option requires an argument -- '{c}'"))?;
-                *i += 1;
-                Ok(v)
-            };
-            match c {
-                '0' => o.split = Split::By(0),
-                'r' => o.no_empty = true,
-                't' | 'p' => o.verbose = true,
-                'x' | 'o' => {}
-                'i' => {
-                    o.replace = Some(if rest.is_empty() { "{}".to_owned() } else { rest.clone() });
-                    o.max_lines = Some(1);
-                    break;
-                }
-                'e' => {
-                    o.eof = (!rest.is_empty()).then(|| rest.clone());
-                    break;
-                }
-                'l' => {
-                    o.max_lines = Some(if rest.is_empty() { 1 } else { number("l", &rest)? });
-                    break;
-                }
-                'I' => {
-                    o.replace = Some(value(&mut i)?);
-                    o.max_lines = Some(1);
-                    break;
-                }
-                'n' => {
-                    o.max_args = Some(number("n", &value(&mut i)?)?);
-                    break;
-                }
-                'L' => {
-                    o.max_lines = Some(number("L", &value(&mut i)?)?);
-                    break;
-                }
-                's' => {
-                    o.max_chars = Some(number("s", &value(&mut i)?)?);
-                    break;
-                }
-                'P' => {
-                    let _ = value(&mut i)?;
-                    break;
-                }
-                'a' => {
-                    o.arg_file = Some(value(&mut i)?);
-                    break;
-                }
-                'd' => {
-                    o.split = Split::By(delimiter(&value(&mut i)?)?);
-                    break;
-                }
-                'E' => {
-                    o.eof = Some(value(&mut i)?);
-                    break;
-                }
-                _ => return Err(format!("invalid option -- '{c}'")),
-            }
-        }
-    }
-    o.command = args[i..].to_vec();
-    if o.command.is_empty() {
-        o.command.push("echo".to_owned());
-    }
-    Ok(o)
-}
-
-const DELIMITER_RULE: &str = "the delimiter must be either a single character or an escape sequence starting with \\.";
-const QUOTE_RULE: &str = "by default quotes are special to xargs unless you use the -0 option";
-
-/// The byte `-d` names: one character or an escape (`\n`, `\t`, `\0`,
-/// `\\`, `\xHH`, `\NNN`).
-fn delimiter(text: &str) -> Result<u8, String> {
-    let bad = || format!("invalid input delimiter specification {text}: {DELIMITER_RULE}");
-    let b = text.as_bytes();
-    match b {
-        [c] => Ok(*c),
-        [b'\\', rest @ ..] => match rest {
-            [b'n'] => Ok(b'\n'),
-            [b't'] => Ok(b'\t'),
-            [b'r'] => Ok(b'\r'),
-            [b'a'] => Ok(7),
-            [b'b'] => Ok(8),
-            [b'f'] => Ok(12),
-            [b'v'] => Ok(11),
-            [b'\\'] => Ok(b'\\'),
-            [b'x', hex @ ..] => u8::from_str_radix(std::str::from_utf8(hex).map_err(|_| bad())?, 16).map_err(|_| bad()),
-            digits if !digits.is_empty() && digits.iter().all(|d| (b'0'..=b'7').contains(d)) => {
-                u8::from_str_radix(std::str::from_utf8(digits).map_err(|_| bad())?, 8).map_err(|_| bad())
-            }
-            _ => Err(bad()),
-        },
-        _ => Err(bad()),
-    }
-}
-
-/// One input item and whether a line ended after it (for `-L`).
-#[derive(Debug, PartialEq)]
-struct Item {
-    text: String,
-    ends_line: bool,
-}
-
-/// Splits input into items. `Err` carries GNU's message.
-fn items(input: &str, o: &Options) -> Result<Vec<Item>, String> {
-    let mut out = Vec::new();
-    if let Split::By(d) = o.split {
-        let d = d as char;
-        let mut parts: Vec<&str> = input.split(d).collect();
-        if parts.last() == Some(&"") {
-            parts.pop();
-        }
-        for p in parts {
-            if o.eof.as_deref() == Some(p) {
-                break;
-            }
-            out.push(Item { text: p.to_owned(), ends_line: true });
-        }
-        return Ok(out);
-    }
-    let whole_lines = o.replace.is_some();
-    let mut chars = input.chars();
-    let mut word = String::new();
-    let mut in_word = false;
-    let mut line_start = true;
-    while let Some(c) = chars.next() {
-        match c {
-            '\n' => {
-                if in_word {
-                    if o.eof.as_deref() == Some(word.as_str()) {
-                        return Ok(out);
-                    }
-                    out.push(Item { text: std::mem::take(&mut word), ends_line: true });
-                    in_word = false;
-                }
-                // A line ending in a blank goes on to the next (for -L), as
-                // GNU's does: the item before the blank keeps `ends_line` off.
-                line_start = true;
-            }
-            ' ' | '\t' if !whole_lines || (line_start && !in_word) => {
-                if in_word && !whole_lines {
-                    if o.eof.as_deref() == Some(word.as_str()) {
-                        return Ok(out);
-                    }
-                    out.push(Item { text: std::mem::take(&mut word), ends_line: false });
-                    in_word = false;
-                }
-            }
-            '\'' | '"' => {
-                in_word = true;
-                line_start = false;
-                loop {
-                    match chars.next() {
-                        Some(q) if q == c => break,
-                        Some('\n') | None => {
-                            let which = if c == '\'' { "single" } else { "double" };
-                            return Err(format!("unmatched {which} quote; {QUOTE_RULE}"));
-                        }
-                        Some(other) => word.push(other),
-                    }
-                }
-            }
-            '\\' => {
-                in_word = true;
-                line_start = false;
-                if let Some(n) = chars.next() {
-                    word.push(n);
-                }
-            }
-            other => {
-                in_word = true;
-                line_start = false;
-                word.push(other);
-            }
-        }
-    }
-    if in_word && o.eof.as_deref() != Some(word.as_str()) {
-        out.push(Item { text: word, ends_line: true });
-    }
-    Ok(out)
-}
-
-/// The command lines to run, each a list of words.
-fn invocations(items: Vec<Item>, o: &Options) -> Vec<Vec<String>> {
-    let mut runs = Vec::new();
-    if let Some(r) = &o.replace {
-        for item in items {
-            runs.push(o.command.iter().map(|w| w.replace(r.as_str(), &item.text)).collect());
-        }
-        return runs;
-    }
-    let mut current: Vec<String> = Vec::new();
-    let mut lines = 0;
-    let base_len: usize = o.command.iter().map(|w| w.len() + 1).sum();
-    let mut chars = base_len;
-    for item in items {
-        let len = item.text.len() + 1;
-        if o.max_chars.is_some_and(|max| !current.is_empty() && chars + len > max) {
-            runs.push(std::mem::take(&mut current));
-            chars = base_len;
-            lines = 0;
-        }
-        chars += len;
-        current.push(item.text);
-        if item.ends_line {
-            lines += 1;
-        }
-        let full_args = o.max_args.is_some_and(|n| current.len() >= n);
-        let full_lines = o.max_lines.is_some_and(|n| lines >= n);
-        if full_args || full_lines {
-            runs.push(std::mem::take(&mut current));
-            chars = base_len;
-            lines = 0;
-        }
-    }
-    if !current.is_empty() {
-        runs.push(current);
-    }
-    runs.into_iter().map(|args| o.command.iter().cloned().chain(args).collect()).collect()
-}
-
-/// A word quoted for bash.
-pub(crate) fn quote(word: &str) -> String {
-    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+%@".contains(c)) {
-        return word.to_owned();
-    }
-    format!("'{}'", word.replace('\'', r"'\''"))
-}
-
 impl<SE: ShellExtensions> Builtin<SE> for Xargs {
     type Error = brush_core::Error;
 
-    /// Runs `xargs`.
     /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
-        let args = crate::builtin_io::arg_texts(&self.args);
-        let o = match parse(&args) {
-            Ok(o) => o,
-            Err(message) => {
-                if let Some(program) = crate::system::program(&context) {
-                    return crate::system::run(context, program, self.args).await;
+        let texts = crate::builtin_io::arg_texts(&self.args);
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let (items, first) = crate::getopt::scan_to_operand(&texts, &SPEC);
+        if items.last().is_some_and(Result::is_err)
+            && let Some(program) = crate::system::program(&context)
+        {
+            return crate::system::run(context, program, self.args).await;
+        }
+        let mut notes = String::new();
+        let read = Options::read(items, &mut notes);
+        let mut err = context.stderr();
+        let _ = err.write_all(notes.as_bytes());
+        let status = match read {
+            Ok(o) => {
+                let mut command: Vec<String> = self.args[first..].iter().map(ToString::to_string).collect();
+                if command.is_empty() {
+                    command.push("echo".to_owned());
                 }
-                let _ = writeln!(context.stderr(), "xargs: {message}");
-                let _ = writeln!(context.stderr(), "Try 'xargs --help' for more information.");
-                return Ok(ExecutionResult::new(1));
+                build(&context, &o, &command).await
             }
+            Err(Stop::Usage(message)) => {
+                let _ = write!(err, "xargs: {message}\nTry 'xargs --help' for more information.\n");
+                FAILED
+            }
+            Err(Stop::Value(message)) => {
+                let _ = writeln!(err, "xargs: {message}");
+                FAILED
+            }
+            Err(Stop::Help) => print(&context, USAGE),
+            Err(Stop::Version) => print(&context, &format!("{VERSION}\n")),
         };
-        let mut input = Vec::new();
-        let read = match &o.arg_file {
-            Some(name) if name != "-" => std::fs::File::open(context.shell.absolute_path(name)).and_then(|mut f| f.read_to_end(&mut input)),
-            _ => context.stdin().read_to_end(&mut input),
-        };
-        if let Err(e) = read {
-            let name = o.arg_file.clone().unwrap_or_else(|| "standard input".to_owned());
-            let _ = writeln!(context.stderr(), "xargs: {name}: {}", os_error_text(&e));
-            return Ok(ExecutionResult::new(1));
-        }
-        let text = rawbytes::decode(&input);
-        let found = match items(&text, &o) {
-            Ok(found) => found,
-            Err(message) => {
-                let _ = writeln!(context.stderr(), "xargs: {message}");
-                return Ok(ExecutionResult::new(1));
-            }
-        };
-        let mut runs = invocations(found, &o);
-        if runs.is_empty() && !o.no_empty && o.replace.is_none() {
-            runs.push(o.command.clone());
-        }
-        let mut status = 0u8;
-        for words in runs {
-            let line = words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
-            if o.verbose {
-                let shown = words.join(" ");
-                let _ = writeln!(context.stderr(), "{}", String::from_utf8_lossy(&rawbytes::encode(&shown)));
-            }
-            let Some(mut sub) = subshell(&context) else { return Ok(ExecutionResult::new(126)) };
-            let params = sub.default_exec_params();
-            let code: u8 = match sub.run_string(line, &brush_core::SourceInfo::default(), &params).await {
-                Ok(result) => result.exit_code.into(),
-                Err(_) => 126,
-            };
-            match code {
-                0 => {}
-                1..=125 => status = 123,
-                255 => {
-                    let _ = writeln!(context.stderr(), "xargs: {}: exited with status 255; aborting", words[0]);
-                    return Ok(ExecutionResult::new(124));
-                }
-                126 | 127 => return Ok(ExecutionResult::new(code)),
-                _ => return Ok(ExecutionResult::new(125)),
-            }
-        }
         Ok(ExecutionResult::new(status))
     }
 }
 
-/// A copy of the calling shell (a subshell) reading the null device and
-/// writing where xargs writes; `None` if the null device cannot be opened.
-pub(crate) fn subshell<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>) -> Option<brush_core::Shell<SE>> {
-    let mut sub = context.shell.clone();
-    let null = brush_core::openfiles::null().ok()?;
-    let mut files: Vec<(brush_core::ShellFd, OpenFile)> = vec![(OpenFiles::STDIN_FD, null)];
-    files.extend(context.try_fd(OpenFiles::STDOUT_FD).map(|f| (OpenFiles::STDOUT_FD, f)));
-    files.extend(context.try_fd(OpenFiles::STDERR_FD).map(|f| (OpenFiles::STDERR_FD, f)));
-    sub.replace_open_files(files.into_iter());
-    Some(sub)
+/// Prints a text that was asked for; returns the status. @param context: the running command. @param text: the text.
+fn print<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, text: &str) -> u8 {
+    let mut out = context.stdout();
+    out.write_all(text.as_bytes()).and_then(|()| out.flush()).map_or(FAILED, |()| 0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Item, Split, invocations, items, parse, quote};
+/// Reads the input and runs the commands made of it; returns the status.
+/// @param context: the running command. @param o: the options. @param command: the command's name and first arguments.
+async fn build<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options, command: &[String]) -> u8 {
+    let mut err = context.stderr();
+    let limit = match Limit::of(context, o, &command[0], &mut err) {
+        Ok(limit) => limit,
+        Err(status) => return status,
+    };
+    let mut params = context.params.clone();
+    let from = match &o.file {
+        Some(name) if name != "-" => match crate::builtin_io::device(context, name) {
+            Some(file) => Ok(file),
+            None => std::fs::File::open(context.shell.absolute_path(name)).map(OpenFile::from),
+        },
+        _ => {
+            if let Ok(null) = brush_core::openfiles::null() {
+                params.set_fd(OpenFiles::STDIN_FD, null);
+            }
+            context.try_fd(OpenFiles::STDIN_FD).ok_or_else(|| std::io::ErrorKind::NotFound.into())
+        }
+    };
+    let from: Box<dyn std::io::Read + Send> = match (from, &o.file) {
+        (Ok(file), _) => Box::new(file),
+        (Err(_), None) => Box::new(std::io::empty()),
+        (Err(e), Some(name)) => {
+            let _ = writeln!(err, "xargs: Cannot open input file '{name}': {}", os_error_text(&e));
+            return FAILED;
+        }
+    };
+    let mut input = Input::new(from, o.split, o.last.as_ref().map(|text| text.clone().into_bytes()));
+    let mut pool = Pool::new(context, o, params, &command[0]);
+    let done = match &o.replace {
+        Some(mark) => replace_each(&mut input, &limit, command, mark, &mut pool).await,
+        None => append(&mut input, &limit, command, o, &mut pool).await,
+    };
+    if done.is_err() {
+        pool.end_with(FAILED);
+    }
+    pool.finish().await
+}
 
-    fn opts(args: &[&str]) -> super::Options {
-        parse(&args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>()).unwrap()
+/// The size a command line may have.
+struct Limit {
+    chars: usize,
+    /// On Windows, the longest command line a process takes: it counts the quotes too.
+    line: Option<usize>,
+}
+
+/// Windows takes 32,767 characters for a command line, the program's path included.
+const WINDOWS_LINE: usize = 32_000;
+
+impl Limit {
+    /// The limit `-s` asks for, within the system's, or GNU's default. `Err` is the status to end with.
+    /// @param context: the running command. @param o: the options. @param name: the command. @param err: gets what there is to say.
+    fn of<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options, name: &str, err: &mut impl Write) -> Result<Self, u8> {
+        let environment = context.shell.env().iter_exported().map(|(name, value)| {
+            let value = value.value().to_cow_str(context.shell).len();
+            name.len() + value + 2
+        });
+        let environment: usize = environment.sum();
+        let line = (cfg!(windows) && is_process(context.shell, name)).then_some(WINDOWS_LINE);
+        let most = line.unwrap_or_else(|| argument_space().saturating_sub(HEADROOM + environment));
+        let mut chars = DEFAULT_CHARS.min(most);
+        if let Some((text, wanted)) = &o.max_chars {
+            chars = usize::try_from(*wanted).unwrap_or(0).clamp(1, most);
+            if *wanted < 1 {
+                let _ = writeln!(err, "xargs: value {text} for -s option should be >= 1");
+            } else if usize::try_from(*wanted).unwrap_or(usize::MAX) > most {
+                let _ = writeln!(err, "xargs: value {text} for -s option should be <= {most}");
+            }
+        }
+        if o.show_limits {
+            let _ = write!(
+                err,
+                "Your environment variables take up {environment} bytes\n\
+                 POSIX upper limit on argument length (this system): {most}\n\
+                 POSIX smallest allowable upper limit on argument length (all systems): 4096\n\
+                 Maximum length of command we could actually use: {}\n\
+                 Size of command buffer we are actually using: {chars}\n\
+                 Maximum parallelism (--max-procs must be no greater): {}\n",
+                most.saturating_sub(environment),
+                i32::MAX
+            );
+        }
+        Ok(Self { chars, line })
     }
 
-    fn runs(args: &[&str], input: &str) -> Vec<Vec<String>> {
-        let o = opts(args);
-        invocations(items(input, &o).unwrap(), &o)
+    /// Whether a line may grow to this. @param chars: its bytes. @param quoted: its bytes with Windows' quotes.
+    fn holds(&self, chars: usize, quoted: usize) -> bool {
+        chars <= self.chars && self.line.is_none_or(|line| quoted <= line)
+    }
+}
+
+/// A command line being made.
+struct Line {
+    words: Vec<String>,
+    /// Its bytes as `-s` counts them: each word's length and one more.
+    chars: usize,
+    /// Its bytes with the quotes Windows needs.
+    quoted: usize,
+    items: usize,
+    lines: usize,
+}
+
+impl Line {
+    /// @param words: the command's name, and arguments that come first.
+    fn new(words: &[String]) -> Self {
+        let mut line = Self { words: words.to_vec(), chars: 0, quoted: 0, items: 0, lines: 0 };
+        for word in words {
+            line.count(&rawbytes::encode(word));
+        }
+        line
     }
 
-    #[test]
-    fn options_and_the_command_are_parsed() {
-        let o = opts(&["-n1", "-0", "grep", "-l", "x"]);
-        assert_eq!((o.max_args, o.split, o.command), (Some(1), Split::By(0), vec!["grep".into(), "-l".into(), "x".into()]));
-        assert_eq!(opts(&[]).command, ["echo"]);
-        assert_eq!(opts(&["-I", "{}", "echo", "<{}>"]).replace.as_deref(), Some("{}"));
-        assert_eq!(opts(&["-d,", "echo"]).split, Split::By(b','));
-        assert_eq!(opts(&["-d", "\\n"]).split, Split::By(b'\n'));
+    /// Counts a word. @param text: the word.
+    fn count(&mut self, text: &[u8]) {
+        self.chars += text.len() + 1;
+        self.quoted += quoted_len(text);
     }
 
-    #[test]
-    fn input_splits_as_gnu_xargs_splits_it() {
-        let o = opts(&[]);
-        let texts = |input: &str| items(input, &o).unwrap().into_iter().map(|i| i.text).collect::<Vec<_>>();
-        assert_eq!(texts("a b\nc\n"), ["a", "b", "c"]);
-        assert_eq!(texts("'quoted arg' plain\n"), ["quoted arg", "plain"]);
-        assert_eq!(texts("a\\ b \"c d\"\n"), ["a b", "c d"]);
-        assert!(items("'open\n", &o).is_err());
-        assert_eq!(items("x", &o).unwrap(), [Item { text: "x".into(), ends_line: true }]);
+    /// Whether another word fits. @param text: the word. @param limit: the limit.
+    fn takes(&self, text: &[u8], limit: &Limit) -> bool {
+        limit.holds(self.chars + text.len() + 1, self.quoted + quoted_len(text))
     }
 
-    #[test]
-    fn items_group_into_command_lines() {
-        assert_eq!(runs(&["echo"], "a\nb\nc\n"), [vec!["echo", "a", "b", "c"]]);
-        assert_eq!(runs(&["-n1", "echo", "x"], "a\nb\n"), [vec!["echo", "x", "a"], vec!["echo", "x", "b"]]);
-        assert_eq!(runs(&["-I{}", "echo", "<{}>"], "a\nb\n"), [vec!["echo", "<a>"], vec!["echo", "<b>"]]);
-        assert_eq!(runs(&["-d,", "-n2", "echo"], "x,y,z"), [vec!["echo", "x", "y"], vec!["echo", "z"]]);
-        assert_eq!(runs(&["-L1", "echo", "line"], "a b\nc d\n"), [vec!["echo", "line", "a", "b"], vec!["echo", "line", "c", "d"]]);
-        assert_eq!(runs(&["-0", "-n1", "echo"], "a b\0c\0"), [vec!["echo", "a b"], vec!["echo", "c"]]);
+    /// Adds a word, which a NUL ends. @param text: the word.
+    fn push(&mut self, text: &[u8]) {
+        self.count(text);
+        let end = memchr::memchr(0, text).unwrap_or(text.len());
+        self.words.push(rawbytes::decode(&text[..end]));
+    }
+}
+
+/// The length of a word on a Windows command line, with a blank after it. @param text: the word.
+fn quoted_len(text: &[u8]) -> usize {
+    let quotes = text.iter().filter(|&&b| matches!(b, b'"' | b'\\')).count();
+    let quoted = text.is_empty() || quotes > 0 || text.iter().any(|b| b.is_ascii_whitespace());
+    text.len() + 1 + quotes + if quoted { 2 } else { 0 }
+}
+
+/// Runs the command with as many items after it as it may have, again and again. `Err`: something was wrong, and said.
+/// @param input: the items; @param limit: a line's size; @param command: the command; @param o: the options; @param pool: runs it.
+async fn append<R: std::io::Read, SE: ShellExtensions>(
+    input: &mut Input<R>,
+    limit: &Limit,
+    command: &[String],
+    o: &Options,
+    pool: &mut Pool<'_, SE>,
+) -> Result<(), ()> {
+    let mut line = Line::new(command);
+    if !limit.holds(line.chars, line.quoted) {
+        return Err(pool.say("cannot fit single argument within argument list size limit"));
+    }
+    let room = limit.chars - line.chars;
+    let mut ran = false;
+    loop {
+        let item = match input.next(room) {
+            Ok(item) => item,
+            Err(fault) => {
+                pool.say(&said(&fault));
+                if !o.exact && line.items > 0 {
+                    pool.launch(line.words).await;
+                }
+                return Err(());
+            }
+        };
+        pool.warn_of_nul(input.nul);
+        let Some(Item { text, ends_line }) = item else { break };
+        if !line.takes(&text, limit) && line.items > 0 {
+            if o.exact && (o.max_args.is_some() || o.max_lines.is_some()) {
+                return Err(pool.say("argument list too long"));
+            }
+            ran = true;
+            if !pool.launch(std::mem::replace(&mut line, Line::new(command)).words).await {
+                return Ok(());
+            }
+        }
+        line.push(&text);
+        line.items += 1;
+        line.lines += usize::from(ends_line);
+        if o.max_args.is_some_and(|most| line.items >= most) || o.max_lines.is_some_and(|most| line.lines >= most) {
+            ran = true;
+            if !pool.launch(std::mem::replace(&mut line, Line::new(command)).words).await {
+                return Ok(());
+            }
+        }
+    }
+    if line.items > 0 || !(ran || o.no_empty) {
+        pool.launch(line.words).await;
+    }
+    Ok(())
+}
+
+/// Runs the command for each item, which stands where `mark` is in the arguments. `Err`: something was wrong, and said.
+/// @param input: the items; @param limit: a line's size; @param command: the command; @param mark: what an item replaces; @param pool: runs it.
+async fn replace_each<R: std::io::Read, SE: ShellExtensions>(
+    input: &mut Input<R>,
+    limit: &Limit,
+    command: &[String],
+    mark: &str,
+    pool: &mut Pool<'_, SE>,
+) -> Result<(), ()> {
+    let mark = rawbytes::encode(mark);
+    let arguments: Vec<_> = command[1..].iter().map(|word| rawbytes::encode(word)).collect();
+    let mut room = limit.chars;
+    loop {
+        let item = input.next(room);
+        pool.warn_of_nul(input.nul);
+        let item = match item {
+            Ok(Some(item)) => item,
+            Ok(None) => return Ok(()),
+            Err(fault) => return Err(pool.say(&said(&fault))),
+        };
+        let mut line = Line::new(&command[..1]);
+        if !limit.holds(line.chars, line.quoted) {
+            return Err(pool.say("cannot fit single argument within argument list size limit"));
+        }
+        room = limit.chars - line.chars;
+        for argument in &arguments {
+            let word = replaced(argument, &mark, &item.text);
+            if mark.is_empty() || word.len() + 1 >= limit.chars {
+                return Err(pool.say("command too long"));
+            }
+            if !line.takes(&word, limit) {
+                return Err(pool.say("argument list too long"));
+            }
+            line.push(&word);
+        }
+        if !pool.launch(line.words).await {
+            return Ok(());
+        }
+    }
+}
+
+/// `word` with `item` in place of every `mark`. @param word: an argument. @param mark: what is replaced. @param item: by what.
+fn replaced(word: &[u8], mark: &[u8], item: &[u8]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(word.len() + item.len());
+    let mut from = 0;
+    for at in memchr::memmem::find_iter(word, mark) {
+        text.extend_from_slice(&word[from..at]);
+        text.extend_from_slice(item);
+        from = at + mark.len();
+    }
+    text.extend_from_slice(&word[from..]);
+    text
+}
+
+/// @param fault: what is wrong with the input. @returns GNU's message.
+fn said(fault: &Fault) -> String {
+    match fault {
+        Fault::TooLong => "argument line too long".to_owned(),
+        Fault::Quote(q) => format!("unmatched {} quote; {QUOTE_RULE}", if *q == b'"' { "double" } else { "single" }),
+    }
+}
+
+/// A command that runs, and the shell it had once it is done.
+type Work<SE> = Pin<Box<dyn Future<Output = (Option<Shell<SE>>, Ended)> + Send>>;
+
+/// The commands that run, at most so many at a time.
+struct Pool<'s, SE: ShellExtensions> {
+    shell: &'s Shell<SE>,
+    params: ExecutionParameters,
+    o: &'s Options,
+    name: String,
+    most: usize,
+    processes: bool,
+    /// Copies of the shell that no command uses.
+    idle: Vec<Shell<SE>>,
+    /// What runs, each with its number for `--process-slot-var`.
+    running: Vec<(usize, Work<SE>)>,
+    err: Box<dyn Write + Send>,
+    warned_of_nul: bool,
+    status: u8,
+    /// The status that ends `xargs` before its input does.
+    stopped: Option<u8>,
+}
+
+impl<'s, SE: ShellExtensions> Pool<'s, SE> {
+    /// @param context: the running command; @param o: the options; @param params: the open files of the commands; @param name: the command.
+    fn new(context: &'s ExecutionContext<'_, SE>, o: &'s Options, params: ExecutionParameters, name: &str) -> Self {
+        Self {
+            shell: context.shell,
+            params,
+            o,
+            name: name.to_owned(),
+            most: if o.procs == 0 { usize::MAX } else { o.procs },
+            processes: is_process(context.shell, name),
+            idle: Vec::new(),
+            running: Vec::new(),
+            err: Box::new(context.stderr()),
+            warned_of_nul: false,
+            status: 0,
+            stopped: None,
+        }
     }
 
-    #[test]
-    fn words_are_quoted_for_bash() {
-        assert_eq!(quote("a.txt"), "a.txt");
-        assert_eq!(quote("a b"), "'a b'");
-        assert_eq!(quote("it's"), r"'it'\''s'");
-        assert_eq!(quote(""), "''");
+    /// Says something after the program's name. @param message: what.
+    fn say(&mut self, message: &str) {
+        let _ = self.err.write_all(&rawbytes::encode(&format!("xargs: {message}\n")));
     }
+
+    /// Warns once of a NUL that no argument can hold. @param found: whether there is one.
+    fn warn_of_nul(&mut self, found: bool) {
+        if found && !self.warned_of_nul {
+            self.warned_of_nul = true;
+            let _ = writeln!(self.err, "{NUL_WARNING}");
+        }
+    }
+
+    /// Ends `xargs` with this status, unless it ends already. @param status: the status.
+    fn end_with(&mut self, status: u8) {
+        self.stopped.get_or_insert(status);
+    }
+
+    /// Starts a command line once there is room for it; returns whether there may be another. @param words: the command line.
+    async fn launch(&mut self, mut words: Vec<String>) -> bool {
+        if self.o.ask {
+            self.show(&words);
+            let _ = writeln!(self.err, "xargs: failed to open /dev/tty for reading: No such device or address");
+            self.end_with(FAILED);
+        }
+        while self.stopped.is_none() && self.running.len() >= self.most {
+            self.wait_for_one().await;
+        }
+        if self.stopped.is_none() && self.o.verbose {
+            self.show(&words);
+            let _ = writeln!(self.err);
+        }
+        while self.stopped.is_none() {
+            let again = (self.processes && !self.running.is_empty()).then(|| words.clone());
+            let Some(why) = self.start(words).await else { break };
+            let Some(again) = again else {
+                self.say(&format!("cannot fork: {why}"));
+                self.end_with(FAILED);
+                break;
+            };
+            self.wait_for_one().await;
+            words = again;
+        }
+        self.stopped.is_none()
+    }
+
+    /// Shows a command line as it could be typed. @param words: the command line.
+    fn show(&mut self, words: &[String]) {
+        let words: Vec<_> =
+            words.iter().map(|word| crate::ls::quotearg(&rawbytes::encode(word), crate::ls::Style::ShellEscape, None)).collect();
+        let _ = self.err.write_all(&words.join(&b' '));
+    }
+
+    /// Starts a command line; returns why not, if the system had no room for another process. @param words: the command line.
+    async fn start(&mut self, words: Vec<String>) -> Option<String> {
+        let mut shell = self.idle.pop().unwrap_or_else(|| self.shell.clone());
+        let mut slot = 0;
+        if let Some(name) = &self.o.slot_var {
+            while self.running.iter().any(|(taken, _)| *taken == slot) {
+                slot += 1;
+            }
+            let mut value = ShellVariable::new(ShellValue::String(slot.to_string()));
+            value.export();
+            let _ = shell.env_mut().set_global(name, value);
+        }
+        let mut work =
+            if self.processes || self.most == 1 { here(shell, self.params.clone(), words) } else { self.on_a_thread(shell, words) };
+        match poll_fn(|cx| Poll::Ready(work.as_mut().poll(cx))).await {
+            Poll::Pending => self.running.push((slot, work)),
+            Poll::Ready((shell, Ended::Busy(why))) => {
+                self.idle.extend(shell);
+                return Some(why);
+            }
+            Poll::Ready((shell, ended)) => self.note(shell, ended),
+        }
+        None
+    }
+
+    /// A command line on a thread of its own, or here if there is none to have. @param shell: the shell. @param words: the command line.
+    fn on_a_thread(&self, shell: Shell<SE>, words: Vec<String>) -> Work<SE> {
+        let spawner = shell.task_spawner().clone();
+        let parts = Arc::new(std::sync::Mutex::new(Some((shell, self.params.clone(), words))));
+        let theirs = Arc::clone(&parts);
+        let task = spawner.spawn(async move {
+            let (shell, params, words) = take(&theirs)?;
+            Some(here(shell, params, words).await)
+        });
+        Box::pin(async move {
+            let done = task.await;
+            if let Some((shell, params, words)) = take(&parts) {
+                return here(shell, params, words).await;
+            }
+            match done {
+                Ok(Some(done)) => done,
+                Ok(None) => (None, Ended::Exited(FAILED)),
+                Err(e) => (None, Ended::NotRun(crate::program::CANNOT_INVOKE, e.to_string())),
+            }
+        })
+    }
+
+    /// Waits until one of the commands is done.
+    async fn wait_for_one(&mut self) {
+        let next = poll_fn(|cx: &mut Context<'_>| {
+            for (i, (_, work)) in self.running.iter_mut().enumerate() {
+                if let Poll::Ready(done) = work.as_mut().poll(cx) {
+                    return Poll::Ready((i, done));
+                }
+            }
+            Poll::Pending
+        });
+        let (i, (shell, ended)) = next.await;
+        drop(self.running.swap_remove(i));
+        self.note(shell, ended);
+    }
+
+    /// Takes note of how a command ended. @param shell: the shell it had. @param ended: how.
+    fn note(&mut self, shell: Option<Shell<SE>>, ended: Ended) {
+        self.idle.extend(shell);
+        let name = &self.name;
+        let (status, message) = match ended {
+            Ended::Exited(0) => return,
+            Ended::Exited(255) => (COMMAND_SAID_STOP, format!("{name}: exited with status 255; aborting")),
+            Ended::Exited(_) => {
+                self.status = COMMAND_FAILED;
+                return;
+            }
+            Ended::Killed(signal) => (COMMAND_KILLED, format!("{name}: terminated by signal {signal}")),
+            Ended::NotRun(status, why) => (status, format!("{name}: {why}")),
+            Ended::TooLong => (FAILED, "can't call exec() due to argument size restrictions".to_owned()),
+            Ended::Busy(why) => (FAILED, format!("cannot fork: {why}")),
+        };
+        self.say(&message);
+        self.end_with(status);
+    }
+
+    /// Waits for every command that still runs; returns the status of `xargs`.
+    async fn finish(mut self) -> u8 {
+        while !self.running.is_empty() {
+            self.wait_for_one().await;
+        }
+        self.stopped.unwrap_or(self.status)
+    }
+}
+
+/// A command line run by whoever waits for it. @param shell: the shell. @param params: its open files. @param words: the command line.
+fn here<SE: ShellExtensions>(mut shell: Shell<SE>, params: ExecutionParameters, words: Vec<String>) -> Work<SE> {
+    Box::pin(async move {
+        let ended = run(&mut shell, params, words).await;
+        (Some(shell), ended)
+    })
+}
+
+/// Takes what only one may have. @param from: where it is.
+fn take<T>(from: &std::sync::Mutex<Option<T>>) -> Option<T> {
+    from.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+}
+
+/// The bytes the system gives a new process for its arguments and environment.
+fn argument_space() -> usize {
+    #[cfg(unix)]
+    // SAFETY: sysconf only reads a number.
+    let space = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
+    #[cfg(windows)]
+    let space = 2 * 1024 * 1024;
+    usize::try_from(space).unwrap_or(DEFAULT_CHARS)
 }

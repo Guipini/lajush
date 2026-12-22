@@ -135,6 +135,8 @@ strip = true
 # Owner and group names (crate::ls), process groups and signals; already in the
 # tree through tokio and uucore.
 libc = "0.2"
+# SIGCHLD, which brush-core listens to as well (crate::launch).
+tokio = { version = "1", default-features = false, features = ["signal"] }
 # `fetch`'s HTTP client off Windows (Windows has WinHTTP built in): default
 # features, so rustls with aws-lc-rs, Mozilla's roots (webpki-roots) and gzip.
 ureq = "3.6"

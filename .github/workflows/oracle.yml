@@ -117,8 +117,8 @@ jobs:
             while IFS= read -r cmd || [ -n "$cmd" ]; do
               case "$cmd" in ''|'#'*) continue ;; esac
               set +e
-              # Only PATH, the locale and the zone reach a probe.
-              (cd "$work" && timeout 20 env -i PATH="$PATH" LC_ALL="$LC_ALL" TZ="$TZ" bash -c "$cmd" \
+              # Only PATH, the locale and the zone reach a probe, and a closed pipe ends it: the runner ignores that signal.
+              (cd "$work" && timeout 20 env -i --default-signal=PIPE PATH="$PATH" LC_ALL="$LC_ALL" TZ="$TZ" bash -c "$cmd" \
                 < /dev/null > "$RUNNER_TEMP/o" 2> "$RUNNER_TEMP/e")
               status=$?
               set -e

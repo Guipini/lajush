@@ -18,6 +18,7 @@ use brush_core::ExecutionResult;
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
+use brush_core::openfiles::{OpenFile, OpenFiles};
 use regex_automata::{Input, meta};
 
 use crate::builtin_io::BROKEN_PIPE_STATUS;
@@ -402,8 +403,8 @@ impl<SE: ShellExtensions> Builtin<SE> for Fd {
             }
             let mut status = 0;
             for words in lines {
-                let line = words.iter().map(|w| crate::xargs::quote(w)).collect::<Vec<_>>().join(" ");
-                let Some(mut sub) = crate::xargs::subshell(&context) else { return Ok(ExecutionResult::new(1)) };
+                let line = words.iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
+                let Some(mut sub) = subshell(&context) else { return Ok(ExecutionResult::new(1)) };
                 let params = sub.default_exec_params();
                 let code: u8 = match sub.run_string(line, &brush_core::SourceInfo::default(), &params).await {
                     Ok(result) => result.exit_code.into(),
@@ -434,6 +435,26 @@ impl<SE: ShellExtensions> Builtin<SE> for Fd {
         };
         Ok(ExecutionResult::new(code))
     }
+}
+
+/// A word quoted for bash.
+fn quote(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+%@".contains(c)) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
+/// A copy of the calling shell (a subshell) reading the null device and
+/// writing where fd writes; `None` if the null device cannot be opened.
+fn subshell<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>) -> Option<brush_core::Shell<SE>> {
+    let mut sub = context.shell.clone();
+    let null = brush_core::openfiles::null().ok()?;
+    let mut files: Vec<(brush_core::ShellFd, OpenFile)> = vec![(OpenFiles::STDIN_FD, null)];
+    files.extend(context.try_fd(OpenFiles::STDOUT_FD).map(|f| (OpenFiles::STDOUT_FD, f)));
+    files.extend(context.try_fd(OpenFiles::STDERR_FD).map(|f| (OpenFiles::STDERR_FD, f)));
+    sub.replace_open_files(files.into_iter());
+    Some(sub)
 }
 
 #[cfg(test)]

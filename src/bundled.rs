@@ -40,6 +40,7 @@
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{self, CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
+use brush_core::results::ExecutionSpawnResult;
 use brush_core::{ExecutionExitCode, ExecutionResult};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -339,7 +340,10 @@ async fn relaunch<SE: ShellExtensions>(
     {
         cmd.argv0 = Some(name);
     }
-    Ok(cmd.execute().await?.wait().await?.into())
+    match cmd.execute().await? {
+        ExecutionSpawnResult::StartedProcess(child) => crate::launch::wait(child).await,
+        other => Ok(other.wait().await?.into()),
+    }
 }
 
 #[cfg(test)]
