@@ -131,6 +131,7 @@ fn length(of: Val) -> Res {
         Val::Str(text) => Val::from(text.as_str().chars().count()),
         Val::Arr(list) => Val::from(list.len()),
         Val::Obj(map) => Val::from(map.len()),
+        Val::Literal(literal) if !literal.is_zero() => return abs(of),
         Val::Num(_) | Val::Literal(_) => Val::Num(of.number().unwrap_or(f64::NAN).abs()),
         Val::Bool(_) => return unfit(&of, "has no length"),
     })
@@ -326,24 +327,19 @@ fn upcase(of: Val) -> Res {
     recase(of, str::make_ascii_uppercase)
 }
 
-/// @param of: a string. @returns it without space at its ends.
+/// @param of: a string. @returns it without white space, Unicode's too, at its ends.
 fn trim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim_matches(space)))
+    Ok(Val::from(string(&of, "trim input must be a string")?.trim()))
 }
 
-/// @param of: a string. @returns it without space at its start.
+/// @param of: a string. @returns it without white space at its start.
 fn ltrim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim_start_matches(space)))
+    Ok(Val::from(string(&of, "trim input must be a string")?.trim_start()))
 }
 
-/// @param of: a string. @returns it without space at its end.
+/// @param of: a string. @returns it without white space at its end.
 fn rtrim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim_end_matches(space)))
-}
-
-/// @param one: a character. @returns whether C calls it a space.
-fn space(one: char) -> bool {
-    one.is_ascii_whitespace() || one == '\u{B}'
+    Ok(Val::from(string(&of, "trim input must be a string")?.trim_end()))
 }
 
 /// @param of: a string. @returns the numbers of its characters.
@@ -452,8 +448,11 @@ fn toboolean(of: Val) -> Res {
     }
 }
 
-/// @param of: a value. @returns it with the other sign.
+/// @param of: a value. @returns it with the other sign. A number that jq keeps as written keeps its digits, as since jq 1.8.
 pub(super) fn negate(of: Val) -> Res {
+    if let Val::Literal(literal) = &of {
+        return Ok(literal.negated());
+    }
     match of.number() {
         Some(number) => Ok(Val::Num(-number)),
         None => unfit(&of, "cannot be negated"),
@@ -925,7 +924,11 @@ fn isfinite(of: Val) -> Res {
 
 /// @param of: a number. @returns it without its sign.
 fn abs(of: Val) -> Res {
-    if compare(&of, &Val::Num(0.0)).is_lt() { negate(of) } else { Ok(of) }
+    let below = match &of {
+        Val::Literal(literal) => literal.is_negative(),
+        _ => compare(&of, &Val::Num(0.0)).is_lt(),
+    };
+    if below { negate(of) } else { Ok(of) }
 }
 
 /// @param _: not used. @returns that lajush does have it.

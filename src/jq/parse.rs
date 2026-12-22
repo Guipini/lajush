@@ -343,11 +343,10 @@ impl<'a, 'b> Parser<'a, 'b> {
         here
     }
 
-    /// @param expected: the words jq names as fitting here. @returns the error for the next word.
+    /// @param expected: the words jq names as fitting here. @returns the error for the next word. lajush's shell is a Unix one on Windows too, so the hint always says so.
     fn unexpected<T>(&mut self, expected: &str) -> Parsed<T> {
         let expecting = if expected.is_empty() { String::new() } else { format!(", expecting {expected}") };
-        let shell = if cfg!(windows) { "Windows cmd" } else { "Unix" };
-        let message = format!("syntax error, unexpected {}{expecting} ({shell} shell quoting issues?)", self.peek().named());
+        let message = format!("syntax error, unexpected {}{expecting} (Unix shell quoting issues?)", self.peek().named());
         self.errors.push((self.place(), message));
         Err(Failed)
     }

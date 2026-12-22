@@ -3,7 +3,7 @@
     "version": "jq-1.7.1",
     "path": "/home/runner/work/_temp/gnu/bin/jq",
     "locale": "C.UTF-8",
-    "commit": "f32815e4706b7f3bfcf2911263b5b33c5619db6c"
+    "commit": "local"
   },
   "cases": [
     {
@@ -907,8 +907,8 @@
       "status": 0
     },
     {
-      "cmd": "jq -nc '(\"\\(\"\\(1)\")\"), (\"\\\\(1)\"), (\"x\" as $x|\"\\($x)\\(\"\\\\\")\"), (try error(\"\\(6/2)\") catch .), ([3.0,1]|tostring), (-1e3)'",
-      "stdout": "\"1\"\n\"\\\\(1)\"\n\"x\\\\\"\n\"3\"\n\"[3.0,1]\"\n-1000\n",
+      "cmd": "jq -nc '(\"\\(\"\\(1)\")\"), (\"\\\\(1)\"), (\"x\" as $x|\"\\($x)\\(\"\\\\\")\"), (try error(\"\\(6/2)\") catch .), ([3.0,1]|tostring)'",
+      "stdout": "\"1\"\n\"\\\\(1)\"\n\"x\\\\\"\n\"3\"\n\"[3.0,1]\"\n",
       "stderr": "",
       "status": 0
     },

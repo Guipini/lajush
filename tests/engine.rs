@@ -4493,7 +4493,28 @@ fn jq_follows_the_fixes_of_jq_1_8() {
             2,
         ),
         ("jq -nc '\"  x \"|trim, ltrim, rtrim, trimstr(\" \")'", "\"x\"\n\"x \"\n\"  x\"\n\" x\"\n".to_owned(), "", 0),
+        (
+            "jq -nc '\"\\u0085\\u00a0\\u1680\\u2003 x \\u2028\\u202f\\u205f\\u3000\"|trim, ltrim, rtrim|explode|length'",
+            "1\n6\n6\n".to_owned(),
+            "",
+            0,
+        ),
         ("jq -nc 'have_literal_numbers, have_decnum'", "true\ntrue\n".to_owned(), "", 0),
+        (
+            "echo '9007199254740993 -1.50 1E-1000' | jq -c '-., -(-.), abs, length, (-.|tojson)'",
+            "-9007199254740993\n9007199254740993\n9007199254740993\n9007199254740993\n\"-9007199254740993\"\n\
+             1.50\n-1.50\n1.50\n1.50\n\"1.50\"\n\
+             -1E-1000\n1E-1000\n1E-1000\n1E-1000\n\"-1E-1000\"\n"
+                .to_owned(),
+            "",
+            0,
+        ),
+        (
+            "jq -nc '[-9007199254740993, -1.0], -9007199254740993 < -9007199254740992, -1.0 == -1'",
+            "[-9007199254740993,-1.0]\ntrue\ntrue\n".to_owned(),
+            "",
+            0,
+        ),
         (
             "jq -nc '{a: if true then 1 else 2 end, b: reduce 1 as $x (0; .+$x), c: -1|abs}'",
             "{\"a\":1,\"b\":1,\"c\":1}\n".to_owned(),
@@ -4583,6 +4604,8 @@ fn yq_is_jq_over_yaml() {
         ),
         ("jq -nr '\"- \" * 100000' | yq . 2> /dev/null; echo $?".to_owned(), "2\n", "", 0),
         ("jq -nr '\"- \" * 5000 + \"x\"' | yq -y . | wc -c".to_owned(), "10002\n", "", 0),
+        (f.to_owned() + "yq -R -c . f.yaml", "\"a: 1\"\n\"b: [x, y]\"\n\"c: {d: true}\"\n", "", 0),
+        (f.to_owned() + "yq -R -s -c . f.yaml", "\"a: 1\\nb: [x, y]\\nc: {d: true}\\n\"\n", "", 0),
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err, code)| (c.as_str(), *out, *err, *code)).collect();
     let bad = outcomes_differ(&d, &cases);

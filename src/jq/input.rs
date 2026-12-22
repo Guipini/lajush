@@ -224,10 +224,10 @@ impl Input {
             });
         }
         Input {
-            form: if o.yaml {
-                Form::Yaml(Window::default(), Vec::new().into_iter(), None)
-            } else if o.raw_input {
+            form: if o.raw_input {
                 Form::Lines(Window::default())
+            } else if o.yaml {
+                Form::Yaml(Window::default(), Vec::new().into_iter(), None)
             } else if o.stream {
                 Form::Json(Box::new(Parser::Events(stream_parse::Reader::new(o.seq, o.stream_errors))), o.seq)
             } else {
@@ -252,7 +252,7 @@ impl Input {
             },
             consumed: 0,
             stream: o.stream,
-            slurp: match (o.slurp, o.raw_input && !o.yaml) {
+            slurp: match (o.slurp, o.raw_input) {
                 (false, _) => Slurp::Off,
                 (true, true) => Slurp::Text,
                 (true, false) => Slurp::Values(Vec::new()),

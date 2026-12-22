@@ -289,6 +289,27 @@ pub(super) struct Literal {
     pub(super) text: Box<str>,
 }
 
+impl Literal {
+    /// @returns whether every digit before the exponent is a zero.
+    pub(super) fn is_zero(&self) -> bool {
+        !self.text.bytes().take_while(|one| *one != b'E').any(|one| matches!(one, b'1'..=b'9'))
+    }
+
+    /// @returns whether it is below zero.
+    pub(super) fn is_negative(&self) -> bool {
+        self.text.starts_with('-') && !self.is_zero()
+    }
+
+    /// @returns it with the other sign and all its digits. A zero is no literal then, so that it becomes `-0`.
+    pub(super) fn negated(&self) -> Val {
+        if self.is_zero() {
+            return Val::Num(-self.value);
+        }
+        let text = self.text.strip_prefix('-').map_or_else(|| format!("-{}", self.text).into(), Into::into);
+        Val::Literal(Rc::new(Literal { value: -self.value, text }))
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) enum Val {
     #[default]
