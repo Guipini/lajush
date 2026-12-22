@@ -40,6 +40,8 @@ jobs:
       GNU_GREP_SHA256: JkmyfA6Q5jLq3NdXvgbG6aT0jZQd5R58D4P/dkCKB7k=
       GNU_PATCH: patch-2.8.1
       GNU_PATCH_SHA256: MkDHlZxTR8jtNH48QgHAM3v0JA1c8J1oiJ5Y7qujDhc=
+      DIFFUTILS: diffutils-3.12
+      DIFFUTILS_SHA256: fIt/n8hgkUH96pzs6FJJ0whiQ5H/Yd7a9Sj8szdyff0=
       JQ: jq-1.7.1
       JQ_SHA256: WULJsJNOUQ7mHrPjAnPxs/4lkN+TkzqT18WLgdGcj/U=
       RIPGREP: ripgrep@16.0.0
@@ -70,6 +72,7 @@ jobs:
           fetch gawk "$GAWK" "$GAWK_SHA256"
           fetch grep "$GNU_GREP" "$GNU_GREP_SHA256"
           fetch patch "$GNU_PATCH" "$GNU_PATCH_SHA256"
+          fetch diffutils "$DIFFUTILS" "$DIFFUTILS_SHA256"
       - name: Download and check jq
         run: |
           set -euo pipefail
@@ -95,7 +98,7 @@ jobs:
           jobs=$(nproc)
           crate=$(ls -d "$HOME"/.cargo/registry/src/*/pcre2-sys-*)
           pcre=$(find "$RUNNER_TEMP/crates" -name libpcre2.a)
-          for name in "$COREUTILS" "$GNU_SED" "$FINDUTILS" "$GAWK" "$GNU_GREP" "$GNU_PATCH"; do
+          for name in "$COREUTILS" "$GNU_SED" "$FINDUTILS" "$GAWK" "$GNU_GREP" "$GNU_PATCH" "$DIFFUTILS"; do
             # gawk's loadable extensions are not needed, and do not build here.
             extra=
             [ "$name" = "$GAWK" ] && extra=--disable-extensions
@@ -112,7 +115,7 @@ jobs:
           TZ: UTC
         run: |
           set -euo pipefail
-          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$FINDUTILS/xargs:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/bin:$PATH"
+          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$FINDUTILS/xargs:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/$DIFFUTILS/src:$RUNNER_TEMP/gnu/bin:$PATH"
           out="$RUNNER_TEMP/goldens"
           mkdir -p "$out"
           for probes in tests/oracle/*.probes; do

@@ -4083,6 +4083,7 @@ fn oracle_version(tool: &str) -> &'static str {
         "sed" => "(GNU sed) 4.10",
         "find" | "xargs" => "(GNU findutils) 4.11.0",
         "awk" => "GNU Awk 5.4.2",
+        "diff" | "cmp" => "(GNU diffutils) 3.12",
         "grep" => "(GNU grep) 3.12",
         "jq" => "jq-1.7.1",
         "patch" => "GNU patch 2.8.1",
