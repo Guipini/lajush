@@ -4095,10 +4095,25 @@ fn oracle_version(tool: &str) -> &'static str {
 /// Hides the system's programs, which on Linux some built-ins leave their command line to, and the one variable they heed that was not set for GNU.
 const OWN_TOOLS: &str = "PATH=/nowhere; unset XDG_CONFIG_HOME; ";
 
+/// The color `rg` gives a file name on Linux, and the one it does on Windows.
+const MAGENTA: &str = "\x1b[35m";
+const CYAN: &str = "\x1b[36m";
+
 /// GNU quotes some names with U+2018 and U+2019 in UTF-8 locales; lajush
 /// always uses `'`. The one difference the goldens are allowed.
 fn ascii_quotes(gnu: &str) -> String {
     gnu.replace(['\u{2018}', '\u{2019}'], "'")
+}
+
+/// Whether the program itself answers a command line otherwise on Windows than on Linux, where the answers were recorded: `fd` looks for a pattern of hidden names only on Unix, and Windows has its own words for a `*` in a path.
+/// @param tool: the program. @param cmd: the command line.
+fn is_other_on_windows(tool: &str, cmd: &str) -> bool {
+    match tool {
+        "fd" => ["cd t; fd '^\\.hid'; echo $?", "cd t; fd -g '.hid*'; echo $?"].contains(&cmd),
+        "rg" => cmd.starts_with("cd t; rg foo src/*.ts "),
+        "patch" => [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)),
+        _ => false,
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -4138,16 +4153,16 @@ fn oracle_goldens_match() {
         copy_tree(&root.join("fixtures"), &dir);
         for case in cases {
             let mut cmd = case["cmd"].as_str().unwrap().to_owned();
-            if cfg!(windows)
-                && tool == "patch"
-                && [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links))
-            {
+            if cfg!(windows) && is_other_on_windows(&tool, &cmd) {
                 continue;
             }
             if ["patch", "rg", "fd"].contains(&&*tool) {
                 cmd.insert_str(0, OWN_TOOLS);
             }
-            let want_out = ascii_quotes(case["stdout"].as_str().unwrap());
+            let mut want_out = ascii_quotes(case["stdout"].as_str().unwrap());
+            if cfg!(windows) && tool == "rg" {
+                want_out = want_out.replace(MAGENTA, CYAN);
+            }
             let want_err = ascii_quotes(case["stderr"].as_str().unwrap());
             let want_code = case["status"].as_i64().and_then(|s| i32::try_from(s).ok());
             let got = lajush_raw(&dir, &["run", &cmd], &[("TZ", "UTC")], None);
