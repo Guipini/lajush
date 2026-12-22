@@ -101,9 +101,11 @@ jobs:
           for name in "$COREUTILS" "$GNU_SED" "$FINDUTILS" "$GAWK" "$GNU_GREP" "$GNU_PATCH" "$DIFFUTILS"; do
             # gawk's loadable extensions are not needed, and do not build here.
             extra=
+            nls=--disable-nls
+            [ "$name" = "$DIFFUTILS" ] && nls=--enable-nls
             [ "$name" = "$GAWK" ] && extra=--disable-extensions
             [ "$name" = "$GNU_GREP" ] && extra=--enable-perl-regexp
-            (cd "$RUNNER_TEMP/gnu/$name" && PCRE_CFLAGS="-I$crate/upstream/include" PCRE_LIBS="$pcre -lpthread" ./configure --quiet --disable-nls $extra && make -s -j"$jobs")
+            (cd "$RUNNER_TEMP/gnu/$name" && PCRE_CFLAGS="-I$crate/upstream/include" PCRE_LIBS="$pcre -lpthread" ./configure --quiet $nls $extra && make -s -j"$jobs")
           done
           "$RUNNER_TEMP/gnu/$GNU_GREP/src/grep" --version | tail -n 1
           # gawk answers to awk.
