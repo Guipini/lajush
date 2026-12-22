@@ -639,6 +639,9 @@ struct State {
     places: usize,
     /// Calls read while every place was taken.
     queue: VecDeque<(Value, Value)>,
+    /// Calls that have ended and are about to give their place to the first of `queue`. A client hears of the end before that happens,
+    /// and the calls it then sends may be as many as the places and the queue hold: the queue takes one more for each of these.
+    ending: usize,
     /// Calls given a place by a batch giving its places back, waiting for
     /// a free thread to run them: a waiting thread is woken for one
     /// instead of a new permanent thread being spawned per call.
@@ -825,7 +828,7 @@ impl Server {
             match message {
                 Message::Call(id, params) => {
                     if state.places >= self.max_calls {
-                        if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) {
+                        if state.queue.len() >= self.max_calls.saturating_mul(QUEUE_PER_PLACE) + state.ending {
                             drop(state);
                             self.send(&error(&id, SERVER_ERROR, "too many calls waiting for a place; try again once some have finished"));
                             continue;
@@ -891,6 +894,7 @@ impl Server {
                 }
             }
             let mut state = self.state();
+            state.ending -= 1;
             match state.queue.pop_front() {
                 Some((next_id, next_params)) => {
                     // Registered under the lock as it leaves the queue, so
@@ -973,12 +977,12 @@ impl Server {
         }
     }
 
-    /// Unregisters a call, answering whether it was cancelled. The flag
-    /// is read under the state lock, where a cancel sets it, so a cancel
-    /// cannot land between the check and the unregistering.
+    /// Unregisters a call, answering whether it was cancelled: read under the state lock, where a cancel sets the flag, so that none can land in between.
+    /// @param flag: the call's cancel flag, identifying its running entry.
     fn end(&self, flag: &Arc<AtomicBool>) -> bool {
         let mut state = self.state();
         state.running.retain(|(_, running)| !Arc::ptr_eq(running, flag));
+        state.ending += 1;
         flag.load(Ordering::Acquire)
     }
 
@@ -994,6 +998,7 @@ impl Server {
         }
         let place = place?;
         state.running.remove(place);
+        state.ending += 1;
         Some(flag.load(Ordering::Acquire))
     }
 
@@ -1830,6 +1835,38 @@ mod tests {
         }));
         assert!(caught.is_err());
         assert_eq!(server.state().places, 1, "places leaked on unwind");
+    }
+
+    /// The client of a server with one place, busy with a call whose reply is out, sends as many calls as the server takes: none is refused.
+    #[test]
+    fn a_call_that_has_ended_does_not_cost_the_next_ones_a_place() {
+        let out = SharedOut::default();
+        let core = Arc::new(Core::cold(Config::default()));
+        let mut left = 1 + QUEUE_PER_PLACE;
+        /// Feeds one call after another, then end of input. @param line: the buffer each line is appended to.
+        #[allow(unused_doc_comments)]
+        let input: ReadLine = Box::new(move |line: &mut Vec<u8>| {
+            if left == 0 {
+                return Ok(0);
+            }
+            line.extend_from_slice(format!("{{\"jsonrpc\":\"2.0\",\"id\":{left},\"method\":\"tools/call\",\"params\":{{}}}}\n").as_bytes());
+            left -= 1;
+            Ok(line.len())
+        });
+        let mut server = Server::new(core, input, Box::new(out.clone()));
+        server.max_calls = 1;
+        let server = Arc::new(server);
+        let flag = Arc::new(AtomicBool::new(false));
+        {
+            let mut state = server.state();
+            state.places = 1;
+            state.free_threads = 1;
+            state.running.push((json!(0), flag.clone()));
+        }
+        assert!(!server.end(&flag));
+        server.serve();
+        let text = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(text, "", "every call has room to wait");
     }
 
     #[test]

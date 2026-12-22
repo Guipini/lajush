@@ -594,6 +594,9 @@ published version.
 
 ### Fixed
 
+- `lajush mcp` no longer refuses a call with "too many calls waiting for a
+  place" when a client sends as many as it takes right after a reply: the
+  call that had just ended still held its place for a moment.
 - The built-in `diff` and `cmp` answer as GNU diffutils 3.12 does; every CI run
   replays its recorded answers. Two files of 20,000 different lines took
   `diff` 5.7 GB of memory, which could end the shell: it is 9 MB now, for its

@@ -1541,7 +1541,7 @@ fn a_relay_moves_to_an_update_between_calls() {
     later.push(0);
     std::fs::write(dir.join("lajush.exe.update"), later).unwrap();
     let (moved, _) = c.call(json!({"command": "cat f.txt", "cwd": cwd}));
-    assert!(moved.starts_with("x\nx\n") && !moved.contains("cached"), "{moved}");
+    assert!(moved.starts_with("x\n[... 4999 more of the same line") && !moved.contains("cached"), "{moved}");
     assert!(kept.is_file(), "{} went with the move", kept.display());
     let cores = names(relay);
     assert_eq!(cores.len(), 1, "one child core after the move: {cores:?}");

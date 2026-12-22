@@ -115,6 +115,15 @@ impl Server {
         }
         refused
     }
+
+    /// @returns the thread count while each of the 4 places has a shell at work and one retired with a job that goes on: the most the server may
+    /// hold for good. The mixed load reaches it only when chance gives every place such a job, so growth is not measured from what it happened to reach.
+    fn all_places_full(&mut self) -> usize {
+        for command in ["sleep 5 >/dev/null 2>&1 & sleep 0.5; echo held", "sleep 0.5; echo next"] {
+            self.batch(&vec![(command.to_owned(), None); 4]);
+        }
+        sample(self.child.id()).1
+    }
 }
 
 /// RSS in bytes and thread count of `pid`: `/proc` on Unix, the process
@@ -224,7 +233,7 @@ fn mixed_operations_do_not_leak() {
     let mut warm_max = 0usize;
     let mut since_max = 0usize;
     let mut warmed = 0usize;
-    let (warm_rss, warm_threads) = loop {
+    let warm_rss = loop {
         let mut commands: Vec<(String, Option<u64>)> = Vec::new();
         for i in 0..batch_size {
             let command = match (warmed + i) % 1000 {
@@ -247,11 +256,13 @@ fn mixed_operations_do_not_leak() {
                 since_max += 1;
             }
             if since_max >= 10 {
-                break (rss, warm_max);
+                break rss;
             }
             assert!(warmed < 30_000, "threads never plateaued in warm-up: {warm_counts:?}");
         }
     };
+    let warm_threads = warm_max.max(server.all_places_full());
+    println!("soak warm-up: {warm_max} threads at most, {warm_threads} with every place full");
     samples.push((0, warm_rss, warm_threads));
     let mut done = 0usize;
     while done < ops {
