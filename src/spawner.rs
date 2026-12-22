@@ -219,17 +219,29 @@ impl ShellTaskSpawner {
     }
 }
 
-/// Ends a runtime that ran a shell without waiting for shell tasks
-/// still running on its blocking pool. A running blocking task cannot
-/// be aborted, so dropping the runtime would wait for it: a shell that
-/// left a background job behind would not exit until the job ended, and
-/// a busy loop would hold it for good. The foreground is already done
-/// when this is called; what is left is background or detached work,
-/// whose threads end with the process and whose child processes stay in
-/// the worker's job or session for the parent to end. This is not
-/// cancellation, and it must not be used to cut short foreground work.
-pub fn shutdown_runtime(runtime: tokio::runtime::Runtime) {
-    runtime.shutdown_timeout(std::time::Duration::ZERO);
+/// Leaves a runtime as it is, for a process that ends next: stopping it would fail the `sleep`
+/// of a job left behind, which then runs its next command. @param runtime: the shell's.
+pub fn leave_runtime(runtime: tokio::runtime::Runtime) {
+    std::mem::forget(runtime);
+}
+
+/// How often [`finish_in_background`] looks whether the work is done.
+const WORK_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Ends the runtime of a shell that is done, in a process that lives on, once its background work has ended.
+/// @param runtime: the shell's; @param spawner: admitted its tasks.
+pub(crate) fn finish_in_background(runtime: tokio::runtime::Runtime, spawner: ShellTaskSpawner) {
+    if crate::exec_core::background_work(runtime.metrics().num_alive_tasks(), &spawner) == 0 {
+        return runtime.shutdown_background();
+    }
+    std::thread::spawn(move || {
+        runtime.block_on(async {
+            while crate::exec_core::background_work(tokio::runtime::Handle::current().metrics().num_alive_tasks(), &spawner) > 0 {
+                tokio::time::sleep(WORK_POLL).await;
+            }
+        });
+        runtime.shutdown_background();
+    });
 }
 
 /// An engine's stop signal: a flag tasks can poll and a notification

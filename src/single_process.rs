@@ -397,7 +397,7 @@ fn exec_main(exec: Exec) {
         Ok(Ok(shell)) => shell,
         _ => {
             let _ = events.send(Event::Ended);
-            crate::spawner::shutdown_runtime(runtime);
+            crate::spawner::leave_runtime(runtime);
             return;
         }
     };
@@ -406,7 +406,7 @@ fn exec_main(exec: Exec) {
     // (a broken config ends the run before this point, and dropping the
     // sender is what says so here).
     let Ok(config) = config.recv() else {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     };
     if let Some(file) = &stdin {
@@ -420,14 +420,14 @@ fn exec_main(exec: Exec) {
     // missing on Windows CI at 0d32c80).
     crate::startup_trace::mark("c2-ready");
     if events.send(Event::Ready).is_err() {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     }
     // The waiting thread checks the command's size and the ready
     // deadline before saying go, as the session did before sending the
     // request: the command must not run before those checks pass.
     if go.recv().is_err() {
-        crate::spawner::shutdown_runtime(runtime);
+        crate::spawner::leave_runtime(runtime);
         return;
     }
     // The processes in the job before the command ran: this process

@@ -57,6 +57,38 @@ fn timeout_ends_the_whole_process_tree() {
     assert!(start.elapsed() < std::time::Duration::from_secs(30), "took {:?}", start.elapsed());
 }
 
+/// A job that waits in `sleep` when its shell ends must not take that for the
+/// end of its `sleep` and run its next command.
+#[test]
+fn a_job_left_behind_does_not_run_its_next_command_early() {
+    let dir = std::env::temp_dir().join(format!("lajush_cli_left_behind_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = std::time::Instant::now();
+    std::thread::scope(|scope| {
+        for i in 0..32 {
+            let dir = &dir;
+            scope.spawn(move || {
+                let command = format!("sh -c '(sleep 600; echo early > sh{i}) >/dev/null 2>&1 & echo started'");
+                let out = lajush().args(["run", &command]).current_dir(dir).output().expect("run lajush");
+                assert_eq!(String::from_utf8_lossy(&out.stdout), "started\n");
+            });
+        }
+    });
+    let early: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(early.is_empty() || start.elapsed().as_secs() >= 600, "{early:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What `system` leaves in the background goes on while awk does, as under
+/// awk's own `/bin/sh`.
+#[test]
+fn a_job_left_by_awks_system_runs_to_its_end() {
+    let command = r#"d=$(mktemp -d) && cd "$d" && awk 'BEGIN { system("(sleep 1; echo late > f) &"); system("cat f 2>/dev/null; echo now; sleep 4; cat f") }'; cd / && rm -r "$d""#;
+    let out = lajush().args(["run", command]).output().expect("run lajush");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "now\nlate\n", "{}", String::from_utf8_lossy(&out.stderr));
+}
+
 fn run_with(args: &[&str], stdin: Option<&[u8]>) -> std::process::Output {
     use std::io::Write;
     use std::process::Stdio;

@@ -32,7 +32,8 @@ the rest from a file. Output given before may come as a
 (`[stdout changed since ...]`), each naming a file with all of it; a
 `· cached` mark means the answer came from memory. Calls sent together run
 side by side. Work left in the background (`cmd &`) keeps running until the
-server exits; its later output is dropped.
+server exits; its later output is dropped, but all that was written before
+the command ended is in the reply.
 
 ### `run_batch`
 

@@ -117,7 +117,7 @@ pub fn main() -> u8 {
         Ok(s) => s,
         Err(e) => {
             eprintln!("lajush worker: cannot create shell: {e}");
-            crate::spawner::shutdown_runtime(runtime);
+            crate::spawner::leave_runtime(runtime);
             return 2;
         }
     };
@@ -151,17 +151,17 @@ pub fn main() -> u8 {
             // done): leave once background work has ended.
             Ok(None) => {
                 wait_until_idle(&runtime, &readers, &spawner);
-                crate::spawner::shutdown_runtime(runtime);
+                crate::spawner::leave_runtime(runtime);
                 return 0;
             }
             // Out of step with the server: nothing more can be trusted.
             Err(_) => {
-                crate::spawner::shutdown_runtime(runtime);
+                crate::spawner::leave_runtime(runtime);
                 return 1;
             }
         };
         let Ok(Request::Run { id, cwd, command }) = request else {
-            crate::spawner::shutdown_runtime(runtime);
+            crate::spawner::leave_runtime(runtime);
             return 1;
         };
         crate::startup_trace::mark("worker-request-received");
@@ -171,7 +171,7 @@ pub fn main() -> u8 {
                 Ok(shell) => Some(shell),
                 Err(e) => {
                     eprintln!("lajush worker: cannot create shell: {e}");
-                    crate::spawner::shutdown_runtime(runtime);
+                    crate::spawner::leave_runtime(runtime);
                     return 2;
                 }
             };
