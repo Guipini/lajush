@@ -484,6 +484,10 @@ published version.
 
 ### Changed
 
+- The check of all output for secrets, control codes and error lines is several
+  times as fast, with the same result: source text goes through the search for
+  secrets at 300 to 550 MB a second, where it was 60 to 75. It was most of the
+  time of a command that prints many megabytes.
 - `xargs` no longer finds a shell function, as GNU's does not:
   `export -f f`, then `xargs bash -c 'f "$@"' _`.
 - `lajush install` and `lajush uninstall` name the clients that are not
