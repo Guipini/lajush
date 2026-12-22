@@ -106,6 +106,41 @@ approval. An exception expires on its stated date.
 
 Enforcement covers Go receivers, function types and literals, shell subshell and nested functions, Python lambdas and split documentation, strict licence/directive forms, and `.bash`, `.zsh`, `.pyi`, `.mjs`, `.cjs`, `.mts` and `.cts` sources. Parameter documentation must carry a description and live in one documentation unit of at most two lines.
 
+A doc comment belongs to the declaration directly below it. Attributes may stand between the two; an attribute on an earlier item has no effect.
+
+In Rust, an inline iterator or argument closure, including one formatted
+across lines, a turbofish argument, an `if`/`if let`/`match`/`unsafe`
+argument expression or an immediately invoked closure, is not a stored
+callable and does not require `@param`. A closure in a binding, assignment,
+field, tuple, array, `vec!`,
+`Some`/`Ok`/`Err`, `Box`/`Rc`/`Arc`/`Cell`/`RefCell`/`Mutex`/`RwLock`/`Pin`
+construction, collection or channel
+insert/push/or-insert/set/send/try-send/store/swap/replace,
+`once`/`repeat`, `then_some`/`unwrap_or`, match arm, `break`, return,
+tail/block or factory-return position is stored and does, including when
+its parameters carry array, lifetime, trait-object, function-pointer,
+never or binding-pattern types. Place its
+`@param` doc comment above the enclosing statement or container, or as a
+same-line block comment immediately before the closure; the checker
+recognises both placements, including one doc comment covering sibling
+closures or function-pointer fields in the same field container. A doc
+comment above a `mod`, `impl`, `trait`, `extern` or macro item does not
+cover a callable inside that item; the inner callable carries its own. An unnamed
+function-pointer parameter such as `type F = fn(u8) -> u8;` has no
+parameter name to document, while a named parameter such as
+`fn(value: u8)` does. When a changed Rust file declares included modules,
+the target subtree whose own or ancestor `mod`, `include!`, `#[path]` or
+controlling attribute declaration changed is rescanned, including
+declarations split across lines and every `cfg_attr` path; sibling targets
+do not fail an unrelated change, while `cfg_attr` alternatives of one
+declaration rescan together. Declaration detection is line-granular,
+so two declarations on one changed line both rescan.
+
+rustc warns about a doc comment above a statement and asks for a plain one,
+so directly above `let name = |…|` (also with `move`, a type, or inside
+`Box::new`, `Rc::new` or `Arc::new`) the `@param` line is written with `//`.
+A plain comment anywhere else, or one that says anything else, is a finding.
+
 ## Repository enforcement settings
 
 The workflow alone is advisory until a repository ruleset protects `dev`.
