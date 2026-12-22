@@ -7,6 +7,7 @@ use lajush::job::Job;
 use lajush::proto::{Reply, Request, chunk_capacity};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -163,6 +164,13 @@ impl Drop for Worker {
         let _ = self.job.terminate(1);
         let _ = self.child.wait();
     }
+}
+
+/// Waits for its turn among the tests that keep processors busy without end: side by side they would take the time that
+/// some of them measure.
+fn busy_turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[test]
@@ -331,6 +339,7 @@ fn a_shell_error_is_reported_and_the_worker_goes_on() {
 
 #[test]
 fn running_background_work_is_counted() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "100")]);
     assert_eq!(w.run(1, "echo hi").background, 0);
     assert_eq!(w.run(2, "echo a | cat | cat; x=$(echo y)").background, 0);
@@ -341,6 +350,7 @@ fn running_background_work_is_counted() {
 
 #[test]
 fn background_work_started_any_way_is_counted() {
+    let _turn = busy_turn();
     for command in [
         "(while :; do :; done &) >/dev/null 2>&1",
         "(while :; do sleep 0.2; done &) >/dev/null 2>&1",
@@ -407,6 +417,7 @@ fn a_closed_worker_waits_for_a_detached_writer() {
 
 #[test]
 fn a_closed_worker_stays_while_a_task_runs() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
     w.run(1, "while :; do :; done >/dev/null 2>&1 &");
     w.close();
@@ -440,6 +451,7 @@ impl Worker {
 
 #[test]
 fn busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
     let (mut started, mut id) = (0, 1);
     for (target, bound) in [(2, 3), (4, 3), (8, 5)] {
@@ -467,6 +479,7 @@ fn busy_jobs_do_not_starve_the_timeout_timer_or_a_candidate() {
 
 #[test]
 fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
     for id in 1..=4 {
         w.run(id, "while :; do :; done >/dev/null 2>&1 &");
@@ -502,6 +515,7 @@ fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
 /// stays responsive.
 #[test]
 fn a_task_past_the_admission_cap_is_rejected_not_queued() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50"), ("LAJUSH_MAX_SHELL_TASKS", "4")]);
     for id in 1..=4 {
         assert_eq!(w.run(id, "while :; do :; done >/dev/null 2>&1 &").background, id as u32);
@@ -544,6 +558,7 @@ fn nested_work_past_a_small_cap_never_hangs() {
 /// bounded; session termination ends the worker with no orphan wait.
 #[test]
 fn teardown_beside_a_busy_job_is_bounded() {
+    let _turn = busy_turn();
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50")]);
     w.run(1, "while :; do :; done >/dev/null 2>&1 &");
     let start = Instant::now();
