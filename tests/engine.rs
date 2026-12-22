@@ -4113,7 +4113,7 @@ fn is_other_on_windows(tool: &str, cmd: &str) -> bool {
         "fd" => ["cd t; fd '^\\.hid'; echo $?", "cd t; fd -g '.hid*'; echo $?"].contains(&cmd),
         "rg" => cmd.starts_with("cd t; rg foo src/*.ts "),
         "patch" => [". ./t.sh; m ", ". ./t.sh; l "].iter().any(|modes_or_links| cmd.starts_with(modes_or_links)),
-        "diff" | "cmp" => ["; l ", "mkfifo ", "/proc/", "'q\"", "'tab\t"].iter().any(|part| cmd.contains(part)),
+        "diff" | "cmp" => ["; l ", "mkfifo ", "/proc/", "'q\"", "'tab\t", "'y/m:n'", " < h1;"].iter().any(|part| cmd.contains(part)),
         _ => false,
     }
 }

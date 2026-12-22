@@ -201,15 +201,12 @@ impl Input {
         Ok(Self { file: Some(file.try_clone()?), reader: Box::new(Watched(file)), is_folder: false })
     }
 
-    /// Leaves out the next bytes. @param count: how many.
+    /// Leaves out the next bytes, without reading those that a regular file is known to have. @param count: how many.
     fn skip(&mut self, count: u64) -> io::Result<()> {
-        let forward = SeekFrom::Current(i64::try_from(count).unwrap_or(i64::MAX));
-        if count == 0
-            || self.file.as_ref().is_some_and(|mut file| file.metadata().is_ok_and(|meta| meta.is_file()) && file.seek(forward).is_ok())
-        {
-            return Ok(());
-        }
-        io::copy(&mut (&mut self.reader).take(count), &mut io::sink()).map(|_| ())
+        let known = self.left().unwrap_or(0).min(count);
+        let forward = SeekFrom::Current(i64::try_from(known).unwrap_or(0));
+        let passed = if self.file.as_ref().is_some_and(|mut file| file.seek(forward).is_ok()) { known } else { 0 };
+        io::copy(&mut (&mut self.reader).take(count - passed), &mut io::sink()).map(|_| ())
     }
 
     /// Where the file stands, if it has a place.
