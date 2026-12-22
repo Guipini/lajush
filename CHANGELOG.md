@@ -484,6 +484,10 @@ published version.
 
 ### Changed
 
+- `sort` reads the key of each line once, not at each comparison, and sorts on
+  up to eight processors, as GNU's does; `--parallel` says how many. For
+  400,000 lines on four processors `sort -n` takes 93 ms, not 547 (GNU's: 155),
+  `sort -k2,2 -u` 85, not 592 (199), and `sort -f` 80, not 1969 (282).
 - The check of all output for secrets, control codes and error lines is several
   times as fast, with the same result: source text goes through the search for
   secrets at 300 to 550 MB a second, where it was 60 to 75. It was most of the
