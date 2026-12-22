@@ -838,9 +838,8 @@ fn reader_gone<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>) -> bool 
     }
 }
 
-/// Follows `files` (GNU `tail_forever`, as when polling) until the processes
-/// `--pid` names have ended or no file is left; `first` says whether no
-/// header was printed yet. Returns `status`, or a failed write's.
+/// Follows files (GNU `tail_forever`, as when polling) until the processes `--pid` names have ended or none is left. @param context: the running command. @param o: its options. @param files: the files.
+/// @param first: whether no header was printed yet. @param status: the status so far. @returns that, or a failed write's.
 async fn follow<SE: ShellExtensions>(
     context: &ExecutionContext<'_, SE>,
     o: &Options,
@@ -909,6 +908,7 @@ async fn follow<SE: ShellExtensions>(
             }
             // What was added, up to the end as it is now.
             loop {
+                crate::stop::check();
                 match file.read(&mut buf) {
                     Ok(0) => break,
                     Ok(got) => {

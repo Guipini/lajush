@@ -88,6 +88,7 @@ pub mod spawner;
 pub mod stamp;
 pub mod startup_trace;
 pub mod stat;
+mod stop;
 pub mod strings;
 pub(crate) mod system;
 pub mod tail;

@@ -1190,13 +1190,8 @@ pub fn current_thread_id() -> u64 {
     u64::try_from(current_tid()).unwrap_or_default()
 }
 
-/// Lowers thread `id` to the lowest priority, best-effort: a shell
-/// thread the MCP core could not stop (a busy loop that never yields,
-/// in a process that must live on) then burns only otherwise-idle
-/// processor time instead of starving the calls beside it. The thread
-/// is never raised again: its engine is retired for good when this is
-/// called. Linux only: `setpriority` names a thread there; elsewhere
-/// it names a process, and lowering the whole core would be wrong.
+/// Lowers a thread to the lowest priority, best-effort: one the MCP core cannot stop, in a process that must live on, then uses only idle processor time instead of starving the calls beside it. It is never raised again: its engine is retired for good.
+/// Linux only: `setpriority` names a thread there, and elsewhere a process, where lowering the whole core would be wrong. @param id: the thread.
 #[cfg(target_os = "linux")]
 pub fn lower_thread_priority(id: u64) {
     if let Ok(id) = u32::try_from(id) {

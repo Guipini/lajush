@@ -55,6 +55,7 @@ use crate::fnmatch::fnmatch;
 use crate::gnu_regex::{self, Syntax};
 use crate::ls::{self, Stat};
 use crate::program::findable;
+use crate::stop::Watched;
 
 /// Seconds in a day, and nanoseconds in a second: times are nanoseconds
 /// since the epoch.
@@ -2027,11 +2028,13 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         self.walk(expr, root).await;
     }
 
+    /// Visits a starting point and what is below it. @param expr: evaluated for each. @param root: the starting point.
     async fn walk(&mut self, expr: &mut Expr, root: Entry) {
         let tracking = self.o.follow == Follow::Always;
         let mut ancestors: Vec<(PathBuf, String)> = Vec::new();
         let mut stack = vec![Step::Enter(root)];
         while let Some(step) = stack.pop() {
+            crate::stop::check();
             if self.quit {
                 break;
             }
@@ -2696,6 +2699,7 @@ impl ParseArgs for Find {
 impl<SE: ShellExtensions> Builtin<SE> for Find {
     type Error = brush_core::Error;
 
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args: Vec<String> = self.args.iter().map(ToString::to_string).collect();
         let host = Host {
@@ -2730,7 +2734,7 @@ impl<SE: ShellExtensions> Builtin<SE> for Find {
             }
             let mut bytes = Vec::new();
             let read = if from == "-" {
-                context.stdin().read_to_end(&mut bytes)
+                Watched(context.stdin()).read_to_end(&mut bytes)
             } else {
                 File::open(host.path(from)).and_then(|mut f| f.read_to_end(&mut bytes))
             };

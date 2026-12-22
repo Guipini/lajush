@@ -15,7 +15,7 @@ use brush_core::openfiles::OpenFiles;
 use std::fs::File;
 use std::io::{self, Read, Write};
 
-use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, maybe_quote, os_error_text, regular_file};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, Failure, describe, device, maybe_quote, os_error_text, read_some, regular_file};
 use crate::getopt::{Item, Spec, scan};
 
 /// Which lines get numbers.
@@ -371,7 +371,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, show: Show, file
     }
 }
 
-/// Copies `from` to `to`, through `lines` when showing anything.
+/// Copies the input. @param from: read. @param to: written. @param lines: what it goes through when anything is shown.
 fn print(from: &mut impl Read, to: &mut impl Write, lines: Option<&mut Lines>) -> Result<(), Failure> {
     let mut buf = vec![0u8; CHUNK];
     let Some(lines) = lines else {
@@ -379,12 +379,10 @@ fn print(from: &mut impl Read, to: &mut impl Write, lines: Option<&mut Lines>) -
     };
     let mut buffered = io::BufWriter::with_capacity(CHUNK, to);
     loop {
-        let n = match from.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(Failure::Read(e)),
-        };
+        let n = read_some(from, &mut buf)?;
+        if n == 0 {
+            break;
+        }
         lines.feed(&buf[..n], &mut buffered).map_err(Failure::Write)?;
         buffered.flush().map_err(Failure::Write)?;
     }
@@ -401,14 +399,13 @@ fn write_failed<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, e: &io:
     1
 }
 
+/// Copies the input as it is. @param from: read. @param to: written. @param buf: what each piece goes through.
 fn copy(from: &mut impl Read, to: &mut impl Write, buf: &mut [u8]) -> Result<(), Failure> {
     loop {
-        let n = match from.read(buf) {
-            Ok(0) => return Ok(()),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(Failure::Read(e)),
-        };
+        let n = read_some(from, buf)?;
+        if n == 0 {
+            return Ok(());
+        }
         to.write_all(&buf[..n]).map_err(Failure::Write)?;
     }
 }

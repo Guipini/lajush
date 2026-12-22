@@ -8,6 +8,11 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use brush_core::{ShellValue, ShellVariable, rawbytes};
 
+use crate::stop::Here;
+
+/// Why a command has no status: its thread is gone, or it was told to stop.
+const STOPPED: &str = "the command's thread stopped";
+
 /// Runs `command`, as GNU's `popen` runs it through `/bin/sh`: in a new
 /// shell (here a lajush shell on a thread of its own) that gets only
 /// `shell`'s exported variables and working directory, reads nothing, and
@@ -41,7 +46,8 @@ pub(crate) fn run<SE: ShellExtensions>(
         Some(out) => Stdout::File(out),
         None => Stdout::Capture,
     };
-    std::thread::scope(|scope| {
+    let here = Here::now();
+    let done = std::thread::scope(|scope| {
         scope
             .spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
@@ -49,15 +55,18 @@ pub(crate) fn run<SE: ShellExtensions>(
                     .max_blocking_threads(crate::config::MAX_BLOCKING_THREADS)
                     .build()
                     .map_err(|e| e.to_string())?;
-                let spawner = crate::spawner::ShellTaskSpawner::default();
+                let spawner = crate::spawner::ShellTaskSpawner::within(&here);
                 let streams = Streams { stdin, stdout, stderr };
-                let result = runtime.block_on(run_in_new_shell(vars, cwd, streams, command, spawner.clone()));
+                let whole = run_in_new_shell(vars, cwd, streams, command, spawner.clone());
+                let result = here.run(whole, |whole| runtime.block_on(whole)).unwrap_or_else(|| Err(STOPPED.into()));
                 crate::spawner::finish_in_background(runtime, spawner);
                 result
             })
             .join()
-            .unwrap_or_else(|_| Err("the command's thread stopped".into()))
-    })
+            .unwrap_or_else(|_| Err(STOPPED.into()))
+    });
+    crate::stop::check();
+    done
 }
 
 /// A command started by [`spawn`], still running: what awk writes to
@@ -85,6 +94,7 @@ pub(crate) fn spawn<SE: ShellExtensions>(
         Some(out) => Stdout::File(out),
         None => Stdout::Discard,
     };
+    let here = Here::now();
     let join = std::thread::Builder::new()
         .spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -93,8 +103,9 @@ pub(crate) fn spawn<SE: ShellExtensions>(
                 .build()
                 .map_err(|e| e.to_string())?;
             let streams = Streams { stdin: Stdin::Pipe(reader), stdout, stderr };
-            let spawner = crate::spawner::ShellTaskSpawner::default();
-            let result = runtime.block_on(run_in_new_shell(vars, cwd, streams, command, spawner.clone())).map(|(status, _)| status);
+            let spawner = crate::spawner::ShellTaskSpawner::within(&here);
+            let whole = run_in_new_shell(vars, cwd, streams, command, spawner.clone());
+            let result = here.run(whole, |whole| runtime.block_on(whole)).unwrap_or_else(|| Err(STOPPED.into())).map(|(status, _)| status);
             crate::spawner::finish_in_background(runtime, spawner);
             result
         })

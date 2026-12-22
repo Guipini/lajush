@@ -458,6 +458,7 @@ fn matches(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     out
 }
 
+/// The lines both have, by Myers' algorithm: a shortest edit script's. @param a: the old lines' numbers. @param b: the new lines'.
 fn myers(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     if n == 0 || m == 0 {
@@ -470,6 +471,7 @@ fn myers(a: &[u32], b: &[u32]) -> Vec<(usize, usize)> {
     let mut trace: Vec<Vec<isize>> = Vec::new();
     let mut found = None;
     for d in 0..=max {
+        crate::stop::check();
         let mut k = -d;
         while k <= d {
             let idx = (k + offset as isize) as usize;

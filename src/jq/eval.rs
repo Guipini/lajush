@@ -264,6 +264,7 @@ impl<'p> Machine<'p> {
     /// @param term: what to run. @param scope: the bindings there. @param input: what `.` is. @param at: its path, if asked for. @param out: takes each value, with its path.
     fn many(&self, mut term: &'p Term, mut scope: Scope<'p>, mut input: Val, at: At, out: &mut Out<'_>) -> Flow {
         loop {
+            crate::stop::turn();
             match &term.kind {
                 Kind::Input => return out(input, at),
                 Kind::Const(value) => return out(value.clone(), at),
@@ -472,6 +473,7 @@ impl<'p> Machine<'p> {
     fn steps(&self, mut term: &'p Term, scope: &Scope<'p>, mut input: Val) -> Flow<Val> {
         let mut scope = scope.clone();
         loop {
+            crate::stop::turn();
             match &term.kind {
                 Kind::Pipe(left, right) => {
                     input = self.one(left, &scope, input)?;
@@ -1600,6 +1602,7 @@ fn range(from: &Val, to: &Val, at: &At, out: &mut Out<'_>) -> Flow {
     let (Some(from), Some(to)) = (from.number(), to.number()) else { return Ok(fault("Range bounds must be numeric")?) };
     let mut number = from;
     loop {
+        crate::stop::turn();
         if number >= to {
             return Ok(());
         }
@@ -1614,6 +1617,7 @@ fn range_by(from: Val, to: &Val, by: &Val, at: &At, out: &mut Out<'_>) -> Flow {
     let sign = compare(by, &Val::Num(0.0));
     let mut value = from;
     while sign.is_ne() && compare(&value, to) == sign.reverse() {
+        crate::stop::turn();
         out(value.clone(), at.clone())?;
         value = apply(Op::Add, value, by.clone())?;
     }

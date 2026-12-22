@@ -4532,6 +4532,50 @@ fn job_commands_answer_as_bash_does() {
     assert!(started.elapsed() < Duration::from_secs(60), "a job was waited for that was over or gone: {:?}", started.elapsed());
 }
 
+/// A command that is busy inside lajush ends when its job is told to: it lets go of its output, which its reader sees, and leaves no unfinished file behind.
+#[test]
+fn a_busy_command_ends_with_its_job() {
+    let d = command_fixtures("busy");
+    let reader = ">(cat > /dev/null; echo over > ended)";
+    let look = "for i in $(seq 1000); do [ -s ended ] && break; sleep 0.02; done; cat ended; rm -f ended";
+    // @param command: a command to give zeros without an end. On Windows only lajush's own commands know `/dev/zero`, so `cat` reads it there.
+    let zeros = |command: &str| if cfg!(windows) { format!("cat /dev/zero | {command}") } else { format!("{command} < /dev/zero") };
+    let [tr, rg] = ["tr a b", "rg -a x -"].map(zeros);
+    let busy = [
+        "while :; do :; done",
+        "f() { until false; do test a = b; done; }; f",
+        "eval 'while true; do echo x; done'",
+        "cat /dev/zero",
+        "cut -c1 /dev/zero",
+        tr.as_str(),
+        "sort /dev/zero",
+        "grep x /dev/zero",
+        "tail /dev/zero",
+        rg.as_str(),
+        "rev /dev/zero",
+        "gzip -c /dev/zero",
+        "seq 1000000000000",
+        "echo a | sed ':a; ba'",
+        "awk 'BEGIN { while (1) i++ }'",
+        "awk '{ i++ }' /dev/zero",
+        "awk 'BEGIN { system(\"while :; do :; done\") }'",
+        "jq -n '[range(1e12)] | length'",
+        "jq -n 'def f: f; f'",
+        "jq -n 'last(range(1e12))'",
+        "jq . /dev/zero",
+        "awk 'BEGIN { while (1) print 1 }' | xargs -n1 echo",
+    ];
+    // @param command: a busy command.
+    let ended = |command: &str| format!("{{ {command}; }} > {reader} & sleep 0.1; kill %1; {look}");
+    let scripts: Vec<String> = busy.iter().map(|command| ended(command)).collect();
+    let mut rows: Vec<(&str, &str, &str, i32)> = scripts.iter().map(|script| (script.as_str(), "over\n", "", 0)).collect();
+    let unfinished = ["sed -i ':a; ba' new/a", "zip new/a.zip - < <(cat /dev/zero)", "cat /dev/zero | zip new/a.zip -"];
+    let left = unfinished.map(|command| format!("mkdir new; echo a > new/a; {}; ls -A new", ended(command)));
+    rows.extend(left.iter().map(|script| (script.as_str(), "over\na\n", "", 0)));
+    let bad = own_tools_differ(&d, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+}
+
 /// `patch` applies unified and normal diffs as GNU patch 2.7 does: `-p`,
 /// `-R`, `--dry-run`, `-i`, a hunk found at an offset, new and removed
 /// files, and a failed hunk saved to `.rej` with the file kept as `.orig`.

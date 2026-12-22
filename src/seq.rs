@@ -509,11 +509,12 @@ impl ParseArgs for Seq {
 impl<SE: ShellExtensions> Builtin<SE> for Seq {
     type Error = brush_core::Error;
 
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args = crate::builtin_io::arg_texts(&self.args);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let result = match parse(&args) {
-            Ok(run) => print(&mut BufWriter::with_capacity(CHUNK, context.stdout()), &run),
+            Ok(run) => print(&mut BufWriter::with_capacity(CHUNK, crate::stop::Watched(context.stdout())), &run),
             Err(Stop::Text(text)) => context.stdout().write_all(text.as_bytes()),
             Err(Stop::Usage(message)) => {
                 let _ = writeln!(context.stderr(), "seq: {message}\nTry 'seq --help' for more information.");
