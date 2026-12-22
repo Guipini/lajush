@@ -98,7 +98,8 @@ uninstall() {
     [ "$(basename "$output_dir")" = "lajush-output" ] && rm -rf "$output_dir"
     remaining=""
     for path in "$PROGRAM" "$LIB_DIR"; do
-        [ -e "$path" ] && remaining="$remaining $path"
+        [ -e "$path" ] || continue
+        remaining="$remaining $path"
     done
     if [ -n "$remaining" ]; then
         die "uninstall incomplete, still present:$remaining"
@@ -197,7 +198,7 @@ install_from_release() {
     [ "$(elf_machine "$tmp_dir/$ASSET")" = "$EXPECTED_ELF" ] || \
         die "downloaded program is not native $arch; nothing installed"
 
-    chmod +x "$tmp_dir/$ASSET"
+    env chmod +x "$tmp_dir/$ASSET"
     version_line=$("$tmp_dir/$ASSET" --version 2>/dev/null) || \
         die "downloaded program does not run (--version failed); nothing installed"
     case "$version_line" in
@@ -208,7 +209,7 @@ install_from_release() {
     mkdir -p "$BIN_DIR"
     staged="$BIN_DIR/.lajush.tmp.$$"
     cp "$tmp_dir/$ASSET" "$staged"
-    chmod +x "$staged"
+    env chmod +x "$staged"
     mv -f "$staged" "$PROGRAM"
     say "Installed $version_line to $PROGRAM"
 

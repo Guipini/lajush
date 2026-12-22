@@ -1079,6 +1079,22 @@ def main():
               and not (prefix / "lib" / "lajush").exists(),
               result.stdout + result.stderr)
 
+        if not windows:
+            result = run_bootstrap("install", good)
+            shells = [program.with_name(name) for name in ("sh", "bash")]
+            for shell in shells:
+                shutil.copy(program, shell)
+            own = {"PATH": str(program.parent) + os.pathsep + env["PATH"]}
+            result = run_bootstrap("update", good, {**own, "LAJUSH_FORCE_DOWNLOAD": "1"})
+            check("update run by lajush's own sh",
+                  result.returncode == 0 and "Installed lajush " in result.stdout,
+                  result.stdout + result.stderr)
+            result = run_bootstrap("uninstall", good, own)
+            check("uninstall run by lajush's own sh",
+                  result.returncode == 0 and "lajush uninstalled." in result.stdout
+                  and not any(path.exists() for path in (program, *shells)),
+                  result.stdout + result.stderr)
+
     print("FAILURES", FAILURES)
     return 1 if FAILURES else 0
 
