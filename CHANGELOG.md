@@ -588,7 +588,8 @@ published version.
   job specs. `jobs -p` prints an ID for each job, where it printed nothing, and
   `kill` and `wait` take that ID, `kill` also in a later command of the same MCP
   session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
-  yet implemented".
+  yet implemented", and forgets the statuses of earlier jobs once it has waited
+  for all.
 - A busy command that runs inside lajush stops when its time is up, its call
   is cancelled or its job is killed: `while :; do :; done`,
   `awk 'BEGIN { while (1); }'`, `jq -n '[range(1e12)]'`, `cat /dev/zero`,
