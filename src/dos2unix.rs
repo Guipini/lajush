@@ -38,6 +38,8 @@ pub(crate) fn convert(data: &[u8], to_dos: bool) -> Vec<u8> {
     out
 }
 
+/// Runs `dos2unix` or `unix2dos`; returns the status.
+/// @param io: the command's streams. @param args: the command line. @param tool: the name it runs by. @param to_dos: whether lines get a CR.
 fn run(io: &mut Io, args: &[&str], tool: &str, to_dos: bool) -> u8 {
     let mut quiet = false;
     let mut files = Vec::new();
@@ -45,8 +47,7 @@ fn run(io: &mut Io, args: &[&str], tool: &str, to_dos: bool) -> u8 {
         match a {
             "-q" | "--quiet" => quiet = true,
             _ if a.starts_with('-') && a != "-" => {
-                io.complain(tool, &format!("option '{a}' is not supported"));
-                return 2;
+                return io.refuse(2, &format!("{tool}: option '{a}' is not supported"));
             }
             _ => files.push(a),
         }

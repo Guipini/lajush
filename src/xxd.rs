@@ -38,6 +38,8 @@ fn number(text: &str) -> Option<u64> {
     }
 }
 
+/// Runs `xxd`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = Options { mode: Mode::Dump, reverse: false, upper: false, cols: None, group: None, len: None, seek: 0 };
     let mut files = Vec::new();
@@ -93,8 +95,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
             }
         };
         if !ok {
-            io.complain("xxd", &format!("invalid option or value: {a}"));
-            return 1;
+            return io.refuse(1, &format!("xxd: invalid option or value: {a}"));
         }
     }
     let input = files.first().copied().unwrap_or("-");

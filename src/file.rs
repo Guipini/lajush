@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::Path;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
-use crate::tool::{Io, broken_pipe, tool};
+use crate::tool::{Io, broken_pipe, tool, unknown_option};
 
 tool!(File, "file", "determine file type", run);
 
@@ -19,8 +19,10 @@ const SAMPLE: usize = 1024 * 1024;
 /// A line longer than this makes text "with very long lines".
 const LONG_LINE: usize = 300;
 
+/// Runs `file`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
-    let (mut brief, mut mime, mut follow) = (false, false, false);
+    let (mut brief, mut mime, mut type_only, mut follow) = (false, false, false, false);
     let mut names = Vec::new();
     let mut options_end = false;
     for &a in args {
@@ -31,7 +33,8 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         match a {
             "--" => options_end = true,
             "--brief" => brief = true,
-            "--mime" | "--mime-type" => mime = true,
+            "--mime" => mime = true,
+            "--mime-type" => (mime, type_only) = (true, true),
             "--dereference" => follow = true,
             _ if !a.starts_with("--") && a[1..].chars().all(|c| "biLh".contains(c)) => {
                 brief |= a.contains('b');
@@ -39,8 +42,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 follow |= a.contains('L');
             }
             _ => {
-                io.complain("file", &format!("invalid option -- '{}'", a.trim_start_matches('-')));
-                return 1;
+                return io.refuse(1, &format!("file: {}", unknown_option(a, "biLh")));
             }
         }
     }
@@ -51,15 +53,24 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         );
         return 1;
     }
+    let widest = names.iter().map(|n| width(n)).max().unwrap_or(0);
     for name in names {
-        let kind = if name == "-" {
+        let mut kind = if name == "-" {
             let mut bytes = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::Read::take(io.stdin(), SAMPLE as u64), &mut bytes);
             describe(&bytes, mime)
         } else {
             classify(&io.path(name), name, follow, mime)
         };
-        let line = if brief { kind } else { format!("{}: {kind}", if name == "-" { "/dev/stdin" } else { name }) };
+        if type_only && let Some(at) = kind.find("; charset=") {
+            kind.truncate(at);
+        }
+        let line = if brief {
+            kind
+        } else {
+            let gap = " ".repeat(widest - width(name));
+            format!("{}:{gap} {kind}", if name == "-" { "/dev/stdin" } else { name })
+        };
         if let Err(e) = writeln!(io.out, "{line}") {
             return if broken_pipe(&e) { BROKEN_PIPE_STATUS } else { 1 };
         }
@@ -67,6 +78,14 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
     0
 }
 
+/// The columns `name` takes on a line.
+/// @param name: the name shown.
+fn width(name: &str) -> usize {
+    unicode_width::UnicodeWidthStr::width(name)
+}
+
+/// What `file` says of a file.
+/// @param path: where it is. @param name: as it was given. @param follow: whether to look through a link. @param mime: whether to give the MIME type.
 fn classify(path: &Path, name: &str, follow: bool, mime: bool) -> String {
     let meta = if follow { std::fs::metadata(path) } else { std::fs::symlink_metadata(path) };
     let meta = match meta {
@@ -75,17 +94,76 @@ fn classify(path: &Path, name: &str, follow: bool, mime: bool) -> String {
     };
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(path).map(|t| t.to_string_lossy().replace('\\', "/")).unwrap_or_default();
-        return if mime { "inode/symlink".into() } else { format!("symbolic link to {target}") };
+        return match (path.exists(), mime) {
+            (true, true) => "inode/symlink; charset=binary".into(),
+            (true, false) => format!("symbolic link to {target}"),
+            (false, true) => "inode/symlink".into(),
+            (false, false) => format!("broken symbolic link to {target}"),
+        };
     }
+    let bits = if mime { String::new() } else { mode_words(&meta) };
     if meta.is_dir() {
-        return if mime { "inode/directory; charset=binary".into() } else { "directory".into() };
+        return if mime { "inode/directory; charset=binary".into() } else { format!("{bits}directory") };
+    }
+    if let Some((words, mime_type)) = special(&meta) {
+        return if mime { format!("inode/{mime_type}; charset=binary") } else { format!("{bits}{words}") };
     }
     let mut bytes = Vec::new();
     let read = std::fs::File::open(path).and_then(|f| std::io::Read::read_to_end(&mut std::io::Read::take(f, SAMPLE as u64), &mut bytes));
     if let Err(e) = read {
         return format!("cannot open `{name}' ({})", os_error_text(&e));
     }
-    describe(&bytes, mime)
+    let kind = describe(&bytes, mime);
+    match bits.strip_suffix(", ") {
+        Some(words) if !bytes.is_empty() => format!("{words} , {kind}"),
+        _ => bits + &kind,
+    }
+}
+
+/// The set-ID and sticky bits in words, each followed by a comma.
+/// @param meta: its metadata.
+#[cfg(unix)]
+fn mode_words(meta: &std::fs::Metadata) -> String {
+    let mode = std::os::unix::fs::MetadataExt::mode(meta);
+    [(0o4000, "setuid, "), (0o2000, "setgid, "), (0o1000, "sticky, ")]
+        .iter()
+        .filter(|(bit, _)| mode & bit != 0)
+        .map(|(_, word)| *word)
+        .collect()
+}
+
+/// Windows has no such bits.
+/// @param _meta: its metadata.
+#[cfg(windows)]
+fn mode_words(_meta: &std::fs::Metadata) -> String {
+    String::new()
+}
+
+/// A device, pipe or socket, which is named and not read: words and MIME type.
+/// @param meta: its metadata.
+#[cfg(unix)]
+fn special(meta: &std::fs::Metadata) -> Option<(String, &'static str)> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let kind = meta.file_type();
+    let (major, minor) = crate::ls::device_numbers(meta.rdev());
+    if kind.is_char_device() {
+        Some((format!("character special ({major}/{minor})"), "chardevice"))
+    } else if kind.is_block_device() {
+        Some((format!("block special ({major}/{minor})"), "blockdevice"))
+    } else if kind.is_fifo() {
+        Some(("fifo (named pipe)".into(), "fifo"))
+    } else if kind.is_socket() {
+        Some(("socket".into(), "socket"))
+    } else {
+        None
+    }
+}
+
+/// Windows has no such files in its folders.
+/// @param _meta: its metadata.
+#[cfg(windows)]
+fn special(_meta: &std::fs::Metadata) -> Option<(String, &'static str)> {
+    None
 }
 
 /// What `bytes` (the start of a file) hold.

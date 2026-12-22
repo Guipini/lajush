@@ -1280,6 +1280,9 @@ impl<SE: ShellExtensions> Builtin<SE> for Grep {
                 2
             }
             Err(ParseError::Plain(message)) => {
+                if let Some(program) = crate::system::program(&context) {
+                    return crate::system::run(context, program, self.args).await;
+                }
                 let _ = writeln!(context.stderr(), "grep: {message}");
                 2
             }

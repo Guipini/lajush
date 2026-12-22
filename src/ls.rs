@@ -488,12 +488,14 @@ fn end_esc(out: &mut Vec<u8>, escaping: bool, pending_end: &mut bool) {
 }
 
 /// `quoteaf`: a name in an error message.
-fn quoteaf(name: &[u8]) -> String {
+/// @param name: the name.
+pub(crate) fn quoteaf(name: &[u8]) -> String {
     String::from_utf8_lossy(&quotearg(name, Style::ShellEscapeAlways, None)).into_owned()
 }
 
 /// `quotef`.
-fn quotef(name: &[u8]) -> String {
+/// @param name: the name.
+pub(crate) fn quotef(name: &[u8]) -> String {
     String::from_utf8_lossy(&quotearg(name, Style::ShellEscape, None)).into_owned()
 }
 
@@ -1076,6 +1078,10 @@ pub(crate) struct Stat {
     pub(crate) nlink: u64,
     pub(crate) ino: u64,
     pub(crate) dev: u64,
+    /// The device a device file stands for; 0 for other files.
+    pub(crate) rdev: u64,
+    /// The size to read and write the file by, or 0 where it is not known.
+    pub(crate) io_size: u64,
     pub(crate) mtime: Option<SystemTime>,
     pub(crate) atime: Option<SystemTime>,
     pub(crate) ctime: Option<SystemTime>,
@@ -1104,6 +1110,21 @@ impl Stat {
         let base = if self.readonly { 0o444 } else { 0o644 };
         kind | if self.is_dir || exec { base | 0o111 } else { base }
     }
+
+    /// The major and minor number of the device a device file stands for.
+    pub(crate) fn device(&self) -> Option<(u64, u64)> {
+        let kind = self.mode? & 0o170_000;
+        matches!(kind, 0o020_000 | 0o060_000).then(|| device_numbers(self.rdev))
+    }
+}
+
+/// The major and minor number of device `dev`.
+/// @param dev: as `stat` gives it.
+pub(crate) fn device_numbers(dev: u64) -> (u64, u64) {
+    #[cfg(target_os = "linux")]
+    return (u64::from(libc::major(dev)), u64::from(libc::minor(dev)));
+    #[cfg(not(target_os = "linux"))]
+    (dev >> 32, dev & 0xffff_ffff)
 }
 
 struct FileInfo {
@@ -1176,6 +1197,8 @@ struct Widths {
     group: usize,
     author: usize,
     file_size: usize,
+    major: usize,
+    minor: usize,
     inode: usize,
     scontext: usize,
 }
@@ -1221,6 +1244,7 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
     }
 
     /// `gobble_file`: adds a file to the table; returns its blocks.
+    /// @param name: its name. @param ftype: its type, where known. @param command_line_arg: whether it was named on the command line. @param dirname: the folder it is in.
     fn gobble_file(&mut self, name: &str, mut ftype: FileType, command_line_arg: bool, dirname: Option<&str>) -> u64 {
         let o = self.o;
         let bytes = rawbytes::encode(name).into_owned();
@@ -1347,8 +1371,14 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
                 self.widths.author = self.widths.author.max(owner_width(&f, true, o));
             }
             self.widths.nlink = self.widths.nlink.max(f.stat.nlink.to_string().len());
-            let size = human(f.stat.size, o.file_human_opts, 1, o.file_block_size);
-            self.widths.file_size = self.widths.file_size.max(text_width(size.as_bytes()));
+            let width = if let Some((major, minor)) = f.stat.device() {
+                self.widths.major = self.widths.major.max(major.to_string().len());
+                self.widths.minor = self.widths.minor.max(minor.to_string().len());
+                self.widths.major + 2 + self.widths.minor
+            } else {
+                text_width(human(f.stat.size, o.file_human_opts, 1, o.file_block_size).as_bytes())
+            };
+            self.widths.file_size = self.widths.file_size.max(width);
         }
         if o.print_inode {
             self.widths.inode = self.widths.inode.max(format_inode(&f).len());
@@ -1805,6 +1835,7 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
     }
 
     /// `print_long_format`: one line without its end.
+    /// @param i: the index of the file.
     fn long_format(&self, i: usize) -> Vec<u8> {
         let o = self.o;
         let f = &self.files[i];
@@ -1845,7 +1876,13 @@ impl<W: Write, E: Write> Lister<'_, W, E> {
             let width = self.widths.scontext;
             line.extend_from_slice(format!("{:<width$} ", "?").as_bytes());
         }
-        let size = if f.stat_ok { human(f.stat.size, o.file_human_opts, 1, o.file_block_size) } else { "?".into() };
+        let size = if let Some((major, minor)) = f.stat.device() {
+            format!("{major}, {minor:>0$}", self.widths.minor)
+        } else if f.stat_ok {
+            human(f.stat.size, o.file_human_opts, 1, o.file_block_size)
+        } else {
+            "?".into()
+        };
         let pad = self.widths.file_size.saturating_sub(text_width(size.as_bytes()));
         line.extend(std::iter::repeat_n(b' ', pad));
         line.extend_from_slice(size.as_bytes());
@@ -2450,6 +2487,7 @@ pub(crate) mod win {
     }
 
     /// [`stat`]'s answer for metadata already read.
+    /// @param m: the metadata. @param owner: whether to look the owner up.
     pub(crate) fn from_metadata(m: &std::fs::Metadata, owner: bool) -> Stat {
         Stat {
             is_dir: m.is_dir(),
@@ -2461,6 +2499,8 @@ pub(crate) mod win {
             nlink: m.nlink(),
             ino: m.ino(),
             dev: m.dev(),
+            rdev: m.rdev(),
+            io_size: m.blksize(),
             mtime: m.modified().ok(),
             atime: m.accessed().ok(),
             ctime: time(m.ctime(), m.ctime_nsec()),
@@ -2519,10 +2559,14 @@ List information about the FILEs (the current directory by default).
 Sort entries alphabetically if none of -cftuvSUX nor --sort is specified.
 ";
 
-/// The time zone `TZ` names, else the system's.
+/// The time zone `TZ` names, or the system's when it is not set. An empty or unknown name is UTC, as in glibc.
+/// @param tz: the value of `TZ`.
 pub(crate) fn time_zone(tz: Option<&str>) -> jiff::tz::TimeZone {
-    tz.and_then(|tz| jiff::tz::TimeZone::posix(tz).ok().or_else(|| jiff::tz::TimeZone::get(tz).ok()))
-        .unwrap_or_else(|| jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC))
+    use jiff::tz::TimeZone;
+    match tz.map(|tz| tz.strip_prefix(':').unwrap_or(tz)) {
+        None => TimeZone::try_system().unwrap_or(TimeZone::UTC),
+        Some(tz) => TimeZone::posix(tz).or_else(|_| TimeZone::get(tz)).unwrap_or(TimeZone::UTC),
+    }
 }
 
 /// Runs `ls` as GNU's `main` does; returns its status.

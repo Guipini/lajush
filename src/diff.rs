@@ -62,16 +62,18 @@ fn split_lines(data: &[u8]) -> Lines<'_> {
     Lines { lines, no_newline }
 }
 
+/// Reports a usage error; returns its status.
+/// @param io: the command's streams. @param message: what is wrong.
 fn usage(io: &mut Io, message: &str) -> u8 {
-    io.complain("diff", message);
-    let _ = writeln!(io.err, "diff: Try 'diff --help' for more information.");
-    2
+    io.refuse(2, &format!("diff: {message}\ndiff: Try 'diff --help' for more information."))
 }
 
 fn context_lines(value: &str) -> Option<usize> {
     value.parse().ok()
 }
 
+/// Runs `diff`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut o = Options {
         format: Format::Normal,
@@ -124,7 +126,11 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 "text" => o.text = true,
                 "report-identical-files" => o.report_same = true,
                 "normal" => o.format = Format::Normal,
-                "color" | "no-dereference" => {}
+                "color" | "no-dereference" => {
+                    if io.leave_to_system() {
+                        return 2;
+                    }
+                }
                 _ => return usage(io, &format!("unrecognized option '{a}'")),
             }
             continue;

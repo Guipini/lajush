@@ -1229,9 +1229,20 @@ fn error_text(e: &io::Error) -> String {
 impl<SE: ShellExtensions> Builtin<SE> for Rg {
     type Error = brush_core::Error;
 
+    /// Runs `rg`.
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args = crate::builtin_io::arg_texts(&self.args);
-        Ok(ExecutionResult::new(run(&context, &args)))
+        match parse(&args) {
+            Ok(o) => Ok(ExecutionResult::new(run(&context, o))),
+            Err(message) => match crate::system::program(&context) {
+                Some(program) => crate::system::run(context, program, self.args).await,
+                None => {
+                    let _ = writeln!(context.stderr(), "rg: {message}");
+                    Ok(ExecutionResult::new(2))
+                }
+            },
+        }
     }
 }
 
@@ -1271,17 +1282,11 @@ Options:\n\
   -V, --version             display version information and exit\n\
   -h, --help                display this help text and exit\n";
 
-/// @param context: execution context. @param args: command-line arguments.
-fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, args: &[String]) -> u8 {
+/// Searches as `o` says; returns the status.
+/// @param context: execution context; @param o: the options and operands.
+fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: Options) -> u8 {
     let complain = |message: &str| {
         let _ = writeln!(context.stderr(), "rg: {message}");
-    };
-    let o = match parse(args) {
-        Ok(o) => o,
-        Err(message) => {
-            complain(&message);
-            return 2;
-        }
     };
     match o.action {
         Some(Action::Version) => {

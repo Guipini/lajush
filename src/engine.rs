@@ -155,7 +155,9 @@ async fn build_shell(
     builtins.register_if_absent("fd", Registration::of::<crate::fd::Fd>());
     builtins.register_if_absent("gzip", Registration::of::<crate::gzip::Gzip>());
     builtins.register_if_absent("tree", Registration::of::<crate::tree::Tree>());
+    #[cfg(windows)]
     builtins.register_if_absent("chmod", Registration::of::<crate::chmod::Chmod>());
+    #[cfg(windows)]
     builtins.register_if_absent("chown", Registration::of::<crate::chmod::Chown>());
     builtins.register_if_absent("gunzip", Registration::of::<crate::gzip::Gunzip>());
     builtins.register_if_absent("zcat", Registration::of::<crate::gzip::Zcat>());

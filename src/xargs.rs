@@ -368,11 +368,16 @@ pub(crate) fn quote(word: &str) -> String {
 impl<SE: ShellExtensions> Builtin<SE> for Xargs {
     type Error = brush_core::Error;
 
+    /// Runs `xargs`.
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args = crate::builtin_io::arg_texts(&self.args);
         let o = match parse(&args) {
             Ok(o) => o,
             Err(message) => {
+                if let Some(program) = crate::system::program(&context) {
+                    return crate::system::run(context, program, self.args).await;
+                }
                 let _ = writeln!(context.stderr(), "xargs: {message}");
                 let _ = writeln!(context.stderr(), "Try 'xargs --help' for more information.");
                 return Ok(ExecutionResult::new(1));

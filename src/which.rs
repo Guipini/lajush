@@ -35,6 +35,8 @@ impl ParseArgs for Which {
 impl<SE: ShellExtensions> Builtin<SE> for Which {
     type Error = brush_core::Error;
 
+    /// Runs `which`.
+    /// @param context: the running command.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         let args = crate::builtin_io::arg_texts(&self.args);
         let mut all = false;
@@ -44,6 +46,9 @@ impl<SE: ShellExtensions> Builtin<SE> for Which {
                 "-a" | "--all" => all = true,
                 "--skip-alias" | "--skip-functions" | "--skip-dot" | "--skip-tilde" | "--read-alias" | "--read-functions" => {}
                 s if s.starts_with('-') && s.len() > 1 => {
+                    if let Some(program) = crate::system::program(&context) {
+                        return crate::system::run(context, program, self.args).await;
+                    }
                     let _ = writeln!(context.stderr(), "which: invalid option -- '{}'", s.trim_start_matches('-'));
                     return Ok(ExecutionResult::new(2));
                 }

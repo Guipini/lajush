@@ -7,7 +7,7 @@
 use std::io::Write;
 
 use crate::builtin_io::BROKEN_PIPE_STATUS;
-use crate::tool::{Io, broken_pipe, tool};
+use crate::tool::{Io, broken_pipe, tool, unknown_option};
 
 tool!(Cmp, "cmp", "compare two files byte by byte", run);
 
@@ -18,12 +18,14 @@ enum Mode {
     Silent,
 }
 
+/// Reports a usage error; returns its status.
+/// @param io: the command's streams. @param message: what is wrong.
 fn usage(io: &mut Io, message: &str) -> u8 {
-    io.complain("cmp", message);
-    let _ = writeln!(io.err, "cmp: Try 'cmp --help' for more information.");
-    2
+    io.refuse(2, &format!("cmp: {message}\ncmp: Try 'cmp --help' for more information."))
 }
 
+/// Runs `cmp`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let mut mode = Mode::First;
     let mut print_bytes = false;
@@ -74,7 +76,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 }
                 print_bytes |= a.contains('b');
             }
-            _ => return usage(io, &format!("invalid option -- '{}'", a.trim_start_matches('-'))),
+            _ => return usage(io, &unknown_option(a, "slb")),
         }
     }
     match names.len() {
@@ -88,7 +90,9 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         match io.read_all(name) {
             Ok(bytes) => data.push(bytes),
             Err(e) => {
-                io.complain_io("cmp", name, &e);
+                if mode != Mode::Silent || e.kind() == std::io::ErrorKind::IsADirectory {
+                    io.complain_io("cmp", name, &e);
+                }
                 return 2;
             }
         }

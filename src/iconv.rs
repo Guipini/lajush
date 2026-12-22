@@ -8,7 +8,7 @@
 
 use std::io::Write;
 
-use crate::tool::{Io, tool};
+use crate::tool::{Io, tool, unknown_option};
 
 tool!(Iconv, "iconv", "convert text between encodings", run);
 
@@ -136,6 +136,8 @@ fn place(data: &[u8], at: usize) -> (usize, usize) {
     (line, column)
 }
 
+/// Runs `iconv`; returns the status.
+/// @param io: the command's streams. @param args: the command line.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let (mut from, mut to, mut omit, mut files) = (None, None, false, Vec::new());
     let mut i = 0;
@@ -170,7 +172,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                     to = Some(v.to_owned());
                     None
                 } else if a.starts_with('-') && a != "-" {
-                    Some(format!("invalid option -- '{}'", a.trim_start_matches('-')))
+                    Some(unknown_option(a, ""))
                 } else {
                     files.push(a.to_owned());
                     None
@@ -178,9 +180,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
             }
         };
         if let Some(message) = problem {
-            io.complain("iconv", &message);
-            let _ = writeln!(io.err, "Try 'iconv --help' for more information.");
-            return 1;
+            return io.refuse(1, &format!("iconv: {message}\nTry 'iconv --help' for more information."));
         }
     }
     let from_name = from.unwrap_or_else(|| "UTF-8".to_owned());
