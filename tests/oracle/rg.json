@@ -3,7 +3,7 @@
     "version": "ripgrep 16.0.0",
     "path": "/home/runner/work/_temp/gnu/bin/rg",
     "locale": "C.UTF-8",
-    "commit": "027681b6f3c22b5be14e3600eb9274bb187ab4cb"
+    "commit": "de1348dd4ade980977a66d4daff936012df3a122"
   },
   "cases": [
     {
@@ -1947,6 +1947,54 @@
     {
       "cmd": "cd t; RIPGREP_CONFIG_PATH= rg --sort path foo src; echo $?",
       "stdout": "src/b.js:foo src/b.js\nsrc/deep/c.ts:foo src/deep/c.ts\nsrc/deep/d.rs:foo src/deep/d.rs\nsrc/i.tsx:foo src/i.tsx\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'caf\\303\\251 \\331\\2433 A1_\\n' > w; for p in '[[:alpha:]]+' '[[:digit:]]+' '[[:^alpha:]]' '[[:word:]]+' '[[:upper:]]' '\\d+' '\\w+' '\\bA' '\\X' '\\N+' '\\R' '\\h\\S+'; do rg -noP \"$p\" w; echo $?; done",
+      "stdout": "1:café\n1:A\n0\n1:٣3\n1:1\n0\n1: \n1:٣\n1:3\n1: \n1:1\n1:_\n0\n1:café\n1:٣3\n1:A1_\n0\n1:A\n0\n1:٣3\n1:1\n0\n1:café\n1:٣3\n1:A1_\n0\n1:A\n0\n1:c\n1:a\n1:f\n1:é\n1: \n1:٣\n1:3\n1: \n1:A\n1:1\n1:_\n0\n1:café ٣3 A1_\n0\n1\n1: ٣3\n1: A1_\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'aab ab abc cd\\n' > w; for p in '(?|a(b)|c(d))' 'a(*SKIP)b' 'a(*FAIL)|c' '(*UCP)b' '\\Ca' '(?<n>a)\\g{n}' '(?P<n>a)(?P=n)' '(a)(?1)b' '(?(?=a)aa|c)' '(?>a+)b' 'a++b' '\\Ga'; do rg -oP -r '[$1]' \"$p\" w; echo $?; done",
+      "stdout": "[b]\n[b]\n[b]\n[d]\n0\n[]\n[]\n[]\n0\n[]\n[]\n0\n2\n[]\n[]\n[]\n0\n[a]\n0\n[a]\n0\n[a]\n0\n[]\n[]\n[]\n0\n[]\n[]\n[]\n0\n[]\n[]\n[]\n0\n[]\n[]\n0\n",
+      "stderr": "rg: PCRE2: error compiling pattern at offset 8: (*VERB) not recognized or malformed\n",
+      "status": 0
+    },
+    {
+      "cmd": "for p in '(' ')' '[' '[z-a]' '*a' 'a**' 'a{2,1}' 'x{65536}' '(?<n' '(?<=a+)b' '(?=a\\K)' '(a)\\2' '\\8' '\\p{Foo}' '[[:foo:]]' '(?z)' '\\i' '\\u0041' '\\x{110000}' '(?P>x)' '(?<n>a)(?<n>b)' '\\'; do rg -P \"$p\" w; echo $?; done",
+      "stdout": "2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n2\n",
+      "stderr": "rg: PCRE2: error compiling pattern at offset 5: missing closing parenthesis\nrg: PCRE2: error compiling pattern at offset 4: unmatched closing parenthesis\nrg: PCRE2: error compiling pattern at offset 5: missing terminating ] for character class\nrg: PCRE2: error compiling pattern at offset 6: range out of order in character class\nrg: PCRE2: error compiling pattern at offset 3: quantifier does not follow a repeatable item\nrg: PCRE2: error compiling pattern at offset 5: quantifier does not follow a repeatable item\nrg: PCRE2: error compiling pattern at offset 8: numbers out of order in {} quantifier\nrg: PCRE2: error compiling pattern at offset 10: number too big in {} quantifier\nrg: PCRE2: error compiling pattern at offset 7: syntax error in subpattern name (missing terminator?)\nrg: PCRE2: error compiling pattern at offset 3: length of lookbehind assertion is not limited\nrg: PCRE2: error compiling pattern at offset 11: \\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)\nrg: PCRE2: error compiling pattern at offset 7: reference to non-existent subpattern\nrg: PCRE2: error compiling pattern at offset 4: reference to non-existent subpattern\nrg: PCRE2: error compiling pattern at offset 10: unknown property after \\P or \\p\nrg: PCRE2: error compiling pattern at offset 11: unknown POSIX class name\nrg: PCRE2: error compiling pattern at offset 5: unrecognized character after (? or (?-\nrg: PCRE2: error compiling pattern at offset 4: unrecognized character follows \\\nrg: PCRE2: error compiling pattern at offset 5: PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u\nrg: PCRE2: error compiling pattern at offset 12: character code point value in \\x{} or \\o{} is too large\nrg: PCRE2: error compiling pattern at offset 7: reference to non-existent subpattern\nrg: PCRE2: error compiling pattern at offset 15: two named subpatterns have the same name (PCRE2_DUPNAMES not set)\nrg: PCRE2: error compiling pattern at offset 5: missing closing parenthesis\n",
+      "status": 0
+    },
+    {
+      "cmd": "rg -P -e a -e '(' w; rg -Px 'a|(' w; rg -Pw 'a)' w; rg -PF '(' w; rg -PS 'AB' w; rg -PS '\\Wab' w; echo $?",
+      "stdout": "aab ab abc cd\n0\n",
+      "stderr": "rg: PCRE2: error compiling pattern at offset 11: missing closing parenthesis\nrg: PCRE2: error compiling pattern at offset 23: missing closing parenthesis\nrg: PCRE2: error compiling pattern at offset 16: unmatched closing parenthesis\n",
+      "status": 0
+    },
+    {
+      "cmd": "rg --engine auto '(?<=a+)(' w; echo $?",
+      "stdout": "2\n",
+      "stderr": "rg: regex could not be compiled with either the default regex engine or with PCRE2.\n\ndefault regex engine error:\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\nregex parse error:\n    (?:(?<=a+)()\n       ^^^^\nerror: look-around, including look-ahead and look-behind, is not supported\n~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n\nPCRE2 regex engine error:\nPCRE2: error compiling pattern at offset 12: missing closing parenthesis\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'a%.0s' $(seq 40) > w; rg -P '^(a+)+$' w > /dev/null; echo $?; rg -P '^(a|a?)+b' w; echo $?",
+      "stdout": "0\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "rg --pcre2-version; echo $?",
+      "stdout": "PCRE2 10.45 is available (JIT is available)\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "rm w",
+      "stdout": "",
       "stderr": "",
       "status": 0
     }
