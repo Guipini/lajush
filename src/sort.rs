@@ -1,11 +1,7 @@
-//! `sort`, in process: GNU coreutils 9.12's `sort` in its `C.UTF-8` locale,
-//! where text compares byte by byte, classes are ASCII-only, numbers use
-//! `.` and no thousands separator, and month names are `JAN`..`DEC`.
-//!
-//! All input is held in memory: there are no temporary files, so `-S`,
-//! `-T`, `--parallel`, `--batch-size` and `--compress-program` are checked
-//! and then change nothing. `-g` reads numbers as `f64` where GNU uses
-//! `long double`.
+//! GNU coreutils 9.12's `sort` in its `C.UTF-8` locale: text compares byte by byte, classes are ASCII-only, numbers use `.` and no thousands separator, months are `JAN`..`DEC`.
+//! All input is held in memory, so `-S`, `-T`, `--batch-size` and `--compress-program` are checked and then change nothing. `-g` reads numbers as `f64`, GNU as `long double`.
+
+mod rank;
 
 use brush_core::ExecutionResult;
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
@@ -21,7 +17,7 @@ use std::io::{self, BufWriter, Read, Write};
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, CHUNK, describe, device, gnu_quote, maybe_quote, os_error_text, quote};
 use crate::getopt::{Item, Spec, argmatch, scan};
-use crate::stop::Watched;
+use crate::stop::{Here, Watched, caught, check as check_stop, turn};
 
 const SPEC: Spec = Spec {
     flags: "bcCdfghimMnrRsuVz",
@@ -60,6 +56,10 @@ const SPEC: Spec = Spec {
     ],
     optional: &["check"],
 };
+
+/// The least lines worth a thread of their own, and the most threads that GNU's uses by itself.
+const SHARE: usize = 1 << 13;
+const THREADS: usize = 8;
 
 /// The status for a failure; a check that finds disorder gives 1.
 const FAILURE: u8 = 2;
@@ -180,6 +180,22 @@ impl Key {
             || self.month
             || self.version
             || self.random)
+    }
+
+    /// Whether it compares as text.
+    fn is_text(&self) -> bool {
+        !(self.numeric_any() || self.month || self.version || self.random)
+    }
+
+    /// What it keeps of its text, and how. @param text: the text.
+    fn kept(self, text: &[u8]) -> impl Iterator<Item = u8> {
+        let kept = text.iter().copied().filter(move |&c| !self.ignore.is_some_and(|ignore| ignore.drops(c)));
+        kept.map(move |c| if self.translate { c.to_ascii_uppercase() } else { c })
+    }
+
+    /// Whether it compares its text other than as it is.
+    fn alters(&self) -> bool {
+        self.ignore.is_some() || self.translate
     }
 
     /// GNU's `key_to_opts`.
@@ -461,6 +477,7 @@ struct Options {
     files: Vec<String>,
     files_from: Option<String>,
     random_source: Option<String>,
+    threads: Option<usize>,
 }
 
 /// Why parsing ended without a plan.
@@ -555,6 +572,7 @@ fn pieces(args: &[String]) -> Vec<Piece> {
     out
 }
 
+/// @param args: the command line.
 fn parse(args: &[String]) -> Result<Options, Stop> {
     let mut o = Options {
         gkey: Key { sword: NONE, ..Key::new() },
@@ -570,6 +588,7 @@ fn parse(args: &[String]) -> Result<Options, Stop> {
         files: Vec::new(),
         files_from: None,
         random_source: None,
+        threads: None,
     };
     let mut compress: Option<String> = None;
     let usage = |m: String| Stop::Usage(m, FAILURE);
@@ -652,7 +671,7 @@ fn parse(args: &[String]) -> Result<Options, Stop> {
                     o.tab = Some(tab);
                 }
                 Item::Short('T', _) | Item::Long("temporary-directory", _) | Item::Short('y', _) => {}
-                Item::Long("parallel", Some(v)) => parallel(&v).map_err(Stop::Fatal)?,
+                Item::Long("parallel", Some(v)) => o.threads = Some(parallel(&v).map_err(Stop::Fatal)?),
                 Item::Short('u', _) | Item::Long("unique", _) => o.unique = true,
                 Item::Short('z', _) | Item::Long("zero-terminated", _) => o.eol = 0,
                 Item::Long("help", _) => return Err(Stop::Help),
@@ -678,12 +697,12 @@ fn buffer_size(v: &str, name: &str) -> Result<(), String> {
     if conv == Conv::Ok { Ok(()) } else { Err(conv_error(conv, name, v)) }
 }
 
-/// GNU's `specify_nthreads`: checked, then unused.
-fn parallel(v: &str) -> Result<(), String> {
+/// GNU's `specify_nthreads`. @param v: the option's value. @returns the most threads to use.
+fn parallel(v: &str) -> Result<usize, String> {
     match xstrtoumax(&rawbytes::encode(v), b"") {
-        (Conv::Overflow, ..) => Ok(()),
+        (Conv::Overflow, ..) => Ok(usize::MAX),
         (Conv::Ok, 0, _) => Err("number in parallel must be nonzero".to_string()),
-        (Conv::Ok, ..) => Ok(()),
+        (Conv::Ok, threads, _) => Ok(usize::try_from(threads).unwrap_or(usize::MAX)),
         (conv, ..) => Err(conv_error(conv, "--parallel", v)),
     }
 }
@@ -1305,32 +1324,24 @@ pub(crate) fn filenvercmp(a: &[u8], b: &[u8]) -> i32 {
     if result != 0 || one_pass_only { result } else { verrevcmp(a, b) }
 }
 
-/// `-R`: keys ordered by a hash seeded for this run; equal keys stay
-/// together.
-fn compare_random(a: &[u8], b: &[u8], seed: &[u8; 16]) -> Ordering {
-    let hash = |text: &[u8]| {
-        let mut h = DefaultHasher::new();
-        h.write(seed);
-        h.write(text);
-        h.finish()
-    };
-    hash(a).cmp(&hash(b)).then_with(|| a.cmp(b))
+/// `-R` orders keys by a hash seeded for this run. @param text: a key. @param seed: the seed.
+fn random_hash(text: &[u8], seed: &[u8; 16]) -> u64 {
+    let mut h = DefaultHasher::new();
+    h.write(seed);
+    h.write(text);
+    h.finish()
 }
 
 fn sign(n: i32) -> Ordering {
     n.cmp(&0)
 }
 
-/// `-n`, `-h`, `-g`, `-M` and the rest for one key's text.
+/// How two texts of one key compare. @param a: one text. @param b: the other. @param key: the key. @param seed: for `-R`, where equal keys stay together.
 fn compare_key(a: &[u8], b: &[u8], key: &Key, seed: &[u8; 16]) -> Ordering {
-    let filter = |s: &[u8]| -> Vec<u8> {
-        s.iter()
-            .filter(|&&c| !key.ignore.is_some_and(|i| i.drops(c)))
-            .map(|&c| if key.translate { c.to_ascii_uppercase() } else { c })
-            .collect()
-    };
-    let (a, b): (Cow<[u8]>, Cow<[u8]>) =
-        if key.ignore.is_some() || key.translate { (filter(a).into(), filter(b).into()) } else { (a.into(), b.into()) };
+    if key.is_text() {
+        return if key.alters() { key.kept(a).cmp(key.kept(b)) } else { a.cmp(b) };
+    }
+    let (a, b) = (altered(a, key), altered(b, key));
     if key.numeric {
         sign(strnumcmp(skip_blanks(c_str(&a)), skip_blanks(c_str(&b))))
     } else if key.general_numeric {
@@ -1341,18 +1352,62 @@ fn compare_key(a: &[u8], b: &[u8], key: &Key, seed: &[u8; 16]) -> Ordering {
     } else if key.month {
         getmonth(c_str(&a)).0.cmp(&getmonth(c_str(&b)).0)
     } else if key.random {
-        compare_random(&a, &b, seed)
-    } else if key.version {
-        sign(filenvercmp(&a, &b))
+        random_hash(&a, seed).cmp(&random_hash(&b, seed)).then_with(|| a.cmp(&b))
     } else {
-        a.cmp(&b)
+        sign(filenvercmp(&a, &b))
     }
 }
 
+/// @param text: a key's text. @param key: the key. @returns what the key compares of it.
+fn altered<'a>(text: &'a [u8], key: &Key) -> Cow<'a, [u8]> {
+    if key.alters() { key.kept(text).collect::<Vec<u8>>().into() } else { text.into() }
+}
+
+/// @param text: a key's text. @param key: the key. @param seed: for `-R`. @returns its rank, in the order of [`compare_key`].
+fn rank_of(text: &[u8], key: &Key, seed: &[u8; 16]) -> u128 {
+    if key.is_text() {
+        if !key.alters() {
+            return rank::text(text);
+        }
+        let mut head = [0; 16];
+        let len = key.kept(text).zip(&mut head).map(|(from, to)| *to = from).count();
+        return rank::text(&head[..len]);
+    }
+    let text = altered(text, key);
+    if key.numeric {
+        rank::number(skip_blanks(c_str(&text)))
+    } else if key.general_numeric {
+        rank::general(strtod_prefix(c_str(&text)).map(|(number, _)| number))
+    } else if key.human_numeric {
+        let text = skip_blanks(c_str(&text));
+        rank::human(find_unit_order(text), rank::number(text))
+    } else if key.month {
+        rank::place(getmonth(c_str(&text)).0)
+    } else if key.random {
+        rank::hash(random_hash(&text, seed))
+    } else {
+        let class = match &*text {
+            b"" => 0,
+            b"." => 1,
+            b".." => 2,
+            [b'.', ..] => 3,
+            _ => 4,
+        };
+        rank::version(class, &text[..file_prefixlen(&text)], ver_order)
+    }
+}
+
+/// A line with what its first key compares.
+struct Ranked<'a> {
+    rank: u128,
+    key: &'a [u8],
+    line: &'a [u8],
+}
+
 impl Order {
-    /// GNU's `keycompare`.
-    fn keycompare(&self, a: &[u8], b: &[u8]) -> Ordering {
-        for key in &self.keys {
+    /// GNU's `keycompare`. @param keys: the keys. @param a: a line. @param b: another.
+    fn keycompare(&self, keys: &[Key], a: &[u8], b: &[u8]) -> Ordering {
+        for key in keys {
             let diff = compare_key(key_text(a, key, self.tab), key_text(b, key, self.tab), key, &self.seed);
             if diff != Ordering::Equal {
                 return if key.reverse { diff.reverse() } else { diff };
@@ -1363,15 +1418,55 @@ impl Order {
 
     /// GNU's `compare`. @param a: a line. @param b: another.
     fn compare(&self, a: &[u8], b: &[u8]) -> Ordering {
-        crate::stop::turn();
-        if !self.keys.is_empty() {
-            let diff = self.keycompare(a, b);
-            if diff != Ordering::Equal || self.unique || self.stable {
-                return diff;
-            }
+        turn();
+        self.last_resort(self.keycompare(&self.keys, a, b), a, b)
+    }
+
+    /// @param diff: what the keys say. @param a: a line. @param b: another. @returns that, or how the whole lines compare where they decide.
+    fn last_resort(&self, diff: Ordering, a: &[u8], b: &[u8]) -> Ordering {
+        if diff != Ordering::Equal || !self.keys.is_empty() && (self.unique || self.stable) {
+            return diff;
         }
-        let diff = a.cmp(b);
-        if self.reverse { diff.reverse() } else { diff }
+        if self.reverse { b.cmp(a) } else { a.cmp(b) }
+    }
+
+    /// @param line: a line. @returns it with its first key, or itself where there is none.
+    fn ranked<'a>(&self, line: &'a [u8]) -> Ranked<'a> {
+        let Some(key) = self.keys.first() else { return Ranked { rank: rank::text(line), key: line, line } };
+        let text = key_text(line, key, self.tab);
+        Ranked { rank: rank_of(text, key, &self.seed), key: text, line }
+    }
+
+    /// [`Order::compare`] by rank first. @param a: a line. @param b: another.
+    fn compare_ranked(&self, a: &Ranked, b: &Ranked) -> Ordering {
+        turn();
+        let by_rank = a.rank.cmp(&b.rank);
+        let open = a.rank & 1 == 1;
+        let Some((key, others)) = self.keys.split_first() else {
+            let diff = by_rank.then_with(|| if open { a.line.cmp(b.line) } else { Ordering::Equal });
+            return if self.reverse { diff.reverse() } else { diff };
+        };
+        let diff = by_rank.then_with(|| if open { compare_key(a.key, b.key, key, &self.seed) } else { Ordering::Equal });
+        let diff = if key.reverse { diff.reverse() } else { diff };
+        self.last_resort(diff.then_with(|| self.keycompare(others, a.line, b.line)), a.line, b.line)
+    }
+
+    /// Sorts lines, in halves at the same time while there are threads. @param lines: the lines, ranked here where `ranked` is not. @param threads: how many to use. @param here: what this thread does.
+    fn sort(&self, lines: &mut [Ranked], threads: usize, here: &Here) {
+        if threads < 2 {
+            lines.iter_mut().for_each(|line| *line = self.ranked(line.line));
+        } else {
+            let (left, right) = lines.split_at_mut(lines.len() / threads * (threads / 2));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _before = here.clone().enter();
+                    caught(|| self.sort(left, threads / 2, here))
+                });
+                self.sort(right, threads - threads / 2, here);
+            });
+            check_stop();
+        }
+        lines.sort_by(|a, b| self.compare_ranked(a, b));
     }
 }
 
@@ -1576,21 +1671,18 @@ impl<W: Write> Writer<'_, W> {
     }
 }
 
-/// The lines of one input, as ranges of a shared buffer.
-type Lines = Vec<(usize, usize)>;
-
-/// Appends `data`'s lines (split at `eol`) to `lines`, as ranges of `buf`.
-fn add_lines(buf: &mut Vec<u8>, data: &[u8], eol: u8, lines: &mut Lines) {
-    let base = buf.len();
-    buf.extend_from_slice(data);
+/// @param data: an input. @param eol: what ends a line. @returns its lines, without that.
+fn lines(data: &[u8], eol: u8) -> Vec<&[u8]> {
+    let mut lines = Vec::new();
     let mut start = 0;
     for end in memchr::memchr_iter(eol, data) {
-        lines.push((base + start, end - start));
+        lines.push(&data[start..end]);
         start = end + 1;
     }
     if start < data.len() {
-        lines.push((base + start, data.len() - start));
+        lines.push(&data[start..]);
     }
+    lines
 }
 
 /// A failure reported as `sort: <message>`, exiting with [`FAILURE`].
@@ -1665,7 +1757,7 @@ fn files_from<SE: ShellExtensions>(io: &Io<'_, '_, SE>, from: &str, operands: &[
     Ok(files)
 }
 
-/// GNU's checks after option parsing, then the work. Returns the status.
+/// GNU's checks after option parsing, then the work. @param context: the running command. @param o: the options. @returns the status.
 fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, mut o: Options) -> Result<u8, Stop> {
     let io = Io { context };
     if let Some(from) = o.files_from.clone() {
@@ -1751,25 +1843,19 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, mut o: Options) 
             }
         },
     };
-    let mut buf = Vec::new();
-    let mut inputs: Vec<Lines> = Vec::new();
-    for name in &o.files {
-        let data = io.read(name, "open failed").map_err(|Fatal(m)| Stop::Fatal(m))?;
-        let mut lines = Lines::new();
-        add_lines(&mut buf, &data, o.eol, &mut lines);
-        inputs.push(lines);
-    }
-    let buf = &buf;
-    let text = move |&(start, len): &(usize, usize)| &buf[start..start + len];
+    let read = o.files.iter().map(|name| io.read(name, "open failed")).collect::<Result<Vec<_>, _>>().map_err(|Fatal(m)| Stop::Fatal(m))?;
+    let inputs: Vec<_> = read.iter().map(|data| lines(data, o.eol)).collect();
     let ordered: Vec<&[u8]> = if o.merge {
-        merge(&inputs, &order, &text)
+        merge(&inputs, &order)
     } else {
-        let mut all: Vec<&[u8]> = inputs.iter().flatten().map(text).collect();
-        all.sort_by(|a, b| order.compare(a, b));
+        let mut all: Vec<_> = inputs.iter().flatten().map(|&line| Ranked { rank: 0, key: line, line }).collect();
+        let threads = o.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from).min(THREADS));
+        let threads = threads.min(all.len() / SHARE);
+        order.sort(&mut all, threads, &Here::now());
         if order.unique {
-            all.dedup_by(|later, kept| order.compare(kept, later) == Ordering::Equal);
+            all.dedup_by(|later, kept| order.compare_ranked(kept, later) == Ordering::Equal);
         }
-        all
+        all.iter().map(|line| line.line).collect()
     };
     let written = match output {
         Some((name, Output::Device(file))) => {
@@ -1797,16 +1883,15 @@ fn write_all<W: Write>(out: W, order: &Order, eol: u8, debug: bool, lines: &[&[u
     w.out.flush()
 }
 
-/// GNU's `mergefps`: repeatedly the least of each input's next line, the
-/// earlier input first on a tie; with `-u`, the first of each equal run.
-fn merge<'b>(inputs: &[Lines], order: &Order, text: &impl Fn(&(usize, usize)) -> &'b [u8]) -> Vec<&'b [u8]> {
+/// GNU's `mergefps`: repeatedly the least of each input's next line, the earlier input first on a tie; with `-u`, the first of each equal run. @param inputs: the lines of each. @param order: how they compare.
+fn merge<'a>(inputs: &[Vec<&'a [u8]>], order: &Order) -> Vec<&'a [u8]> {
     let mut next = vec![0; inputs.len()];
     let mut out: Vec<&[u8]> = Vec::new();
     let mut saved: Option<&[u8]> = None;
     loop {
         let mut best: Option<(usize, &[u8])> = None;
         for (i, lines) in inputs.iter().enumerate() {
-            if let Some(line) = lines.get(next[i]).map(text)
+            if let Some(&line) = lines.get(next[i])
                 && best.is_none_or(|(_, b)| order.compare(line, b) == Ordering::Less)
             {
                 best = Some((i, line));
@@ -1827,16 +1912,12 @@ fn merge<'b>(inputs: &[Lines], order: &Order, text: &impl Fn(&(usize, usize)) ->
     out
 }
 
-/// GNU's `check`: 0 when ordered, 1 (with the first bad line for `-c`)
-/// when not.
+/// GNU's `check`. @param io: reads the input. @param name: the input. @param report: whether to show the first bad line. @param eol: what ends a line. @param order: how lines compare. @returns 0 when ordered, else 1.
 fn check<SE: ShellExtensions>(io: &Io<'_, '_, SE>, name: &str, report: bool, eol: u8, order: &Order) -> Result<u8, Fatal> {
     let data = io.read(name, "open failed")?;
-    let mut buf = Vec::new();
-    let mut lines = Lines::new();
-    add_lines(&mut buf, &data, eol, &mut lines);
     let worst = if order.unique { Ordering::Equal } else { Ordering::Greater };
-    for (n, pair) in lines.windows(2).enumerate() {
-        let (a, b) = (&buf[pair[0].0..pair[0].0 + pair[0].1], &buf[pair[1].0..pair[1].0 + pair[1].1]);
+    for (n, pair) in lines(&data, eol).windows(2).enumerate() {
+        let (a, b) = (pair[0], pair[1]);
         if order.compare(a, b) >= worst {
             if report {
                 let mut message = format!("sort: {}:{}: disorder: ", rawbytes::lossy(name), n + 2).into_bytes();
@@ -2047,6 +2128,87 @@ mod tests {
         }
         for (a, b) in [("007", "7"), ("-0", "0.0"), ("1.0", "1"), ("abc", "")] {
             assert_eq!(strnumcmp(a.as_bytes(), b.as_bytes()), 0, "{a} = {b}");
+        }
+    }
+
+    /// The next of a fixed run of random numbers. @param seed: where the run is.
+    fn random(seed: &mut u64) -> usize {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        (*seed >> 8) as usize
+    }
+
+    #[test]
+    fn a_rank_never_says_otherwise_than_the_keys() {
+        let parts: [&[u8]; 25] = [
+            b"0",
+            b"0",
+            b"00000000000",
+            b"1",
+            b"9",
+            b"12345678901234567",
+            b"99999999999999999999",
+            b".",
+            b".",
+            b"-",
+            b" ",
+            b"\t",
+            b"a",
+            b"B",
+            b"_",
+            b"k",
+            b"M",
+            b"e",
+            b"nan",
+            b"inf",
+            b"jan",
+            b"~",
+            b"..",
+            b".gz",
+            b"\xc3\xa9",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15;
+        let mut texts: Vec<Vec<u8>> = (0..260)
+            .map(|_| (0..random(&mut seed) % 6).flat_map(|_| parts[random(&mut seed) % parts.len()].to_vec()).collect::<Vec<u8>>())
+            .collect();
+        for count in [254, 255, 256, 300] {
+            texts.extend(["", "-", "0.", "1", "-1"].map(|start| [start.as_bytes(), &vec![b'7'; count][..]].concat()));
+        }
+        for options in ["", "f", "d", "i", "df", "b", "n", "g", "h", "hf", "gf", "M", "V", "Vf", "R", "Rf"] {
+            let key = parse_key(&format!("1{options}")).unwrap();
+            let ranks: Vec<u128> = texts.iter().map(|text| rank_of(text, &key, &[7; 16])).collect();
+            for (a, rank_a) in texts.iter().zip(&ranks) {
+                for (b, rank_b) in texts.iter().zip(&ranks) {
+                    let (by_key, by_rank) = (compare_key(a, b, &key, &[7; 16]), rank_a.cmp(rank_b));
+                    let agree = by_rank == by_key || by_rank == Ordering::Equal && rank_a & 1 == 1;
+                    assert!(agree, "{options}: {:?} {:?}", String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn threads_do_not_change_the_order() {
+        let mut seed = 88_172_645_463_325_252;
+        let texts: Vec<Vec<u8>> =
+            (0..5_000).map(|n| format!("{} word{} {n}", random(&mut seed) % 900, random(&mut seed) % 40).into_bytes()).collect();
+        for (keys, unique, stable, reverse) in [
+            (vec![], false, false, false),
+            (vec![], true, false, true),
+            (vec!["1,1n"], false, false, true),
+            (vec!["1,1nr"], false, true, false),
+            (vec!["2,2f"], true, false, false),
+            (vec!["2,2", "1,1n"], false, true, false),
+        ] {
+            let order = Order { unique, stable, reverse, ..order(&keys, None) };
+            let mut want: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+            want.sort_by(|a, b| order.compare(a, b));
+            for threads in [0, 1, 2, 3, 7, 8] {
+                let mut got: Vec<_> = texts.iter().map(|line| Ranked { rank: 0, key: line, line }).collect();
+                order.sort(&mut got, threads, &Here::now());
+                assert!(got.iter().map(|line| line.line).eq(want.iter().copied()), "{keys:?} {threads}");
+            }
         }
     }
 
