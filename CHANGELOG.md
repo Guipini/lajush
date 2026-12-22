@@ -484,6 +484,25 @@ published version.
 
 ### Changed
 
+- A reply is meant to be enough, so that an agent need not ask again for what
+  was cut (`docs/mcp.md`, "What a reply shows"):
+  - An output stream of up to 30,000 bytes comes back whole; it was cut past
+    4096. Of a longer one 8000 bytes come, with the command that prints the
+    next part, and that part is no longer cut again. Of the 2,930 command
+    outputs of one long session, 1 is cut now, where 1,183 were.
+  - In a stream past 4096 bytes, runs of lines that only say that a step went
+    well (`test … ok`, `Compiling …`), and one line that repeats, are counted:
+    the output of this project's own tests is 7 KB, not 190.
+    `LAJUSH_FOLD=off` shows them all.
+  - One reply holds at most 48,000 bytes of output. The commands of a batch
+    that fit stay whole, and only the longest are cut; each had an equal small
+    share before. A batch names each command by its first line.
+  - The tools tell Claude Code to take their answers as they are
+    (`anthropic/maxResultSizeChars`).
+  - The note that an output is the same as last time starts at 4096 bytes, not
+    1024, and a command asked for once more after it gives its output.
+  - `LAJUSH_OUTPUT_CAP` and `--cap` say how much of a stream is shown whole,
+    and default to 30,000.
 - `sort` reads the key of each line once, not at each comparison, and sorts on
   up to eight processors, as GNU's does; `--parallel` says how many. For
   400,000 lines on four processors `sort -n` takes 93 ms, not 547 (GNU's: 155),
@@ -575,6 +594,9 @@ published version.
 
 ### Fixed
 
+- `lajush mcp` no longer refuses a call with "too many calls waiting for a
+  place" when a client sends as many as it takes right after a reply: the
+  call that had just ended still held its place for a moment.
 - The built-in `diff` and `cmp` answer as GNU diffutils 3.12 does; every CI run
   replays its recorded answers. Two files of 20,000 different lines took
   `diff` 5.7 GB of memory, which could end the shell: it is 9 MB now, for its

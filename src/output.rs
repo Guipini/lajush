@@ -1,19 +1,5 @@
-//! A command's output as the server keeps it for a reply.
-//!
-//! What a terminal would not show is left out first: escape sequences
-//! (colour, cursor moves, titles) and, on each line, everything before its
-//! last carriage return, which a progress display overwrites. A line's own
-//! `\r\n` stays.
-//!
-//! Up to the cap all of that is kept. Past it the first and the last whole
-//! lines that fit in half the cap each are kept, and a line naming the lines
-//! cut stands between them; one line longer than the cap is cut by bytes
-//! instead. All the raw bytes then go to a file the line names, so the agent
-//! can read exactly the part it needs, in this session or a later one: the
-//! file survives the server ending (#54) until a later [`sweep`] removes it
-//! as older than a day or past the total cap, oldest first. Retention is
-//! best-effort, not a promise the file is there for a day. Bytes are decoded
-//! only at the end, so a character split across chunks is never broken.
+//! A command's output as the server keeps it for a reply: cleaned of what a terminal would not show (escape sequences, text that a carriage return overwrites), and held to the [`Room`] a reply has for it.
+//! What a longer output shows, and what becomes of the file that then holds all of it (#54), is in `docs/mcp.md` ("What a reply shows"). Bytes are decoded only at the end, so a character split across chunks is never broken.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -24,6 +10,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use memchr::{memchr, memchr2, memrchr};
+
+use crate::fold::{Fold, Folder};
 
 /// Where cut output is kept whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2232,13 +2220,50 @@ fn dotted_name(value: &[u8]) -> bool {
     true
 }
 
-/// One output stream, cleaned and capped at a fixed number of bytes.
+/// How much of one output stream a reply shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Room {
+    /// Most bytes of a stream shown whole.
+    pub whole: usize,
+    /// Most bytes shown of a longer one: its first and its last lines.
+    pub cut: usize,
+    /// Most bytes the command that a cut names prints: a reply to it is shown whole.
+    pub part: usize,
+    /// Whether runs of routine lines are folded ([`crate::fold`]).
+    pub fold: bool,
+}
+
+/// Most bytes a reply shows of a stream too long to be shown whole.
+pub const CUT: usize = 8000;
+
+/// Most bytes of a stream shown just as it is; past it, runs of routine lines are folded ([`crate::fold`]).
+const PLAIN: usize = 4096;
+
+/// The share of a reply left free in the part of a cut that the marker's command prints, so that it comes back whole.
+const SPARE: usize = 50;
+
+impl Room {
+    /// @param whole: most bytes of a stream shown whole.
+    pub fn new(whole: usize) -> Self {
+        let whole = whole.max(1);
+        Self { whole, cut: whole.min(CUT), part: whole - whole / SPARE, fold: true }
+    }
+}
+
+/// One output stream, cleaned and held to the room a reply has for it.
 pub struct Capped {
-    head: Vec<u8>,
-    tail: VecDeque<u8>,
-    head_cap: usize,
-    tail_cap: usize,
-    /// Bytes after cleaning, kept or not.
+    room: Room,
+    /// The stream as it came, while it is short enough to be shown just so.
+    plain: Vec<u8>,
+    /// What a reply shows, routine runs folded; of a cut stream, its start.
+    shown: Vec<u8>,
+    /// The lines of `shown` that stand for others.
+    folds: Vec<Fold>,
+    /// Folds what comes, until the stream is cut.
+    folder: Option<Folder>,
+    /// What stands after `shown` in a cut stream, once it is one.
+    cut: Option<Cut>,
+    /// Bytes after cleaning, shown or not.
     total: u64,
     /// Line ends after cleaning.
     newlines: u64,
@@ -2246,9 +2271,22 @@ pub struct Capped {
     clean: Cleaner,
     redact: Option<Redactor>,
     raw: Raw,
-    /// The summary of a cut output, started once the output outgrows what a
-    /// reply keeps (when there is a file to name).
+    /// The summary of a cut output, started once the output outgrows what is shown plainly (when there is a file to name).
     summary: Option<Summary>,
+}
+
+/// The end of a stream too long to be shown whole.
+struct Cut {
+    /// Its last bytes.
+    tail: VecDeque<u8>,
+    /// How many of the stream's lines stand before the end of the whole lines in `shown`.
+    before: u64,
+    /// The last line of the first part cut that fits a reply.
+    next: u64,
+    /// The lines that stand for others in the tail: how many bytes of the text shown came after each, and how many lines it stands for.
+    folds: Vec<(u64, u64)>,
+    /// Bytes that came since the cut began.
+    since: u64,
 }
 
 /// The raw bytes, for the file a cut names.
@@ -2264,14 +2302,15 @@ enum Raw {
 }
 
 impl Capped {
-    /// @param cap: most bytes kept.
-    pub fn new(cap: usize) -> Self {
-        let head_cap = cap.max(1).div_ceil(2);
+    /// @param room: how much of the stream is shown.
+    pub fn new(room: Room) -> Self {
         Self {
-            head: Vec::new(),
-            tail: VecDeque::new(),
-            head_cap,
-            tail_cap: cap.max(1) - head_cap,
+            room,
+            plain: Vec::new(),
+            shown: Vec::new(),
+            folds: Vec::new(),
+            folder: None,
+            cut: None,
             total: 0,
             newlines: 0,
             last: None,
@@ -2282,10 +2321,9 @@ impl Capped {
         }
     }
 
-    /// Keeps at most `cap` bytes, and all the raw bytes in a file under
-    /// `files` once some are cut.
-    pub fn with_files(cap: usize, files: &OutputFiles) -> Self {
-        Self { raw: Raw::Held(Vec::new(), files.clone()), ..Self::new(cap) }
+    /// Keeps all the raw bytes in a file once some are cut or folded. @param room: how much of the stream is shown. @param files: where the file goes.
+    pub fn with_files(room: Room, files: &OutputFiles) -> Self {
+        Self { raw: Raw::Held(Vec::new(), files.clone()), ..Self::new(room) }
     }
 
     /// @param redact: whether secret-shaped output is redacted (the default).
@@ -2318,7 +2356,7 @@ impl Capped {
 
     /// @param bytes: bytes for the kept file, raw or redacted as configured.
     fn raw_push(&mut self, bytes: &[u8]) {
-        let over = self.total > (self.head_cap + self.tail_cap) as u64;
+        let over = self.cut.is_some();
         match &mut self.raw {
             Raw::Held(held, _) => {
                 held.extend_from_slice(bytes);
@@ -2363,38 +2401,80 @@ impl Capped {
     }
 
     /// Adds cleaned bytes. @param bytes: the bytes.
-    fn keep(&mut self, mut bytes: &[u8]) {
+    fn keep(&mut self, bytes: &[u8]) {
         if bytes.is_empty() {
             return;
-        }
-        let over = self.total + bytes.len() as u64 > (self.head_cap + self.tail_cap) as u64;
-        if over && self.summary.is_none() && !matches!(self.raw, Raw::Off) {
-            // Nothing is cut yet: the head and the tail hold all of it so far.
-            let mut summary = Summary::new();
-            summary.feed(&self.head);
-            let (front, back) = self.tail.as_slices();
-            summary.feed(front);
-            summary.feed(back);
-            self.summary = Some(summary);
-        }
-        if let Some(summary) = &mut self.summary {
-            summary.feed(bytes);
         }
         self.total += bytes.len() as u64;
         self.newlines += memchr::memchr_iter(b'\n', bytes).count() as u64;
         self.last = bytes.last().copied();
-        let room = self.head_cap - self.head.len();
-        let (to_head, rest) = bytes.split_at(room.min(bytes.len()));
-        self.head.extend_from_slice(to_head);
-        bytes = rest;
-        if bytes.len() >= self.tail_cap {
-            self.tail.clear();
-            self.tail.extend(&bytes[bytes.len() - self.tail_cap..]);
-            return;
+        if self.folder.is_none() && self.cut.is_none() {
+            if self.plain.len() + bytes.len() <= self.room.whole.min(PLAIN) {
+                self.plain.extend_from_slice(bytes);
+                return;
+            }
+            let plain = std::mem::take(&mut self.plain);
+            self.folder = Some(Folder::new(self.room.fold));
+            if !matches!(self.raw, Raw::Off) {
+                self.summary = Some(Summary::new());
+            }
+            self.show(&plain);
         }
-        let over = (self.tail.len() + bytes.len()).saturating_sub(self.tail_cap);
-        self.tail.drain(..over);
-        self.tail.extend(bytes);
+        self.show(bytes);
+    }
+
+    /// @param bytes: the next cleaned bytes of a stream too long to be shown plainly.
+    fn show(&mut self, bytes: &[u8]) {
+        if let Some(summary) = &mut self.summary {
+            summary.feed(bytes);
+        }
+        for piece in bytes.chunks(LINE_HOLD) {
+            if let Some(folder) = &mut self.folder {
+                folder.feed(piece, &mut self.shown, &mut self.folds);
+                if self.shown.len() > self.room.whole {
+                    self.begin_cut();
+                }
+            } else {
+                self.keep_tail(piece);
+            }
+        }
+    }
+
+    /// @param bytes: bytes that come after the start of a cut stream.
+    fn keep_tail(&mut self, bytes: &[u8]) {
+        let most = self.room.cut - self.room.cut.div_ceil(2);
+        let Some(cut) = &mut self.cut else { return };
+        cut.since += bytes.len() as u64;
+        let kept = &bytes[bytes.len().saturating_sub(most)..];
+        cut.tail.drain(..(cut.tail.len() + kept.len()).saturating_sub(most).min(cut.tail.len()));
+        cut.tail.extend(kept);
+    }
+
+    /// How many of the stream's lines end in the first `end` bytes of what is shown. @param end: where to stop.
+    fn lines_to(&self, end: usize) -> u64 {
+        let ends = memchr::memchr_iter(b'\n', &self.shown[..end]).count() as u64;
+        let folded: u64 = self.folds.iter().filter(|(at, _)| *at <= end).map(|(_, lines)| lines - 1).sum();
+        ends + folded
+    }
+
+    /// Cuts the stream: what is shown keeps its first bytes, and the last of what came so far start the tail.
+    fn begin_cut(&mut self) {
+        if let Some(mut folder) = self.folder.take() {
+            folder.end(&mut self.shown, &mut self.folds);
+        }
+        let half = self.room.cut.div_ceil(2);
+        // @param text: where to look for the end of the last whole line.
+        let whole_lines = |text: &[u8]| memrchr(b'\n', text).map_or(0, |i| i + 1);
+        let before = self.lines_to(whole_lines(&self.shown[..half]));
+        let next = self.lines_to(whole_lines(&self.shown[..self.room.part.max(half).min(self.shown.len())]));
+        let rest = self.shown.split_off(half);
+        let end = half + rest.len();
+        let folds = self.folds.iter().filter(|(at, _)| *at > half).map(|&(at, lines)| ((end - at) as u64, lines)).collect();
+        self.cut = Some(Cut { tail: VecDeque::new(), before, next, folds, since: 0 });
+        self.keep_tail(&rest);
+        if let Some(cut) = &mut self.cut {
+            cut.since = 0;
+        }
     }
 
     /// Bytes after cleaning so far, cut or not, counting a line still held
@@ -2407,20 +2487,19 @@ impl Capped {
         self.total + self.clean.line.len() as u64 + pending as u64
     }
 
-    /// Cleaned bytes held now; never more than the cap.
+    /// Cleaned bytes held now; never more than the room for a whole stream.
     pub fn held(&self) -> usize {
-        self.head.len() + self.tail.len()
+        self.plain.len() + self.shown.len() + self.cut.as_ref().map_or(0, |cut| cut.tail.len())
     }
 
-    /// The kept output as text. Invalid UTF-8 becomes U+FFFD. When bytes were
-    /// cut, a line naming them, and the file holding them all, stands where
-    /// they were.
+    /// What a reply shows, as text. Invalid UTF-8 becomes U+FFFD. Where lines
+    /// were cut, a line names them and the command that prints them.
     pub fn finish(self) -> String {
         self.finish_kept().0
     }
 
     /// [`Capped::finish`], and the file holding the raw output when some was
-    /// cut and the file could be made.
+    /// cut or folded and the file could be made.
     pub fn finish_kept(mut self) -> (String, Option<KeptFile>) {
         let mut clean = std::mem::take(&mut self.clean);
         if let Some(mut redact) = self.redact.take() {
@@ -2436,56 +2515,126 @@ impl Capped {
             let cleaned = clean.end();
             self.keep(&cleaned);
         }
-        let dropped = self.total - self.held() as u64;
-        if dropped > 0 {
+        if let Some(folder) = &mut self.folder {
+            folder.end(&mut self.shown, &mut self.folds);
+            if self.shown.len() > self.room.whole {
+                self.begin_cut();
+            }
+        }
+        if self.cut.is_some() || !self.folds.is_empty() {
             self.start_file();
         }
-        let Self { mut head, tail, total, newlines, last, raw, summary, .. } = self;
-        let mut tail = Vec::from(tail);
-        if dropped == 0 {
+        let raw = std::mem::replace(&mut self.raw, Raw::Off);
+        if self.cut.is_none() && self.folds.is_empty() {
             if let Raw::File { path, .. } = raw {
                 forget(&path);
             }
-            head.append(&mut tail);
-            return (String::from_utf8_lossy(&head).into_owned(), None);
+            self.plain.append(&mut self.shown);
+            return (String::from_utf8_lossy(&self.plain).into_owned(), None);
         }
         let mut kept = None;
         let raw = match raw {
             Raw::File { mut file, path, written, total, .. } => {
                 let _ = file.flush();
                 let text = slashed(&path);
-                kept = Some(KeptFile { path, whole: written == total });
+                kept = Some(KeptFile { path, whole: written == total, cut: self.cut.is_some() });
                 Ok((text, written, total))
             }
             Raw::Failed(e) => Err(e),
             Raw::Off | Raw::Held(..) => Err(String::new()),
         };
-        // Whole lines: the head up to its last line end, the tail from its first.
-        let head_lines = head.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
-        let tail_from = tail.iter().position(|&b| b == b'\n').map_or(tail.len(), |i| i + 1);
-        let unended = u64::from(last != Some(b'\n'));
-        if head_lines > 0 || tail_from < tail.len() {
-            head.truncate(head_lines);
-            let tail = &tail[tail_from..];
-            let lines = newlines + unended;
-            let kept_after = tail.iter().filter(|&&b| b == b'\n').count() as u64 + if tail.is_empty() { 0 } else { unended };
-            let first = head.iter().filter(|&&b| b == b'\n').count() as u64 + 1;
-            let end = lines - kept_after;
-            let read = |path: &str| format!("sed -n '{first},{end}p' \"{path}\"");
-            let marker = marker(&format!("lines {first}-{end} of {lines}"), &raw, read);
-            let summary = kept.as_ref().and(summary).map(|s| s.render(Some((first, end)))).unwrap_or_default();
-            return (format!("{}{marker}\n{summary}{}", String::from_utf8_lossy(&head), String::from_utf8_lossy(tail)), kept);
+        let text = match self.cut.take() {
+            Some(cut) => self.cut_text(cut, &raw, kept.is_some()),
+            None => {
+                if let (Some(&(end, _)), Ok((path, written, total))) = (self.folds.first(), &raw) {
+                    let at = end - " ...]\n".len();
+                    let held = if written == total { "all output in".to_owned() } else { format!("the first {written} bytes are in") };
+                    self.shown.splice(at..at, format!("; {held} \"{path}\"").into_bytes());
+                }
+                String::from_utf8_lossy(&self.shown).into_owned()
+            }
+        };
+        (text, kept)
+    }
+
+    /// The reply's text for a cut stream: its first and last lines, and between them what was cut and how to read it. A line too long for its end of the text shows as much as fits, with `…`.
+    /// @param cut: the end of the stream. @param raw: the file holding all of it, or why there is none. @param sums: whether to sum up what was cut.
+    fn cut_text(mut self, cut: Cut, raw: &Result<(String, u64, u64), String>, sums: bool) -> String {
+        let summary = self.summary.take().filter(|_| sums);
+        let Cut { tail, before, next, folds, since } = cut;
+        let tail = Vec::from(tail);
+        let mut head = std::mem::take(&mut self.shown);
+        let head_lines = memrchr(b'\n', &head).map_or(0, |i| i + 1);
+        let tail_from = memchr(b'\n', &tail).map_or(tail.len(), |i| i + 1);
+        let unended = u64::from(self.last != Some(b'\n'));
+        if head_lines == 0 && tail_from == tail.len() {
+            let head_cut = incomplete_end(&head);
+            head.truncate(head.len() - head_cut);
+            let tail_cut = tail.iter().take(3).take_while(|&&b| is_continuation(b)).count();
+            let tail = &tail[tail_cut..];
+            let first = head.len() as u64 + 1;
+            let end = self.total - tail.len() as u64;
+            let part = (end + 1 - first).min(self.room.part as u64);
+            let last = first + part - 1;
+            let marker = marker(&format!("bytes {first}-{end} of {} cut", self.total), raw, |path| {
+                let next = if last < end { format!(", {first}-{last} next") } else { String::new() };
+                format!("{next}: tail -c +{first} \"{path}\" | head -c {part}")
+            });
+            let summary = summary.map(|s| s.render(None)).unwrap_or_default();
+            return format!("{}\n{marker}\n{summary}{}", String::from_utf8_lossy(&head), String::from_utf8_lossy(tail));
         }
-        let head_cut = incomplete_end(&head);
-        head.truncate(head.len() - head_cut);
-        let tail_cut = tail.iter().take(3).take_while(|&&b| is_continuation(b)).count();
-        let tail = &tail[tail_cut..];
-        let first = head.len() as u64 + 1;
-        let end = total - tail.len() as u64;
-        let read = |path: &str| format!("head -c {end} \"{path}\" | tail -c +{first}");
-        let marker = marker(&format!("bytes {first}-{end} of {total}"), &raw, read);
-        let summary = kept.as_ref().and(summary).map(|s| s.render(None)).unwrap_or_default();
-        (format!("{}\n{marker}\n{summary}{}", String::from_utf8_lossy(&head), String::from_utf8_lossy(tail)), kept)
+        if head_lines == 0 {
+            head.truncate(head.len() - incomplete_end(&head));
+            head.extend_from_slice("…\n".as_bytes());
+        } else {
+            head.truncate(head_lines);
+        }
+        let (dots, tail) = if tail_from == tail.len() {
+            let tail_cut = tail.iter().take(3).take_while(|&&b| is_continuation(b)).count();
+            ("…", &tail[tail_cut..])
+        } else {
+            ("", &tail[tail_from..])
+        };
+        let lines = self.newlines + unended;
+        let folded: u64 = folds.iter().filter(|(after, _)| after + since < tail.len() as u64).map(|(_, lines)| lines - 1).sum();
+        let ends = memchr::memchr_iter(b'\n', tail).count() as u64;
+        let whole_after = if dots.is_empty() { ends + if tail.is_empty() { 0 } else { unended } + folded } else { 0 };
+        let (first, end) = (before + 1, lines - whole_after);
+        let last = next.clamp(first, end);
+        let marker = marker(&format!("lines {first}-{end} of {lines} cut"), raw, |path| {
+            let next = if last < end { format!(", {first}-{last} next") } else { String::new() };
+            format!("{next}: sed -n '{first},{last}p' \"{path}\"")
+        });
+        let summary = summary.map(|s| s.render(Some((first, end)))).unwrap_or_default();
+        format!("{}{marker}\n{summary}{dots}{}", String::from_utf8_lossy(&head), String::from_utf8_lossy(tail))
+    }
+}
+
+/// Shows streams that do not fit one reply together cut, the longest first, until they do. One whose routine lines are folded is cut anew from its file.
+/// @param streams: each stream's text and the file holding all of it. @param most: most bytes for all of them. @param room: how much of one stream is shown. @param files: where cut output is kept.
+pub fn fit(streams: &mut [(&mut String, &mut Option<KeptFile>)], most: usize, room: Room, files: &OutputFiles) {
+    let mut sum: usize = streams.iter().map(|(text, _)| text.len()).sum();
+    streams.sort_by_key(|(text, _)| std::cmp::Reverse(text.len()));
+    for (text, file) in streams {
+        if sum <= most || text.len() <= room.cut {
+            return;
+        }
+        let mut stream = Capped::with_files(Room { whole: room.cut, ..room }, files).redacting(false);
+        match file {
+            None => stream.push(text.as_bytes()),
+            Some(kept) if kept.cut || !kept.whole => continue,
+            Some(kept) => {
+                let Ok(all) = std::fs::read(&kept.path) else { continue };
+                stream.push(&all);
+            }
+        }
+        sum -= text.len();
+        let (short, kept) = stream.finish_kept();
+        if let Some(old) = std::mem::replace(*file, kept) {
+            forget(&old.path);
+        }
+        **text = short;
+        sum += text.len();
     }
 }
 
@@ -2729,11 +2878,14 @@ fn level_at(line: &[u8], i: usize, level: &[u8]) -> bool {
 }
 
 /// Whether a line reports an error (`Some(true)`) or a warning (`Some(false)`), as compilers, test runners, tools and logs print them.
-/// A line holding both is an error. @param line: the line.
-fn issue(line: &[u8]) -> Option<bool> {
+/// A line holding both is an error; a name such as `error::Kind` is neither. @param line: the line.
+pub(crate) fn issue(line: &[u8]) -> Option<bool> {
     // @param i: where to look. @param words: what may stand there, in either case.
     let any = |i: usize, words: [&[u8]; 2]| {
-        words.iter().any(|word| line[i..].get(..word.len()).is_some_and(|here| here.eq_ignore_ascii_case(word)))
+        words.iter().any(|word| {
+            let is_path = word.ends_with(b":") && line.get(i + word.len()) == Some(&b':');
+            !is_path && line[i..].get(..word.len()).is_some_and(|here| here.eq_ignore_ascii_case(word))
+        })
     };
     let mut warns = false;
     for (i, b) in line.iter().enumerate() {
@@ -2756,6 +2908,8 @@ pub struct KeptFile {
     pub path: PathBuf,
     /// The file holds every byte: it did not reach its cap.
     pub whole: bool,
+    /// The reply left lines out that no other line stands for.
+    pub cut: bool,
 }
 
 /// `path` with forward slashes, as a reply names it.
@@ -2776,14 +2930,14 @@ pub fn keep_text(files: &OutputFiles, text: &str) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-/// The line standing for a cut: what was cut, and the command that prints
-/// that part from the file holding all of it.
+/// The line standing for a cut: what was cut, and the command that prints it, or as much of it as a reply holds, from the file holding all of the stream.
+/// @param cut: what was cut. @param raw: the file, or why there is none. @param read: the rest of the line, for a file by this name.
 fn marker(cut: &str, raw: &Result<(String, u64, u64), String>, read: impl Fn(&str) -> String) -> String {
     match raw {
-        Ok((path, written, total)) if written < total => format!("[... {cut} cut; the first {written} bytes are in \"{path}\" ...]"),
-        Ok((path, ..)) => format!("[... {cut} cut: {} ...]", read(path)),
-        Err(e) if e.is_empty() => format!("[... {cut} cut ...]"),
-        Err(e) => format!("[... {cut} cut; the whole output could not be kept: {e} ...]"),
+        Ok((path, written, total)) if written < total => format!("[... {cut}; the first {written} bytes are in \"{path}\" ...]"),
+        Ok((path, ..)) => format!("[... {cut}{} ...]", read(path)),
+        Err(e) if e.is_empty() => format!("[... {cut} ...]"),
+        Err(e) => format!("[... {cut}; the whole output could not be kept: {e} ...]"),
     }
 }
 
@@ -2928,8 +3082,9 @@ fn incomplete_end(b: &[u8]) -> usize {
 mod tests {
     use super::*;
 
+    /// @param cap: most bytes shown whole. @param pieces: the stream.
     fn feed(cap: usize, pieces: &[&[u8]]) -> Capped {
-        let mut c = Capped::new(cap);
+        let mut c = Capped::new(Room::new(cap));
         for p in pieces {
             c.push(p);
         }
@@ -2990,7 +3145,7 @@ mod tests {
     #[test]
     fn memory_stays_bounded_for_huge_output() {
         let chunk = vec![b'x'; 65_527];
-        let mut c = Capped::new(32 * 1024);
+        let mut c = Capped::new(Room::new(32 * 1024));
         for _ in 0..1600 {
             c.push(&chunk);
             assert!(c.held() <= 32 * 1024);
@@ -3027,6 +3182,129 @@ mod tests {
         OutputFiles { dir, file_cap: 1 << 30, total_cap: 1 << 30 }
     }
 
+    /// Lines of a text, counted from 1. @param text: the text. @param first: the first line. @param last: the last line.
+    fn lines(text: &str, first: usize, last: usize) -> String {
+        text.split_inclusive('\n').skip(first - 1).take(last + 1 - first).collect()
+    }
+
+    /// The numbers in a cut's marker: the first and last line cut, all the lines, and the lines its command prints. @param out: the text shown.
+    fn cut_range(out: &str) -> [usize; 5] {
+        let marker = out.lines().find(|l| l.starts_with("[... lines ")).unwrap();
+        let command = marker.split_once("sed -n '").unwrap().1.split_once("p'").unwrap().0;
+        // @param text: where to look for numbers.
+        let numbers = |text: &str| text.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect::<Vec<usize>>();
+        let (all, asked) = (numbers(&marker[..marker.find(" cut").unwrap()]), numbers(command));
+        [all[0], all[1], all[2], asked[0], asked[1]]
+    }
+
+    #[test]
+    fn a_stream_that_fits_is_whole_and_a_longer_one_is_cut_short() {
+        let files = files_in("whole");
+        // @param bytes: how long the text is.
+        let text = |bytes: usize| (0..bytes / 10).map(|i| format!("line {i:04}\n")).collect::<String>();
+        // @param text: the stream.
+        let show = |text: &str| {
+            let mut c = Capped::with_files(Room::new(30_000), &files);
+            c.push(text.as_bytes());
+            c.finish_kept()
+        };
+        for bytes in [10, 4090, 4100, 29_990, 30_000] {
+            assert_eq!(show(&text(bytes)), (text(bytes), None), "{bytes} bytes");
+        }
+        let long = text(99_990);
+        let (out, kept) = show(&long);
+        assert!(kept.is_some_and(|k| k.whole && k.cut) && (7000..=CUT + 300).contains(&out.len()), "{}", out.len());
+        let [first, end, all, from, to] = cut_range(&out);
+        assert_eq!((all, from), (9999, first));
+        let next = lines(&long, from, to);
+        assert!((25_000..30_000).contains(&next.len()) && show(&next) == (next.clone(), None), "{} bytes", next.len());
+        assert_eq!(out.split_once("[... ").unwrap().0, lines(&long, 1, first - 1));
+        assert!(out.ends_with(&lines(&long, end + 1, all)));
+        let [first, end, _, from, to] = cut_range(&show(&text(31_000)).0);
+        assert_eq!((first, end), (from, to));
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn routine_lines_are_counted_and_the_file_holding_them_named_once() {
+        let files = files_in("folded");
+        // @param from: the first test's number.
+        let steps = |from: usize| (from..from + 400).map(|i| format!("test a::t{i} ... ok\n")).collect::<String>();
+        let text = format!("{}test a::bad ... FAILED\n{}\ntest result: FAILED\n", steps(0), steps(400));
+        let mut c = Capped::with_files(Room::new(30_000), &files);
+        c.push(text.as_bytes());
+        let (out, kept) = c.finish_kept();
+        let kept = kept.unwrap();
+        let path = slashed(&kept.path);
+        let want = format!(
+            "test a::t0 ... ok\n[... 399 more lines like it; all output in \"{path}\" ...]\ntest a::bad ... FAILED\n\
+             test a::t400 ... ok\n[... 399 more lines like it ...]\n\ntest result: FAILED\n"
+        );
+        assert_eq!((out, kept.whole, kept.cut), (want, true, false));
+        assert_eq!(std::fs::read_to_string(&kept.path).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_cut_counts_the_lines_that_folds_stand_for() {
+        let files = files_in("folded_cut");
+        let steps: String = (0..100).map(|i| format!("test a::t{i} ... ok\n")).collect();
+        // @param from: the first number. @param n: how many lines.
+        let other = |from: usize, n: usize| (from..from + n).map(|i| format!("something else, number {i}\n")).collect::<String>();
+        for (middle, after) in [(1000, 60), (900, 20), (3000, 60), (40, 2000)] {
+            let text = format!("{steps}{}{steps}{}", other(0, middle), other(middle, after));
+            for size in [997, text.len()] {
+                let mut c = Capped::with_files(Room::new(20_000), &files);
+                text.as_bytes().chunks(size).for_each(|piece| c.push(piece));
+                let (out, kept) = c.finish_kept();
+                assert!(kept.is_some_and(|k| k.whole && k.cut));
+                let [first, end, all, from, to] = cut_range(&out);
+                assert_eq!((all, from), (text.lines().count(), first), "{middle} {after} {size}");
+                let head = out.split_once("[... lines ").unwrap().0;
+                assert!(lines(&text, 1, first - 1).ends_with(head.rsplit_once(" ...]\n").unwrap().1), "{middle} {after} {size}: {out}");
+                let tail = out.split_once(" ...]\n").unwrap().1.rsplit_once(" ...]\n").unwrap().1;
+                assert!(lines(&text, end + 1, all).ends_with(tail) && to <= end && to > from, "{middle} {after} {size}: {out}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn a_line_too_long_for_a_cut_shows_how_it_starts() {
+        let files = files_in("long_line");
+        let mut c = Capped::with_files(Room::new(100), &files);
+        let text = format!("start{}\nsecond\nthird\n", "é".repeat(300));
+        c.push(text.as_bytes());
+        let out = c.finish();
+        assert!(out.starts_with("startéé") && out.contains("é…\n[... lines 1-1 of 3 cut: sed -n '1,1p'"), "{out}");
+        assert!(out.ends_with("]\nsecond\nthird\n"), "{out}");
+        let mut c = Capped::with_files(Room::new(100), &files);
+        c.push(format!("first\nsecond\n{}end", "é".repeat(300)).as_bytes());
+        let out = c.finish();
+        assert!(out.starts_with("first\nsecond\n[... lines 3-3 of 3 cut: ") && out.contains("]\n…éé") && out.ends_with("ééend"), "{out}");
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
+    #[test]
+    fn streams_that_do_not_fit_together_are_cut_the_longest_first() {
+        let files = files_in("fit");
+        // @param bytes: how long the text is.
+        let text = |bytes: usize| (0..bytes / 10).map(|i| format!("line {i:04}\n")).collect::<String>();
+        let mut texts = [text(9000), text(28_000), text(500), text(20_000)];
+        let mut kept = [None, None, None, None];
+        let before = texts.clone();
+        let mut streams: Vec<_> = texts.iter_mut().zip(kept.iter_mut()).collect();
+        fit(&mut streams, 48_000, Room::new(30_000), &files);
+        assert_eq!([&texts[0], &texts[2], &texts[3]], [&before[0], &before[2], &before[3]]);
+        assert!(texts[1].len() < CUT + 300 && kept[1].as_ref().is_some_and(|k| k.whole && k.cut));
+        let [first, end, all, from, to] = cut_range(&texts[1]);
+        assert_eq!((all, first, end), (2800, from, to));
+        let mut streams: Vec<_> = texts.iter_mut().zip(kept.iter_mut()).collect();
+        fit(&mut streams, 1000, Room::new(30_000), &files);
+        assert!(texts.iter().all(|t| t.len() < CUT + 300) && texts[2] == before[2]);
+        let _ = std::fs::remove_dir_all(&files.dir);
+    }
+
     /// The `[summary: …]` and `[line N: …]` lines after a cut's marker.
     fn summary(out: &str) -> Vec<&str> {
         out.lines().filter(|l| l.starts_with("[summary: ") || l.starts_with("[line ")).collect()
@@ -3035,7 +3313,7 @@ mod tests {
     #[test]
     fn a_cut_search_output_is_summarised_by_file() {
         let files = files_in("summary_search");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for (file, n) in [("src/a.rs", 40), ("src/b.rs", 12), ("lib/c.go", 3)] {
             for i in 0..n {
@@ -3053,7 +3331,7 @@ mod tests {
         // One file named by most lines is enough: a single-file grep or
         // compiler run is the common case, and the cut lines do name a file.
         let files = files_in("summary_one_file");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             text.push_str(&format!("src/a.rs:{i}:    let x = {i};\n"));
@@ -3067,7 +3345,7 @@ mod tests {
     #[test]
     fn a_single_long_file_line_is_summarised_in_the_singular() {
         let files = files_in("summary_one_line");
-        let mut c = Capped::with_files(10, &files);
+        let mut c = Capped::with_files(Room::new(10), &files);
         c.push(b"src/a.rs:1: a very long line that is cut\n");
         let out = c.finish();
         assert_eq!(summary(&out), ["[summary: 1 line name 1 file: src/a.rs (1)]"], "{out}");
@@ -3079,7 +3357,7 @@ mod tests {
         // The half-of-all-lines guard stays: a few file-looking lines among
         // other output are not a file summary.
         let files = files_in("summary_minority");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             if i % 3 == 0 {
@@ -3099,10 +3377,10 @@ mod tests {
     #[test]
     fn a_cut_log_naming_an_ip_address_has_no_file_summary() {
         let files = files_in("summary_ip");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
-        for _ in 1..=300 {
-            text.push_str("192.168.1.1:8080: GET /index\n");
+        for i in 1..=300 {
+            text.push_str(&format!("192.168.1.1:8080: GET /index{i}\n"));
         }
         c.push(text.as_bytes());
         let out = c.finish();
@@ -3113,10 +3391,10 @@ mod tests {
     #[test]
     fn a_cut_log_naming_a_second_ip_address_has_no_file_summary() {
         let files = files_in("summary_ip2");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
-        for _ in 1..=300 {
-            text.push_str("10.0.0.5:9000: connected\n");
+        for i in 1..=300 {
+            text.push_str(&format!("10.0.0.5:9000: {i} connected\n"));
         }
         c.push(text.as_bytes());
         let out = c.finish();
@@ -3127,10 +3405,10 @@ mod tests {
     #[test]
     fn a_cut_log_naming_a_dotted_date_has_no_file_summary() {
         let files = files_in("summary_dotted_date");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
-        for _ in 1..=300 {
-            text.push_str("2026.12.13: rotation done\n");
+        for i in 1..=300 {
+            text.push_str(&format!("2026.12.13: rotation {i} done\n"));
         }
         c.push(text.as_bytes());
         let out = c.finish();
@@ -3141,10 +3419,10 @@ mod tests {
     #[test]
     fn a_cut_log_naming_a_version_has_no_file_summary() {
         let files = files_in("summary_version");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
-        for _ in 1..=300 {
-            text.push_str("1.2.3: release notes\n");
+        for i in 1..=300 {
+            text.push_str(&format!("1.2.3: release note {i}\n"));
         }
         c.push(text.as_bytes());
         let out = c.finish();
@@ -3158,7 +3436,7 @@ mod tests {
         // slash (`main.rs:12:`) is still a file summary, as the one-file
         // fix promises.
         let files = files_in("summary_bare_filename");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             text.push_str(&format!("main.rs:{i}:    let x = {i};\n"));
@@ -3172,14 +3450,14 @@ mod tests {
     #[test]
     fn a_cut_output_names_its_error_and_warning_lines() {
         let files = files_in("summary_errors");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             match i {
                 120 => text.push_str("error[E0308]: mismatched types\n"),
                 130 => text.push_str("warning: unused variable: `x`\n"),
                 200 => text.push_str("test parse::tests::bad ... FAILED\n"),
-                _ => text.push_str(&format!("   Compiling crate{i} v0.1.0\n")),
+                _ => text.push_str(&format!("checked crate{i} for error::Kind\n")),
             }
         }
         c.push(text.as_bytes());
@@ -3202,8 +3480,8 @@ mod tests {
         let files = OutputFiles { total_cap: 5000, ..files_in("total_cap") };
         let mut paths = Vec::new();
         for _ in 0..4 {
-            let mut c = Capped::with_files(100, &files);
-            c.push("x\n".repeat(1000).as_bytes());
+            let mut c = Capped::with_files(Room::new(100), &files);
+            c.push("x\ny\n".repeat(500).as_bytes());
             paths.push(c.finish_kept().1.unwrap().path);
         }
         let left: Vec<bool> = paths.iter().map(|p| p.exists()).collect();
@@ -3214,7 +3492,7 @@ mod tests {
     #[test]
     fn a_summary_quotes_errors_first_and_only_from_the_part_cut() {
         let files = files_in("summary_cut_part");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text: String = (1..=3).map(|i| format!("warning: w{i}\n")).collect();
         for i in 4..=300 {
             match i {
@@ -3243,7 +3521,7 @@ mod tests {
     #[test]
     fn a_summary_quotes_cleaned_lines() {
         let files = files_in("summary_clean");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             match i {
@@ -3262,7 +3540,7 @@ mod tests {
     #[test]
     fn a_summary_reads_only_the_start_of_a_huge_output() {
         let files = files_in("summary_huge");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         // 14-byte lines: the first 4 MiB end mid-line, which is left out.
         c.push("src/a.rs:1: x\nsrc/b.rs:2: y\n".repeat(200_000).as_bytes());
         let out = c.finish();
@@ -3286,7 +3564,7 @@ mod tests {
         for n in taken + 1..=taken + 512 {
             let _ = std::fs::write(files.dir.join(format!("lajush-output-{}-{n}.txt", std::process::id())), b"stale\n");
         }
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             if i == 150 {
@@ -3307,7 +3585,7 @@ mod tests {
     #[test]
     fn a_cut_log_of_uppercase_errors_quotes_a_middle_one() {
         let files = files_in("summary_uppercase");
-        let mut c = Capped::with_files(4096, &files);
+        let mut c = Capped::with_files(Room::new(4096), &files);
         let mut text = String::new();
         for i in 1..=5000 {
             if i % 25 == 0 {
@@ -3331,7 +3609,7 @@ mod tests {
     #[test]
     fn uppercase_level_tokens_stand_alone() {
         let files = files_in("summary_levels");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             match i {
@@ -3358,7 +3636,7 @@ mod tests {
     #[test]
     fn warnings_do_not_take_error_quote_slots() {
         let files = files_in("summary_error_slots");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         let mut text = String::new();
         for i in 1..=300 {
             match i {
@@ -3381,7 +3659,7 @@ mod tests {
     #[test]
     fn summary_quotes_cover_a_long_stream() {
         let files = files_in("summary_long");
-        let mut c = Capped::with_files(4096, &files);
+        let mut c = Capped::with_files(Room::new(4096), &files);
         let mut text = String::new();
         for i in 1..=20_000 {
             if i % 10 == 0 {
@@ -3433,8 +3711,8 @@ mod tests {
     fn a_kept_file_is_private() {
         use std::os::unix::fs::PermissionsExt;
         let files = files_in("private");
-        let mut c = Capped::with_files(100, &files);
-        c.push("x\n".repeat(1000).as_bytes());
+        let mut c = Capped::with_files(Room::new(100), &files);
+        c.push("x\ny\n".repeat(500).as_bytes());
         let path = c.finish_kept().1.unwrap().path;
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&files.dir);
@@ -3443,10 +3721,10 @@ mod tests {
     #[test]
     fn plain_or_uncut_output_has_no_summary() {
         let files = files_in("summary_none");
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         c.push((1..=500).map(|i| format!("{i}\n")).collect::<String>().as_bytes());
         assert!(summary(&c.finish()).is_empty());
-        let mut c = Capped::with_files(2000, &files);
+        let mut c = Capped::with_files(Room::new(2000), &files);
         c.push(b"src/a.rs:1:error: x\n");
         assert_eq!(c.finish(), "src/a.rs:1:error: x\n");
         let _ = std::fs::remove_dir_all(&files.dir);
@@ -3791,10 +4069,10 @@ mod tests {
     fn redaction_can_be_turned_off_for_exact_output() {
         let github = format!("ghp_{}", "A1".repeat(18));
         let text = format!("{github}\n");
-        let mut c = Capped::new(1000).redacting(false);
+        let mut c = Capped::new(Room::new(1000)).redacting(false);
         c.push(text.as_bytes());
         assert_eq!(c.finish(), text);
-        let mut c = Capped::new(1000);
+        let mut c = Capped::new(Room::new(1000));
         c.push(text.as_bytes());
         assert_eq!(c.finish(), "[redacted]\n");
     }
@@ -3811,7 +4089,7 @@ mod tests {
                 text.push_str(&format!("step {i}\n"));
             }
         }
-        let mut c = Capped::with_files(200, &files);
+        let mut c = Capped::with_files(Room::new(200), &files);
         c.push(text.as_bytes());
         let (out, kept) = c.finish_kept();
         assert!(!out.contains(&github), "{out}");
@@ -3861,7 +4139,7 @@ mod tests {
 
     #[test]
     fn overwritten_text_does_not_count_against_the_cap() {
-        let mut c = Capped::new(100);
+        let mut c = Capped::new(Room::new(100));
         for i in 0..10_000 {
             c.push(format!("\rprogress {i}").as_bytes());
         }

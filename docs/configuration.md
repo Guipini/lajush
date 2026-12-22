@@ -13,7 +13,8 @@ placed in command lines, repository files or logs.
 
 | Variable | Purpose |
 |---|---|
-| `LAJUSH_OUTPUT_CAP` | Default output cap in bytes for each stream; default 4096. |
+| `LAJUSH_OUTPUT_CAP` | Most bytes of an output stream shown whole; default 30000 (4096 in v0.0.10). Of a longer stream at most 8000 bytes are shown: its first and last lines, a summary, and the command that prints the next part. One MCP or `run_batch` reply holds at most 48000 bytes of output, or 1.6 times this if that is more; its longest streams are cut first. See [MCP server](mcp.md#what-a-reply-shows). |
+| `LAJUSH_FOLD` | Set to `off` to show runs of routine lines (tests that passed, crates compiled, the same line again) in full. By default, in a stream past 4096 bytes, the first line of such a run stays and the others are counted. Unreleased. |
 | `LAJUSH_OUTPUT_DIR` | Directory for complete-output files named by cut replies. |
 | `LAJUSH_OUTPUT_FILE_CAP` | Maximum bytes in one complete-output file; default 16 MiB. |
 | `LAJUSH_OUTPUT_TOTAL_CAP` | Maximum total bytes retained for complete-output files; default 256 MiB, oldest removed first. |
@@ -23,7 +24,7 @@ placed in command lines, repository files or logs.
 | `LAJUSH_FRAME_LIMIT` | Largest command frame in bytes; default 16 MiB, minimum 64 KiB. |
 | `LAJUSH_DRAIN_MS` | Time to wait for output pipes to close after a command ends; default 200 ms, maximum 60000 ms. A background process holding the pipes past the limit is reported rather than waited for; what the command itself wrote is always in its reply, whatever the limit. |
 | `LAJUSH_READY_MS` | Time a new shell or relay core may take to become ready; default 10000 ms, accepted range 1 to 600000 ms. |
-| `LAJUSH_SAME_MIN` | Minimum repeated-output size for a same-output note; default 1024 bytes. Set to `off` to disable same-output and changed-output notes. |
+| `LAJUSH_SAME_MIN` | Minimum repeated-output size for a same-output note; default 4096 bytes (1024 in v0.0.10). A command asked for once more after such a note gets its output. Set to `off` to disable same-output and changed-output notes. |
 | `LAJUSH_DELTA` | Set to `off` to disable changed-line output; the changed notice remains. |
 | `LAJUSH_CACHE` | Set to `off` to disable the in-memory answer cache for eligible read-only pipelines. |
 | `LAJUSH_REDACT_SECRETS` | Secret-shaped output and `run_batch` command headers are redacted by default before they are returned, summarised or kept in a complete-output file (unreleased). Set to `off` for exact output. `lajush run --cap 0` is always uncut and unredacted. See [Security model](security.md) for the covered shapes and limits. |

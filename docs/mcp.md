@@ -78,7 +78,41 @@ to `dev`, so these numbers are checked rather than assumed.
 
 ## Concurrency and output
 
-Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Output cutting preserves the beginning and end of long streams, removes colour codes and overwritten carriage-return text, redacts secret-shaped output and `run_batch` command headers by default (`LAJUSH_REDACT_SECRETS=off` restores exact output, unreleased), and names a file containing the complete output as returned when truncation occurs. Cut replies can include a summary of files and error or warning lines. Repeated and changed output can be reported by reference or as changed lines; see [Configuration](configuration.md) for the controls and retention limits. Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
+Concurrent calls are bounded by `LAJUSH_MAX_CALLS`, defaulting to one per logical processor. Excess calls wait in a queue of at most four times that many calls; a call past that limit is refused immediately. Replies leave out colour codes and text that a carriage return overwrites, and redact secret-shaped output and `run_batch` command headers by default (`LAJUSH_REDACT_SECRETS=off` restores exact output, unreleased). Eligible read-only pipelines over unchanged files can be answered from memory and are marked `cached` in the status line.
+
+### What a reply shows
+
+An agent that gets half an answer asks again, and every further turn costs more than the bytes the cut saved. So a reply is meant to be enough (unreleased; v0.0.10 cut every stream past 4096 bytes to that size):
+
+- **A stream of up to 30,000 bytes comes back whole.** That is as much as Claude Code's own shell tool shows. `LAJUSH_OUTPUT_CAP` sets another size.
+- **A longer one comes back as at most 8000 bytes**: its first and last lines, a `[summary: …]` of the files its lines name and of its error and warning lines, and one line that says what was cut and how to read on:
+
+  ```text
+  [... lines 104-2816 of 2931 cut, 104-798 next: sed -n '104,798p' "/tmp/lajush-output/lajush-output-7-0.txt" ...]
+  ```
+
+  The command prints as much as a reply shows whole, so its answer is not cut again. The file holds all of the output.
+- **Routine lines are counted.** In a stream past 4096 bytes, eight or more lines in a row that only say that a step went well (`test … ok`, `Compiling …`, `--- PASS: …`, `✓ … (3 ms)`, `Downloading …`) become the first of them and a count, and so does one line that repeats. A line that names an error or a warning is never one of them. Source code, listings, search results and data come as they are, unless they hold one and the same line eight times in a row. `LAJUSH_FOLD=off` shows every line.
+
+  ```text
+  running 472 tests
+  test awk::run::tests::awk_patterns_become_gnu_ere ... ok
+  [... 471 more lines like it; all output in "/tmp/lajush-output/lajush-output-7-1.txt" ...]
+  test result: ok. 472 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.05s
+  ```
+- **One reply holds at most 48,000 bytes of output**, stdout and stderr and all commands of a `run_batch` together. Only when they pass that are the longest cut, one after another, until all fit; the others stay whole. The tools tell Claude Code (`anthropic/maxResultSizeChars`) to take their answers as they are, since it puts answers past 50,000 characters in a file otherwise.
+- **The same output again**, at least 4096 bytes of it, is a note that names a file holding it, and output that changed can come as the changed lines. An agent that has not seen the first answer asks once more and gets the output.
+
+[Configuration](configuration.md) has all the controls and how long the files are kept.
+
+What this changes, over the 2,930 command outputs of one long Claude Code session (14.5 MB; 2.8 KB the median, 12.9 KB the 90th percentile):
+
+| | Cut past 4096 bytes | Now |
+|---|---:|---:|
+| Replies that were cut | 1,183 | 1 |
+| Further calls to read all that was cut | 2,579 | 35 |
+
+Studies of coding agents come to the same end: the number of turns explains most of what a session costs and the size of the answers little ([TurnCost](https://arxiv.org/abs/2610.15093)), and cutting tool output hard can raise the bill, since the agent goes back for the rest ([Token Reduction Is Not Cost Reduction](https://arxiv.org/abs/2607.12161)).
 
 ## Isolation limitation
 

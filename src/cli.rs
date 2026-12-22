@@ -9,9 +9,9 @@ use std::time::Instant;
 
 use crate::builtin_io::{BROKEN_PIPE_STATUS, describe};
 use crate::config::{CallTimeout, Config};
-use crate::mcp::{BatchArgs, MIN_BATCH_SHARE, Slot, check_after, exited_zero, next_slot, render_batch};
+use crate::mcp::{BatchArgs, Slot, check_after, exited_zero, fit_reply, next_slot, render_batch, room_for};
 use crate::output;
-use crate::output::{OutputFiles, Redactor, Summary};
+use crate::output::{OutputFiles, Redactor, Room, Summary};
 use crate::session::{Outcome, Session, Status, Stream, WorkerProgram};
 
 /// `lajush run --help`.
@@ -20,10 +20,11 @@ pub const RUN_HELP: &str = "usage: lajush run [option]... [--] <command>
 Runs a bash command line in a fresh shell and exits with its status.
 
   --cwd <dir>         run the command in <dir>
-  --cap <bytes>       write at most this much of stdout and of stderr each, byte
-                      for byte; past it the first and last parts stay, with a line
-                      naming the file that holds all of it and a [summary:] of
-                      what was cut (default: LAJUSH_OUTPUT_CAP, 4096).
+  --cap <bytes>       write stdout and stderr byte for byte, up to this much
+                      each; of a longer stream only the first and last parts
+                      (8000 bytes at most), with a line naming the file that
+                      holds all of it and a [summary:] of what was cut
+                      (default: LAJUSH_OUTPUT_CAP, 30000).
                       0 keeps everything, uncut and unredacted; otherwise
                       secret-shaped output is redacted unless
                       LAJUSH_REDACT_SECRETS=off
@@ -53,8 +54,11 @@ batch's. At most LAJUSH_MAX_CALLS run at once (one per logical processor by
 default); the rest wait their turn.
 
   --cwd <dir>         run the commands in <dir>
-  --cap <bytes>       share twice this much of output among the commands (each
-                      keeps at least 2048 bytes; default: LAJUSH_OUTPUT_CAP)
+  --cap <bytes>       show an output stream of up to this much whole, and of a
+                      longer one its first and last lines (default:
+                      LAJUSH_OUTPUT_CAP, 30000). When all the parts together
+                      pass 48000 bytes, or 1.6 times this if that is more, the
+                      longest streams are cut first
   --timeout-ms <ms>   stop each command after <ms> milliseconds (default: one day)
   --file <path>       read the commands from <path>, one per line ('-': standard
                       input); blank lines are skipped
@@ -305,8 +309,9 @@ pub fn run(args: &[&str]) -> u8 {
             host_write_status("lajush", out_error, err_error, &mut err).unwrap_or(code)
         });
     }
-    let mut out = RawCap::new(std::io::stdout().lock(), cap, files.clone(), redact);
-    let mut err = RawCap::new(std::io::stderr().lock(), cap, files, redact);
+    let room = Room::new(cap);
+    let mut out = RawCap::new(std::io::stdout().lock(), room, files.clone(), redact);
+    let mut err = RawCap::new(std::io::stderr().lock(), room, files, redact);
     // As on the `--cap=0` path: a closed pipe stops the command early,
     // and the first write failure per stream decides the status at the end.
     let cancel = AtomicBool::new(false);
@@ -450,16 +455,11 @@ enum Kept {
     Failed(String),
 }
 
-/// One output stream of `lajush run`: the command's bytes, unchanged. The
-/// first half of the cap goes out as it comes; the rest is held, and goes out
-/// at the end when the whole stream fits in the cap, so such output is byte
-/// for byte the command's. Past the cap, every byte goes to a file, and the
-/// stream ends with a line naming the file, a `[summary:]` of what was cut
-/// (the MCP tool's [`Summary`], fed the raw bytes as they come), and the last
-/// lines that fit in the other half.
+/// One output stream of `lajush run`: the command's bytes, unchanged. The first half of what a cut stream shows goes out as it comes; the rest is held, and goes out at the end when the whole stream fits in its room.
+/// Past it every byte goes to a file, and the stream ends with a line naming the file, a `[summary:]` of what was cut (the MCP tool's [`Summary`], fed the raw bytes), and the last lines that fit in the other half.
 struct RawCap<W: Write> {
     out: W,
-    cap: usize,
+    room: Room,
     half: usize,
     /// What went out already (at most `half` bytes), for the file.
     head: Vec<u8>,
@@ -478,13 +478,13 @@ struct RawCap<W: Write> {
 }
 
 impl<W: Write> RawCap<W> {
-    /// @param out: stream; @param cap: byte cap; @param files: kept files; @param redact: redact secrets.
-    fn new(out: W, cap: usize, files: OutputFiles, redact: bool) -> Self {
-        let half = cap / 2;
+    /// @param out: stream; @param room: how much of it is shown; @param files: kept files; @param redact: redact secrets.
+    fn new(out: W, room: Room, files: OutputFiles, redact: bool) -> Self {
+        let half = room.cut / 2;
         let redact = redact.then(Redactor::default);
         Self {
             out,
-            cap,
+            room,
             half,
             head: Vec::new(),
             held: VecDeque::new(),
@@ -547,7 +547,7 @@ impl<W: Write> RawCap<W> {
             if let Some(summary) = &mut self.summary {
                 summary.feed(bytes);
             }
-        } else if self.head.len() + self.held.len() > self.cap {
+        } else if self.head.len() + self.held.len() > self.room.whole {
             let mut kept = match output::new_kept_file(&self.files) {
                 Ok((path, file)) => Kept::File { path, file, written: 0 },
                 Err(e) => Kept::Failed(e.to_string()),
@@ -567,7 +567,7 @@ impl<W: Write> RawCap<W> {
             self.kept = Some(kept);
         }
         if self.kept.is_some() {
-            let tail = self.cap - self.half;
+            let tail = self.room.cut - self.half;
             let extra = self.held.len().saturating_sub(tail);
             self.held.drain(..extra);
         }
@@ -678,8 +678,8 @@ pub fn run_batch(args: &[&str]) -> u8 {
         Ok(after) => after,
         Err(e) => return usage(&e, BATCH_HELP),
     };
-    let cap = args.cap.unwrap_or(config.output_cap).max(1);
-    let share = (cap.saturating_mul(2) / commands.len()).max(MIN_BATCH_SHARE);
+    let alone = args.cap.map_or_else(|| config.room(), |cap| Room { fold: config.fold, ..Room::new(cap) });
+    let room = room_for(alone, commands.len());
     let timeout = Some(args.timeout.unwrap_or(MAX_TIMEOUT_CALL));
     let batch = BatchArgs { commands: commands.clone(), cwd: args.cwd.clone(), timeout, fail_fast: args.fail_fast, after };
     let count = commands.len();
@@ -693,7 +693,7 @@ pub fn run_batch(args: &[&str]) -> u8 {
             scope.spawn(|| {
                 let mut session = Session::cold(config.clone(), program.clone());
                 while let Some(i) = next_slot(&slots, &changed, &batch, &cancel) {
-                    let outcome = session.run_capped(&commands[i], args.cwd.as_deref(), timeout, None, share);
+                    let outcome = session.run_capped(&commands[i], args.cwd.as_deref(), timeout, None, room);
                     let done = if exited_zero(&outcome.status) { Slot::Ok } else { Slot::Failed };
                     outcomes.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = Some(outcome);
                     slots.lock().unwrap_or_else(std::sync::PoisonError::into_inner)[i] = done;
@@ -703,9 +703,10 @@ pub fn run_batch(args: &[&str]) -> u8 {
             });
         }
     });
-    let outcomes = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut outcomes = outcomes.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let slots = slots.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
     let notes: Vec<_> = (0..count).map(|_| None).collect();
+    fit_reply(&mut outcomes, &notes, room, &config.output_files);
     let (text, _) = render_batch(&commands, &outcomes, &slots, &notes, start.elapsed().as_millis(), config.redact_secrets);
     let written = print_stdout_line("lajush", &text);
     if written != 0 {
@@ -773,7 +774,7 @@ mod tests {
                 text.push_str(&format!("{file}:{}:    let x = {i};\n", i + 1));
             }
         }
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(text.as_bytes());
         let (out, error) = cap.finish();
         assert!(error.is_none());
@@ -801,7 +802,7 @@ mod tests {
         }
         // In pieces, so the summary starts on one push and is fed by later ones.
         let bytes = text.as_bytes();
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(&bytes[..500]);
         cap.push(&bytes[500..1500]);
         cap.push(&bytes[1500..]);
@@ -835,7 +836,7 @@ mod tests {
         }
         let bytes = text.as_bytes();
         let at = text.find(&github).unwrap() + 10;
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(&bytes[..at]);
         cap.push(&bytes[at..]);
         let (out, error) = cap.finish();
@@ -845,7 +846,7 @@ mod tests {
         let kept = std::fs::read_dir(&files.dir).unwrap().flatten().next().unwrap().path();
         let kept_text = std::fs::read_to_string(kept).unwrap();
         assert!(!kept_text.contains(&github) && kept_text.contains("[redacted]"), "{kept_text}");
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), false);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), false);
         cap.push(format!("{github}\n").as_bytes());
         assert_eq!(cap.finish().0, format!("{github}\n").into_bytes());
         let _ = std::fs::remove_dir_all(&files.dir);
@@ -855,14 +856,14 @@ mod tests {
     fn colored_secret_is_redacted_and_cap_counts_ansi_bytes() {
         let files = files_in("cli_color_redact");
         let text = "\x1b[1;34m\"password\"\x1b[0m\x1b[1;39m:\x1b[0m \x1b[0;32m\"hunter2secret\"\x1b[0m\n";
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(text.as_bytes());
         let (out, error) = cap.finish();
         assert!(error.is_none());
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("hunter2secret") && out.contains("\"[redacted]\"") && out.contains("\x1b[1;34m"), "{out:?}");
         let colored = format!("\x1b[31m{}\x1b[0m\n", "x".repeat(190));
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(colored.as_bytes());
         assert_eq!(cap.total, colored.len() as u64);
         assert_eq!(cap.finish().0, colored.into_bytes());
@@ -872,7 +873,7 @@ mod tests {
     #[test]
     fn uncut_output_has_no_summary_and_is_unchanged() {
         let files = files_in("cli_summary_uncut");
-        let mut cap = RawCap::new(Vec::new(), 200, files.clone(), true);
+        let mut cap = RawCap::new(Vec::new(), Room::new(200), files.clone(), true);
         cap.push(b"hello\n");
         let (out, error) = cap.finish();
         assert!(error.is_none());
@@ -900,7 +901,7 @@ mod tests {
     #[test]
     fn raw_cap_keeps_the_first_write_error_and_stops_writing() {
         let files = files_in("cli_write_error");
-        let mut cap = RawCap::new(Failing { kind: io::ErrorKind::BrokenPipe, attempts: 0 }, 200, files.clone(), true);
+        let mut cap = RawCap::new(Failing { kind: io::ErrorKind::BrokenPipe, attempts: 0 }, Room::new(200), files.clone(), true);
         cap.push(b"hello\n");
         assert!(cap.broken_pipe());
         cap.push(&[b'x'; 500]);
