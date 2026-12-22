@@ -438,7 +438,7 @@ impl<SE: ShellExtensions> Builtin<SE> for Fd {
 }
 
 /// A word quoted for bash. @param word: the word.
-fn quote(word: &str) -> String {
+pub(crate) fn quote(word: &str) -> String {
     if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+%@".contains(c)) {
         return word.to_owned();
     }

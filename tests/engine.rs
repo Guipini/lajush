@@ -4456,6 +4456,81 @@ fn kill_sends_the_signal_asked_for() {
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
+/// `jobs`, `wait`, `disown`, `logout`, `suspend` and `kill %N` answer as those of bash 5.2 do.
+#[test]
+fn job_commands_answer_as_bash_does() {
+    let d = command_fixtures("jobs");
+    let two = "sleep 5 & sleep 6 & ";
+    let usage = "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n";
+    let disown = "disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n";
+    let wait = "wait: usage: wait [-fn] [-p var] [id ...]\n";
+    let first = "[1]-  Running                 sleep 5 &\n";
+    let second = "[2]+  Running                 sleep 6 &\n";
+    let rows: Vec<(String, String, String)> = vec![
+        (format!("{two}jobs; kill %1 %2"), format!("{first}{second}"), String::new()),
+        (
+            format!("{two}jobs %1; jobs %sleep\\ 6; jobs '?p 5'; jobs -r %2; jobs -s"),
+            format!("{first}{second}{first}{second}"),
+            String::new(),
+        ),
+        (format!("{two}jobs -n; jobs -n; echo $?"), format!("{first}{second}0\n"), String::new()),
+        ("sleep 0.1 & sleep 5 & wait %1; jobs".into(), "[2]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("sleep 0.1 & sleep 0.6; jobs; sleep 5 & jobs".into(), "[2]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("sleep 0.1 & wait; sleep 5 & jobs".into(), "[1]+  Running                 sleep 5 &\n".into(), String::new()),
+        ("jobs %4; echo $?; jobs -q; echo $?".into(), "1\n2\n".into(), format!("jobs: %4: no such job\njobs: -q: invalid option\n{usage}")),
+        (format!("{two}jobs %sl; echo $?"), "1\n".into(), "jobs: sl: ambiguous job spec\njobs: %sl: no such job\n".into()),
+        ("set -m; (exit 3) & sleep 0.4; jobs; jobs".into(), "[1]+  Exit 3                  ( exit 3 )\n".into(), String::new()),
+        ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
+        ("(exit 3) & wait %1; echo $?; wait %1; echo $?".into(), "3\n127\n".into(), "wait: %1: no such job\n".into()),
+        ("(exit 3) & jobs -p > ids; read p < ids; wait $p; echo $?; wait $p; echo $?".into(), "3\n3\n".into(), String::new()),
+        ("(exit 3) & wait %1 %2; echo $?; wait; echo $?".into(), "127\n0\n".into(), "wait: %2: no such job\n".into()),
+        (
+            "wait 999999999; echo $?; wait abc; echo $?; wait -x; echo $?".into(),
+            "127\n1\n2\n".into(),
+            format!(
+                "wait: pid 999999999 is not a child of this shell\nwait: `abc': not a pid or valid job spec\nwait: -x: invalid option\n{wait}"
+            ),
+        ),
+        (
+            "(sleep 0.8; exit 4) & (exit 3) & (sleep 2; exit 5) & for i in 1 2 3 4; do wait -n; echo $?; done".into(),
+            "3\n4\n5\n127\n".into(),
+            String::new(),
+        ),
+        ("(exit 3) & wait -n -p id; echo $? ${id:+set}; wait -n -p id; echo $? [$id]".into(), "3 set\n127 []\n".into(), String::new()),
+        ("wait -p 1a; echo $?".into(), "1\n".into(), "wait: `1a': not a valid identifier\n".into()),
+        ("sleep 5 & disown; echo $?; jobs; wait; disown; echo $?".into(), "0\n1\n".into(), "disown: current: no such job\n".into()),
+        (format!("{two}disown %1; jobs; disown -h; jobs; disown -a; jobs"), format!("{second}{second}"), String::new()),
+        (
+            "disown %4; echo $?; disown 99; echo $?; disown -x; echo $?".into(),
+            "1\n1\n2\n".into(),
+            format!("disown: %4: no such job\ndisown: 99: no such job\ndisown: -x: invalid option\n{disown}"),
+        ),
+        ("logout; echo $?".into(), "1\n".into(), "logout: not login shell: use `exit'\n".into()),
+        ("suspend; echo $?; suspend -f; echo $?".into(), "1\n1\n".into(), "suspend: cannot suspend: no job control\n".repeat(2)),
+        (
+            "(sleep 5; echo late) & kill %1; echo $?; wait %1; echo $?; kill %1; echo $?".into(),
+            "0\n143\n1\n".into(),
+            "kill: %1: no such job\n".into(),
+        ),
+        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), String::new()),
+        ("f() { sleep 5; echo late; }; f & kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        (
+            "while :; do sleep 0.05; done & jobs -p > ids; read p < ids; kill -0 $p; echo $?; kill $p; wait $p; echo $?".into(),
+            "0\n143\n".into(),
+            String::new(),
+        ),
+        ("sleep 5 | cat & kill %1; wait %1; echo $?".into(), "143\n".into(), String::new()),
+        ("timeout 9 sh -c 'sleep 0.8; echo late' & sleep 0.4; kill %1; wait %1; echo $?; sleep 0.8".into(), "143\n".into(), String::new()),
+        (format!("{two}kill %sl; echo $?"), "1\n".into(), "kill: sl: ambiguous job spec\n".into()),
+    ];
+    let rows: Vec<(&str, &str, &str, i32)> =
+        rows.iter().map(|(script, out, err)| (script.as_str(), out.as_str(), err.as_str(), 0)).collect();
+    let started = std::time::Instant::now();
+    let bad = outcomes_differ(&d, &rows);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), rows.len(), bad.join("\n"));
+    assert!(started.elapsed() < Duration::from_secs(60), "a job was waited for that was over or gone: {:?}", started.elapsed());
+}
+
 /// `patch` applies unified and normal diffs as GNU patch 2.7 does: `-p`,
 /// `-R`, `--dry-run`, `-i`, a hunk found at an offset, new and removed
 /// files, and a failed hunk saved to `.rej` with the file kept as `.orig`.

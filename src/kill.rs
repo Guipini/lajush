@@ -8,6 +8,8 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::traps::TrapSignal;
 use brush_core::{ExecutionResult, Shell};
 
+use crate::background::Shape;
+
 /// The signals' names, by number from 1.
 const SIGNALS: &[&str] = &[
     "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD",
@@ -210,13 +212,19 @@ enum Sent {
 /// @param signal: the signal; 0 only asks whether it could be sent.
 fn send<SE: ShellExtensions>(shell: &mut Shell<SE>, target: &str, signal: i32) -> Result<Sent, String> {
     if target.starts_with('%') {
-        let job = shell.jobs_mut().resolve_job_spec(target).ok_or_else(|| format!("{target}: no such job"))?;
-        let done = match TrapSignal::try_from(signal) {
-            Ok(TrapSignal::Exit) => job.check_signalable(),
-            Ok(signal) => job.kill(signal),
-            Err(e) => Err(e),
+        let (place, work) = crate::jobs::target(shell.jobs_mut(), target)?;
+        let done = if let Some(work) = work {
+            let shape = crate::jobs::shape(shell, &shell.jobs().jobs[place].command_line);
+            work.signal(signal, shape, |pid, signal| deliver(pid.into(), signal)).is_ok()
+        } else {
+            let job = &mut shell.jobs_mut().jobs[place];
+            match TrapSignal::try_from(signal) {
+                Ok(TrapSignal::Exit) => job.check_signalable().is_ok(),
+                Ok(signal) => job.kill(signal).is_ok(),
+                Err(_) => false,
+            }
         };
-        return done.map(|()| Sent::Away).map_err(|_| format!("{target}: the job runs in this shell, not in a process of its own"));
+        return if done { Ok(Sent::Away) } else { Err(format!("{target}: no such job")) };
     }
     let digits = target.strip_prefix('-').unwrap_or(target);
     if digits.is_empty() {
@@ -231,7 +239,11 @@ fn send<SE: ShellExtensions>(shell: &mut Shell<SE>, target: &str, signal: i32) -
     {
         return Ok(Sent::Trapped);
     }
-    deliver(id, signal).map(|()| Sent::Away).map_err(|e| match e.kind() {
+    let done = match crate::background::named(id) {
+        Some(work) => work.signal(signal, Shape::default(), |pid, signal| deliver(pid.into(), signal)),
+        None => deliver(id, signal),
+    };
+    done.map(|()| Sent::Away).map_err(|e| match e.kind() {
         io::ErrorKind::InvalidInput => format!("{target}: arguments must be process or job IDs"),
         io::ErrorKind::PermissionDenied => format!("({id}) - Operation not permitted"),
         _ => format!("({id}) - No such process"),
@@ -240,7 +252,7 @@ fn send<SE: ShellExtensions>(shell: &mut Shell<SE>, target: &str, signal: i32) -
 
 /// @param id: a process, or a group as a negative number. @param signal: the signal.
 #[cfg(unix)]
-fn deliver(id: i64, signal: i32) -> io::Result<()> {
+pub(crate) fn deliver(id: i64, signal: i32) -> io::Result<()> {
     let id = libc::pid_t::try_from(id).map_err(|_| io::ErrorKind::InvalidInput)?;
     // SAFETY: plain numbers.
     if unsafe { libc::kill(id, signal) } == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
@@ -248,7 +260,7 @@ fn deliver(id: i64, signal: i32) -> io::Result<()> {
 
 /// Ends a process with 128 plus the signal as its status, for Windows has no signals. @param id: the process. @param signal: the signal.
 #[cfg(windows)]
-fn deliver(id: i64, signal: i32) -> io::Result<()> {
+pub(crate) fn deliver(id: i64, signal: i32) -> io::Result<()> {
     let pid = u32::try_from(id).map_err(|_| io::ErrorKind::NotFound)?;
     if !crate::job::process_alive(pid) {
         return Err(io::ErrorKind::NotFound.into());

@@ -139,7 +139,12 @@ async fn build_shell(
     builtins.register_if_absent("rg", Registration::of::<crate::rg::Rg>());
     #[cfg(windows)]
     builtins.register_if_absent("ps", Registration::of::<crate::ps::Ps>());
+    builtins.register("disown", Registration::of::<crate::jobs::Disown>());
+    builtins.register("jobs", Registration::of::<crate::jobs::Jobs>());
     builtins.register("kill", Registration::of::<crate::kill::Kill>());
+    builtins.register("logout", Registration::of::<crate::jobs::Logout>());
+    builtins.register("suspend", Registration::of::<crate::jobs::Suspend>());
+    builtins.register("wait", Registration::of::<crate::jobs::Wait>());
     #[cfg(windows)]
     builtins.register_if_absent("pgrep", Registration::of::<crate::pgrep::Pgrep>());
     #[cfg(windows)]

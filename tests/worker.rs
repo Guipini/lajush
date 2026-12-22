@@ -498,8 +498,8 @@ fn a_heartbeat_keeps_ticking_beside_busy_jobs() {
     assert!(worst <= Duration::from_secs(1), "worst heartbeat gap {worst:?}");
 }
 
-/// D-2 (#24): at the admission cap a further shell task is rejected at
-/// once, not queued behind busy jobs, and the foreground stays responsive.
+/// D-2 (#24): at the admission cap a further shell task is rejected at once, not queued behind busy jobs, `wait` says so, and the foreground
+/// stays responsive.
 #[test]
 fn a_task_past_the_admission_cap_is_rejected_not_queued() {
     let mut w = Worker::start(&[("LAJUSH_DRAIN_MS", "50"), ("LAJUSH_MAX_SHELL_TASKS", "4")]);
@@ -510,13 +510,8 @@ fn a_task_past_the_admission_cap_is_rejected_not_queued() {
     w.send(5, None, "sleep 0.2 & wait; echo rc=$?");
     let r = w.collect_within(5, Duration::from_secs(3)).expect("rejection is prompt, not a queue");
     assert!(start.elapsed() <= Duration::from_secs(3), "{:?}", start.elapsed());
-    assert!(
-        r.exit != 0 || !r.out().contains("rc=0") || r.err().contains("too many concurrent shell tasks"),
-        "the fifth task was rejected: out={:?} err={:?} exit={}",
-        r.out(),
-        r.err(),
-        r.exit
-    );
+    let told = "wait: sleep 0.2: lajush: too many concurrent shell tasks (limit: 4); task not started\n";
+    assert_eq!((r.out().as_str(), r.err().as_str(), r.exit), ("rc=0\n", told, 0), "the fifth task was rejected");
     let start = Instant::now();
     w.send(6, None, "timeout 1 sleep 5; echo rc=$?");
     let r = w.collect_within(6, Duration::from_secs(3)).expect("foreground responsive at the cap");
