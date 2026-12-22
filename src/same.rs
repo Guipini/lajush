@@ -1,25 +1,5 @@
-//! Notes for output an agent has already been sent.
-//!
-//! The command runs (or is answered from [`crate::cache`]) as usual. When it finishes with the same status
-//! and the same output that the same command line in the same folder gave
-//! last time, and that output is at least [`crate::config::Config::same_min`]
-//! bytes, the reply carries a one-line note in its place: when it was given,
-//! and a file holding it with the command that prints it. The note stands
-//! alone, so a reader that never saw the first reply (another agent on the
-//! same server, or one whose context was compacted) still gets the output.
-//! A cut stream counts as the same only when both files hold all of it and
-//! their bytes are equal.
-//!
-//! When the stdout differs instead and the lines that changed (with
-//! [`DELTA_CONTEXT`] lines around each, as unified-diff hunks) are under
-//! half of it and smaller than the reply it replaces, the reply carries
-//! those lines under a line naming a file that holds all of it
-//! ([`crate::config::Config::delta`]). That holds when the output was cut
-//! both times too, comparing the whole kept files within a bounded budget:
-//! a change hidden in the cut middle is shown, never silently repeated as
-//! the same head and tail (#54). When the changed lines cannot be shown
-//! and the current output is cut, a notice that it changed (or that the
-//! cut part could not be compared) stands above the cut output instead.
+//! Notes for output an agent has already been sent: the same output of the same command line in the same folder is a one-line note naming a file that holds it, and one that changed a little is its changed lines, as unified-diff hunks ([`crate::config::Config::same_min`], [`crate::config::Config::delta`]).
+//! A note stands alone, so a reader that never saw the first reply can read the file, and asking once more after a note gives the output itself. A change in the part of an output that was cut is shown or named, never passed over (#54). README.md has the rules.
 
 use std::collections::VecDeque;
 use std::io::Read;
@@ -121,6 +101,8 @@ struct Last {
     at: Instant,
     /// The file a note named for this output, when it was not cut.
     note_file: Option<PathBuf>,
+    /// The last reply was a note in place of the output: asked once more, the output is given again.
+    noted: bool,
 }
 
 impl Last {
@@ -145,9 +127,8 @@ impl Same {
         Self { min, delta, files, last: Mutex::new(VecDeque::new()) }
     }
 
-    /// The note to send instead of `outcome`'s output, if the same command in
-    /// the same folder gave the same output last time; remembers `outcome`
-    /// either way.
+    /// The note to send instead of an output, if the same command in the same folder gave the same output last time; remembers the outcome either way.
+    /// @param command: the command line. @param cwd: its folder. @param outcome: what it gave.
     pub fn note(&self, command: &str, cwd: Option<&str>, outcome: &Outcome) -> Option<Note> {
         let min = self.min?;
         let previous = {
@@ -162,13 +143,23 @@ impl Same {
         // Files are compared without the lock held.
         let stdout_same = previous.as_ref().is_some_and(|p| p.stdout.same_as(&stdout));
         let same = previous.as_ref().is_some_and(|p| p.exit == exit && stdout_same && p.stderr.same_as(&stderr));
-        let mut entry =
-            Last { command: command.to_owned(), cwd: cwd.map(str::to_owned), exit, stdout, stderr, at: Instant::now(), note_file: None };
+        let mut entry = Last {
+            command: command.to_owned(),
+            cwd: cwd.map(str::to_owned),
+            exit,
+            stdout,
+            stderr,
+            at: Instant::now(),
+            note_file: None,
+            noted: false,
+        };
         let note = match previous {
             Some(p) if same && size >= min => {
                 entry.at = p.at;
                 entry.note_file = p.note_file.filter(|f| f.exists());
-                self.write_note(outcome, &mut entry)
+                let note = if p.noted { None } else { self.write_note(outcome, &mut entry) };
+                entry.noted = note.is_some();
+                note
             }
             // A changed stdout is named even with delta off when it is cut:
             // delta off turns off the changed lines, not the warning that
@@ -186,18 +177,11 @@ impl Same {
         note
     }
 
-    /// The lines of `outcome`'s stdout that changed since `previous` gave
-    /// its own, under a line naming a file that holds all of it. The whole
-    /// kept files are compared when the output was cut, within the
-    /// comparison budget, so a middle change is shown (#54). When the
-    /// changed lines cannot be shown and the current output is cut, a
-    /// notice stands above it: that it changed, when that is known, or
-    /// that the cut part could not be compared, when it is not. `None`
-    /// when the current output is sent whole anyway, so the change is
-    /// there to see.
+    /// The changed lines of an output, on their own, under a line naming a file that holds all of it; the whole kept files are compared when it was cut, within the comparison budget (#54). When they cannot be shown and the output is cut, a notice that it changed, or that the cut part could not be compared; `None` when it is sent whole anyway.
+    /// @param previous: the last outcome of the command. @param outcome: this one. @param current: this one's stdout.
     fn delta_note(&self, previous: &Last, outcome: &Outcome, current: &Stream) -> Option<Note> {
         let ago = previous.at.elapsed().as_secs();
-        let cut = outcome.stdout_file.is_some();
+        let cut = outcome.stdout_file.as_ref().is_some_and(|file| file.cut);
         let notice = |text: String| Some(Note { text, covers_stderr: false, delta: true, prepend: true });
         let (Some(before), Some(now)) = (previous.stdout.whole_bytes(), current.whole_bytes()) else {
             if !cut {

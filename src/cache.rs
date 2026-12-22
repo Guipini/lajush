@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::output::Room;
 use crate::session::{Outcome, Status};
 
 /// How recently a file may have been written for an answer over it to be kept.
@@ -57,12 +58,12 @@ fn stamp(path: &Path) -> Option<Stamp> {
     Some(Stamp { len: s.size, modified: s.mtime?, changed: s.ctime, created: s.btime, volume: s.dev, index: s.ino })
 }
 
-/// A command line, the folder it runs in, and the cap its output is cut to.
+/// A command line, the folder it runs in, and how much of its output a reply shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Key {
     command: String,
     cwd: PathBuf,
-    cap: usize,
+    room: Room,
 }
 
 /// Takes a key out of the running list when its run ends, even by a panic.
@@ -113,20 +114,18 @@ impl Cache {
         self.table.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The answer to `command` in `cwd` (the server's folder when `None`),
-    /// its output cut to `cap`: a kept one still valid, marked cached, or
-    /// else `run`'s. A call that waits for an identical one running stops
-    /// waiting after `wait` (its own timeout) and runs on its own.
+    /// The answer to a command: a kept one still valid, marked cached, or else `run`'s. A call that waits for an identical one running stops waiting after `wait` and runs on its own.
+    /// @param command: the command line. @param cwd: its folder, the server's when `None`. @param room: how much of its output is shown. @param wait: the call's own timeout. @param cancel: set when the call is cancelled. @param run: runs the command.
     pub fn answer(
         &self,
         command: &str,
         cwd: Option<&str>,
-        cap: usize,
+        room: Room,
         wait: Duration,
         cancel: &AtomicBool,
         run: impl FnOnce() -> Outcome,
     ) -> Outcome {
-        let Some((key, files)) = self.plan(command, cwd, cap) else { return run() };
+        let Some((key, files)) = self.plan(command, cwd, room) else { return run() };
         let start = Instant::now();
         let mut table = self.table();
         let mut waited = false;
@@ -181,14 +180,15 @@ impl Cache {
         outcome
     }
 
-    /// Whether `command` in `cwd` is one whose answer could be kept now: a
-    /// read-only command over files that exist, with the cache on.
+    /// Whether a command's answer could be kept now: a read-only command over files that exist, with the cache on.
+    /// @param command: the command line. @param cwd: its folder, the server's when `None`.
     pub fn would_keep(&self, command: &str, cwd: Option<&str>) -> bool {
-        self.plan(command, cwd, 0).is_some()
+        self.plan(command, cwd, Room::new(1)).is_some()
     }
 
-    /// The key and the files `command` reads, if it can be cached.
-    fn plan(&self, command: &str, cwd: Option<&str>, cap: usize) -> Option<(Key, Vec<PathBuf>)> {
+    /// The key of a command and the files it reads, if it can be cached.
+    /// @param command: the command line. @param cwd: its folder, the server's when `None`. @param room: how much of its output is shown.
+    fn plan(&self, command: &str, cwd: Option<&str>, room: Room) -> Option<(Key, Vec<PathBuf>)> {
         if !self.on {
             return None;
         }
@@ -214,7 +214,7 @@ impl Cache {
             std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
             files.push(path);
         }
-        Some((Key { command: command.to_owned(), cwd, cap }, files))
+        Some((Key { command: command.to_owned(), cwd, room }, files))
     }
 }
 
@@ -464,7 +464,7 @@ mod tests {
         let wait = Duration::from_secs(30);
         std::thread::scope(|s| {
             let leader = s.spawn(move || {
-                cache.answer("cat f.txt", Some(cwd), 100, wait, no, || {
+                cache.answer("cat f.txt", Some(cwd), Room::new(100), wait, no, || {
                     runs.fetch_add(1, Ordering::SeqCst);
                     wait_for_go.recv().unwrap();
                     done("first\n")
@@ -474,7 +474,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
             let follower = s.spawn(move || {
-                cache.answer("cat f.txt", Some(cwd), 100, wait, no, || {
+                cache.answer("cat f.txt", Some(cwd), Room::new(100), wait, no, || {
                     runs.fetch_add(1, Ordering::SeqCst);
                     done("second\n")
                 })
@@ -496,9 +496,9 @@ mod tests {
         let dir = folder("files");
         let cwd = dir.to_str();
         let cache = Cache::new(true);
-        assert!(cache.plan("cat f.txt | sort", cwd, 100).is_some());
+        assert!(cache.plan("cat f.txt | sort", cwd, Room::new(100)).is_some());
         for command in ["echo hi", "seq 1 5 | sort", "cat missing.txt"] {
-            assert!(cache.plan(command, cwd, 100).is_none(), "{command}");
+            assert!(cache.plan(command, cwd, Room::new(100)).is_none(), "{command}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -512,11 +512,11 @@ mod tests {
         let cache = Cache::new(true);
         let no = AtomicBool::new(false);
         let wait = Duration::from_secs(30);
-        let cut = || Outcome { stdout_file: Some(KeptFile { path: kept.clone(), whole: true }), ..done("cut\n") };
-        assert!(!cache.answer("cat f.txt", cwd, 100, wait, &no, cut).cached);
-        assert!(cache.answer("cat f.txt", cwd, 100, wait, &no, cut).cached);
+        let cut = || Outcome { stdout_file: Some(KeptFile { path: kept.clone(), whole: true, cut: true }), ..done("cut\n") };
+        assert!(!cache.answer("cat f.txt", cwd, Room::new(100), wait, &no, cut).cached);
+        assert!(cache.answer("cat f.txt", cwd, Room::new(100), wait, &no, cut).cached);
         std::fs::remove_file(&kept).unwrap();
-        assert!(!cache.answer("cat f.txt", cwd, 100, wait, &no, || done("x\n")).cached);
+        assert!(!cache.answer("cat f.txt", cwd, Room::new(100), wait, &no, || done("x\n")).cached);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -528,11 +528,11 @@ mod tests {
         let no = AtomicBool::new(false);
         let wait = Duration::from_secs(30);
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            cache.answer("cat f.txt", Some(cwd), 100, wait, &no, || panic!("run failed"))
+            cache.answer("cat f.txt", Some(cwd), Room::new(100), wait, &no, || panic!("run failed"))
         }));
         assert!(panicked.is_err());
         assert!(cache.table().running.is_empty());
-        let next = cache.answer("cat f.txt", Some(cwd), 100, wait, &no, || done("x\n"));
+        let next = cache.answer("cat f.txt", Some(cwd), Room::new(100), wait, &no, || done("x\n"));
         assert_eq!((next.stdout.as_str(), next.cached), ("x\n", false));
         let _ = std::fs::remove_dir_all(&dir);
     }

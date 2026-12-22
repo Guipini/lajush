@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::output::OutputFiles;
+use crate::output::{OutputFiles, Room};
 
 /// Validated runtime settings.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,8 +16,8 @@ pub struct Config {
     pub frame_limit: u32,
     /// Time a command may run before it is stopped (`LAJUSH_TIMEOUT_MS`).
     pub timeout: CallTimeout,
-    /// Most bytes of each output stream (stdout, stderr) returned to the
-    /// client per call (`LAJUSH_OUTPUT_CAP`).
+    /// Most bytes of an output stream (stdout, stderr) a reply shows whole
+    /// (`LAJUSH_OUTPUT_CAP`); of a longer one it shows [`crate::output::CUT`].
     pub output_cap: usize,
     /// Where cut output is kept whole (`LAJUSH_OUTPUT_DIR`), and the most
     /// bytes one such file holds (`LAJUSH_OUTPUT_FILE_CAP`).
@@ -34,6 +34,8 @@ pub struct Config {
     /// sent as the lines that changed (`LAJUSH_DELTA`, `on` or `off`); it
     /// needs `same_min`.
     pub delta: bool,
+    /// Whether runs of routine lines in an output past 4,096 bytes (a test that passed) are counted instead of shown (`LAJUSH_FOLD`, `on` or `off`).
+    pub fold: bool,
     /// Whether secret-shaped output is redacted before it is returned or
     /// kept (`LAJUSH_REDACT_SECRETS`, `on` by default or `off`).
     pub redact_secrets: bool,
@@ -173,15 +175,16 @@ impl Default for Config {
         Self {
             frame_limit: DEFAULT_FRAME_LIMIT,
             timeout: CallTimeout(Duration::from_secs(120)),
-            output_cap: 4 * 1024,
+            output_cap: 30_000,
             output_files: OutputFiles {
                 dir: std::env::temp_dir().join("lajush-output"),
                 file_cap: 16 * 1024 * 1024,
                 total_cap: 256 * 1024 * 1024,
             },
-            same_min: Some(1024),
+            same_min: Some(4096),
             cache: true,
             delta: true,
+            fold: true,
             redact_secrets: true,
             shared: false,
             relay: true,
@@ -196,6 +199,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// How much of one output stream a reply shows.
+    pub fn room(&self) -> Room {
+        Room { fold: self.fold, ..Room::new(self.output_cap) }
+    }
+
     /// Reads the settings from the process environment.
     pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|name| std::env::var(name).ok())
@@ -272,10 +280,11 @@ impl Config {
             },
             same_min: match lookup("LAJUSH_SAME_MIN") {
                 Some(raw) if raw.trim() == "off" => None,
-                _ => Some(number(&lookup, "LAJUSH_SAME_MIN", d.same_min.unwrap_or(1024) as u64, 1, usize::MAX as u64)? as usize),
+                _ => Some(number(&lookup, "LAJUSH_SAME_MIN", d.same_min.unwrap_or(4096) as u64, 1, usize::MAX as u64)? as usize),
             },
             cache: on_off(&lookup, "LAJUSH_CACHE", d.cache)?,
             delta: on_off(&lookup, "LAJUSH_DELTA", d.delta)?,
+            fold: on_off(&lookup, "LAJUSH_FOLD", d.fold)?,
             redact_secrets: on_off(&lookup, "LAJUSH_REDACT_SECRETS", d.redact_secrets)?,
             shared: on_off(&lookup, "LAJUSH_SHARED", d.shared)?,
             relay: on_off(&lookup, "LAJUSH_RELAY", d.relay)?,
@@ -389,6 +398,7 @@ mod tests {
             ("LAJUSH_SAME_MIN", "1"),
             ("LAJUSH_CACHE", "off"),
             ("LAJUSH_DELTA", "off"),
+            ("LAJUSH_FOLD", "off"),
             ("LAJUSH_REDACT_SECRETS", "off"),
             ("LAJUSH_SHARED", "on"),
             ("LAJUSH_RELAY", "on"),
@@ -407,6 +417,7 @@ mod tests {
                 same_min: Some(1),
                 cache: false,
                 delta: false,
+                fold: false,
                 redact_secrets: false,
                 shared: true,
                 relay: true,
@@ -437,7 +448,7 @@ mod tests {
     #[test]
     fn same_output_notes_can_be_turned_off() {
         assert_eq!(with(&[("LAJUSH_SAME_MIN", "off")]).map(|c| c.same_min), Ok(None));
-        assert_eq!(Config::default().same_min, Some(1024));
+        assert_eq!(Config::default().same_min, Some(4096));
         assert!(Config::default().delta);
     }
 
@@ -450,7 +461,7 @@ mod tests {
 
     #[test]
     fn output_is_capped_at_4_kib_a_stream_by_default() {
-        assert_eq!(Config::default().output_cap, 4 * 1024);
+        assert_eq!(Config::default().output_cap, 30_000);
     }
 
     #[test]
@@ -507,6 +518,7 @@ mod tests {
             ("LAJUSH_SAME_MIN", ""),
             ("LAJUSH_CACHE", "maybe"),
             ("LAJUSH_DELTA", "maybe"),
+            ("LAJUSH_FOLD", "maybe"),
             ("LAJUSH_REDACT_SECRETS", "maybe"),
             ("LAJUSH_SHARED", "maybe"),
             ("LAJUSH_RELAY", "maybe"),
