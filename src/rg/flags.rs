@@ -353,7 +353,11 @@ pub(super) fn parse(args: &[String], config: impl FnOnce() -> Vec<String>) -> Re
     Ok(match options.special {
         Some(Special::Help) => Asked::Text(help()),
         Some(Special::Version) => Asked::Text(format!("rg (lajush) {}\n", env!("CARGO_PKG_VERSION"))),
-        Some(Special::Perl) => Asked::Text("-P uses the fancy-regex crate, not PCRE2\n".to_owned()),
+        Some(Special::Perl) => {
+            let (major, minor) = grep_pcre2::version();
+            let jit = if grep_pcre2::is_jit_available() { "available" } else { "unavailable" };
+            Asked::Text(format!("PCRE2 {major}.{minor} is available (JIT is {jit})\n"))
+        }
         None => Asked::Search(Box::new(options)),
     })
 }

@@ -4095,8 +4095,8 @@ fn oracle_version(tool: &str) -> &'static str {
     }
 }
 
-/// Hides the system's programs, which on Linux some built-ins leave their command line to.
-const OWN_TOOLS: &str = "PATH=/nowhere; ";
+/// Hides the system's programs, which on Linux some built-ins leave their command line to, and the one variable they heed that was not set for GNU.
+const OWN_TOOLS: &str = "PATH=/nowhere; unset XDG_CONFIG_HOME; ";
 
 /// GNU quotes some names with U+2018 and U+2019 in UTF-8 locales; lajush
 /// always uses `'`. The one difference the goldens are allowed.
@@ -6039,17 +6039,6 @@ fn rg_and_fd_know_links_and_owners() {
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err)| (c.as_str(), *out, *err, 0)).collect();
     let bad = outcomes_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
-}
-
-/// A pattern only PCRE2 itself knows goes to the system's `rg`, or is refused by name if there is none.
-#[test]
-fn rg_says_which_pattern_it_does_not_know() {
-    let dir = fresh_dir("rg_unknown");
-    std::fs::write(dir.join("f"), "ab\n").unwrap();
-    for pattern in ["(?|a(b)|c(d))", "a(*SKIP)b", r"\X"] {
-        let out = lajush_in(&dir, &["run", &format!("PATH=/nowhere; rg -P '{pattern}' f")]);
-        assert!(out.stderr.starts_with("rg: -P: lajush does not know ") && out.code == Some(2), "{pattern}: {}", out.stderr);
-    }
 }
 
 /// `rg` answers as ripgrep does, with `/` between names on every system; `tests/oracle/rg.json` has more.

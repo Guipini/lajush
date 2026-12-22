@@ -96,6 +96,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/gnu/bin"
           ln -s "$RUNNER_TEMP/gnu/$GAWK/gawk" "$RUNNER_TEMP/gnu/bin/awk"
       - name: Build ripgrep and fd (crates.io)
+        env:
+          PCRE2_SYS_STATIC: "1"
         run: |
           cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" --features pcre2 "$RIPGREP"
           cargo install --quiet --locked --root "$RUNNER_TEMP/gnu" "$FD"

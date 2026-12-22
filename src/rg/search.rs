@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Instant;
 
 use grep_matcher::{LineTerminator, Matcher};
+use grep_pcre2::{RegexMatcher as Perl, RegexMatcherBuilder as PerlBuilder};
 use grep_printer::{
     ColorSpecs, HyperlinkConfig, HyperlinkEnvironment, JSON, JSONBuilder, PathPrinterBuilder, Standard, StandardBuilder, Stats, Summary,
     SummaryBuilder, SummaryKind,
@@ -17,7 +18,6 @@ use grep_searcher::{BinaryDetection, MmapChoice, Searcher, SearcherBuilder};
 
 use super::desk::{Desk, Page, Sheet};
 use super::flags::{Binary, Boundary, Case, Coding, Engine, Mode, Options};
-use super::perl::{Meant, Perl};
 use super::{Found, Item, error_text};
 use crate::stop::{Here, Watched, caught, check};
 
@@ -57,19 +57,17 @@ impl Finder {
     }
 }
 
+/// PCRE2 may use this much memory of its own for its place in a line, as in ripgrep.
+const PERL_STACK: usize = 10 << 20;
+
 /// @param o: what is asked for. @param patterns: what to search for, in Perl's syntax.
 fn perl(o: &Options, patterns: &[String]) -> Result<Perl, String> {
-    let meant = Meant {
-        fixed: o.fixed,
-        ignore_case: o.case == Case::Insensitive,
-        smart_case: o.case == Case::Smart,
-        line: o.boundary == Some(Boundary::Line),
-        word: o.boundary == Some(Boundary::Word),
-        dot_all: o.multiline && o.dot_all,
-        crlf: o.crlf,
-        ascii: o.ascii,
-    };
-    Perl::new(patterns, meant)
+    let mut builder = PerlBuilder::new();
+    builder.multi_line(true).fixed_strings(o.fixed).crlf(o.crlf).dotall(o.multiline && o.dot_all).utf(!o.ascii).ucp(!o.ascii);
+    builder.caseless(o.case == Case::Insensitive).case_smart(o.case == Case::Smart);
+    builder.whole_line(o.boundary == Some(Boundary::Line)).word(o.boundary == Some(Boundary::Word));
+    builder.jit_if_available(cfg!(target_pointer_width = "64")).max_jit_stack_size(Some(PERL_STACK));
+    builder.build_many(patterns).map_err(|e| e.to_string())
 }
 
 /// @param o: what is asked for. @param patterns: what to search for, in the syntax of Rust's `regex` crate.

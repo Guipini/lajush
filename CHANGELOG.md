@@ -573,8 +573,8 @@ published version.
   takes 33 ms. The rules of `.gitignore`, `.ignore` and `.rgignore` hold at every
   depth and from the folders above, globs know `{a,b}`, links are not followed
   unless `-L` says so, UTF-16 files are read, and `--json`, `--stats`,
-  `--heading`, `--sort`, `--replace`, `-P`, `-U`, `-z`, `-f`, `RIPGREP_CONFIG_PATH`
-  and the other options do what they do there, where many were refused or
+  `--heading`, `--sort`, `--replace`, `-P` (PCRE2 itself), `-U`, `-z`, `-f`,
+  `RIPGREP_CONFIG_PATH` and the other options do what they do there, where many were refused or
   ignored. `command | rg PATTERN` searched the folder in place of the pipe when
   the pipe was lajush's own standard input.
 - The built-in `fd` has every option of fd 10.5.2 (`-S`, `--changed-within`, `-o`,

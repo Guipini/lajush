@@ -328,3 +328,12 @@ cd t; printf -- '--sort=path\n-i\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg --no-c
 cd t; printf -- '-g\n!*.tsx\n--sort\npath\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg -l foo src; echo $?
 cd t; RIPGREP_CONFIG_PATH=../none rg --sort path foo src; echo $?
 cd t; RIPGREP_CONFIG_PATH= rg --sort path foo src; echo $?
+# What only PCRE2 itself knows, and its words.
+printf 'caf\303\251 \331\2433 A1_\n' > w; for p in '[[:alpha:]]+' '[[:digit:]]+' '[[:^alpha:]]' '[[:word:]]+' '[[:upper:]]' '\d+' '\w+' '\bA' '\X' '\N+' '\R' '\h\S+'; do rg -noP "$p" w; echo $?; done
+printf 'aab ab abc cd\n' > w; for p in '(?|a(b)|c(d))' 'a(*SKIP)b' 'a(*FAIL)|c' '(*UCP)b' '\Ca' '(?<n>a)\g{n}' '(?P<n>a)(?P=n)' '(a)(?1)b' '(?(?=a)aa|c)' '(?>a+)b' 'a++b' '\Ga'; do rg -oP -r '[$1]' "$p" w; echo $?; done
+for p in '(' ')' '[' '[z-a]' '*a' 'a**' 'a{2,1}' 'x{65536}' '(?<n' '(?<=a+)b' '(?=a\K)' '(a)\2' '\8' '\p{Foo}' '[[:foo:]]' '(?z)' '\i' '\u0041' '\x{110000}' '(?P>x)' '(?<n>a)(?<n>b)' '\'; do rg -P "$p" w; echo $?; done
+rg -P -e a -e '(' w; rg -Px 'a|(' w; rg -Pw 'a)' w; rg -PF '(' w; rg -PS 'AB' w; rg -PS '\Wab' w; echo $?
+rg --engine auto '(?<=a+)(' w; echo $?
+printf 'a%.0s' $(seq 40) > w; rg -P '^(a+)+$' w > /dev/null; echo $?; rg -P '^(a|a?)+b' w; echo $?
+rg --pcre2-version; echo $?
+rm w

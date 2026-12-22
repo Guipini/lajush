@@ -40,7 +40,7 @@ Do not publish vulnerability details in a public issue before coordinated disclo
 
 ## Build and test
 
-The supported toolchain is Rust 1.99.0. Build with `cargo build --release`.
+The supported toolchain is Rust 1.99.0. Build with `cargo build --release`. A C compiler is needed too, for PCRE2 (`rg -P`): on Windows the one in the Visual Studio Build Tools, which Rust's linker comes from. `.cargo/config.toml` has PCRE2 built from the source its crate carries, for a system's `libpcre2` may be older and would have to be there to run lajush; the `oracle` workflow builds ripgrep the same way.
 Run the test suite with `cargo test --workspace --locked` and formatting checks
 with `cargo fmt --check` before opening a pull request. Platform-specific
 behaviour must be verified in continuous integration on the supported

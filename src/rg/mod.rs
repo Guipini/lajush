@@ -3,7 +3,6 @@
 
 mod desk;
 mod flags;
-mod perl;
 mod search;
 
 use std::io::{Read, Write};
@@ -470,10 +469,7 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, mut o: Options) 
     if o.mode != Mode::Files && ((patterns.is_empty() && !o.invert) || o.max_count == Some(0)) {
         return Ok(1);
     }
-    let finder = (o.mode != Mode::Files).then(|| search::Finder::new(&o, &patterns)).transpose().map_err(|message| {
-        let unknown = message.contains(perl::UNKNOWN) && !place.consumed;
-        if unknown { Wrong::Unknown(message) } else { Wrong::Said(message) }
-    })?;
+    let finder = (o.mode != Mode::Files).then(|| search::Finder::new(&o, &patterns)).transpose()?;
     let mut found = find(&mut o, &mut place, &filters, threads, say)?;
     if let Some((by, backwards)) = o.sort {
         found.sort(by, backwards);
