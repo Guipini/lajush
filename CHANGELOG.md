@@ -582,6 +582,19 @@ published version.
   processes, `--` and process groups, uses bash's messages, and `kill $$` runs
   the shell's own `trap`, where it ended the shell. `pkill -0` on Windows
   ended the processes it was asked about.
+- Work in the background answers to the shell as in bash. `kill %1` ends a job,
+  whatever it is made of, where it said that it could not. `jobs` no longer
+  shows a job that is over as `Running` for good, and knows `-l`, `-n`, `-x` and
+  job specs. `jobs -p` prints an ID for each job, where it printed nothing, and
+  `kill` and `wait` take that ID, `kill` also in a later command of the same MCP
+  session. `wait` knows `-n`, `-f`, `-p` and several jobs, where it said "not
+  yet implemented".
+- A job past the limit of concurrent shell tasks is told as such by `wait`,
+  where it said `task error`.
+- `disown` and `logout` failed with status 99 and no message; `disown` works
+  now, and `logout` says that this is no login shell. `suspend` stopped lajush
+  itself, which left an MCP session without an answer; it now says, as bash
+  does without job control, that it cannot.
 - `find -ok` and `-okdir` on Linux gave `find`'s own input to the command,
   which could read the answers to the next questions.
 - File modes, owners, links and times on Linux. `chmod` and `chown` answered

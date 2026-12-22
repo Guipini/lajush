@@ -2,6 +2,7 @@
 //! Windows and Linux.
 
 pub mod awk;
+pub(crate) mod background;
 pub(crate) mod backtrack;
 pub mod bash_cli;
 pub mod builtin_io;
@@ -43,6 +44,7 @@ pub mod job;
 #[cfg(unix)]
 #[path = "job_unix.rs"]
 pub mod job;
+pub(crate) mod jobs;
 pub mod jq;
 pub mod jsonc;
 pub mod kill;

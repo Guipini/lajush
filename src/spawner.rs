@@ -22,21 +22,32 @@
 //! The rejected future is dropped immediately, so pipes and shell clones
 //! it held are released even if nobody ever awaits its handle.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 
 use brush_core::extensions::TaskSpawner;
 use brush_core::tasks::TaskHandle;
 
+use crate::background::{self, Ends, Work};
 use crate::config;
 
 /// Starts brush's tasks on the blocking pool under one shared admission
 /// cap. Clones share the cap: a worker's template shell and every request
 /// shell cloned from it admit against the same count, so background work
 /// left by one request counts against the next.
-#[derive(Clone)]
 pub struct ShellTaskSpawner {
     inner: Arc<Admission>,
+    /// The statuses of jobs this shell has waited for, by ID, for `wait` to answer again.
+    waited: Mutex<HashMap<i64, u8>>,
+}
+
+impl Clone for ShellTaskSpawner {
+    /// A shell that is made from another has none of its jobs.
+    fn clone(&self) -> Self {
+        Self { inner: Arc::clone(&self.inner), waited: Mutex::default() }
+    }
 }
 
 struct Admission {
@@ -92,19 +103,30 @@ impl Default for ShellTaskSpawner {
 }
 
 impl ShellTaskSpawner {
-    /// A spawner admitting at most `cap` shell tasks at once.
+    /// A spawner for a shell that ends with its process. @param cap: how many shell tasks it admits at once.
     pub fn new(cap: usize) -> Self {
         assert!((1..=config::MAX_SHELL_TASKS).contains(&cap), "shell task cap {cap} out of range");
-        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: None, threads: None }) }
+        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: None, threads: None }), waited: Mutex::default() }
     }
 
-    /// A spawner for a shell in this process that must be stoppable
-    /// without ending the process: setting `stop` drops every admitted
-    /// task that yields and admits no more, and `threads` names the
-    /// blocking-pool threads tasks run on.
+    /// A spawner for a shell that must be stoppable without ending the process. @param cap: how many shell tasks it admits at once.
+    /// @param stop: once set, drops every admitted task that yields and admits no more. @param threads: gets the threads tasks run on.
     pub(crate) fn with_stop(cap: usize, stop: Arc<StopGate>, threads: Arc<Mutex<Vec<u64>>>) -> Self {
         assert!((1..=config::MAX_SHELL_TASKS).contains(&cap), "shell task cap {cap} out of range");
-        Self { inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: Some(stop), threads: Some(threads) }) }
+        Self {
+            inner: Arc::new(Admission { cap, active: AtomicUsize::new(0), stop: Some(stop), threads: Some(threads) }),
+            waited: Mutex::default(),
+        }
+    }
+
+    /// Notes how a job went. @param id: the job's ID. @param status: its status.
+    pub(crate) fn remember(&self, id: i64, status: u8) {
+        self.waited.lock().unwrap_or_else(PoisonError::into_inner).insert(id, status);
+    }
+
+    /// How a job went that was waited for before. @param id: the job's ID.
+    pub(crate) fn remembered(&self, id: i64) -> Option<u8> {
+        self.waited.lock().unwrap_or_else(PoisonError::into_inner).get(&id).copied()
     }
 
     /// Whether this spawner's engine has been stopped for good.
@@ -153,69 +175,76 @@ impl ShellTaskSpawner {
         }))
     }
 
-    /// The handle for a rejected task: an error as soon as it is awaited,
-    /// which for a background job is when it is waited for.
-    fn rejected<T>(cap: usize) -> TaskHandle<T> {
-        // The future captures only the cap, so it is `Sync` whatever `T`
-        // is; a ready `Err` value would need `T: Sync`, which `spawn`
-        // does not promise.
-        TaskHandle::from_future(async move {
-            let error = std::io::Error::new(
-                std::io::ErrorKind::ResourceBusy,
-                format!("lajush: too many concurrent shell tasks (limit: {cap}); task not started"),
-            );
-            Err(brush_core::ErrorKind::TaskError(Box::new(error)).into())
-        })
+    /// The handle of a task that does not start: an error each time it is asked. A job's still says whose work it is.
+    /// @param job: the job, if the task is one. @param cap: the limit it is past; none where the engine has stopped.
+    fn refused<T>(job: Option<Arc<Work>>, cap: Option<usize>) -> TaskHandle<T> {
+        TaskHandle::from_future(std::future::poll_fn(move |_| {
+            if job.as_ref().is_some_and(background::answers) {
+                return Poll::Pending;
+            }
+            let kind = cap.map_or(brush_core::ErrorKind::Interrupted, |cap| {
+                let why = format!("lajush: too many concurrent shell tasks (limit: {cap}); task not started");
+                brush_core::ErrorKind::TaskError(Box::new(std::io::Error::new(std::io::ErrorKind::ResourceBusy, why)))
+            });
+            Poll::Ready(Err(kind.into()))
+        }))
     }
 
-    /// Dispatches a shell future to the blocking pool, driving it there
-    /// with the runtime's handle: the future's own awaits (timers, child
-    /// processes, nested tasks) still run on the runtime, but a stretch
-    /// that never yields holds only its blocking thread.
-    fn dispatch_future<F>(&self, future: F) -> TaskHandle<F::Output>
+    /// Drives a shell future on the blocking pool, where a stretch that never yields holds only its own thread. It looks first whether it is to stop, for the end of a program may wake it at that moment, and a
+    /// job that a signal ended tells its other parts nothing, for they would report it. @param future: it. @param work: its job. @param whole: whether it is all of it.
+    fn dispatch_future<F>(&self, future: F, work: Option<Arc<Work>>, whole: bool) -> TaskHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        if self.stopped() {
-            drop(future);
-            return Self::stopped_handle();
-        }
         let runtime = tokio::runtime::Handle::current();
         let stop = self.inner.stop.clone();
-        let work = move || {
+        let (job, part) = if whole { (work.clone(), None) } else { (None, work.clone()) };
+        let ends = job.clone().map(Ends);
+        let refused = job.clone();
+        let run = move || {
+            let _ends = ends;
+            let _place = background::enter(work.clone());
             runtime.block_on(async move {
-                match stop {
-                    // The stop branch is polled first: a task woken by
-                    // its external child's death at the same moment the
-                    // engine stops must not run its next command.
-                    Some(stop) => {
-                        tokio::select! {
-                            biased;
-                            () = wait_stopped(stop) => None,
-                            output = future => Some(output),
-                        }
+                let stopped = async {
+                    match stop {
+                        Some(stop) => wait_stopped(stop).await,
+                        None => std::future::pending().await,
                     }
-                    None => Some(future.await),
+                };
+                let ended = async {
+                    match work {
+                        Some(work) => work.ended().await,
+                        None => std::future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = stopped => None,
+                    () = ended => None,
+                    output = future => Some(output),
                 }
             })
         };
-        match self.dispatch(work) {
+        match self.dispatch(run) {
             Ok(join) => TaskHandle::from_future(async move {
-                match join.await.map_err(join_error)? {
+                let mut join = std::pin::pin!(join);
+                let mut silent = false;
+                let done = std::future::poll_fn(|cx| {
+                    if silent || job.as_ref().is_some_and(background::answers) {
+                        return Poll::Pending;
+                    }
+                    let done = join.as_mut().poll(cx);
+                    silent = matches!(done, Poll::Ready(Ok(None))) && part.as_ref().is_some_and(|work| work.ended_by().is_some());
+                    if silent { Poll::Pending } else { done }
+                });
+                match done.await.map_err(join_error)? {
                     Some(output) => Ok(output),
                     None => Err(brush_core::ErrorKind::Interrupted.into()),
                 }
             }),
-            Err(_) if self.stopped() => Self::stopped_handle(),
-            Err(cap) => Self::rejected(cap),
+            Err(cap) => Self::refused(refused, (!self.stopped()).then_some(cap)),
         }
-    }
-
-    /// The handle for a task offered after the engine stopped: an error
-    /// as soon as it is awaited, as a rejected task's is.
-    fn stopped_handle<T>() -> TaskHandle<T> {
-        TaskHandle::from_future(async move { Err(brush_core::ErrorKind::Interrupted.into()) })
     }
 }
 
@@ -322,14 +351,16 @@ impl std::fmt::Display for Panicked {
 impl std::error::Error for Panicked {}
 
 impl TaskSpawner for ShellTaskSpawner {
+    /// @param future: a job of its own.
     fn spawn<F>(&self, future: F) -> TaskHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.dispatch_future(future)
+        self.dispatch_future(future, Some(Arc::default()), true)
     }
 
+    /// @param future: a part of the job that this thread does, if it does one.
     fn spawn_blocking<F>(&self, future: F) -> impl Future<Output = TaskHandle<F::Output>> + Send + use<F>
     where
         F: Future + Send + 'static,
@@ -337,7 +368,7 @@ impl TaskSpawner for ShellTaskSpawner {
     {
         // Admitted and dispatched now, so the caller may go on at once,
         // exactly as the default spawner's blocking path behaved.
-        std::future::ready(self.dispatch_future(future))
+        std::future::ready(self.dispatch_future(future, background::current(), false))
     }
 }
 
