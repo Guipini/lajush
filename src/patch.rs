@@ -387,7 +387,8 @@ impl Run<'_, '_> {
         let file = if self.is_outside(name) {
             Err(io::Error::other(OUTSIDE))
         } else {
-            std::fs::File::options().write(true).create(true).truncate(false).open(self.path(name))
+            let path = self.path(name);
+            std::fs::File::options().write(true).create(true).truncate(false).open(&path).map_err(|e| folder_named(&path, e))
         };
         file.map(Some).map_err(|e| Fatal(format!("Can't create file {} : {}", shown(name), os_error_text(&e))))
     }
@@ -925,13 +926,21 @@ fn put(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
 
+/// Says that a folder is in the way where Windows only says that access is denied.
+/// @param path: what could not be written. @param e: the system's answer.
+fn folder_named(path: &Path, e: io::Error) -> io::Error {
+    if e.kind() == io::ErrorKind::PermissionDenied && path.is_dir() { io::Error::other("Is a directory") } else { e }
+}
+
 /// Writes a new file in place of what stands there, in folders made for it.
 /// @param path: the file. @param data: its content.
 fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
     path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
     let part = part_of(path);
-    std::fs::File::create_new(&part).and_then(|mut file| file.write_all(data)).and_then(|()| put(&part, path)).inspect_err(|_| {
+    let done = std::fs::File::create_new(&part).and_then(|mut file| file.write_all(data)).and_then(|()| put(&part, path));
+    done.map_err(|e| {
         let _ = std::fs::remove_file(&part);
+        folder_named(path, e)
     })
 }
 
@@ -946,7 +955,7 @@ fn own(path: &Path, more: bool) -> io::Result<std::fs::File> {
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
         return Err(io::Error::other("Too many levels of symbolic links"));
     }
-    options.open(path)
+    options.open(path).map_err(|e| folder_named(path, e))
 }
 
 /// Gives a new file the owner and mode of the one it replaces, and a git diff's mode.

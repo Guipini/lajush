@@ -2559,13 +2559,16 @@ List information about the FILEs (the current directory by default).
 Sort entries alphabetically if none of -cftuvSUX nor --sort is specified.
 ";
 
-/// The time zone `TZ` names, or the system's when it is not set. An empty or unknown name is UTC, as in glibc.
-/// @param tz: the value of `TZ`.
+/// The time zone `TZ` names, or the system's when it is not set. As in glibc, an unknown name is UTC, and `EST5EDT`,
+/// which newer systems have no file for, changes to summer time with the United States. @param tz: the value of `TZ`.
 pub(crate) fn time_zone(tz: Option<&str>) -> jiff::tz::TimeZone {
     use jiff::tz::TimeZone;
     match tz.map(|tz| tz.strip_prefix(':').unwrap_or(tz)) {
         None => TimeZone::try_system().unwrap_or(TimeZone::UTC),
-        Some(tz) => TimeZone::posix(tz).or_else(|_| TimeZone::get(tz)).unwrap_or(TimeZone::UTC),
+        Some(tz) => TimeZone::posix(tz)
+            .or_else(|_| TimeZone::get(tz))
+            .or_else(|_| TimeZone::posix(&format!("{tz},M3.2.0,M11.1.0")))
+            .unwrap_or(TimeZone::UTC),
     }
 }
 

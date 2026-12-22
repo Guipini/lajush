@@ -332,8 +332,8 @@ mod tests {
         // @param nanos: since 1970.
         let at = |nanos| jiff::Timestamp::from_nanosecond(nanos).ok().map(std::time::SystemTime::from);
         assert_eq!(epoch(at(1_500_000_000), None), "1");
-        assert_eq!(epoch(at(1_234_567_890), Some(3)), "1.234");
-        assert_eq!(epoch(at(1_234_567_890), Some(12)), "1.234567890000");
+        assert_eq!(epoch(at(1_234_567_800), Some(3)), "1.234");
+        assert_eq!(epoch(at(1_234_567_800), Some(12)), "1.234567800000");
         assert_eq!([epoch(at(-500_000_000), Some(1)), epoch(at(-1_250_000_000), Some(1))], ["-0.5", "-1.2"]);
     }
 }

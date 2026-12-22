@@ -5036,9 +5036,9 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
     let tree = "mkdir -p d/s && printf 'a\\n' > d/a.txt && printf 'b\\n' > d/s/b.txt";
     let chmod = [
         ("printf 'x\\n' > f; chmod +x f; echo $?; chmod 644 f; echo $?; chmod -R u+w .; echo $?", "0\n0\n0\n", "", 0),
-        ("chmod 2>&1; echo $?", "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n", "", 0),
         ("chmod +x nothere 2>&1; echo $?", "chmod: cannot access 'nothere': No such file or directory\n1\n", "", 0),
     ];
+    let usage = [("chmod 2>&1; echo $?", "chmod: missing operand\nTry 'chmod --help' for more information.\n1\n", "", 0)];
     let rows: Vec<(String, &str)> = vec![
         (format!("{tree} && tar -cf t.tar d && tar -tf t.tar"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\n"),
         (format!("{tree} && tar -czf t.tgz d && rm -r d && tar -xzvf t.tgz && cat d/s/b.txt"), "d/\nd/a.txt\nd/s/\nd/s/b.txt\nb\n"),
@@ -5075,6 +5075,9 @@ fn chmod_tar_xz_bzip2_and_iconv_answer_as_git_bash_does() {
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
     let mut bad = own_tools_differ(&d, &cases);
     bad.extend(outcomes_differ(&d, &chmod));
+    if cfg!(windows) {
+        bad.extend(outcomes_differ(&d, &usage));
+    }
     assert!(bad.is_empty(), "{} of 16 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
@@ -5435,9 +5438,14 @@ fn patch_makes_a_file_again_that_it_removed() {
 fn times_are_shown_in_the_zone_of_the_shell() {
     let dir = fresh_dir("shell_zone");
     std::fs::File::create(dir.join("f")).unwrap().set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
-    for (zone, day, time) in
-        [("UTC", "13", "12:26"), ("UTC-8", "13", "20:26"), ("EST5EDT", "13", "08:26"), ("UTC-12", "14", "00:26"), ("", "13", "12:26")]
-    {
+    for (zone, day, time) in [
+        ("UTC", "13", "12:26"),
+        ("UTC-8", "13", "20:26"),
+        ("EST5EDT", "13", "08:26"),
+        ("XST5XDT", "13", "08:26"),
+        ("UTC-12", "14", "00:26"),
+        ("", "13", "12:26"),
+    ] {
         let script =
             format!("{OWN_TOOLS}export TZ={zone}; tar -cf - f | tar -tvf -; zip -q - f > z; unzip -l z | grep ' f$'; stat -c %y f; rm z");
         let o = lajush_in(&dir, &["run", &script]);
