@@ -139,8 +139,7 @@ async fn build_shell(
     builtins.register_if_absent("rg", Registration::of::<crate::rg::Rg>());
     #[cfg(windows)]
     builtins.register_if_absent("ps", Registration::of::<crate::ps::Ps>());
-    #[cfg(windows)]
-    builtins.register_if_absent("kill", Registration::of::<crate::kill::Kill>());
+    builtins.register("kill", Registration::of::<crate::kill::Kill>());
     #[cfg(windows)]
     builtins.register_if_absent("pgrep", Registration::of::<crate::pgrep::Pgrep>());
     #[cfg(windows)]
@@ -177,8 +176,8 @@ async fn build_shell(
     builtins.register_if_absent("fetch", Registration::of::<crate::fetch::Fetch>());
     builtins.register_if_absent("peek", Registration::of::<crate::peek::Peek>());
     builtins.register_if_absent("websearch", Registration::of::<crate::websearch::Websearch>());
-    for name in bundled::shim_names() {
-        builtins.register_if_absent(name.clone(), Registration::of::<bundled::Shim>());
+    for name in bundled::shim_names(|name| builtins.get(name).is_some()) {
+        builtins.register(*name, Registration::of::<bundled::Shim>());
     }
     crate::startup_trace::mark("shell-registered");
     Ok(shell)

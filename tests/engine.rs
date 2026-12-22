@@ -4082,7 +4082,7 @@ fn uniq_runs_in_process() {
 fn oracle_version(tool: &str) -> &'static str {
     match tool {
         "sed" => "(GNU sed) 4.10",
-        "find" => "(GNU findutils) 4.11.0",
+        "find" | "xargs" => "(GNU findutils) 4.11.0",
         "awk" => "GNU Awk 5.4.2",
         "grep" => "(GNU grep) 3.12",
         "jq" => "jq-1.7.1",
@@ -4395,10 +4395,63 @@ fn ps_and_kill_work_on_windows_processes() {
             ("kill -0 $$; echo $?", "0\n", "", 0),
             ("kill -l 9; kill -l TERM; kill -l 137", "KILL\n15\nKILL\n", "", 0),
             ("kill 4294967290; echo $?", "1\n", "kill: (4294967290) - No such process\n", 0),
-            ("kill; echo $?", "2\n", "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid ... or kill -l [sigspec]\n", 0),
         ],
     );
-    assert!(bad.is_empty(), "{} of 7 differ:\n{}", bad.len(), bad.join("\n"));
+    assert!(bad.is_empty(), "{} of 6 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `kill` reads its command line as bash 5.2 does, whose answers these are.
+#[test]
+fn kill_answers_as_bash_does() {
+    let d = command_fixtures("kill");
+    let usage = "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]\n";
+    let bad = outcomes_differ(
+        &d,
+        &[
+            ("kill; echo $?", "2\n", usage, 0),
+            ("kill -9 --; echo $?", "2\n", usage, 0),
+            ("kill -s; echo $?", "1\n", "kill: -s: option requires an argument\n", 0),
+            (
+                "kill -l | sed -n '1p;6p'",
+                " 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n26) SIGVTALRM\t27) SIGPROF\t28) SIGWINCH\t29) SIGIO\t30) SIGPWR\n",
+                "",
+                0,
+            ),
+            ("kill -l 0 9 137 int SIGKILL", "EXIT\nKILL\nKILL\n2\n9\n", "", 0),
+            ("kill -l 9 x; echo $?", "KILL\n1\n", "kill: x: invalid signal specification\n", 0),
+            ("kill -XYZ 1; echo $?", "1\n", "kill: XYZ: invalid signal specification\n", 0),
+            ("kill -s 99 1; echo $?", "1\n", "kill: 99: invalid signal specification\n", 0),
+            ("kill ''; echo $?", "1\n", "kill: `': not a pid or valid job spec\n", 0),
+            ("kill 1x; echo $?", "1\n", "kill: 1x: arguments must be process or job IDs\n", 0),
+            ("kill -TERM %1; echo $?", "1\n", "kill: %1: no such job\n", 0),
+            ("kill -9 9999999 9999998; echo $?", "1\n", "kill: (9999999) - No such process\nkill: (9999998) - No such process\n", 0),
+            ("kill -0 9999999 $$; echo $?", "0\n", "kill: (9999999) - No such process\n", 0),
+            ("kill -sTERM -- 9999999; echo $?", "1\n", "kill: (9999999) - No such process\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 14 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Signals reach processes as bash sends them, `TERM` unless another is named, and the shell's own traps run.
+#[cfg(unix)]
+#[test]
+fn kill_sends_the_signal_asked_for() {
+    let d = command_fixtures("kill_unix");
+    let bad = outcomes_differ(
+        &d,
+        &[
+            ("sh -c 'kill $$'; echo $?", "143\n", "", 0),
+            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "", 0),
+            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "", 0),
+            ("trap 'echo got $?' TERM; false; kill $$; echo after $?", "got 0\nafter 0\n", "", 0),
+            ("trap 'echo bye; exit 3' USR1; kill -USR1 $$; echo after", "bye\n", "", 3),
+            ("trap '' TERM; kill $$; echo after", "after\n", "", 0),
+            ("sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?", "out\n143\n", "", 0),
+            ("kill -CHLD $$; echo alive", "alive\n", "", 0),
+            ("kill -l RTMIN 36 63 65; echo $?", "34\nRTMIN+2\nRTMAX-1\n1\n", "kill: 65: invalid signal specification\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// `patch` applies unified and normal diffs as GNU patch 2.7 does: `-p`,
@@ -5545,6 +5598,47 @@ fn xargs_answers_as_gnu_does() {
         ],
     );
     assert!(bad.is_empty(), "{} of 12 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `-P` runs programs at the same time, and `-p`, which has nobody to ask, runs nothing.
+#[test]
+fn xargs_runs_as_many_commands_at_a_time_as_asked() {
+    let dir = fresh_dir("xargs_p");
+    let start = Instant::now();
+    let o = lajush_in(&dir, &["run", "seq 6 | xargs -P6 -I{} sleep 1; echo $?"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "0\n", ""));
+    assert!(start.elapsed() < Duration::from_secs(5), "took {:?}", start.elapsed());
+    let o = lajush_in(&dir, &["run", "echo a | xargs -p touch; echo $?"]);
+    assert_eq!((o.code, o.stdout.as_str(), dir.join("a").exists()), (Some(0), "1\n", false), "{}", o.stderr);
+}
+
+/// Commands that run in lajush itself run at the same time too: the first of these waits for what the second lets go on.
+#[cfg(unix)]
+#[test]
+fn xargs_runs_its_own_commands_at_the_same_time() {
+    let dir = fresh_dir("xargs_own");
+    let script = "mkfifo p q; { echo two > q; sleep 0.5; echo one > p; } & printf 'p q' | xargs -n1 -P2 cat; wait; echo $?";
+    let o = lajush_in(&dir, &["run", script]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "two\none\n0\n", ""));
+}
+
+/// Every item reaches a command, however long the list: no command line is longer than the system takes.
+#[test]
+fn xargs_splits_a_long_list_as_the_system_needs() {
+    let dir = fresh_dir("xargs_long");
+    let o = lajush_in(&dir, &["run", "seq 30000 | xargs sh -c 'echo $(($# + 1))' | awk '{s += $1} END {print s, (NR > 1)}'"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "30000 1\n", ""));
+}
+
+/// What `find -ok` runs reads nothing: the answers to its next questions stay for `find`.
+#[test]
+fn find_ok_keeps_its_input_from_the_command() {
+    let dir = fresh_dir("find_ok");
+    for name in ["a", "b"] {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    let o = lajush_in(&dir, &["run", "printf 'y\\ny\\n' | find a b -ok sh -c 'cat; echo $0' {} \\;"]);
+    assert_eq!((o.code, o.stdout.as_str(), o.stderr.as_str()), (Some(0), "a\nb\n", "< sh ... a > ? < sh ... b > ? "));
 }
 
 /// `rev` answers as GNU's (Git Bash) does.

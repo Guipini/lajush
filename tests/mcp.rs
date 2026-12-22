@@ -35,6 +35,20 @@ struct Client {
     early: Vec<Value>,
 }
 
+/// Starts a program that this test may just have copied: Unix calls it busy while a child another test starts still holds
+/// the copy open, until that child runs its own program. @param command: the program.
+fn spawn_copied(command: &mut Command) -> Child {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match command.spawn() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            started => return started.unwrap(),
+        }
+    }
+}
+
 impl Client {
     fn start() -> Self {
         Self::start_with(0, "50")
@@ -53,7 +67,8 @@ impl Client {
         Self::start_program(Path::new(env!("CARGO_BIN_EXE_lajush")), flags, vars, dir)
     }
 
-    /// As [`Client::start_env_in`], with the server run from `program`.
+    /// As [`Client::start_env_in`], with the server run from another file. @param program: the file. @param flags: Windows' process creation flags.
+    /// @param vars: variables it gets. @param dir: the folder it runs in.
     fn start_program(program: &Path, flags: u32, vars: &[(&str, &str)], dir: Option<&Path>) -> Self {
         let mut command = Command::new(program);
         if let Some(dir) = dir {
@@ -64,15 +79,9 @@ impl Client {
         command.creation_flags(flags);
         #[cfg(unix)]
         let _ = flags;
-        let mut child = command
-            .arg("mcp")
-            .env("LAJUSH_DRAIN_MS", "50")
-            .envs(vars.iter().copied())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
+        command.arg("mcp").env("LAJUSH_DRAIN_MS", "50").envs(vars.iter().copied());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = spawn_copied(&mut command);
         let stdout = child.stdout.take().unwrap();
         let (tx, lines) = channel();
         std::thread::spawn(move || {

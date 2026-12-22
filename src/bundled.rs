@@ -40,8 +40,9 @@
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{self, CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
+use brush_core::results::ExecutionSpawnResult;
 use brush_core::{ExecutionExitCode, ExecutionResult};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::sync::OnceLock;
@@ -58,10 +59,19 @@ pub fn registry() -> &'static HashMap<String, BundledFn> {
     REGISTRY.get_or_init(brush_coreutils_builtins::bundled_commands)
 }
 
-/// Bundled names the shell should take over (all but [`NATIVE_NAMES`]).
-pub fn shim_names() -> impl Iterator<Item = &'static String> {
-    registry().keys().filter(|n| !NATIVE_NAMES.contains(&n.as_str()))
+/// The bundled commands the shell runs, each in a process of its own: all but [`NATIVE_NAMES`] and those it has a version of.
+/// @param taken: whether the shell has its own version of a command, the same for every shell.
+pub fn shim_names(taken: impl Fn(&str) -> bool) -> &'static HashSet<&'static str> {
+    SHIMS.get_or_init(|| registry().keys().map(String::as_str).filter(|name| !NATIVE_NAMES.contains(name) && !taken(name)).collect())
 }
+
+/// Whether the shell starts lajush again for this command, so that it runs in a process of its own. @param name: the command.
+pub(crate) fn is_shim(name: &str) -> bool {
+    crate::bash_cli::SHELL_NAMES.contains(&name) || SHIMS.get().is_some_and(|names| names.contains(name))
+}
+
+/// What [`shim_names`] found.
+static SHIMS: OnceLock<HashSet<&'static str>> = OnceLock::new();
 
 /// Whether [`dispatch`] runs `name` as a bundled command.
 pub fn is_bundled(name: &str) -> bool {
@@ -306,8 +316,8 @@ impl<SE: ShellExtensions> Builtin<SE> for Shim {
     }
 }
 
-/// Runs the bundled command named `context.command_name` with `args` by
-/// relaunching this binary; returns its status.
+/// Runs a bundled command by starting this binary again; returns its status.
+/// @param context: the running command, whose name says which. @param args: its arguments.
 async fn relaunch<SE: ShellExtensions>(
     context: ExecutionContext<'_, SE>,
     args: Vec<CommandArg>,
@@ -339,7 +349,10 @@ async fn relaunch<SE: ShellExtensions>(
     {
         cmd.argv0 = Some(name);
     }
-    Ok(cmd.execute().await?.wait().await?.into())
+    match cmd.execute().await? {
+        ExecutionSpawnResult::StartedProcess(child) => crate::launch::wait(child).await,
+        other => Ok(other.wait().await?.into()),
+    }
 }
 
 #[cfg(test)]
@@ -397,7 +410,7 @@ mod tests {
     fn native_names_are_not_bundled_or_shimmed() {
         for n in NATIVE_NAMES {
             assert!(!registry().contains_key(*n), "{n} is bundled again; the native program owns it");
-            assert!(!shim_names().any(|s| s == n));
+            assert!(!is_shim(n));
             assert!(!is_bundled(n));
         }
     }
