@@ -5,9 +5,9 @@ use brush_core::commands::ExecutionContext;
 use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFile;
 use std::fs::File;
-use std::io::{self, Read};
 #[cfg(windows)]
 use std::io::Write;
+use std::io::{self, Read};
 
 /// Bytes read and written at a time.
 pub(crate) const CHUNK: usize = 64 * 1024;

@@ -5542,7 +5542,7 @@ fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
     let bin = dir.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let program = "#!/bin/sh\nprintf '%s:' \"${0##*/}\"; printf ' <%s>' \"$@\"; echo; cat; echo oops >&2; exit 7\n";
-    for tool in ["cmp", "tar", "zip"] {
+    for tool in ["cmp", "diff", "tar", "zip"] {
         std::fs::write(bin.join(tool), program).unwrap();
         std::fs::set_permissions(bin.join(tool), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
@@ -5556,6 +5556,7 @@ fn what_a_built_in_cannot_do_goes_to_the_systems_program() {
     let expected = |code: i32, out: &str, err: &str| (code, out.to_owned(), err.to_owned());
     assert_eq!(handed("echo in | cmp --frob 'a b' ''"), expected(7, "cmp: <--frob> <a b> <>\nin\n", "oops\n"));
     assert_eq!(handed("cmp a a"), expected(0, "", ""));
+    assert_eq!(handed("diff --color=always a a; echo in | diff -l - a"), expected(7, "diff: <-l> <-> <a>\nin\n", "oops\n"));
     assert_eq!(handed("tar cf x.tar a < /dev/null"), expected(7, "tar: <cf> <x.tar> <a>\n", "oops\n"));
     assert_eq!(handed("x=$(echo in | zip -9 z a 2> /dev/null); echo \"$x $?\""), expected(0, "zip: <-9> <z> <a>\nin 7\n", ""));
     let o = lajush_in(&dir, &["run", &format!("{OWN_TOOLS}cmp --frob a a; echo $?")]);
@@ -5697,6 +5698,30 @@ fn diff_answers_as_gnu_does() {
         ],
     );
     assert!(bad.is_empty(), "{} of 14 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// White space at the end of a line does not count under `-Z`, however much there is, and `-E` counts beside it: GNU 3.12 fails in both, so its recorded answers say nothing of them.
+#[test]
+fn diff_leaves_out_all_white_space_at_the_end_of_lines() {
+    let d = fresh_dir("diff_trailing");
+    // @param dir: the folder of a row.
+    let files = |dir: &Path| {
+        std::fs::write(dir.join("a"), "b\na  \n\na  \na\tb\n\na\nb\na  b\n").unwrap();
+        std::fs::write(dir.join("b"), "b\n  \na\na  \na\tb\na\tb\n\na\na\nb\n").unwrap();
+    };
+    let changes = "2d1\n< a  \n4a4,5\n> a  \n> a\tb\n7a9\n> a\n9d10\n< a  b\n";
+    let bad = outcomes_differ_with(
+        &d,
+        files,
+        &[
+            ("diff -Z a b", changes, "", 1),
+            ("diff -E -Z a b", changes, "", 1),
+            ("printf 'x \\v\\f\\r \\n' | diff -Z - <(echo x)", "", "", 0),
+            ("printf 'a\\tb  \\n' | diff -E -Z - <(echo 'a       b')", "", "", 0),
+            ("printf 'a\\tb  \\n' | diff -q -Z - <(echo 'a       b') > /dev/null", "", "", 1),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 5 differ:\n{}", bad.len(), bad.join("\n"));
 }
 
 /// `cmp` answers as GNU's (Git Bash) does.

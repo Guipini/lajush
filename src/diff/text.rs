@@ -39,6 +39,7 @@ pub(super) fn next_column(column: usize, c: Option<char>) -> usize {
     match c {
         Some('\u{8}') => column.saturating_sub(1),
         Some('\r') => 0,
+        Some('\u{ad}') => column + 1,
         Some(c) if c.is_ascii() => column + usize::from(!c.is_ascii_control()),
         Some(c) => column + crate::wc::display_width(c) as usize,
         None => column + 1,
@@ -56,10 +57,14 @@ impl Rule {
         !self.fold && self.space == Space::Counts
     }
 
-    /// Writes down what a line is compared by. @param line: the line, without its newline. @param key: where to write; emptied first.
+    /// Writes down what a line is compared by. @param line: the line, without its newline. @param key: where to write, after what is there.
     pub fn key(&self, line: &[u8], key: &mut Vec<u8>) {
-        key.clear();
-        let (mut at, mut column, mut gap, mut solid) = (0, 0, false, 0);
+        let has_reach = matches!(self.space, Space::Tabs | Space::TabsAndTrailing) && line.contains(&b'\t');
+        if line.is_ascii() && !has_reach {
+            return self.ascii_key(line, key);
+        }
+        let start = key.len();
+        let (mut at, mut column, mut gap, mut solid) = (0, 0, false, start);
         while at < line.len() {
             let (n, c) = step(&line[at..]);
             let bytes = &line[at..at + n];
@@ -93,6 +98,31 @@ impl Rule {
         }
         if matches!(self.space, Space::Trailing | Space::TabsAndTrailing) {
             key.truncate(solid);
+        }
+    }
+
+    /// [`Rule::key`] for a line of ASCII with no tab that reaches over columns. @param line: the line. @param key: where to write.
+    fn ascii_key(&self, line: &[u8], key: &mut Vec<u8>) {
+        let start = key.len();
+        // @param b: a byte.
+        let is_white = |b: &u8| matches!(b, b'\t'..=b'\r' | b' ');
+        let end = if self.space >= Space::Trailing { line.iter().rposition(|b| !is_white(b)).map_or(0, |at| at + 1) } else { line.len() };
+        match self.space {
+            Space::Ignored => key.extend(line[..end].iter().filter(|b| !is_white(b))),
+            Space::Amount => {
+                let mut gap = false;
+                for b in &line[..end] {
+                    let white = is_white(b);
+                    if !white || !gap {
+                        key.push(if white { b' ' } else { *b });
+                    }
+                    gap = white;
+                }
+            }
+            Space::Counts | Space::Tabs | Space::Trailing | Space::TabsAndTrailing => key.extend_from_slice(&line[..end]),
+        }
+        if self.fold {
+            key[start..].make_ascii_lowercase();
         }
     }
 }

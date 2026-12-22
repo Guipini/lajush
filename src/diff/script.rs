@@ -86,46 +86,44 @@ type Classes = (Vec<u32>, Vec<u32>, usize);
 
 /// Numbers the lines. @param a: the first file. @param b: the second. @param ranges: the lines of each that count. @param how: how to search.
 fn classes(a: &Text, b: &Text, ranges: ((usize, usize), (usize, usize)), how: &Search) -> Classes {
-    let mut plain: HashMap<&[u8], u32, foldhash::fast::FixedState> = HashMap::default();
-    let mut keyed: HashMap<Box<[u8]>, u32, foldhash::fast::FixedState> = HashMap::default();
-    let mut cut: Option<(Vec<u8>, u32)> = None;
-    let mut count = 0;
-    let mut key = Vec::new();
-    let mut numbers = [Vec::new(), Vec::new()];
-    for (numbers, (text, (from, to))) in numbers.iter_mut().zip([(a, ranges.0), (b, ranges.1)]) {
-        numbers.reserve_exact(to - from);
-        for at in from..to {
-            let body = text.body(at);
-            if how.ends_count && how.rule.space < Space::Trailing && at + 1 == text.len() && text.is_cut() {
-                how.rule.key(body, &mut key);
-                let number = match &cut {
-                    Some((like, number)) if *like == key => *number,
-                    _ => {
-                        count += 1;
-                        count - 1
-                    }
-                };
-                cut = Some((key.clone(), number));
-                numbers.push(number);
-                continue;
+    let sides = [(a, ranges.0), (b, ranges.1)];
+    let mut keys = Vec::new();
+    let mut ends = Vec::new();
+    if !how.rule.is_plain() {
+        ends.reserve_exact(sides.iter().map(|(_, (from, to))| to - from).sum());
+        for (text, (from, to)) in sides {
+            for at in from..to {
+                how.rule.key(text.body(at), &mut keys);
+                ends.push(keys.len());
             }
-            let number = if how.rule.is_plain() {
-                *plain.entry(body).or_insert(count)
-            } else {
-                how.rule.key(body, &mut key);
-                match keyed.get(&*key) {
-                    Some(&number) => number,
-                    None => {
-                        keyed.insert(key.clone().into_boxed_slice(), count);
-                        count
-                    }
-                }
+        }
+    }
+    let mut known: HashMap<&[u8], u32, foldhash::fast::FixedState> = HashMap::default();
+    let mut cut: Option<(&[u8], u32)> = None;
+    let mut count = 0;
+    let mut start = 0;
+    let mut ends = ends.into_iter();
+    let [x, y] = sides.map(|(text, (from, to))| {
+        let mut numbers = Vec::with_capacity(to - from);
+        for at in from..to {
+            let key = match ends.next() {
+                Some(end) => &keys[std::mem::replace(&mut start, end)..end],
+                None => text.body(at),
             };
+            let is_cut = how.ends_count && how.rule.space < Space::Trailing && at + 1 == text.len() && text.is_cut();
+            let number = match cut {
+                Some((like, number)) if is_cut && like == key => number,
+                _ if is_cut => count,
+                _ => *known.entry(key).or_insert(count),
+            };
+            if is_cut {
+                cut = Some((key, number));
+            }
             count += u32::from(number == count);
             numbers.push(number);
         }
-    }
-    let [x, y] = numbers;
+        numbers
+    });
     (x, y, count as usize)
 }
 
@@ -218,9 +216,12 @@ fn clear_edge<'m>(run: impl Iterator<Item = &'m mut Mark>) {
     }
 }
 
-/// The classes the search goes through, each with its line. @param lines: the classes of a file's lines. @param out: which are left out.
-fn kept(lines: &[u32], out: &[bool]) -> Vec<(u32, usize)> {
-    lines.iter().zip(out).enumerate().filter(|(_, (_, out))| !**out).map(|(at, (&class, _))| (class, at)).collect()
+/// The lines the search goes through: their classes, and which lines of the file they are.
+type Lines = (Vec<u32>, Vec<usize>);
+
+/// @param lines: the classes of a file's lines. @param out: which are left out.
+fn kept(lines: &[u32], out: &[bool]) -> Lines {
+    lines.iter().zip(out).enumerate().filter(|(_, (_, out))| !**out).map(|(at, (&class, _))| (class, at)).unzip()
 }
 
 /// A point the search splits at, and whether the parts before and after it still have to be searched to the end.
@@ -236,8 +237,10 @@ type Part = ((isize, isize), (isize, isize), bool);
 
 /// The search. The line `x` of one file against the line `y` of the other is a point; `x - y` is its diagonal.
 struct Path {
-    xs: Vec<(u32, usize)>,
-    ys: Vec<(u32, usize)>,
+    xs: Vec<u32>,
+    ys: Vec<u32>,
+    lines_x: Vec<usize>,
+    lines_y: Vec<usize>,
     /// The furthest `x` on each diagonal from the start, and from the end.
     ahead: Vec<isize>,
     back: Vec<isize>,
@@ -252,23 +255,42 @@ struct Path {
     gone_y: Vec<usize>,
 }
 
+/// How far equal lines go on along a diagonal, up to where one of the files ends. @param xs: the first file's lines. @param ys: the second's. @param x: where from. @param diagonal: the diagonal.
+fn along(xs: &[u32], ys: &[u32], mut x: isize, diagonal: isize) -> isize {
+    while let (Some(a), Some(b)) = (xs.get(x as usize), ys.get((x - diagonal) as usize))
+        && a == b
+    {
+        x += 1;
+    }
+    x
+}
+
+/// How far back equal lines go along a diagonal. @param lines: the lines of both files. @param x: where from. @param diagonal: the diagonal. @param start: how far at most.
+fn against(lines: (&[u32], &[u32]), mut x: isize, diagonal: isize, start: isize) -> isize {
+    while x > start && lines.0[(x - 1) as usize] == lines.1[(x - 1 - diagonal) as usize] {
+        x -= 1;
+    }
+    x
+}
+
 /// How many equal lines in a row are no chance, for [`Search::scattered`].
 const LONG: isize = 20;
 
 impl Path {
-    /// @param xs: the first file's classes and lines. @param ys: the second's. @param how: how to search.
-    fn new(xs: Vec<(u32, usize)>, ys: Vec<(u32, usize)>, how: &Search) -> Self {
+    /// @param x: the first file's lines. @param y: the second's. @param how: how to search.
+    fn new(x: Lines, y: Lines, how: &Search) -> Self {
+        let ((xs, lines_x), (ys, lines_y)) = (x, y);
         let diagonals = xs.len() + ys.len() + 3;
         let zero = ys.len() as isize + 1;
         let limit = (2 * root(diagonals)).max(4096) as isize;
         let (minimal, scattered) = (how.minimal, how.scattered);
         let (ahead, back) = (vec![0; diagonals], vec![0; diagonals]);
-        Path { xs, ys, ahead, back, zero, limit, minimal, scattered, gone_x: Vec::new(), gone_y: Vec::new() }
+        Path { xs, ys, lines_x, lines_y, ahead, back, zero, limit, minimal, scattered, gone_x: Vec::new(), gone_y: Vec::new() }
     }
 
     /// Whether two lines are the same. @param x: the first file's. @param y: the second's.
     fn same(&self, x: isize, y: isize) -> bool {
-        self.xs[x as usize].0 == self.ys[y as usize].0
+        self.xs[x as usize] == self.ys[y as usize]
     }
 
     /// Finds every changed line.
@@ -282,8 +304,8 @@ impl Path {
                 (x.1, y.1) = (x.1 - 1, y.1 - 1);
             }
             if x.0 == x.1 || y.0 == y.1 {
-                self.gone_x.extend(self.xs[x.0 as usize..x.1 as usize].iter().map(|line| line.1));
-                self.gone_y.extend(self.ys[y.0 as usize..y.1 as usize].iter().map(|line| line.1));
+                self.gone_x.extend_from_slice(&self.lines_x[x.0 as usize..x.1 as usize]);
+                self.gone_y.extend_from_slice(&self.lines_y[y.0 as usize..y.1 as usize]);
                 continue;
             }
             let split = self.split(x, y, minimal);
@@ -319,17 +341,22 @@ impl Path {
             } else {
                 high -= 1;
             }
-            let mut diagonal = high;
-            while diagonal >= low {
-                let at = (zero + diagonal) as usize;
-                let from = self.ahead[at + 1].max(self.ahead[at - 1] + 1);
-                let reach = self.along(from, diagonal, x.1, y.1);
+            let (xs, ys, ahead, back) = (&self.xs[..x.1 as usize], &self.ys[..y.1 as usize], &mut self.ahead[..], &self.back[..]);
+            let mut at = (zero + high) as usize;
+            let last = (zero + low) as usize;
+            loop {
+                let diagonal = at as isize - zero;
+                let from = ahead[at + 1].max(ahead[at - 1] + 1);
+                let reach = along(xs, ys, from, diagonal);
                 long |= reach - from > LONG;
-                self.ahead[at] = reach;
-                if odd && (back_low..=back_high).contains(&diagonal) && self.back[at] <= reach {
+                ahead[at] = reach;
+                if odd && back[at] <= reach && (back_low..=back_high).contains(&diagonal) {
                     return Split { x: reach, y: reach - diagonal, before: true, after: true };
                 }
-                diagonal -= 2;
+                if at == last {
+                    break;
+                }
+                at -= 2;
             }
             if back_low > lowest {
                 back_low -= 1;
@@ -343,17 +370,22 @@ impl Path {
             } else {
                 back_high -= 1;
             }
-            diagonal = back_high;
-            while diagonal >= back_low {
-                let at = (zero + diagonal) as usize;
-                let from = self.back[at - 1].min(self.back[at + 1] - 1);
-                let reach = self.against(from, diagonal, x.0, y.0);
+            let (xs, ys, ahead, back) = (&self.xs[..], &self.ys[..], &self.ahead[..], &mut self.back[..]);
+            let mut at = (zero + back_high) as usize;
+            let last = (zero + back_low) as usize;
+            loop {
+                let diagonal = at as isize - zero;
+                let from = back[at - 1].min(back[at + 1] - 1);
+                let reach = against((xs, ys), from, diagonal, x.0.max(y.0 + diagonal));
                 long |= from - reach > LONG;
-                self.back[at] = reach;
-                if !odd && (low..=high).contains(&diagonal) && reach <= self.ahead[at] {
+                back[at] = reach;
+                if !odd && reach <= ahead[at] && (low..=high).contains(&diagonal) {
                     return Split { x: reach, y: reach - diagonal, before: true, after: true };
                 }
-                diagonal -= 2;
+                if at == last {
+                    break;
+                }
+                at -= 2;
             }
             if minimal {
                 continue;
@@ -370,26 +402,6 @@ impl Path {
                 return self.best((low, high), (back_low, back_high), x, y);
             }
         }
-    }
-
-    /// How far equal lines go on along a diagonal. @param x: where from. @param diagonal: the diagonal. @param end_x: where the first file's lines end. @param end_y: where the second's do.
-    fn along(&self, x: isize, diagonal: isize, end_x: isize, end_y: isize) -> isize {
-        let end = end_x.min(end_y + diagonal);
-        if x >= end {
-            return x;
-        }
-        let (xs, ys) = (&self.xs[x as usize..end as usize], &self.ys[(x - diagonal) as usize..(end - diagonal) as usize]);
-        x + xs.iter().zip(ys).take_while(|(x, y)| x.0 == y.0).count() as isize
-    }
-
-    /// How far back equal lines go along a diagonal. @param x: where from. @param diagonal: the diagonal. @param start_x: where the first file's lines start. @param start_y: where the second's do.
-    fn against(&self, x: isize, diagonal: isize, start_x: isize, start_y: isize) -> isize {
-        let start = start_x.max(start_y + diagonal);
-        if x <= start {
-            return x;
-        }
-        let (xs, ys) = (&self.xs[start as usize..x as usize], &self.ys[(start - diagonal) as usize..(x - diagonal) as usize]);
-        x - xs.iter().rev().zip(ys.iter().rev()).take_while(|(x, y)| x.0 == y.0).count() as isize
     }
 
     /// The point that came much further from the start than its changes cost, at the end of many equal lines. @param range: the lowest and highest diagonal reached. @param middle: the one the search started on. @param x: the lines of the first file. @param y: the second's. @param cost: the changes so far.
