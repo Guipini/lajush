@@ -2,7 +2,7 @@
 
 Status: historical measurement record for v0.0.1
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 22 December 2026
 
 [Run 48611577046](https://github.com/UntaDotMy/lajush/actions/runs/48611577046) of [`bench.yml`](../.github/workflows/bench.yml) on 2026-12-10.
 - **Machine:** GitHub-hosted `windows-latest` runner (image windows-2025-vs2026 20261207.335.1), commit 4ac3b86.
@@ -82,6 +82,49 @@ token-size proxy, not a provider tokenizer count. The artifact records
 source SHA, start/finish UTC, versions, platform, method, raw samples
 and summary. The source SHA is read from the checked-out Git `HEAD`, so a
 PR run can correctly identify the tested merge commit instead of its head branch.
+
+## The built-in jq
+
+`tools/bench_jq.py` times the built-in `jq` against native builds of jq on
+inputs it makes itself: `big.json` (20,000 objects in one array, indented,
+2.9 MB), `lines.json` (80,000 objects, one a line) and `huge.json` (20 such
+arrays). Every sample is a new process: `lajush run --cap 0 "jq …"` against
+the native program itself, with output to a file. The programs take turns,
+and the run stops if an answer differs, so each row is the same output to
+the byte. Run it with
+`python3 tools/bench_jq.py target/release/lajush "jq 1.8.1=PATH" --rounds 15`.
+
+Medians of 15 rounds on 22 December 2026, on a shared 4-core Xeon at
+2.1 GHz (Linux x86_64), against the static builds of jq 1.8.1 and 1.7.1
+that jq's project gives out. lajush was built with thin LTO, not with the
+settings of a release:
+
+| `jq` … | lajush, ms | jq 1.8.1, ms | jq 1.7.1, ms |
+|---|---:|---:|---:|
+| `-n 1` | 5.2 | 2.7 | 3.4 |
+| `length big.json` | 64.0 | 124.2 | 163.7 |
+| `-c . big.json` | 88.6 | 137.6 | 161.0 |
+| `. big.json` | 84.1 | 166.4 | 220.8 |
+| `-c . lines.json` | 142.5 | 344.2 | 412.1 |
+| `-c '.[]' big.json` | 72.5 | 155.8 | 194.5 |
+| `-c 'map(select(.id > 5))\|length' big.json` | 78.4 | 145.1 | 186.8 |
+| `-c 'group_by(.tags[1])\|length' big.json` | 89.0 | 170.7 | 203.5 |
+| `-c --stream . big.json` | 166.8 | 458.9 | 432.2 |
+| `-r '.[]\|.name\|ascii_downcase\|test("9+")' big.json` | 69.4 | 383.5 | 450.3 |
+| `-n 'reduce range(1000000) as $i (0; . + $i)'` | 62.0 | 329.7 | 421.0 |
+| `-n '[range(300000)]\|sort\|length'` | 17.9 | 174.4 | 230.7 |
+| `-c '.[0]' huge.json` | 872.5 | 1513.7 | 1464.1 |
+
+`-n 1` is all process start: a new `lajush run` starts a whole shell for
+it, which costs about 2.5 ms more than native jq. An agent calls the
+running MCP server instead, where `jq -n 1` took 0.32 ms and
+`echo … | jq .a` 0.66 ms (medians of 60 calls), against 5.8 ms for a new
+`bash -c` with native jq. Reading 2,000,000 lines of JSON (142 MB) for
+one field took 2.2 s and 12 MiB of memory at its peak, against 5.1 s and
+2.4 MiB for jq 1.8.1; before this engine it took 15.9 s and 3.1 GiB.
+
+These are one machine's figures. They say how the programs compare on these
+filters, not what another machine or filter gives.
 
 ## Linux benchmark gate
 

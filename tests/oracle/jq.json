@@ -1,0 +1,3238 @@
+{
+  "oracle": {
+    "version": "jq-1.7.1",
+    "path": "/home/runner/work/_temp/gnu/bin/jq",
+    "locale": "C.UTF-8",
+    "commit": "f32815e4706b7f3bfcf2911263b5b33c5619db6c"
+  },
+  "cases": [
+    {
+      "cmd": "printf '#!/usr/bin/jq -f\\n# c\\n.a+$x\\n' > f.jq; printf '{\"a\":1}' > a.json; printf '{\"a\":2} {\"a\":3}' > b.json; printf 'x\\ny' > r.txt; printf '.a' > g.jq; printf 'def f: .a; f' > h.jq",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":1}' | jq",
+      "stdout": "{\n  \"a\": 1\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":1}' | jq -c",
+      "stdout": "{\"a\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -f f.jq --argjson x 2 a.json",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --argjson x 2 -f f.jq a.json b.json",
+      "stdout": "3\n4\n5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq a.json -f f.jq --argjson x 2",
+      "stdout": "",
+      "stderr": "jq: parse error: Invalid numeric literal at line 1, column 14\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -rf g.jq a.json b.json",
+      "stdout": "1\n2\n3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --from-file h.jq a.json",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -f missing.jq a.json",
+      "stdout": "",
+      "stderr": "jq: Could not open missing.jq: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "jq -n --arg a 1 --argjson b '{\"c\":[1]}' --rawfile c r.txt --slurpfile d b.json '$ARGS, $a, $b, $c, $d'",
+      "stdout": "{\n  \"positional\": [],\n  \"named\": {\n    \"a\": \"1\",\n    \"b\": {\n      \"c\": [\n        1\n      ]\n    },\n    \"c\": \"x\\ny\",\n    \"d\": [\n      {\n        \"a\": 2\n      },\n      {\n        \"a\": 3\n      }\n    ]\n  }\n}\n\"1\"\n{\n  \"c\": [\n    1\n  ]\n}\n\"x\\ny\"\n[\n  {\n    \"a\": 2\n  },\n  {\n    \"a\": 3\n  }\n]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '$ARGS' --args a 'b c' 1",
+      "stdout": "{\"positional\":[\"a\",\"b c\",\"1\"],\"named\":{}}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '$ARGS' --jsonargs 1 '\"x\"' '{\"a\":null}'",
+      "stdout": "{\"positional\":[1,\"x\",{\"a\":null}],\"named\":{}}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '[$__prog_args]' --args a",
+      "stdout": "",
+      "stderr": "jq: error: $__prog_args is not defined at <top-level>, line 1:\n[$__prog_args] \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "A=1 B='x y' jq -n 'env.A,$ENV.B,(env|has(\"A\"))'",
+      "stdout": "\"1\"\n\"x y\"\ntrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '$ENV|type'",
+      "stdout": "\"object\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n --arg a 1 '$a, $ENV.a, $ARGS.named.a'",
+      "stdout": "\"1\"\nnull\n\"1\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c '[.,input_filename]' a.json b.json",
+      "stdout": "[{\"a\":1},\"a.json\"]\n[{\"a\":2},\"b.json\"]\n[{\"a\":3},\"b.json\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -s -c . a.json b.json",
+      "stdout": "[{\"a\":1},{\"a\":2},{\"a\":3}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -sR . a.json r.txt",
+      "stdout": "\"{\\\"a\\\":1}x\\ny\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -R . r.txt a.json",
+      "stdout": "\"x\"\n\"y{\\\"a\\\":1}\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nR '[inputs]' r.txt a.json",
+      "stdout": "[\n  \"x\",\n  \"y{\\\"a\\\":1}\"\n]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'input,input_line_number,(try input catch .)' a.json",
+      "stdout": "{\n  \"a\": 1\n}\n0\n\"break\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '[inputs.a]|add' a.json b.json",
+      "stdout": "6\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -S . <<< '{\"b\":1,\"a\":{\"d\":1,\"c\":2}}'",
+      "stdout": "{\n  \"a\": {\n    \"c\": 2,\n    \"d\": 1\n  },\n  \"b\": 1\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --tab -c . a.json",
+      "stdout": "{\"a\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c --tab . a.json",
+      "stdout": "{\n\t\"a\": 1\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --indent 1 . a.json",
+      "stdout": "{\n \"a\": 1\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -j '.a,\"x\"' b.json",
+      "stdout": "2x3x",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -r '.a|tostring|@base64' b.json",
+      "stdout": "Mg==\nMw==\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -a . <<< '\"é😀\"'",
+      "stdout": "\"\\u00e9\\ud83d\\ude00\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -ra . <<< '\"é😀\"'",
+      "stdout": "\"\\u00e9\\ud83d\\ude00\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -e .x a.json",
+      "stdout": "null\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "jq -e '.a>1' b.json",
+      "stdout": "true\ntrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq '.a|error' a.json",
+      "stdout": "",
+      "stderr": "jq: error (at a.json:0) (not a string): 1\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq '{}|error' a.json",
+      "stdout": "",
+      "stderr": "jq: error (at a.json:0) (not a string): {}\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq 'error(null)' a.json",
+      "stdout": "",
+      "stderr": "jq: error (at a.json:0) (not a string): null\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq '\"x\\n\"|halt_error' a.json",
+      "stdout": "",
+      "stderr": "x\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq '{a:1}|halt_error(3)' a.json",
+      "stdout": "",
+      "stderr": "{\"a\":1}\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq 'halt' a.json",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq '.a' a.json nofile b.json",
+      "stdout": "1\n2\n",
+      "stderr": "jq: error: Could not open file nofile: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "jq '.[' a.json",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.[ \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq . <<< '{\"a\":1'",
+      "stdout": "",
+      "stderr": "jq: parse error: Unfinished JSON term at EOF at line 2, column 0\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq . <<< '{a:1}'",
+      "stdout": "",
+      "stderr": "jq: parse error: Invalid numeric literal at line 1, column 3\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -c . <<< '[1,2'",
+      "stdout": "",
+      "stderr": "jq: parse error: Unfinished JSON term at EOF at line 2, column 0\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq . <<< ''",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -s . <<< ''",
+      "stdout": "[]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'getpath([\"a\",\"b\"])' a.json",
+      "stdout": "",
+      "stderr": "jq: error (at a.json:0): Cannot index number with string \"b\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq 'ltrimstr(1),(.a|tojson),@json,@html,@uri,@sh?' a.json",
+      "stdout": "{\n  \"a\": 1\n}\n\"1\"\n\"{\\\"a\\\":1}\"\n\"{&quot;a&quot;:1}\"\n\"%7B%22a%22%3A1%7D\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -r '@sh \"echo \\(.)\"' <<< '[\"a b\",\"c'\"'\"'d\",1]'",
+      "stdout": "echo 'a b' 'c'\\''d' 1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -r '.[]|@csv,@tsv' <<< '[[1,\"a\\\"b\",null,true,\"x\\ty\"]]'",
+      "stdout": "1,\"a\"\"b\",,true,\"x\ty\"\n1\ta\"b\t\ttrue\tx\\ty\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -r 'todate, (todate|fromdate), strftime(\"%A %d %b %Y\"), (gmtime|mktime)' <<< '1700000000'",
+      "stdout": "2023-11-14T22:13:20Z\n1700000000\nTuesday 14 Nov 2023\n1700000000\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq 'input_filename' < a.json",
+      "stdout": "\"<stdin>\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --seq -c . a.json",
+      "stdout": "",
+      "stderr": "jq: ignoring parse error: Unfinished abandoned text at EOF at line 1, column 7\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq --arg a 2>&1 | head -n 1",
+      "stdout": "jq: --arg takes two parameters (e.g. --arg varname value)\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --argjson a '{' . a.json 2>&1 | head -n 1",
+      "stdout": "jq: invalid JSON text passed to --argjson\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --zzz . a.json 2>&1 | head -n 1",
+      "stdout": "jq: Unknown option --zzz\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '\"\\(1;2)\"'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';' (Unix shell quoting issues?) at <top-level>, line 1:\n\"\\(1;2)\"    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq 'limit(0;1,2),first(empty),nth(1;1,2,3)' a.json",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'splits(\"a\";null)' <<< '\"banana\"'",
+      "stdout": "\"b\"\n\"n\"\n\"n\"\n\"\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c '[.[]|tonumber?]' <<< '[\"1\",\"x\",\"0x10\",\" 2\",\"nan\"]'",
+      "stdout": "[1,2,null]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'ascii_downcase,ascii_upcase,explode,(explode|implode),utf8bytelength,length' <<< '\"aÉ😀\"'",
+      "stdout": "\"aÉ😀\"\n\"AÉ😀\"\n[97,201,128512]\n\"aÉ😀\"\n7\n3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '[1,2]|min,max,add,any,all,(map(.*2))' -c",
+      "stdout": "1\n2\n3\ntrue\ntrue\n[2,4]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'group_by(.a),unique_by(.a),min_by(.a),max_by(.a),sort_by(-.a)' <<< '[{\"a\":2},{\"a\":1,\"b\":1},{\"a\":1}]'",
+      "stdout": "[[{\"a\":1,\"b\":1},{\"a\":1}],[{\"a\":2}]]\n[{\"a\":1,\"b\":1},{\"a\":2}]\n{\"a\":1,\"b\":1}\n{\"a\":2}\n[{\"a\":2},{\"a\":1,\"b\":1},{\"a\":1}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'to_entries,with_entries(.value+=1),keys,(del(.a)),has(\"a\"),map_values(empty)' a.json",
+      "stdout": "[{\"key\":\"a\",\"value\":1}]\n{\"a\":2}\n[\"a\"]\n{}\ntrue\n{}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c 'paths,(tostream),([leaf_paths]),(path(..))' <<< '{\"a\":[1,{\"b\":2}]}'",
+      "stdout": "",
+      "stderr": "jq: error: leaf_paths/0 is not defined at <top-level>, line 1:\npaths,(tostream),([leaf_paths]),(path(..))                   \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -c '.[1:],.[:1],.[-1:],.[1:2]=[\"x\"],del(.[0,2]),(.[5]=1)' <<< '[1,2,3]'",
+      "stdout": "[2,3]\n[1]\n[3]\n[1,\"x\",3]\n[2]\n[1,2,3,null,null,1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -c '.a as [$x,{b:$y}]|[$x,$y]' <<< '{\"a\":[1,{\"b\":2}]}'",
+      "stdout": "[1,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '@json \"x\\([1,\"a\"])\", @uri \"?q=\\(\"a b&c\")\"' -r",
+      "stdout": "x[1,\"a\"]\n?q=a%20b%26c\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '[splits(\"a, b\";\", \")]?'",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '$__loc__,(\"a\"|test(\"A\";\"i\")),(\"aXbX\"|gsub(\"X\";\"-\")),(\"abc\"|sub(\"(?<x>b)\";\"[\\(.x)]\")),(\"a1b2\"|[scan(\"[0-9]\")])' -c",
+      "stdout": "{\"file\":\"<top-level>\",\"line\":1}\ntrue\n\"a-b-\"\n\"a[b]c\"\n[\"1\",\"2\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'infinite,-infinite,nan,(nan<1),([nan]|sort),1e1000,100000000000000000000,1.000,1e2,0.1+0.2,3.0,1/3' -c",
+      "stdout": "1.7976931348623157e+308\n-1.7976931348623157e+308\nnull\ntrue\n[null]\n1E+1000\n100000000000000000000\n1.000\n1E+2\n0.30000000000000004\n3.0\n0.3333333333333333\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '[limit(3;range(10))],[range(0;10;3)],[range(5;0;-2)],(5|IN(1,5)),INDEX({\"a\":1};.a),([1,2]|combinations?)' -c",
+      "stdout": "[0,1,2]\n[0,3,6,9]\n[5,3,1]\ntrue\n{\"1\":{\"a\":1}}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '\"a,b\"|ltrimstr(\"a\"),rtrimstr(\"b\"),split(\",\"),(split(\",\")|join(\"-\")),ascii,@text' -c",
+      "stdout": "",
+      "stderr": "jq: error: ascii/0 is not defined at <top-level>, line 1:\n\"a,b\"|ltrimstr(\"a\"),rtrimstr(\"b\"),split(\",\"),(split(\",\")|join(\"-\")),ascii,@text                                                                    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -n 'getpath([\"a\",0,\"b\"]),([[1,2],[3]]|flatten,transpose),({\"a\":1}*{\"a\":{\"b\":2}}),input_line_number,([\"a\",\"b\"]|index(\"b\")),([1,2,1]|indices(1))' -c",
+      "stdout": "null\n[1,2,3]\n[[1,3],[2,null]]\n{\"a\":{\"b\":2}}\n0\n1\n[0,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'try error(\"x\") catch ., (try error({a:1}) catch .a), ([.[]?]), (.a?), (1 as $x|2 as $y|[$x,$y]), (reduce range(5) as $i (0;.+$i)), [foreach range(5) as $i (0;.+$i;[$i,.])]' -c",
+      "stdout": "\"x\"\n1\n[]\nnull\n[1,2]\n10\n[[0,0],[1,1],[2,3],[3,6],[4,10]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'def fac: if .<=1 then 1 else .*(.-1|fac) end; 10|fac, (\"abc\"|ascii_downcase|ltrimstr(\"a\")), (label $f|1,break $f,2), ([1,[2]]|getpath([1,0])), (\"x\"*3), (\"x\"*0), ({} + null), ([1,2,3]-[2]), (7%3), (-7%3), (5.9%2.1)' -c",
+      "stdout": "3628800\n\"bc\"\n1\n2\n\"xxx\"\n\"\"\n{}\n[1,3]\n1\n-1\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'splits' ; echo $?",
+      "stdout": "3\n",
+      "stderr": "jq: error: splits/0 is not defined at <top-level>, line 1:\nsplits\njq: 1 compile error\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '\"2015-03-05T23:51:47Z\"|strptime(\"%Y-%m-%dT%H:%M:%SZ\"),fromdateiso8601,(strptime(\"%Y-%m-%dT%H:%M:%SZ\")|mktime)' -c",
+      "stdout": "[2015,2,5,23,51,47,4,63]\n1425599507\n1425599507\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '[1,2,3]|.[1]=9|.[0]+=1|.[2]|=.*2|del(.[0])' -c",
+      "stdout": "[9,6]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n 'env.PATH|type' ; jq -n 'input' ; echo $?",
+      "stdout": "\"string\"\n5\n",
+      "stderr": "jq: error (at <stdin>:0): break\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '\"test\"|ltrimstr(\"te\",\"t\"),@base64d?,(@base64|@base64d),(\"YWJj\"|@base64d),ascii(65)?,significand?,(5|significand,logb,gamma,exp10,frexp,trunc,round,ceil,floor,sqrt,pow(.;2),log2)' -c",
+      "stdout": "",
+      "stderr": "jq: error: ascii/1 is not defined at <top-level>, line 1:\n\"test\"|ltrimstr(\"te\",\"t\"),@base64d?,(@base64|@base64d),(\"YWJj\"|@base64d),ascii(65)?,significand?,(5|significand,logb,gamma,exp10,frexp,trunc,round,ceil,floor,sqrt,pow(.;2),log2)                                                                         \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -n 'getpath(1)' ; jq -n '[]|first,last,nth(0)' ; jq -n 'limit(-1;1,2)'; jq -n 'ltrimstr' ; jq -n '{(1):2}' ; jq -n '[1]|.a' ; jq -n '{}|.[0]'; jq -n '\"a\"-1'; jq -n '{}+1'; jq -n '[]|join(1)' ; jq -n '[1,null,\"a\",true]|join(\"-\")' ; jq -n '[[1]]|join(\",\")'",
+      "stdout": "null\nnull\nnull\n1\n2\n\"\"\n\"1--a-true\"\n",
+      "stderr": "jq: error (at <unknown>): Path must be specified as an array\njq: error: ltrimstr/0 is not defined at <top-level>, line 1:\nltrimstr\njq: 1 compile error\njq: error: Cannot use number (1) as object key at <top-level>, line 1:\n{(1):2} \njq: 1 compile error\njq: error (at <unknown>): Cannot index array with string \"a\"\njq: error (at <unknown>): Cannot index object with number\njq: error (at <unknown>): string (\"a\") and number (1) cannot be subtracted\njq: error (at <unknown>): object ({}) and number (1) cannot be added\njq: error (at <unknown>): string (\"\") and array ([1]) cannot be added\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '({}|.a.b=1), ({}|.a.b|=1), ({}|.a[0]=\"x\"), (null|.[2]=1), ({}|.scripts.test=\"x\"|.scripts), ({}|.a+=1), ({}|.a+=[1]), ({}|.a.b+=1), ({}|.a//=\"d\")'",
+      "stdout": "{\"a\":{\"b\":1}}\n{\"a\":{\"b\":1}}\n{\"a\":[\"x\"]}\n[null,null,1]\n{\"test\":\"x\"}\n{\"a\":1}\n{\"a\":[1]}\n{\"a\":{\"b\":1}}\n{\"a\":\"d\"}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '({\"a\":[1,2,3]}|del(.a[0,1])), ({\"a\":[1,2,3]}|.a[1:]=[9]), ([3,1,2]|sort_by(-.)), ({\"a\":1}|has(\"b\")), ({\"a\":null}|.a.b.c), ([1,2]|.[5]), ([1,2]|.[\"a\"]?), (\"abc\"|.[0:1]), (\"a,b\"|split(\",\"))'",
+      "stdout": "{\"a\":[3]}\n{\"a\":[1,9]}\n[3,2,1]\nfalse\nnull\nnull\n\"a\"\n[\"a\",\"b\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"a1b22\"|[scan(\"[0-9]+\")]), (\"2024-01-02T03:04:05Z\"|fromdate), (\"test\"|test(\"T\";\"i\")), (\"foo bar\"|gsub(\"(?<x>o+)\";\"<\\(.x)>\")), (\"foo bar\"|sub(\"o\";\"0\")), ([1,[2,[3]]]|flatten(1)), ([{\"a\":1,\"b\":2},{\"a\":1,\"b\":3}]|group_by(.a)), ([{\"a\":1,\"b\":2},{\"a\":1,\"b\":3}]|unique_by(.a)), ({\"a\":{\"b\":1}}|[paths])'",
+      "stdout": "[\"1\",\"22\"]\n1704164645\ntrue\n\"f<oo> bar\"\n\"f0o bar\"\n[1,2,[3]]\n[[{\"a\":1,\"b\":2},{\"a\":1,\"b\":3}]]\n[{\"a\":1,\"b\":2}]\n[[\"a\"],[\"a\",\"b\"]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '({\"a\":{\"b\":1}}|tostream), ([1,2,3]|limit(2;.[])), ([limit(0;1,2)]), (\"x\"|ltrimstr(\"x\")), ([1,2,3]|IN(2)), ([1,2,3]|any(.>2)), ([[1,2],[3,4]]|[combinations]), ({\"a\":1}*{\"a\":{\"b\":2}}), ({\"a\":{\"c\":1}}*{\"a\":{\"b\":2}})'",
+      "stdout": "[[\"a\",\"b\"],1]\n[[\"a\",\"b\"]]\n[[\"a\"]]\n1\n2\n[]\n\"\"\nfalse\ntrue\n[[1,3],[1,4],[2,3],[2,4]]\n{\"a\":{\"b\":2}}\n{\"a\":{\"c\":1,\"b\":2}}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([1,2,1]-[1]), (\"abc\"*0), (\"ab\"*2), (\"a,b\"/\",\"), (input_filename), ($ENV|type), (env|type), (\"aXbxc\"|ascii_downcase), (\"aXbxc\"|[splits(\"x\";\"i\")])'",
+      "stdout": "[2]\n\"\"\n\"abab\"\n[\"a\",\"b\"]\nnull\n\"object\"\n\"object\"\n\"axbxc\"\n[\"a\",\"b\",\"c\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(@json \"x\\([1,2])\"), ([1,2]|@sh), (\"é\"|@uri), (\"aGk=\"|@base64d), (now|type), (1425599621|todate), (1425599621|strftime(\"%A, %B %d, %Y\")), (\"10:20\"|strptime(\"%H:%M\")), ({\"b\":1,\"a\":2}|keys,keys_unsorted)'",
+      "stdout": "\"x[1,2]\"\n\"1 2\"\n\"%C3%A9\"\n\"hi\"\n\"number\"\n\"2015-03-05T23:53:41Z\"\n\"Thursday, March 05, 2015\"\n[1900,0,0,10,20,0,8,367]\n[\"a\",\"b\"]\n[\"b\",\"a\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '({\"b\":1,\"a\":2}|with_entries(.value+=1)), ([1,2,3]|.[1:]|first), ([]|first), (first(empty)), ([1,2,3]|last), ([.[]?]), ({} | .a.b.c // \"x\"), ([1,null,2]|map(values)), (try error(\"x\") catch .)'",
+      "stdout": "{\"b\":2,\"a\":3}\n2\nnull\n3\n[]\n\"x\"\n[1,2]\n\"x\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(try error({\"a\":1}) catch .a), ([1]|tostring), ([1,2]|.[-1]), ([1,2]|.[1.7]), ({\"a\":[{\"b\":1},{\"b\":2}]}|.a[].b|=.+1), ({\"a\":[1,2,3]}|.a|=map(select(.>1))), ([1,2,3]|.[]|=empty), ({\"a\":1}|to_entries[]|\"\\(.key)=\\(.value)\"), ([1,2]+null)'",
+      "stdout": "1\n\"[1]\"\n2\n2\n{\"a\":[{\"b\":2},{\"b\":3}]}\n{\"a\":[2,3]}\n[]\n\"a=1\"\n[1,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(null+1), ([]|add), ([1,2]|index(2)), (\"abcb\"|indices(\"b\")), ([65]|implode), (\"A\"|explode), ({\"a\":[1,2]}|[..]), ([1,2,3]|until(length<2;.[1:])), ([range(5)]|.[2:4]=[])'",
+      "stdout": "1\nnull\n1\n[1,3]\n\"A\"\n[65]\n[{\"a\":[1,2]},[1,2],1,2]\n[3]\n[0,1,4]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([1,2,3]|walk(if type==\"number\" then .+1 else . end)), ($__loc__), ({\"a\":1}|.b.c?), (ltrimstr(1)), ([1,2]|join(\",\")), (reduce range(5) as $i (0;.+$i)), ([foreach range(5) as $i (0;.+$i;[$i,.])]), (label $f|1,break $f,2), (def f(x):x*2;f(3))'",
+      "stdout": "[2,3,4]\n{\"file\":\"<top-level>\",\"line\":1}\nnull\nnull\n\"1,2\"\n10\n[[0,0],[1,1],[2,3],[3,6],[4,10]]\n1\n6\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(def f($a;$b):$a+$b;f(1;2)), (. as [$a,{b:$c}]|$a), (if true then 1 end), (if . then 1 elif 1 then 2 else 3 end), ([.[]?]|length), ({a:1,\"b\":2,([\"c\"][0]):3,@base64 \"x\":4}), ({\"a\":1,\"b\":2}|{a,b:3}), (\"\\u00e9\"|length,utf8bytelength), ([1,2,3]|contains([1]))'",
+      "stdout": "3\nnull\n1\n2\n0\n{\"a\":1,\"b\":2,\"c\":3,\"x\":4}\n{\"a\":1,\"b\":3}\n1\n2\ntrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"foobar\"|contains(\"bar\")), ({\"a\":[1,\"x\"]}|contains({\"a\":[\"x\"]})), ([1,2]|inside([1,2,3])), ([3,1]|min,max), ([{\"a\":3},{\"a\":1}]|min_by(.a)), ({\"a\":1,\"b\":null}|del(..|nulls)), ([1,2,3]|del(.[]|select(.>1))), ({\"a\":1}|.a as $x|$x+1), (\"a\"|ascii_downcase|@html)'",
+      "stdout": "true\ntrue\ntrue\n1\n3\n{\"a\":1}\n{\"a\":1}\n[1]\n2\n\"a\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([1,\"a\",null]|@tsv), ([1,\"a\\\"\",null]|@csv), ({\"a\":1}|@text), (\"test\"|[match(\"t\";\"g\").offset]), (\"abc\"|capture(\"(?<x>b)\")), (\"a-b\"|[splits(\"-\")]), (getpath([\"a\",\"b\"])), ([1,2,3]|.[1]|=empty), (\"1 2\"|[.,1]|tojson)'",
+      "stdout": "\"1\\ta\\t\"\n\"1,\\\"a\\\"\\\"\\\",\"\n\"{\\\"a\\\":1}\"\n[0,3]\n{\"x\":\"b\"}\n[\"a\",\"b\"]\nnull\n[1,3]\n\"[\\\"1 2\\\",1]\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '({\"a\":[1,{\"b\":2}]}|[paths(type==\"number\")]), (tojson), ([1,2,3]|tojson|fromjson), (\"nan\"|tonumber), ([nan]|tostring), ([.1,1e3]|tostring), (infinite|floor), (\"aaa\"|gsub(\"^a\";\"b\")), (\"aaa\"|[match(\"a*?\";\"g\").length])'",
+      "stdout": "[[\"a\",0],[\"a\",1,\"b\"]]\n\"null\"\n[1,2,3]\nnull\n\"[null]\"\n\"[0.1,1E+3]\"\n1.7976931348623157e+308\n\"baa\"\n[0,0,0,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(8|significand), ([1,[2]]|getpath([1,0])), (ltrimstr(\"a\")), ({\"a\":1}|limit(1;.a,.b)), ([1,2,3,4]|.[1:3]), ([1,2,3]|first,last,nth(1)), (input_line_number), (get_search_list), (\"x\"|test(\"a|x\"))'",
+      "stdout": "1\n2\nnull\n1\n[2,3]\n1\n3\n2\n0\n[\"~/.jq\",\"$ORIGIN/../lib/jq\",\"$ORIGIN/../lib\"]\ntrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"é\"|@json), ([1,2]|@json), (\"a\\tb\"|@json), ({\"x\":\"\\u0000\"}), ([limit(3;repeat(1))]), ([1|while(.<100;.*2)]), ([1|recurse(if .<3 then .+1 else empty end)]), (\"2015-03-05T23:51:47Z\"|strptime(\"%Y-%m-%dT%H:%M:%SZ\")|mktime), (1|todate)'",
+      "stdout": "\"\\\"é\\\"\"\n\"[1,2]\"\n\"\\\"a\\\\tb\\\"\"\n{\"x\":\"\\u0000\"}\n[1,1,1]\n[1,2,4,8,16,32,64]\n[1,2,3]\n1425599507\n\"1970-01-01T00:00:01Z\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([1,2]|getpath([5])), (tojson as $x|$x), ({\"a\":{\"b\":2}}|to_entries), ($ENV.PAGER), (getpath([1])), ({\"a\":[3,1]}|.a|=sort), ({\"a\":\"1\"}|.a|=tonumber), ({\"k\":\"v\"}|with_entries(.key|=\"x\"+.)), ([{\"name\":\"a\",\"value\":1}]|from_entries)'",
+      "stdout": "null\n\"null\"\n[{\"key\":\"a\",\"value\":{\"b\":2}}]\nnull\nnull\n{\"a\":[1,3]}\n{\"a\":1}\n{\"xk\":\"v\"}\n{\"a\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([[\"a\",1]]|map({(.[0]):.[1]})|add), ([1,2]|@base64), ([{\"a\":1}]|map(.a)|@csv), ([1,1,2]|unique|length), (\"a b c\"|split(\" \";null)), (\"a b\"|split(\" +\";\"g\")), ([1,2,3,4,5]|.[2:]|length), (-5|abs), (\"abc\"|ascii_downcase|explode|map(.+1)|implode)'",
+      "stdout": "{\"a\":1}\n\"WzEsMl0=\"\n\"1\"\n2\n[\"a\",\"b\",\"c\"]\n[\"a\",\"b\"]\n3\n5\n\"bcd\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([1,2]|(.[0],.[1])=9), ({\"a\":1}|(.a,.b)|=5), ({\"a\":[1,2]}|.a[]+=1), ({\"a\":2}|.a*=3|.a-=1|.a/=5), ({\"a\":2}|.a%=2), ({\"b\":[1]}|.b[.b|length]=2)'",
+      "stdout": "[9,9]\n{\"a\":5,\"b\":5}\n{\"a\":[2,3]}\n{\"a\":1}\n{\"a\":0}\n{\"b\":[1,2]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '[1,2,3]|to_entries|map(select(.value>1))|from_entries'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot use number (1) as object key\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[1,2]|.a'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index array with string \"a\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"a\":1}|.[0]'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index object with number\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"a\":{\"b\":1}}|[leaf_paths]'",
+      "stdout": "",
+      "stderr": "jq: error: leaf_paths/0 is not defined at <top-level>, line 1:\n{\"a\":{\"b\":1}}|[leaf_paths]               \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '[1,2]|combinations'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot iterate over number (1)\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[splits(\"a\";\"b\")]'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) cannot be matched, as it is not a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'error(\"x\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): x\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'error({\"a\":1})'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>) (not a string): {\"a\":1}\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'error(null)'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>) (not a string): null\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"a\":\"x\"}|.a|tonumber'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 1 (while parsing 'x')\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"1x\"|tonumber'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Invalid numeric literal at EOF at line 1, column 2 (while parsing '1x')\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{}|tonumber'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): object ({}) cannot be parsed as a number\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{}+1'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): object ({}) and number (1) cannot be added\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"x\"|ascii'",
+      "stdout": "",
+      "stderr": "jq: error: ascii/0 is not defined at <top-level>, line 1:\n\"x\"|ascii    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '{\"a\":1}|debug'",
+      "stdout": "{\"a\":1}\n",
+      "stderr": "[\"DEBUG:\",{\"a\":1}]\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '[1]|isvalid(.[0])'",
+      "stdout": "",
+      "stderr": "jq: error: isvalid/1 is not defined at <top-level>, line 1:\n[1]|isvalid(.[0])    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc 'splits(\"a\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) cannot be matched, as it is not a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"abc\"|.[1:2]|=ascii_upcase'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot update string slices\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"a\":[1]}|getpath([\"a\",0,\"b\"])'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index number with string \"b\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"a\":1}|.a|.b'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index number with string \"b\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"a\"|.[0]'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index string with number\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[1,2,3]|.[\"1\"]'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot index array with string \"1\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'ascii(65)'",
+      "stdout": "",
+      "stderr": "jq: error: ascii/1 is not defined at <top-level>, line 1:\nascii(65)\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '@base32 \"a\\(1)\"'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): base32 is not a valid format\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"a\"|@base32|@base32d'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): base32 is not a valid format\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'gsub(\"a\";\"b\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) cannot be matched, as it is not a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'halt_error'",
+      "stdout": "",
+      "stderr": "",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"bye\\n\"|halt_error(1)'",
+      "stdout": "",
+      "stderr": "bye\n",
+      "status": 1
+    },
+    {
+      "cmd": "jq -nc '{}|halt_error'",
+      "stdout": "",
+      "stderr": "{}\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'significand'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) number required\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'tojson|ascii'",
+      "stdout": "",
+      "stderr": "jq: error: ascii/0 is not defined at <top-level>, line 1:\ntojson|ascii       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc 'splits'",
+      "stdout": "",
+      "stderr": "jq: error: splits/0 is not defined at <top-level>, line 1:\nsplits\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '\"2015-03-05T23:51:47Z\"|dateadd(\"seconds\";10)'",
+      "stdout": "",
+      "stderr": "jq: error: dateadd/2 is not defined at <top-level>, line 1:\n\"2015-03-05T23:51:47Z\"|dateadd(\"seconds\";10)                       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc 'splits(\"a, b\";\", \")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) cannot be matched, as it is not a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'ascii_downcase'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): explode input must be a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'abs'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): null (null) cannot be negated\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc 'toarray'",
+      "stdout": "",
+      "stderr": "jq: error: toarray/0 is not defined at <top-level>, line 1:\ntoarray\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '[1]|toarray'",
+      "stdout": "",
+      "stderr": "jq: error: toarray/0 is not defined at <top-level>, line 1:\n[1]|toarray    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '(6/2), (1/3), (1e17*1), (0.1+0.2), (3.0|.+0), (pow(2;64)), (pow(2;53)), (1e18+0), (123456789012345678+0)'",
+      "stdout": "3\n0.3333333333333333\n1e+17\n0.30000000000000004\n3\n18446744073709552000\n9007199254740992\n1e+18\n123456789012345680\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(9007199254740993+0), (1e-5*1), (1e-7*1), (123456789012*1000000), (9223372036854775807+1), (4611686018427387904*4), (1.5e300*1), (5e-324*1), (16|sqrt)'",
+      "stdout": "9007199254740992\n1e-05\n1e-07\n123456789012000000\n9223372036854776000\n18446744073709552000\n1.5e+300\n5e-324\n4\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(10|log10), (\"12\"|tonumber), (\"1.50\"|tonumber), (\"1.50\"|tonumber|.+0), (3.7|floor), (1e15*10), (1e16*10), (1e17*10), (123456789.125*1)'",
+      "stdout": "1\n12\n1.50\n1.5\n3\n1e+16\n1e+17\n1e+18\n123456789.125\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(1e-3*1), (7%3), (-7%3), (7%-3), (5.5%2), (5|-.), ([1.0,2.50]), (1700000000.5|todate), ([1,2]|add/length)'",
+      "stdout": "0.001\n1\n-1\n1\n1\n-5\n[1.0,2.50]\n\"2023-11-14T22:13:20Z\"\n1.5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(4|exp2), (1.0), (1.10), (0*-1), (infinite), (nan), ([nan]|sort), (nan<nan), (3.0e0*1)'",
+      "stdout": "16\n1.0\n1.10\n-0\n1.7976931348623157e+308\nnull\n[null]\ntrue\n3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(100000000000000000000), (100000000000000000000+1), (-1|sqrt), (1e1000), ([1,1.0]|unique), (1==1.0), ({\"a\":1.0}|tojson), ({\"a\":1.0}|.a+=1), ([1.5,2.5]|map(.*2))'",
+      "stdout": "100000000000000000000\n1e+20\nnull\n1E+1000\n[1]\ntrue\n\"{\\\"a\\\":1.0}\"\n{\"a\":2}\n[3,5]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"abc\"|length), ([0.1,0.2,0.3]|add), (1.0|tostring), (1.10|tostring), (1e2|tostring), (100|tojson), (3|.*1.0), (1000000*1000000), (12345678901234567890|tostring)'",
+      "stdout": "3\n0.6000000000000001\n\"1.0\"\n\"1.10\"\n\"1E+2\"\n\"100\"\n3\n1000000000000\n\"12345678901234567890\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([range(0;1;0.25)]), ((1,2.0,3.50)|@text), ([1.0,1.5]|@csv), ([1e3]|join(\",\")), (1.0|round), (1.5|round), (-1.5|round), (2.5|trunc), ([3,1.0,2]|sort)'",
+      "stdout": "[0,0.25,0.5,0.75]\n\"1\"\n\"2.0\"\n\"3.50\"\n\"1.0,1.5\"\n\"1E+3\"\n1\n2\n-2\n2\n[1.0,2,3]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([3,1.0,2]|max), ([1.0,1]|index(1)), (\"\\(1.0) \\(1.10) \\(3*1.0)\"), (1e3|floor), (1e19|floor), (1e-10+0), (1.7976931348623157e308*10), (\"\\(3*1.0)%\"), (\"a\\(\"b\\(6/2)c\")d \\(1.10)\")'",
+      "stdout": "3\n0\n\"1.0 1.10 3\"\n1000\n1e+19\n1e-10\n1.7976931348623157e+308\n\"3%\"\n\"ab3cd 1.10\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '({\"a\\(4/2)\":2}), ({\"a2\":5}|.\"a\\(1+1)\"), ({\"a2\":5}|.[\"a\\(1+1)\"]), (@json \"x\\(6/2) \\(\"q\")\"), (@base64 \"x\\(6/2)\"), (@text \"x\\(6/2)\"), ([6/2,1.50,null,\"a\"]|join(\"-\")), ([6/2,\"a\\\"b\"]|@csv), ([6/2,\"a\\tb\"]|@tsv)'",
+      "stdout": "{\"a2\":2}\n5\n5\n\"x3 \\\"q\\\"\"\n\"xMw==\"\n\"x3\"\n\"3-1.50--a\"\n\"3,\\\"a\\\"\\\"b\\\"\"\n\"3\\ta\\\\tb\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([6/2,\"a b\"]|@sh), ([nan]|tojson), (nan|tostring), ([infinite]|tojson), (\"<\\(6/2)>\"|@html), ([1,[2.0,{\"a\":1e3}]]|tojson|fromjson), (\"é\\u007f\"|tojson), (1e500|tojson), ([.1,1.]|tojson)'",
+      "stdout": "\"3 'a b'\"\n\"[null]\"\n\"null\"\n\"[1.7976931348623157e+308]\"\n\"&lt;3&gt;\"\n[1,[2.0,{\"a\":1E+3}]]\n\"\\\"é\\\\u007f\\\"\"\n\"1E+500\"\n\"[0.1,1]\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"\\(\"\\(1)\")\"), (\"\\\\(1)\"), (\"x\" as $x|\"\\($x)\\(\"\\\\\")\"), (try error(\"\\(6/2)\") catch .), ([3.0,1]|tostring), (-1e3)'",
+      "stdout": "\"1\"\n\"\\\\(1)\"\n\"x\\\\\"\n\"3\"\n\"[3.0,1]\"\n-1000\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '1/0'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): number (1) and number (0) cannot be divided because the divisor is zero\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '{\"x\":6/2}|@json'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '/', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{\"x\":6/2}|@json      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '{\"x\":6/2}|tostring'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '/', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{\"x\":6/2}|tostring      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '{\"a\":6/2}|to_entries'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '/', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{\"a\":6/2}|to_entries      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "jq -nc '(\"2015 UTC\"|strptime(\"%Y %Z\")), (\"2015 10\"|strptime(\"%Y %-m\")), (\"2015 10\"|strptime(\"%Y %_m\")), (\"5\"|strptime(\"%j\")), (\"20 15\"|strptime(\"%C %y\")), (\"19\"|strptime(\"%C\")), (\"3 pm\"|strptime(\"%I %p\")), (\"mar\"|strptime(\"%B\")), (\"2015-3-5\"|strptime(\"%F\"))'",
+      "stdout": "[2015,0,0,0,0,0,3,-1]\n[2015,9,0,0,0,0,3,272]\n[2015,9,0,0,0,0,3,272]\n[1900,0,0,0,0,0,8,4]\n[2015,0,0,0,0,0,3,-1]\n[1900,0,0,0,0,0,0,-1]\n[1900,0,0,15,0,0,8,367]\n[1900,2,0,0,0,0,3,58]\n[2015,2,5,0,0,0,4,63]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"2015W10\"|strptime(\"%GW%V\")), (\"%\"|strptime(\"%%\")), (\" a\"|strptime(\" a\")), (\"a b\"|strptime(\"a%nb\")), (\"+08:00\"|strptime(\"%z\")), (\"0\"|strptime(\"%s\")), (\"Mon 10 2015\"|strptime(\"%a %U %Y\")), (\"Mon 10 2015\"|strptime(\"%a %W %Y\")), (\"2015-02-31\"|strptime(\"%Y-%m-%d\")|mktime)'",
+      "stdout": "[1900,0,0,0,0,0,8,367]\n[1900,0,0,0,0,0,8,367]\n[1900,0,0,0,0,0,8,367]\n[1900,0,0,0,0,0,8,367]\n[1900,0,0,0,0,0,8,367]\n[1970,0,1,0,0,0,4,0]\n[2015,2,9,0,0,0,1,67]\n[2015,2,9,0,0,0,1,67]\n1425340800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '([2015,14,40,25,61,61,0,0]|mktime,todate), (1e12|todate), (-1e11|todate), ([-5,0,1,0,0,0,0,0]|strftime(\"%Y %C %y %G %5Y %_5Y\")), ([2015,-1,40,-3,0,0,9,-1]|strftime(\"%a %b %d %H %j %U %I|%3H|%_4d\")), (1425599621|localtime|mktime), (1425599621|strftime(\"%A, %B %d, %Y\")), (\"10:20\"|strptime(\"%H:%M\")|mktime), (0|strftime(\"%5a|%-5a|%05a|%^B|%#p|%#a|%10F|%^c|%Od|%Ed|%:z|%-z|%6z|%_z\"))'",
+      "stdout": "1460253721\n\"2015-15-40T25:61:61Z\"\n\"33658-09-27T01:46:40Z\"\n\"-1199-02-15T14:13:20Z\"\n\"-5 -1 95 -6 -0005    -5\"\n\"? ? 40 -3 000 00 -3|-03|  40\"\n1425599621\n\"Thursday, March 05, 2015\"\n-2209038000\n\"  Thu|  Thu|00Thu|JANUARY|am|THU|1970-01-01|THU JAN  1 00:00:00 1970|01|%Ed|%:z|+0|     +000000|+   0\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"2024-02-29T10:00:00Z\"|fromdateiso8601), (now|type), (0|strftime(\"%6z|%_6z|%06z|%-6z|%6H|%_6H|%-6H|%6F|%06F|%-6d\"))'",
+      "stdout": "1709200800\n\"number\"\n\"     +000000|     +     0|00000+000000|     +     0|000000|     0|     0|1970-01-01|1970-01-01|     1\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"13\"|strptime(\"%I\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"13\" does not match format \"%I\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"2015\"|strptime(\"%Y%q\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"2015\" does not match format \"%Y%q\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"2015\"|strptime(\"%Y%\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"2015\" does not match format \"%Y%\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"+8\"|strptime(\"%z\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"+8\" does not match format \"%z\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"-0860\"|strptime(\"%z\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"-0860\" does not match format \"%z\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"12\"|strptime(\"%+\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"12\" does not match format \"%+\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"-5\"|strptime(\"%s\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"-5\" does not match format \"%s\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[2015,2]|mktime'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): mktime requires parsed datetime inputs\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '1|mktime'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): mktime requires array inputs\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '-1|todate|fromdate'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): invalid gmtime representation\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"x\"|gmtime'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): gmtime() requires numeric inputs\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '1e18|gmtime'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): error converting number of seconds since epoch to datetime\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '0|strftime(\"\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): strftime/1: unknown system failure\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"a\"|strftime(\"%Y\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): strftime/1 requires parsed datetime inputs\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[2015]|strftime(\"%Y\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): strftime/1 requires parsed datetime inputs\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '[\"a\"]|strftime([])'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): strftime/1 requires a string format\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"2024-02-29T10:00:00.5Z\"|fromdate'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): date \"2024-02-29T10:00:00.5Z\" does not match format \"%Y-%m-%dT%H:%M:%SZ\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '(\"a\\nb\"|[match(\"^b\";\"g\").offset]), (\"a\\nb\"|[match(\"a$\";\"g\").offset]), (\"a\\n\"|test(\"a$\")), (\"a\\n\"|test(\"a\\\\z\"), test(\"a\\\\Z\")), (\"a\\nb\"|test(\"a.b\"), test(\"a.b\";\"s\"), test(\"a.b\";\"m\"), test(\"a.b\";\"p\")), (\"a\\nb\"|[match(\"^b\";\"gs\").offset, match(\"a$\";\"gs\").offset, match(\"^b\";\"gm\").offset]), (\"é1 ٣\"|[match(\"\\\\d\";\"g\").string],[match(\"\\\\w+\";\"g\").string]), (\"foo bar\"|[match(\"(?<x>\\\\w+) (?<y>\\\\w+)\").captures[]|.name]), (\"ABC\"|test(\"b\";\"i\"), test(\"(?i)b\"), test(\"(?i:b)C\"))'",
+      "stdout": "[]\n[]\ntrue\nfalse\ntrue\nfalse\nfalse\ntrue\ntrue\n[]\n[\"1\",\"٣\"]\n[\"é1\",\"٣\"]\n[\"x\",\"y\"]\ntrue\ntrue\ntrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"a b\"|test(\"a b\";\"x\"), test(\"a\\\\ b\";\"x\")), (\"aab\"|[match(\"a|aa\";\"l\").string]), (\"aXbX\"|[match(\"(?=X)\";\"g\").offset]), (\"xyz\"|[match(\"\\\\h+\";\"g\").string]), (\"a.b\"|[match(\"[[:alpha:]]\";\"g\").string], test(\"\\\\Aa\"), test(\"\\\\R\")), (\"foofoo\"|test(\"(foo)\\\\1\"), test(\"(?<n>foo)\\\\k<n>\"), [match(\"(?<=foo)foo\").offset]), (\"aaa\"|[match(\"a{,2}\").string],[match(\"a{2}\").string], [match(\"a++\").string], [match(\"(?>a+)\").string]), (\"ab\"|[match(\"\";\"gn\").offset]), (\"ab\"|[match(\"x*\";\"gn\").offset])'",
+      "stdout": "false\ntrue\n[\"aa\"]\n[1,3]\n[]\n[\"a\",\"b\"]\ntrue\nfalse\ntrue\ntrue\n[3]\n[]\n[\"aa\"]\n[\"aaa\"]\n[\"aaa\"]\n[]\n[]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"test\"|test(\"(\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: end pattern with unmatched parenthesis\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"test\"|test(\"*\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: target of repeat operator is not specified\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"test\"|test(\"[\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: premature end of char-class\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"test\"|test(\"a{2,1}\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: upper is smaller than lower in repeat range\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"test\"|test(\"\\\\\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: end pattern at escape\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '\"abc\"|test(\"(?<1a>x)\")'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Regex failure: invalid group name <1a>\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '(def f: g; 1), (try error), (. as {a:$x} ?// [$x] | $x), (@foo \"x\"), ({a:1,}), ({\"a\":1|2}), ({a:(1+2)}), (.[\"a\"]?.b), (1 as $x | 2 as $y | [$x,$y])'",
+      "stdout": "1\n{\"b\":1}\n\"x\"\n{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n1\n[1,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '(-1 as $x|$x), (- 1), (-(1)), (if . then 1 end), (if . then 1 elif 2 then 3 end), (.[]?), (try 1 catch 2 | 3), (1 // 2 // 3), (label $x | break $x)'",
+      "stdout": "-1\n-1\n-1\n1\n1\n{\"b\":1}\n2\n3\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '($__loc__), ({$__loc__}), ({@base64 \"x\":1}), ({if:1}), (.if), (.and), ({a:.b?}), ({a:-1}), ({a:not})'",
+      "stdout": "{\"file\":\"<top-level>\",\"line\":1}\n{\"__loc__\":{\"file\":\"<top-level>\",\"line\":1}}\n{\"x\":1}\n{\"if\":1}\nnull\nnull\n{\"a\":2}\n{\"a\":-1}\n{\"a\":false}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '(\"\\u00e9\\n\"), (.1), (1.), (1e5), (.e1), (not), (\"a\" + \"b\"), (1 as $x | def f: $x; f), (def f($x): $x+x; f(1))'",
+      "stdout": "\"é\\n\"\n0.1\n1\n1E+5\nnull\nfalse\n\"ab\"\n1\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '(def f(a;b): a; f(1;error)), (.a??), (.a!=1), (1-1), (1 -1), ([.[]-1]?), (.\"a\"), (.\"a\".\"b\"), (.a.\"b\")'",
+      "stdout": "1\n{\"b\":1}\ntrue\n0\n0\n{\"b\":1}\n1\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '(.\"a\\(1)\"), (..[0]?), (..|1)'",
+      "stdout": "null\n1\n1\n1\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'module {}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'module 1; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be an object at <top-level>, line 1:\nmodule 1; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'module {a:.b}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nmodule {a:.b}; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'import \"a\" as a {search:\".\"}; a::f'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: a\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'def f: 1;'",
+      "stdout": "",
+      "stderr": "jq: error: Top-level program not given (try \".\")\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'def f: 1; def g: 2;'",
+      "stdout": "",
+      "stderr": "jq: error: Top-level program not given (try \".\")\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1/0'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): number (1) and number (0) cannot be divided because the divisor is zero\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1%0'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): number (1) and number (0) cannot be divided (remainder) because the divisor is zero\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a=1/0'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): number (1) and number (0) cannot be divided because the divisor is zero\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'a::b'",
+      "stdout": "",
+      "stderr": "jq: error: a::b/0 is not defined at <top-level>, line 1:\na::b\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'f'",
+      "stdout": "",
+      "stderr": "jq: error: f/0 is not defined at <top-level>, line 1:\nf\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '$x'",
+      "stdout": "",
+      "stderr": "jq: error: $x is not defined at <top-level>, line 1:\n$x\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'def f: g; f'",
+      "stdout": "",
+      "stderr": "jq: error: g/0 is not defined at <top-level>, line 1:\ndef f: g; f       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '[1,2'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n[1,2   \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 +'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n1 +  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '\"\\(1\"'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected QQSTRING_START (Unix shell quoting issues?) at <top-level>, line 1:\n\"\\(1\"    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'reduce . as $x (0;1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\nreduce . as $x (0;1                  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.[1,2]=5'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Cannot index object with number\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. as [$a] | $b'",
+      "stdout": "",
+      "stderr": "jq: error: $b is not defined at <top-level>, line 1:\n. as [$a] | $b            \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'limit(1)'",
+      "stdout": "",
+      "stderr": "jq: error: limit/1 is not defined at <top-level>, line 1:\nlimit(1)\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '@foo'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): foo is not a valid format\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '\"a\" as $x | $x.b'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Cannot index string with string \"b\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{,}'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ',' (Unix shell quoting issues?) at <top-level>, line 1:\n{,} \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '[,]'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ',' (Unix shell quoting issues?) at <top-level>, line 1:\n[,] \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '()'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ')' (Unix shell quoting issues?) at <top-level>, line 1:\n() \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{a:1+2}'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '+', expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{a:1+2}    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a?//1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ?//, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.a?//1  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.. a'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.. a   \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '..a'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n..a  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a[\"b\"].c'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Cannot index number with string \"c\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. as $x | $x[0]'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Cannot index object with number\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a.[0]'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Cannot index object with number\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 == 1 == 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected == (Unix shell quoting issues?) at <top-level>, line 1:\n1 == 1 == 1       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 < 2 < 3'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '<' (Unix shell quoting issues?) at <top-level>, line 1:\n1 < 2 < 3      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a = 1 = 2'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '=' (Unix shell quoting issues?) at <top-level>, line 1:\n.a = 1 = 2       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'break $y'",
+      "stdout": "",
+      "stderr": "jq: error: $*label-y is not defined at <top-level>, line 1:\nbreak $y\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '%'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '%', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n%\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a % 2'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): object ({\"b\":1}) and number (2) cannot be divided (remainder)\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 as x | 2'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:\n1 as x | 2     \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '\"abc'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file, expecting QQSTRING_TEXT or QQSTRING_INTERP_START or QQSTRING_END (Unix shell quoting issues?) at <top-level>, line 1:\n\"abc \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'a b'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\na b  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.foo bar'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.foo bar     \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.['",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.[ \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n{\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{a'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{a \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{a:'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n{a:  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{(1):2}'",
+      "stdout": "",
+      "stderr": "jq: error: Cannot use number (1) as object key at <top-level>, line 1:\n{(1):2} \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{1:2}'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected LITERAL (Unix shell quoting issues?) at <top-level>, line 1:\n{1:2} \njq: error: May need parentheses around object key expression at <top-level>, line 1:\n{1:2} \njq: 2 compile errors\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{\"a\" \"b\"}'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected QQSTRING_START, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{\"a\" \"b\"}     \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'reduce'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\nreduce\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'foreach . as $x (1;2;3;4)'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';' (Unix shell quoting issues?) at <top-level>, line 1:\nforeach . as $x (1;2;3;4)                      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. as [] | 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ']', expecting BINDING or '[' or '{' (Unix shell quoting issues?) at <top-level>, line 1:\n. as [] | 1      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. as {} | 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '}' (Unix shell quoting issues?) at <top-level>, line 1:\n. as {} | 1      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. as {a} | 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '}', expecting ':' (Unix shell quoting issues?) at <top-level>, line 1:\n. as {a} | 1       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '$__prog_args'",
+      "stdout": "",
+      "stderr": "jq: error: $__prog_args is not defined at <top-level>, line 1:\n$__prog_args\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{$x}'",
+      "stdout": "",
+      "stderr": "jq: error: $x is not defined at <top-level>, line 1:\n{$x} \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '{a:1 as $x|$x}'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected as, expecting '}' (Unix shell quoting issues?) at <top-level>, line 1:\n{a:1 as $x|$x}     \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. | | .'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '|' (Unix shell quoting issues?) at <top-level>, line 1:\n. | | .    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '\"\\x\"'",
+      "stdout": "",
+      "stderr": "jq: error: Invalid escape at line 1, column 4 (while parsing '\"\\x\"') at <top-level>, line 1:\n\"\\x\" \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1.2.3'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected LITERAL, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n1.2.3   \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1e'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n1e \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. e'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n. e  \njq: error: try .[\"field\"] instead of .field for unusually named fields at <top-level>, line 1:\n. e\njq: 2 compile errors\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '#c'",
+      "stdout": "",
+      "stderr": "jq: error: Top-level program not given (try \".\")\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 #c'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'import \"a\" as a;'",
+      "stdout": "",
+      "stderr": "jq: error: Top-level program not given (try \".\")\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'and'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected and, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\nand\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'or 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected or, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\nor 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'then'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected then, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\nthen\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '1 and'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n1 and  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c 'def f(x): x; f(1;2)'",
+      "stdout": "",
+      "stderr": "jq: error: f/2 is not defined at <top-level>, line 1:\ndef f(x): x; f(1;2)             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '?'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '?', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n?\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a!'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.a!  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '!'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n!\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '&'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n&\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. && 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER (Unix shell quoting issues?) at <top-level>, line 1:\n. && 1  \njq: error: try .[\"field\"] instead of .field for unusually named fields at <top-level>, line 1:\n. && 1\njq: 2 compile errors\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '. || 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '|' (Unix shell quoting issues?) at <top-level>, line 1:\n. || 1   \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a-1'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): object ({\"b\":1}) and number (1) cannot be subtracted\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a -1'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): object ({\"b\":1}) and number (1) cannot be subtracted\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.a- 1'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): object ({\"b\":1}) and number (1) cannot be subtracted\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '..\"a\"'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected QQSTRING_START, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n..\"a\"  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '.\"a\"b'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.\"a\"b    \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "echo '{\"a\":{\"b\":1},\"b\":2}' | jq -c '...'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file, expecting FORMAT or QQSTRING_START or '[' (Unix shell quoting issues?) at <top-level>, line 1:\n...  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "mkdir -p m/lib m/sub/jq m/sub2; printf 'def f: 1; def g(x): x+f; def h: nope; def f: 2;\\n' > m/a.jq; printf 'def x: 1 +;\\n' > m/bad.jq; printf 'x\\n' > m/bad.json; printf 'import \"a\" as a; include \"b\" {search:\"./lib\"}; def z: a::f + b;\\n' > m/c.jq; printf '1 2 {\"a\":3}\\n' > m/d.json; printf 'def b: 40;\\n' > m/lib/b.jq",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'module {name:\"m\", v:1}; import \"a\" as a {q:1}; import \"d\" as $d; def m: 1; def n(a;b): 2;\\n' > m/m.jq; printf 'def x: 1; 2\\n' > m/main.jq; printf 'def self: 1;\\n' > m/sub/jq/main.jq; printf 'def two: 2;\\n' > m/sub2/sub2.jq; printf 'def u: nope;def v: 1;\\n' > m/un.jq",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; a::f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; a::g(10)'",
+      "stdout": "11\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; f'",
+      "stdout": "",
+      "stderr": "jq: error: f/0 is not defined at <top-level>, line 1:\nimport \"a\" as a; f                 \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; [f, g(1)]'",
+      "stdout": "[2,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; def f: 9; f'",
+      "stdout": "9\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"c\" as c; c::z'",
+      "stdout": "42\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"c\" as c; c::b'",
+      "stdout": "",
+      "stderr": "jq: error: c::b/0 is not defined at <top-level>, line 1:\nimport \"c\" as c; c::b                 \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"c\"; z'",
+      "stdout": "42\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"c\"; b'",
+      "stdout": "",
+      "stderr": "jq: error: b/0 is not defined at <top-level>, line 1:\ninclude \"c\"; b             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"main\" as m; 1'",
+      "stdout": "",
+      "stderr": "jq: error: jq: error: library should only have function definitions, not a main expression\n<unknown location>\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $d; $d'",
+      "stdout": "[1,2,{\"a\":3}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $d; $d::d'",
+      "stdout": "[1,2,{\"a\":3}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $e; $e::d'",
+      "stdout": "",
+      "stderr": "jq: error: $e::d is not defined at <top-level>, line 1:\nimport \"d\" as $e; $e::d                  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $e; $e::e'",
+      "stdout": "[1,2,{\"a\":3}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $e {raw:true}; $e'",
+      "stdout": "\"1 2 {\\\"a\\\":3}\\n\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"nope\" as $e; $e'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: nope\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"nope\" as $e {optional:true}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"nope\" as e {optional:true}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"bad\" as $e {optional:true}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"un\" as u; u::v'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"sub\" as s; s::self'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"sub2\" as s; s::two'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"lib/b\" as b; b::b'",
+      "stdout": "40\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:\"lib\"}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:\"./lib\"}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:[\"x\",\"lib\"]}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:[1,\"lib\"]}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:1}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"b\" as b {search:\"~/lib\"}; b::b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"../a\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Relative paths to modules may not traverse to parent directories (../a)\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a//b\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: a//b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\\\\b\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Modules must be named by relative paths using '/', not '\\' (a\\b)\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: \n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \".\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: .\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"/a\" as a; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import a as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting FORMAT or QQSTRING_START (Unix shell quoting issues?) at <top-level>, line 1:\nimport a as a; 1       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as \"a\"; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected QQSTRING_START, expecting IDENT or BINDING (Unix shell quoting issues?) at <top-level>, line 1:\nimport \"a\" as \"a\"; 1              \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting IDENT or BINDING (Unix shell quoting issues?) at <top-level>, line 1:\nimport \"a\" as; 1             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected IDENT, expecting as (Unix shell quoting issues?) at <top-level>, line 1:\nimport \"a\" a; 1           \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\"; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting as (Unix shell quoting issues?) at <top-level>, line 1:\nimport \"a\"; 1          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\nimport \"a\" as a 1                \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a . ; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nimport \"a\" as a . ; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a {a:.}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nimport \"a\" as a {a:.}; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a [1]; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be an object at <top-level>, line 1:\nimport \"a\" as a [1]; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a {a:-1}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nimport \"a\" as a {a:-1}; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\\(\"b\")\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Import path must be constant at <top-level>, line 1:\nimport \"a\\(\"b\")\" as a; 1       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import @base64 \"a\" as a; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\" as a; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected as (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"a\" as a; 1            \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\" {search:\".\"}; f'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: a\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"nope\"; include \"nope2\"; 1'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: nope2\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; include \"lib/b\"; [f,b]'",
+      "stdout": "[2,40]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"nope\"; 1 +'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"nope\"; 1 +                  \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"bad\"; include \"nope\"; 1'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: nope\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; import \"c\" as a; [a::f,a::z]'",
+      "stdout": "[2,42]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; def z: f; z'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; include \"a\"; f'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected include, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; include \"a\"; f          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:1}; include \"a\"; f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:1};'",
+      "stdout": "",
+      "stderr": "jq: error: Top-level program not given (try \".\")\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:1}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:1} 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected LITERAL (Unix shell quoting issues?) at <top-level>, line 1:\nmodule {a:1} 1             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';' (Unix shell quoting issues?) at <top-level>, line 1:\nmodule; 1      \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module \"a\"; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be an object at <top-level>, line 1:\nmodule \"a\"; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:-1}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nmodule {a:-1}; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:(1+1)}; 1'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {a:\"\\(1)\"}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: Module metadata must be constant at <top-level>, line 1:\nmodule {a:\"\\(1)\"}; 1\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; import \"a\" as b; [a::f,b::f]'",
+      "stdout": "[2,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a::b; a::b::f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; a::f::g'",
+      "stdout": "",
+      "stderr": "jq: error: a::f::g/0 is not defined at <top-level>, line 1:\nimport \"a\" as a; a::f::g                 \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; def a::f: 7; a::f'",
+      "stdout": "7\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as map; map::f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as $a; $a'",
+      "stdout": "[{\"a\":1}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; map(f)'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot iterate over null (null)\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"m\"|modulemeta'",
+      "stdout": "{\"name\":\"m\",\"v\":1,\"deps\":[{\"q\":1,\"as\":\"a\",\"is_data\":false,\"relpath\":\"a\"},{\"as\":\"d\",\"is_data\":true,\"relpath\":\"d\"}],\"defs\":[\"m/0\",\"n/2\"]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"c\"|modulemeta'",
+      "stdout": "{\"deps\":[{\"as\":\"a\",\"is_data\":false,\"relpath\":\"a\"},{\"search\":\"./lib\",\"is_data\":false,\"relpath\":\"b\"}],\"defs\":[\"z/0\"]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"a\"|modulemeta'",
+      "stdout": "{\"deps\":[],\"defs\":[\"f/0\",\"g/1\",\"h/0\"]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"nope\"|modulemeta'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): module not found: nope\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"main\"|modulemeta'",
+      "stdout": "null\n",
+      "stderr": "jq: error: jq: error: library should only have function definitions, not a main expression\n<unknown location>\n",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '1|modulemeta'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): modulemeta input module name must be a string\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"d\"|modulemeta'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): module not found: d\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '\"../a\"|modulemeta'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Relative paths to modules may not traverse to parent directories (../a)\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; import \"d\" as $d; $d[0]+a::f'",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $d; . as $d | $d'",
+      "stdout": "null\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $d; def f: $d; f'",
+      "stdout": "[1,2,{\"a\":3}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"a\" as a; import \"c\" as c; \"c\"|modulemeta'",
+      "stdout": "{\"deps\":[{\"as\":\"a\",\"is_data\":false,\"relpath\":\"a\"},{\"search\":\"./lib\",\"is_data\":false,\"relpath\":\"b\"}],\"defs\":[\"z/0\"]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"b\" {search:[\"./lib\",\"./\"]}; b'",
+      "stdout": "",
+      "stderr": "jq: error: module not found: b\n\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc '{($__loc__|.line|tostring):1}'",
+      "stdout": "{\"1\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'import \"d\" as $d; {($d):1}'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): Cannot use array ([1,2,{\"a\":3}]) as object key\n",
+      "status": 5
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; )'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; )          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; ;'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; ;          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; then'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected then, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; then          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; |'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '|', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; |          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; def'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file, expecting IDENT (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; def          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; * 3'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected '*', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; * 3          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; as'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected as, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; as          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {}; )'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\nmodule {}; )           \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; )'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"a\"; )             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; def z: 1; )'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"a\"; def z: 1; )                       \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; ;'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"a\"; ;             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc ')'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n)\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc ';'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected ';', expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\n;\njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; module {}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected module, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; module {}; 1          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'include \"a\"; module {}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected module, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ninclude \"a\"; module {}; 1             \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'module {}; module {}; 1'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected module, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\nmodule {}; module {}; 1           \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; -'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; -          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "HOME=/nohome jq -L m -nc 'def z: 1; }'",
+      "stdout": "",
+      "stderr": "jq: error: syntax error, unexpected INVALID_CHARACTER, expecting end of file (Unix shell quoting issues?) at <top-level>, line 1:\ndef z: 1; }          \njq: 1 compile error\n",
+      "status": 3
+    },
+    {
+      "cmd": "cd m && HOME=/nohome jq -nc 'include \"a\"; f'",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd m && HOME=/nohome jq -L lib -L . -nc 'include \"b\"; include \"a\"; [b,f]'",
+      "stdout": "[40,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd m && HOME=/nohome jq -L./lib -nc 'include \"b\"; b'",
+      "stdout": "40\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "cd m && HOME=/nohome jq -L -n 1 2>&1 | head -1",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'import \"a\" as a; a::f\\n' > m/run.jq; HOME=/nohome jq -L m -nf m/run.jq",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '-.5 .5 01 +1 1. 1.e3 .5e2 -1e3 1e3 01.500 00.50 -0.0 1e-5 1e999 123456789012345678901234567890 [01,.5,1.,+1] {\"a\":-.5} NaN nan Infinity -Infinity +inf [NaN,Infinity,-Infinity]' | jq -c .",
+      "stdout": "-0.5\n0.5\n1\n1\n1\n1E+3\n5E+1\n-1E+3\n1E+3\n1.500\n0.50\n-0.0\n0.00001\n1E+999\n123456789012345678901234567890\n[1,0.5,1,1]\n{\"a\":-0.5}\nnull\nnull\n1.7976931348623157e+308\n-1.7976931348623157e+308\n1.7976931348623157e+308\n[null,1.7976931348623157e+308,-1.7976931348623157e+308]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"b\":NaN,\"a\":Infinity} {\"a\":NaN,\"a\":Infinity} {\"a\":Infinity,\"a\":NaN} {\"a\":NaN,\"a\":1,\"b\":Infinity} {\"b\":Infinity,\"a\":NaN,\"b\":1} \"-.5 01 NaN\"' | jq -c .",
+      "stdout": "{\"b\":null,\"a\":1.7976931348623157e+308}\n{\"a\":1.7976931348623157e+308}\n{\"a\":null}\n{\"a\":1,\"b\":1.7976931348623157e+308}\n{\"b\":1,\"a\":null}\n\"-.5 01 NaN\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1e-9999999999 0e-9999999999 -1e-9999999999 0e-1000000000 1e-1147483646 12e-1147483647 123e-1147483647 999e-1147483647 5e-1147483647 499e-1147483649' | jq -c .",
+      "stdout": "0E-1147483646\n0E-1147483646\n-0E-1147483646\n0E-1000000000\n1E-1147483646\n1E-1147483646\n1.2E-1147483645\n1.00E-1147483644\n1E-1147483646\n0E-1147483646\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for n in 1e 0x10 0X1p4 1a Infinityy infinit -.e3 .e3 1..2 --1 + -. '[1,]' '{a:1}' 01x 1e+ nanx tru nul '[1 2]' '{\"a\" 1}' '{\"a\":1 \"b\":2}' '[1}' '{1:2}' ']' '}' ':' ',' '\"a' '[' '{' '{\"a\"' '{\"a\":' \"'a'\"; do echo \"$n\" | jq -c .; echo \"$n: $?\"; done",
+      "stdout": "1e: 5\n0x10: 5\n0X1p4: 5\n1a: 5\nInfinityy: 5\ninfinit: 5\n-.e3: 5\n.e3: 5\n1..2: 5\n--1: 5\n+: 5\n-.: 5\n[1,]: 5\n{a:1}: 5\n01x: 5\n1e+: 5\nnanx: 5\ntru: 5\nnul: 5\n[1 2]: 5\n{\"a\" 1}: 5\n{\"a\":1 \"b\":2}: 5\n[1}: 5\n{1:2}: 5\n]: 5\n}: 5\n:: 5\n,: 5\n\"a: 5\n[: 5\n{: 5\n{\"a\": 5\n{\"a\":: 5\n'a': 5\n",
+      "stderr": "jq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Expected another array element at line 1, column 4\njq: parse error: Invalid numeric literal at line 1, column 3\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\njq: parse error: Invalid literal at line 2, column 0\njq: parse error: Invalid literal at line 2, column 0\njq: parse error: Expected separator between values at line 1, column 5\njq: parse error: Expected separator between values at line 1, column 7\njq: parse error: Expected separator between values at line 1, column 10\njq: parse error: Objects must consist of key:value pairs at line 1, column 3\njq: parse error: Object keys must be strings at line 1, column 3\njq: parse error: Unmatched ']' at line 1, column 1\njq: parse error: Unmatched '}' at line 1, column 1\njq: parse error: Expected string key before ':' at line 1, column 1\njq: parse error: Expected value before ',' at line 1, column 1\njq: parse error: Unfinished string at EOF at line 2, column 0\njq: parse error: Unfinished JSON term at EOF at line 2, column 0\njq: parse error: Unfinished JSON term at EOF at line 2, column 0\njq: parse error: Unfinished JSON term at EOF at line 2, column 0\njq: parse error: Unfinished JSON term at EOF at line 2, column 0\njq: parse error: Invalid numeric literal at line 2, column 0\n",
+      "status": 0
+    },
+    {
+      "cmd": "for n in '[1+.5]' '{\"a\":1+2}' 1+.5 1NaN trueNaN nullInfinity 1-2 1true NaN-1 '[1-2]' 01NaN '2 1-2' '2 trueNaN' '[1]NaN' '\"a\"NaN' '1 -.5'; do printf '%s' \"$n\" | jq -c .; echo \"$n: $?\"; done",
+      "stdout": "[1+.5]: 5\n{\"a\":1+2}: 5\n1+.5: 5\n1NaN: 5\ntrueNaN: 5\nnullInfinity: 5\n1-2: 5\n1true: 5\nNaN-1: 5\n[1-2]: 5\n01NaN: 5\n2\n2 1-2: 5\n2\n2 trueNaN: 5\n[1]\nnull\n[1]NaN: 0\n\"a\"\nnull\n\"a\"NaN: 0\n1\n-0.5\n1 -.5: 0\n",
+      "stderr": "jq: parse error: Invalid numeric literal at line 1, column 6\njq: parse error: Invalid numeric literal at line 1, column 9\njq: parse error: Invalid numeric literal at EOF at line 1, column 4\njq: parse error: Invalid numeric literal at EOF at line 1, column 4\njq: parse error: Invalid literal at EOF at line 1, column 7\njq: parse error: Invalid literal at EOF at line 1, column 12\njq: parse error: Invalid numeric literal at EOF at line 1, column 3\njq: parse error: Invalid numeric literal at EOF at line 1, column 5\njq: parse error: Invalid numeric literal at EOF at line 1, column 5\njq: parse error: Invalid numeric literal at line 1, column 5\njq: parse error: Invalid numeric literal at EOF at line 1, column 5\njq: parse error: Invalid numeric literal at EOF at line 1, column 5\njq: parse error: Invalid literal at EOF at line 1, column 9\n",
+      "status": 0
+    },
+    {
+      "cmd": "for n in 01 1e 1+.5 1NaN NaN -1e3 0x10 '1 2' '' ' ' '[1' '\"\\x\"'; do jq -nc --argjson x \"$n\" '$x' 2>&1 | head -n 1; done",
+      "stdout": "1\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\nnull\n-1E+3\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\njq: invalid JSON text passed to --argjson\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '\"\\u00e9\\ud83d\\ude00\\udc00\\ud83dx\\ud83d\\ud83d\\ude00\\n\\/\\b\\f\\r\\t\\\"\\\\\\u0000\\u007f\"' | jq -c '., length, utf8bytelength'",
+      "stdout": "",
+      "stderr": "jq: parse error: Invalid \\uXXXX\\uXXXX surrogate pair escape at line 1, column 79\n",
+      "status": 5
+    },
+    {
+      "cmd": "for n in '\"\\x\"' '\"\\u12\"' '\"\\u12g4\"' '\"\\\"' '\"\\'; do printf '%s\\n' \"$n\" | jq -c .; echo $?; done",
+      "stdout": "5\n5\n5\n5\n5\n",
+      "stderr": "jq: parse error: Invalid escape at line 1, column 4\njq: parse error: Invalid \\uXXXX escape at line 1, column 6\njq: parse error: Invalid characters in \\uXXXX escape at line 1, column 8\njq: parse error: Unfinished string at EOF at line 2, column 0\njq: parse error: Unfinished string at EOF at line 2, column 0\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\"a\\xffb\" \"\\xc3(\" \"\\xed\\xa0\\x80\" \"\\xc0\\xaf\" \"\\xe2\\x82\" \"\\xf0\\x9f(\" \"\\xc3\\xa9\" {\"\\xff\":1}' | jq -c .",
+      "stdout": "\"a�b\"\n\"�(\"\n\"�\"\n\"��\"\n\"�\"\n\"�\"\n\"é\"\n{\"�\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\"a\\tb\\x01\"' | jq -c .",
+      "stdout": "",
+      "stderr": "jq: parse error: Invalid string: control characters from U+0000 through U+001F must be escaped at line 1, column 6\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\xef\\xbb\\xbf{\"a\":1}' | jq -c .",
+      "stdout": "{\"a\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\xef\\xbb{\"a\":1}' | jq -c .",
+      "stdout": "",
+      "stderr": "jq: parse error: Malformed BOM\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e{\"a\":2}\\n\\x1e\"hi\"\\n' | jq --seq -c .",
+      "stdout": "\u001e1\n\u001e{\"a\":2}\n\u001e\"hi\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n' | jq --seq -c .",
+      "stdout": "",
+      "stderr": "jq: ignoring parse error: Unfinished abandoned text at EOF at line 2, column 0\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1 2 bad 3\\n\\x1e} 4\\n\\x1e[1,,2]\\n\\x1e5\\n' | jq --seq -c .",
+      "stdout": "\u001e1\n\u001e2\n\u001e3\n\u001e4\n\u001e5\n",
+      "stderr": "jq: ignoring parse error: Invalid numeric literal at line 1, column 9 (need RS to resync)\njq: ignoring parse error: Unmatched '}' at line 2, column 2 (need RS to resync)\njq: ignoring parse error: Expected value before ',' at line 3, column 5 (need RS to resync)\njq: ignoring parse error: Unmatched ']' at line 3, column 7 (need RS to resync)\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e[1,\\n\\x1e2\\n\\x1e\"abc\\n\\x1e3\\n\\x1e1\\x1e4\\n' | jq --seq -c .",
+      "stdout": "\u001e2\n\u001e3\n\u001e4\n",
+      "stderr": "jq: ignoring parse error: Truncated value at line 4, column 1\njq: ignoring parse error: Potentially truncated top-level numeric value at line 5, column 3\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e{\"a\":' | jq --seq -c .",
+      "stdout": "",
+      "stderr": "jq: ignoring parse error: Unfinished JSON term at EOF at line 1, column 6\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\x002\\n\\x1e[1\\x00,2]\\n\\x1e1\\x00 2\\n\\x1etrue\\x00false\\n' | jq --seq -c .",
+      "stdout": "\u001e1\n\u001e[1,2]\n\u001e1\n\u001e2\n",
+      "stderr": "jq: ignoring parse error: Invalid literal at line 5, column 0 (need RS to resync)\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e\"\\\\udc00\"\\n\\x1e{\"k\\\\udfff\":1}\\n\\x1e\"\\\\ud83d\\\\ude00\"\\n\\x1e\"\\xf0\\x9f\\\\n\"\\n\\x1e\"\\xe2\\\\u00e9\"\\n' | jq --seq -c .",
+      "stdout": "\u001e\"�\"\n\u001e{\"k�\":1}\n\u001e\"😀\"\n\u001e\"�\"\n\u001e\"�é\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' | jq -c .",
+      "stdout": "",
+      "stderr": "jq: parse error: Invalid numeric literal at line 2, column 0\n",
+      "status": 5
+    },
+    {
+      "cmd": "seq 3 | jq --seq .",
+      "stdout": "",
+      "stderr": "jq: ignoring parse error: Unfinished abandoned text at EOF at line 4, column 0\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,{\"b\":2}],\"c\":{}} [] 3 [[1],[2]] {\"a\":1,\"a\":2}' | jq -c --stream .",
+      "stdout": "[[\"a\",0],1]\n[[\"a\",1,\"b\"],2]\n[[\"a\",1,\"b\"]]\n[[\"a\",1]]\n[[\"c\"],{}]\n[[\"c\"]]\n[[],[]]\n[[],3]\n[[0,0],1]\n[[0,0]]\n[[1,0],2]\n[[1,0]]\n[[1]]\n[[\"a\"],1]\n[[\"a\"],2]\n[[\"a\"]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,{\"b\":2}]} [3]' | jq -c --stream -n '[inputs]'",
+      "stdout": "[[[\"a\",0],1],[[\"a\",1,\"b\"],2],[[\"a\",1,\"b\"]],[[\"a\",1]],[[\"a\"]],[[0],3],[[0]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,{\"b\":2}]} [3]' | jq -c --stream -s .",
+      "stdout": "[[[\"a\",0],1],[[\"a\",1,\"b\"],2],[[\"a\",1,\"b\"]],[[\"a\",1]],[[\"a\"]],[[0],3],[[0]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,{\"b\":2}]}' | jq -c --stream -n 'fromstream(inputs), fromstream(1|truncate_stream(inputs))'",
+      "stdout": "{\"a\":[1,{\"b\":2}]}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,{\"b\":2}]} [3]' | jq -c --stream -n 'fromstream(1|truncate_stream(inputs))'",
+      "stdout": "[1,{\"b\":2}]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '[1,[2,3]]' | jq -c 'tostream, [tostream], fromstream(tostream)'",
+      "stdout": "[[0],1]\n[[1,0],2]\n[[1,1],3]\n[[1,1]]\n[[1]]\n[[[0],1],[[1,0],2],[[1,1],3],[[1,1]],[[1]]]\n[1,[2,3]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '[1,{\"a\":2,b}] 3' | jq -c --stream .",
+      "stdout": "[[0],1]\n[[1,\"a\"],2]\n",
+      "stderr": "jq: parse error: Invalid numeric literal at line 1, column 12\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '[1,{\"a\":2,b}] 3' | jq -c --stream-errors .",
+      "stdout": "[[0],1]\n[[1,\"a\"],2]\n[\"Invalid numeric literal at line 1, column 12\",[1,null]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n2\\n' | jq -c --stream-errors .",
+      "stdout": "[[],1]\n[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n' | jq --stream-errors -n -c input",
+      "stdout": "[[],1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for n in '[1}' '[1 }' '{\"a\":1:2}' '{\"a\":\"x\":2}' '{[1]}' '{\"a\":1,[1]}' '{\"a\":}' '[1,}' '{\"a\":1,]' '[[1] [2]]' '[1 [2]]' '[1,2' '{\"a\":[1,n]}' '{\"a\":tru}' '[,1]' '{,}' '{\"a\",1}' '\"a' '[1]]'; do echo \"$n\" | jq -c --stream .; echo \"$n: $?\"; done",
+      "stdout": "[1}: 5\n[1 }: 5\n{\"a\":1:2}: 5\n[[\"x\"],2]\n[[\"x\"]]\n{\"a\":\"x\":2}: 0\n{[1]}: 5\n[[\"a\"],1]\n{\"a\":1,[1]}: 5\n{\"a\":}: 5\n[[0],1]\n[1,}: 5\n[[\"a\"],1]\n{\"a\":1,]: 5\n[[0,0],1]\n[[0,0]]\n[[0,0],2]\n[[0,0]]\n[[0]]\n[[1] [2]]: 0\n[1 [2]]: 5\n[[0],1]\n[1,2: 5\n[[\"a\",0],1]\n{\"a\":[1,n]}: 5\n{\"a\":tru}: 5\n[,1]: 5\n{,}: 5\n{\"a\",1}: 5\n\"a: 5\n[[0],1]\n[[0]]\n[1]]: 5\n",
+      "stderr": "jq: parse error: Unmatched '}' in the middle of an array at line 1, column 3\njq: parse error: Unmatched '}' in the middle of an array at line 1, column 4\njq: parse error: Object keys must be strings at line 1, column 7\njq: parse error: Expected string key after '{', not '[' at line 1, column 2\njq: parse error: Expected string key after ',' in object, not '[' at line 1, column 8\njq: parse error: Missing value in key:value pair at line 1, column 6\njq: parse error: Expected another key:value pair at line 1, column 4\njq: parse error: Expected another array element at line 1, column 8\njq: parse error: Expected a separator between values at line 1, column 4\njq: parse error: Unfinished JSON term at EOF at line 2, column 0\njq: parse error: Invalid numeric literal at line 1, column 10\njq: parse error: Invalid literal at line 1, column 9\njq: parse error: Expected value before ',' at line 1, column 2\njq: parse error: Expected value before ',' at line 1, column 2\njq: parse error: Objects must consist of key:value pairs at line 1, column 5\njq: parse error: Unfinished string at EOF at line 2, column 0\njq: parse error: Unmatched ']' at the top-level at line 1, column 4\n",
+      "status": 0
+    },
+    {
+      "cmd": "for n in '[1}' '[1 }' '{\"a\":1:2}' '{\"a\":\"x\":2}' '{[1]}' '{\"a\":1,[1]}' '{\"a\":}' '[1,}' '{\"a\":1,]' '[[1] [2]]' '[1 [2]]' '[1,2' '{\"a\":[1,n]}' '{\"a\":tru}' '[,1]' '{,}' '{\"a\",1}' '\"a' '[1]]'; do printf '\\x1e%s\\n\\x1e2\\n' \"$n\" | jq --seq -c --stream-errors .; done",
+      "stdout": "\u001e[\"Unmatched '}' in the middle of an array at line 1, column 4 (need RS to resync)\",[0]]\n\u001e[[],2]\n\u001e[\"Unmatched '}' in the middle of an array at line 1, column 5 (need RS to resync)\",[0]]\n\u001e[[],2]\n\u001e[\"Object keys must be strings at line 1, column 8 (need RS to resync)\",[\"a\"]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 10 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[[\"x\"],2]\n\u001e[[\"x\"]]\n\u001e[[],2]\n\u001e[\"Expected string key after '{', not '[' at line 1, column 3 (need RS to resync)\",[null]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 5 (need RS to resync)\",[]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 6 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[[\"a\"],1]\n\u001e[\"Expected string key after ',' in object, not '[' at line 1, column 9 (need RS to resync)\",[null]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 11 (need RS to resync)\",[]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 12 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[\"Missing value in key:value pair at line 1, column 7 (need RS to resync)\",[\"a\"]]\n\u001e[[],2]\n\u001e[[0],1]\n\u001e[\"Expected another key:value pair at line 1, column 5 (need RS to resync)\",[1]]\n\u001e[[],2]\n\u001e[[\"a\"],1]\n\u001e[\"Expected another array element at line 1, column 9 (need RS to resync)\",[null]]\n\u001e[[],2]\n\u001e[[0,0],1]\n\u001e[[0,0]]\n\u001e[[0,0],2]\n\u001e[[0,0]]\n\u001e[[0]]\n\u001e[[],2]\n\u001e[\"Expected a separator between values at line 1, column 5 (need RS to resync)\",[0]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 7 (need RS to resync)\",[]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 8 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[[0],1]\n\u001e[\"Truncated value at line 2, column 1\",[1]]\n\u001e[[],2]\n\u001e[[\"a\",0],1]\n\u001e[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 12 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[\"Invalid literal at line 1, column 10 (need RS to resync)\",[\"a\"]]\n\u001e[[],2]\n\u001e[\"Expected value before ',' at line 1, column 3 (need RS to resync)\",[0]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 5 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[\"Expected value before ',' at line 1, column 3 (need RS to resync)\",[null]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 4 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[\"Objects must consist of key:value pairs at line 1, column 6 (need RS to resync)\",[null]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 8 (need RS to resync)\",[]]\n\u001e[[],2]\n\u001e[\"Invalid numeric literal at line 2, column 1\",[]]\n\u001e[[],2]\n\u001e[[0],1]\n\u001e[[0]]\n\u001e[\"Unmatched ']' at the top-level at line 1, column 5 (need RS to resync)\",[]]\n\u001e[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e01\\n\\x1e-.5\\n\\x1eNaN\\n\\x1e\"\\\\udc00\"\\n\\x1e{\"\\xff\":1}\\n' | jq --seq --stream-errors -c .",
+      "stdout": "\u001e[[],1]\n\u001e[[],-0.5]\n\u001e[[],null]\n\u001e[[],\"�\"]\n\u001e[[\"�\"],1]\n\u001e[[\"�\"]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,\"x\",null,true,{}],\"b\":{\"c\":[]}}' | jq --tab .",
+      "stdout": "{\n\t\"a\": [\n\t\t1,\n\t\t\"x\",\n\t\tnull,\n\t\ttrue,\n\t\t{}\n\t],\n\t\"b\": {\n\t\t\"c\": []\n\t}\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,\"x\",null,true,{}],\"b\":{\"c\":[]}}' | jq --indent 3 .",
+      "stdout": "{\n   \"a\": [\n      1,\n      \"x\",\n      null,\n      true,\n      {}\n   ],\n   \"b\": {\n      \"c\": []\n   }\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,\"x\",null,true,{}],\"b\":{\"c\":[]}}' | jq --indent 7 -S .",
+      "stdout": "{\n       \"a\": [\n              1,\n              \"x\",\n              null,\n              true,\n              {}\n       ],\n       \"b\": {\n              \"c\": []\n       }\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"é😀\":\"é😀\\u007f\"}' | jq -a .",
+      "stdout": "{\n  \"\\u00e9\\ud83d\\ude00\": \"\\u00e9\\ud83d\\ude00\\u007f\"\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"é😀\":\"é😀\\u007f\"}' | jq -aj '.[],1'",
+      "stdout": "\"\\u00e9\\ud83d\\ude00\\u007f\"1",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '\"a\" \"b\\u0000\"' | jq --raw-output0 . | od -c",
+      "stdout": "0000000   a  \\0\n0000002\n",
+      "stderr": "jq: error (at <stdin>:1): Cannot dump a string containing NUL with --raw-output0 option\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\"a\" \"b\"' | jq --raw-output0 . | od -c",
+      "stdout": "0000000   a  \\0   b  \\0\n0000004\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":1}' | JQ_COLORS='1:2:3:4:5:6:7:8' jq -M .",
+      "stdout": "{\n  \"a\": 1\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2 3' | jq 'if .==2 then error(\"no\") else . end'; echo $?",
+      "stdout": "1\n3\n0\n",
+      "stderr": "jq: error (at <stdin>:1): no\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2 3' | jq -e 'if .==3 then null else . end'; echo $?",
+      "stdout": "1\n2\nnull\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":\"x\"} {\"a\":{\"b\":1}} {\"a\":1}' | jq -c '.a|error'; echo $?",
+      "stdout": "5\n",
+      "stderr": "jq: error (at <stdin>:1): x\njq: error (at <stdin>:1) (not a string): {\"b\":1}\njq: error (at <stdin>:1) (not a string): 1\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":[1,2]}' | jq '.a.b'; echo $?",
+      "stdout": "5\n",
+      "stderr": "jq: error (at <stdin>:1): Cannot index array with string \"b\"\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq . missing.json; echo $?",
+      "stdout": "2\n",
+      "stderr": "jq: error: Could not open file missing.json: No such file or directory\n",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '.['; echo $?",
+      "stdout": "3\n",
+      "stderr": "jq: error: syntax error, unexpected end of file (Unix shell quoting issues?) at <top-level>, line 1:\n.[ \njq: 1 compile error\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | jq --seq --stream-errors -c '[.,input]'",
+      "stdout": "\u001e[[[],1],[[],2]]\n",
+      "stderr": "jq: error (at <stdin>:3): break\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq . j.json",
+      "stdout": "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ],\n  \"name\": \"x\"\n}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c . a missing b later",
+      "stdout": "\u001e[[],1]\n\u001e[[],2]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e[1]' | jq --seq --stream-errors -c . - missing b later",
+      "stdout": "\u001e[[0],1]\n\u001e[[0]]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e[1]\\n' | jq --seq --stream-errors -c . - missing b later",
+      "stdout": "\u001e[[0],1]\n\u001e[[0]]\n\u001e[[],2]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[input_filename,input_line_number,input,input_filename,input_line_number,[inputs]]'",
+      "stdout": "\u001e[null,0,[[],1],\"<stdin>\",1,[[[],2]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c . missing b later",
+      "stdout": "\u001e[[],2]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq -c .b j.json",
+      "stdout": "[1,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e[1]' | jq --seq --stream-errors -c 'input|halt_error(7)' - missing missing2 b",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n[[0]]\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq -r .name j.json",
+      "stdout": "x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c '[.,input]' a missing b later",
+      "stdout": "\u001e[[[],1],[[],2]]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n\\x1e3\\n' | jq --seq --stream-errors -n -c 'limit(2;inputs)'",
+      "stdout": "\u001e[[],1]\n\u001e[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq '.b[]' < j.json",
+      "stdout": "1\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c '[.,inputs]' a missing b later",
+      "stdout": "\u001e[[[],1],[[],2],[[],3]]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\njq: error: Could not open file later: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e[1]' | jq --seq --stream-errors -c '[.,input_filename,input_line_number]' - missing b",
+      "stdout": "\u001e[[[0],1],\"<stdin>\",0]\n\u001e[[[0]],\"missing\",0]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'",
+      "stdout": "\u001e[[[[],1],[[],2]],[],null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -s -c . a missing b later",
+      "stdout": "\u001e[[[],1],[[],2],[[],3]]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\njq: error: Could not open file later: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq -c 'map_values(.)|keys' j.json",
+      "stdout": "[\"a\",\"b\",\"name\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1etrue' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n[[],true]\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -s -c '[.,inputs]'",
+      "stdout": "\u001e[null,[[[],1],[[],2]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c 'input|halt' a missing b",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq -c '.b|map(.+1)' j.json",
+      "stdout": "[2,3]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c 'input|halt_error(7)' a missing b",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n[[],2]\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1etrue ' | jq --seq --stream-errors -c 'halt_error(7)' - missing obj",
+      "stdout": "",
+      "stderr": "[[],true]\n",
+      "status": 7
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'",
+      "stdout": "\u001e[null,[[[[],1],[[],2]]],null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; jq --seq --stream-errors -c 'halt' a missing b",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '{\"a\":1,\"b\":[1,2],\"name\":\"x\"}' > j.json; jq -e .missing j.json; echo $?",
+      "stdout": "null\n1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; jq --seq --stream-errors -c input a missing",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\njq: error (at missing:0): break\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -s -c '[input,input_filename,input_line_number]'",
+      "stdout": "\u001e[[[[],1],[[],2]],\"<stdin>\",2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; : > empty; jq --seq --stream-errors -c halt empty missing",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; jq --seq --stream-errors -c 'try input catch [.,input_filename,input_line_number]' a missing",
+      "stdout": "\u001e[\"break\",\"missing\",0]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "jq -n '1+2'",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -s -c '[input,input]'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): break\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; printf '\\x1e\"a' > a; jq --seq --stream-errors -c halt a missing",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing",
+      "stdout": "\u001e[\"break\",\"missing\",0]\n\u001e[\"break\",\"missing\",0]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "jq -n --arg v hi '$v'",
+      "stdout": "\"hi\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '.'",
+      "stdout": "\u001enull\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; printf '\\x1etrue' > a; jq --seq --stream-errors -c 'halt_error(7)' a missing",
+      "stdout": "",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n[[],true]\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; jq --seq --stream-errors -s -c '[.,input_filename,input_line_number]' a missing",
+      "stdout": "\u001e[[[[],1]],\"missing\",0]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' | jq --seq --stream-errors -n -c 'input,input'",
+      "stdout": "\u001e[[],1]\n",
+      "stderr": "jq: error (at <stdin>:1): break\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc --argjson v '{\"k\":[1]}' '$v.k'",
+      "stdout": "[1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; printf '\\x1e[]' > a; jq --seq --stream-errors -c halt a missing",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; jq --seq --stream-errors -s -c 'try input catch [.,input_filename,input_line_number]' a missing",
+      "stdout": "\u001e[\"break\",\"missing\",0]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "echo 1 2 3 | jq -s length",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -c 'input,error(\"x\")'",
+      "stdout": "\u001e[[],2]\n",
+      "stderr": "jq: error (at <stdin>:2): x\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; printf '\\x1e\"s\"' > a; jq --seq --stream-errors -c halt a missing",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e{}\\n' | jq --seq --stream-errors -c . a missing -",
+      "stdout": "\u001e[[],1]\n\u001e[[],{}]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "echo '{\"b\":1,\"a\":2}' | jq -S -c .",
+      "stdout": "{\"a\":2,\"b\":1}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[inputs]'; printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'",
+      "stdout": "\u001e[[[],1],[[],2]]\n\u001e[null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n\\x1e3\\n' > b; printf '\\x1e[1,' > a; printf '2]\\n' > b; jq --seq --stream-errors -c . a missing b",
+      "stdout": "\u001e[[0],1]\n\u001e[[1],2]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "echo '[[1,\"a\"]]' | jq -r '.[]|@csv'",
+      "stdout": "1,\"a\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' | jq --seq -n -c 'input'",
+      "stdout": "\u001e1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a; printf '\\x1e2\\n' > b; printf '{\"x\":1}\\n' > obj; printf '\\x1e{}\\n' | jq --seq --stream-errors -c '(try input catch [.,input_filename,input_line_number]),(try input catch [.,input_filename,input_line_number])' a missing -",
+      "stdout": "\u001e[[],{}]\n\u001e[\"break\",\"<stdin>\",1]\n",
+      "stderr": "jq: error: Could not open file missing: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "echo '[[\"a\\tb\",1,null,true]]' | jq -r '.[]|@tsv'",
+      "stdout": "a\\tb\t1\t\ttrue\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n2\\n' | jq --stream-errors -c .",
+      "stdout": "[[],1]\n[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -n '.[' 2> /dev/null; echo $?",
+      "stdout": "3\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' | jq --stream --seq --stream-errors -c .",
+      "stdout": "\u001e[[],1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq . missing.json 2> /dev/null; echo $?",
+      "stdout": "2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'a\\nb\\n' | jq --seq --stream-errors -R -c .",
+      "stdout": "\u001e\"a\"\n\u001e\"b\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e{\"a\":[1,2]}\\n\\x1e[]\\n' | jq --seq --stream-errors -c .",
+      "stdout": "\u001e[[\"a\",0],1]\n\u001e[[\"a\",1],2]\n\u001e[[\"a\",1]]\n\u001e[[\"a\"]]\n\u001e[[],[]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e{\"a\":[1,n]}\\n\\x1e2\\n' | jq --seq --stream-errors -c .",
+      "stdout": "\u001e[[\"a\",0],1]\n\u001e[\"Invalid numeric literal at line 1, column 11 (need RS to resync)\",[\"a\",1]]\n\u001e[\"Unmatched '}' at the top-level at line 1, column 12 (need RS to resync)\",[]]\n\u001e[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e[1,\\n\\x1e2\\n' | jq --seq --stream-errors -s -c .",
+      "stdout": "\u001e[[[0],1],[\"Truncated value at line 2, column 1\",[1]],[[],2]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' | jq --seq --stream-errors -r -c 'if .[1]==1 then \"x\" else . end'",
+      "stdout": "x\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n' > a.json; printf '\\x1e2\\n' > b.json; jq --seq --stream-errors -c . a.json missing.json b.json",
+      "stdout": "\u001e[[],1]\n\u001e[[],2]\n",
+      "stderr": "jq: error: Could not open file missing.json: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '\\x1e[1,' > a.json; printf '2]\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json",
+      "stdout": "\u001e[\"a.json\",0,[[0],1]]\n\u001e[\"b.json\",1,[[1],2]]\n\u001e[\"b.json\",1,[[1]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e{\"a\":nu\\x1e\"\\x1e1\\n' | jq --seq --stream-errors -c .",
+      "stdout": "\u001e[\"Truncated value at line 1, column 9\",[\"a\"]]\n\u001e[[],1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e[1,[]\\x1e2\\n' | jq --seq --stream-errors -c .",
+      "stdout": "\u001e[[0],1]\n\u001e[[1],[]]\n\u001e[\"Truncated value at line 1, column 7\",[1]]\n\u001e[[],2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e[1]' > a.json; printf '\\n\\x1e2\\n' > b.json; jq --seq --stream-errors -c '[input_filename,input_line_number,.]' a.json b.json",
+      "stdout": "\u001e[\"a.json\",0,[[0],1]]\n\u001e[\"b.json\",1,[[0]]]\n\u001e[\"b.json\",2,[[],2]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --seq --stream-errors -n -c . missing.json",
+      "stdout": "\u001enull\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq --seq --stream-errors -n -c '[inputs]' missing.json",
+      "stdout": "\u001e[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]\n",
+      "stderr": "jq: error: Could not open file missing.json: No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "printf '' | jq --seq --stream-errors -n -c '[input_filename,input_line_number]'",
+      "stdout": "\u001e[null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq --seq --stream-errors -n -c 'input'",
+      "stdout": "\u001e[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' > empty.json; jq --seq --stream-errors -n -c 'input' empty.json",
+      "stdout": "\u001e[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq --seq --stream-errors -n -s -c '[.,inputs]'",
+      "stdout": "\u001e[null,[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq --seq --stream-errors -n -s -c '[.,[inputs],input_filename,input_line_number]'",
+      "stdout": "\u001e[null,[[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]]],null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq --seq --stream-errors -s -c '[.,[inputs],input_filename,input_line_number]'",
+      "stdout": "\u001e[[[\"Unfinished abandoned text at EOF at line 1, column 0\",[]]],[],null,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq --stream-errors -s -c 'input'",
+      "stdout": "",
+      "stderr": "jq: error (at <unknown>): break\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' > a.json; printf '\\x1e3\\n' > b.json; jq --seq --stream-errors -n -c '[input,input_filename,input_line_number,input,input_filename,input_line_number,input,input_filename,input_line_number]' a.json b.json",
+      "stdout": "\u001e[[[],1],\"a.json\",1,[[],2],\"a.json\",2,[[],3],\"b.json\",1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c '[inputs]'",
+      "stdout": "\u001e[[[],1],[\"Invalid numeric literal at line 3, column 0 (need RS to resync)\",[]],[[],2]]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq --stream-errors -n -c 'input,input,error(\"x\")'",
+      "stdout": "\u001e[[],1]\n\u001e[\"Invalid numeric literal at line 3, column 0 (need RS to resync)\",[]]\n",
+      "stderr": "jq: error (at <stdin>:2): x\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq -c .",
+      "stdout": "\u001e1\n\u001e2\n",
+      "stderr": "jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1ebad\\n\\x1e2\\n' | jq --seq -c . 2>&1",
+      "stdout": "jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n\u001e1\n\u001e2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\nbad\\n2\\n' | jq -c .",
+      "stdout": "1\n",
+      "stderr": "jq: parse error: Invalid numeric literal at line 3, column 0\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '1\\n' | jq --stream-errors -n -c 'input'",
+      "stdout": "[[],1]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'a\\n' | jq --seq --stream-errors -R -n -c 'input'",
+      "stdout": "\u001e\"a\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n2\\n' | jq -c .",
+      "stdout": "1\n2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq -n -c .",
+      "stdout": "null\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '1\\n2\\n' | jq -s -c .",
+      "stdout": "[1,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1e2\\n' | jq --seq -c .",
+      "stdout": "\u001e1\n\u001e2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "printf 'a\\nb\\n' | jq -R -s -c .",
+      "stdout": "\"a\\nb\\n\"\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for f in 1 null false empty 'null,1' '1,null' error 'error(\"x\")' 'error(null)' halt 'null,halt' '\"a\"|halt_error' '{}|halt_error' 'null|halt_error' '1|halt_error(3)' '\"a\"|halt_error(300)' '1|halt_error(-1)' '1|halt_error(-4)' '1|halt_error(-300)' '1|halt_error(\"a\")' '1|halt_error(2.9)' '1|halt_error(-2.9)' '1|halt_error(1e10)' '1|halt_error(nan)' '1|halt_error(0)' '1|halt_error(-2147483648)' '1|halt_error(4294967297)'; do jq -ne \"$f\"; echo \"-e $f: $?\"; jq -n \"$f\"; echo \"$f: $?\"; done",
+      "stdout": "1\n-e 1: 0\n1\n1: 0\nnull\n-e null: 1\nnull\nnull: 0\nfalse\n-e false: 1\nfalse\nfalse: 0\n-e empty: 4\nempty: 0\nnull\n1\n-e null,1: 0\nnull\n1\nnull,1: 0\n1\nnull\n-e 1,null: 1\n1\nnull\n1,null: 0\n-e error: 5\nerror: 5\n-e error(\"x\"): 5\nerror(\"x\"): 5\n-e error(null): 5\nerror(null): 5\n-e halt: 0\nhalt: 0\nnull\n-e null,halt: 0\nnull\nnull,halt: 0\n-e \"a\"|halt_error: 5\n\"a\"|halt_error: 5\n-e {}|halt_error: 5\n{}|halt_error: 5\n-e null|halt_error: 5\nnull|halt_error: 5\n-e 1|halt_error(3): 3\n1|halt_error(3): 3\n-e \"a\"|halt_error(300): 44\n\"a\"|halt_error(300): 44\n-e 1|halt_error(-1): 1\n1|halt_error(-1): 0\n-e 1|halt_error(-4): 4\n1|halt_error(-4): 0\n-e 1|halt_error(-300): 44\n1|halt_error(-300): 0\n-e 1|halt_error(\"a\"): 5\n1|halt_error(\"a\"): 5\n-e 1|halt_error(2.9): 2\n1|halt_error(2.9): 2\n-e 1|halt_error(-2.9): 2\n1|halt_error(-2.9): 0\n-e 1|halt_error(1e10): 0\n1|halt_error(1e10): 0\n-e 1|halt_error(nan): 0\n1|halt_error(nan): 0\n-e 1|halt_error(0): 0\n1|halt_error(0): 0\n-e 1|halt_error(-2147483648): 0\n1|halt_error(-2147483648): 0\n-e 1|halt_error(4294967297): 0\n1|halt_error(4294967297): 0\n",
+      "stderr": "jq: error (at <unknown>) (not a string): null\njq: error (at <unknown>) (not a string): null\njq: error (at <unknown>): x\njq: error (at <unknown>): x\njq: error (at <unknown>) (not a string): null\njq: error (at <unknown>) (not a string): null\naa{}\n{}\n1\n1\naa1\n1\n1\n1\n1\n1\njq: error (at <unknown>): number (1) halt_error/1: number required\njq: error (at <unknown>): number (1) halt_error/1: number required\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2' | jq -e 'if .==1 then 1,error(\"x\") else empty end'",
+      "stdout": "1\n",
+      "stderr": "jq: error (at <stdin>:1): x\n",
+      "status": 4
+    },
+    {
+      "cmd": "echo '1 2' | jq -e 'if .==1 then null,error(\"x\") else empty end'",
+      "stdout": "null\n",
+      "stderr": "jq: error (at <stdin>:1): x\n",
+      "status": 4
+    },
+    {
+      "cmd": "echo '1 2' | jq -e 'if .==1 then 1 else empty end'",
+      "stdout": "1\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2' | jq -e 'if .==1 then null else empty end'",
+      "stdout": "null\n",
+      "stderr": "",
+      "status": 1
+    },
+    {
+      "cmd": "echo '1 2' | jq 'if .==1 then error(\"x\") else empty end'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): x\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2' | jq 'if .==1 then error(\"x\") else . end'",
+      "stdout": "2\n",
+      "stderr": "jq: error (at <stdin>:1): x\n",
+      "status": 0
+    },
+    {
+      "cmd": "echo '1 2' | jq 'if .==2 then error(\"x\") else . end'",
+      "stdout": "1\n",
+      "stderr": "jq: error (at <stdin>:1): x\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '1 2 3' | jq -e 'if .==2 then null else halt_error(-4) end'",
+      "stdout": "",
+      "stderr": "1\n",
+      "status": 4
+    },
+    {
+      "cmd": "printf 'null x' | jq -e .",
+      "stdout": "null\n",
+      "stderr": "jq: parse error: Invalid numeric literal at EOF at line 1, column 6\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf 'null x' | jq .",
+      "stdout": "null\n",
+      "stderr": "jq: parse error: Invalid numeric literal at EOF at line 1, column 6\n",
+      "status": 5
+    },
+    {
+      "cmd": "printf '\\x1e1\\n\\x1ex\\n' | jq --seq -e .",
+      "stdout": "\u001e1\n",
+      "stderr": "jq: ignoring parse error: Invalid numeric literal at line 3, column 0 (need RS to resync)\n",
+      "status": 0
+    },
+    {
+      "cmd": "printf '' | jq -e .",
+      "stdout": "",
+      "stderr": "",
+      "status": 4
+    },
+    {
+      "cmd": "printf '' | jq .",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    }
+  ]
+}

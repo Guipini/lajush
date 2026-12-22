@@ -1,10 +1,5 @@
-//! `zip`: packs files into a zip archive, writing Info-ZIP's `adding:` and
-//! `updating:` lines. Options: `-r` (into folders), `-q`, `-j` (names
-//! without folders), `-0` to `-9`. A member is deflated when that makes it
-//! smaller, else stored; an archive already there keeps the members not
-//! added again. No zip64, encryption or comments. Exit status: 0, 12
-//! (nothing to add), 15 (the archive could not be written), 16 (bad
-//! arguments).
+//! `zip`: packs files into a zip archive, writing Info-ZIP's `adding:` and `updating:` lines. Options: `-r` (into folders), `-q`, `-j` (names without folders), `-0` to `-9`. A member is deflated when that makes it smaller, else stored.
+//! An archive already there keeps the members not added again. No zip64, encryption or comments. Exit status: 0, 12 (nothing to add), 15 (the archive could not be written), 16 (bad arguments).
 
 use std::io::Write;
 use std::path::Path;
@@ -23,12 +18,13 @@ fn dos_stamp(moment: std::time::SystemTime) -> (u16, u16) {
     let Ok(ts) = jiff::Timestamp::try_from(moment) else { return (0x21, 0) };
     let z = ts.to_zoned(jiff::tz::TimeZone::system());
     let year = u16::try_from(z.year() - 1980).unwrap_or(0).min(127);
+    // @param v: a part of the date or time.
     let part = |v: i8| u16::try_from(v).unwrap_or(0);
     ((year << 9) | (part(z.month()) << 5) | part(z.day()), (part(z.hour()) << 11) | (part(z.minute()) << 5) | (part(z.second()) / 2))
 }
 
-/// Writes a message to stderr after what stdout holds so far, so the two
-/// stay in order when they go to one place.
+/// Writes to stderr after what stdout holds so far, so the two stay in order when they go to one place.
+/// @param io: the command's streams. @param message: what to say.
 fn say(io: &mut Io, message: &str) {
     let _ = io.out.flush();
     let _ = writeln!(io.err, "{message}");
@@ -50,7 +46,8 @@ struct Member {
     stamp: (u16, u16),
 }
 
-/// Adds the file or folder `path`, stored as `name`, and with `-r` what it holds.
+/// @param o: options; with `-j` a folder itself is not stored, only what it holds with `-r`. @param path: file or folder to add.
+/// @param name: what it is stored as. @param out: members so far.
 fn gather(o: &Options, path: &Path, name: &str, out: &mut Vec<Member>) -> std::io::Result<()> {
     let meta = std::fs::metadata(path)?;
     let stamp = dos_stamp(meta.modified().unwrap_or(std::time::UNIX_EPOCH));
@@ -60,7 +57,6 @@ fn gather(o: &Options, path: &Path, name: &str, out: &mut Vec<Member>) -> std::i
         out.push(Member { name: shown.to_owned(), data: std::fs::read(path)?, stamp });
         return Ok(());
     }
-    // Without its path a folder is not stored; with -r, what it holds is.
     if !o.junk {
         out.push(Member { name: format!("{name}/"), data: Vec::new(), stamp });
     }
@@ -74,6 +70,7 @@ fn gather(o: &Options, path: &Path, name: &str, out: &mut Vec<Member>) -> std::i
     Ok(())
 }
 
+/// @param args: the arguments of the command.
 fn parse(args: &[&str]) -> Result<Options, String> {
     let mut o = Options { recurse: false, quiet: false, junk: false, level: 6, archive: None, paths: Vec::new() };
     for a in args {
@@ -96,8 +93,8 @@ fn parse(args: &[&str]) -> Result<Options, String> {
     Ok(o)
 }
 
-/// A member as stored: deflated when that is smaller, with how it was
-/// stored as Info-ZIP says it.
+/// @param data: bytes of a member. @param level: how hard to deflate, 0 for not at all.
+/// @returns the method and bytes it is stored with, the smaller ones, and how Info-ZIP says so.
 fn pack(data: &[u8], level: u32) -> (u16, Vec<u8>, String) {
     let deflated = (level > 0 && !data.is_empty())
         .then(|| {
@@ -115,7 +112,8 @@ fn pack(data: &[u8], level: u32) -> (u16, Vec<u8>, String) {
     }
 }
 
-/// The archive holding `members`, in order.
+/// @param members: what to store, in order. @param level: how hard to deflate. @returns the archive: its entries have no extra field
+/// or comment, its directory says MS-DOS and zip 2.0 made it, with the MS-DOS attribute of a folder or of an archive for each.
 fn archive_bytes(members: &[Member], level: u32) -> Vec<u8> {
     let (mut out, mut central) = (Vec::new(), Vec::new());
     for m in members {
@@ -135,19 +133,15 @@ fn archive_bytes(members: &[Member], level: u32) -> Vec<u8> {
         common.extend_from_slice(&u32::try_from(packed.len()).unwrap_or(u32::MAX).to_le_bytes());
         common.extend_from_slice(&u32::try_from(m.data.len()).unwrap_or(u32::MAX).to_le_bytes());
         common.extend_from_slice(&u16::try_from(m.name.len()).unwrap_or(u16::MAX).to_le_bytes());
-        // No extra field.
         common.extend_from_slice(&0u16.to_le_bytes());
         out.extend_from_slice(b"PK\x03\x04");
         out.extend_from_slice(&common);
         out.extend_from_slice(m.name.as_bytes());
         out.extend_from_slice(&packed);
         central.extend_from_slice(b"PK\x01\x02");
-        // Made by MS-DOS, zip 2.0.
         central.extend_from_slice(&20u16.to_le_bytes());
         central.extend_from_slice(&common);
-        // Comment length, disk, internal attributes.
         central.extend_from_slice(&[0; 6]);
-        // MS-DOS attributes: folder, or archive.
         let external: u32 = if m.name.ends_with('/') { 0x10 } else { 0x20 };
         central.extend_from_slice(&external.to_le_bytes());
         central.extend_from_slice(&offset.to_le_bytes());
@@ -167,6 +161,7 @@ fn archive_bytes(members: &[Member], level: u32) -> Vec<u8> {
     out
 }
 
+/// @param io: the command's streams. @param args: its arguments. @returns the exit status.
 fn run(io: &mut Io, args: &[&str]) -> u8 {
     let o = match parse(args) {
         Ok(o) => o,
@@ -195,7 +190,6 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         return 12;
     }
     let target = io.path(&archive);
-    // The members of an archive already there, kept unless added again.
     let old = std::fs::read(&target).unwrap_or_default();
     let mut members = Vec::new();
     let mut there = Vec::new();

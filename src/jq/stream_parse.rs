@@ -1,11 +1,9 @@
-//! jq 1.7's streaming reader for `--seq --stream-errors`: one state machine, with jq's states and messages.
+//! jq's reader for `--stream` and `--stream-errors`: one state machine, with jq's states and messages.
 
-use super::{SeqValues, number_token, parse_json_single, seq_hex, sorted_before, stream_reads::Parsed};
-use jaq_json::Val;
-
-/// The record separator of a JSON text sequence.
-const RS: u8 = 0x1e;
-const BOM: &[u8] = b"\xef\xbb\xbf";
+use super::RS;
+use super::read::{Read, number};
+use super::value::{Map, Val};
+use super::window::{Start, Window, ends_literal};
 
 /// The token read last inside the open container.
 #[derive(Clone, Copy, PartialEq)]
@@ -38,20 +36,15 @@ struct Output {
     closes: bool,
 }
 
-/// What one read step gave: an event, a separator without a value, or the end of the input.
-enum Step {
-    Event(Val),
-    Pause,
-    End,
-}
-
-struct Reader<'a> {
-    data: &'a [u8],
-    lines: &'a [usize],
-    bom: usize,
-    at: usize,
+pub(super) struct Reader {
+    pub(super) window: Window,
+    /// `--seq`: record separators stand between the values.
+    seq: bool,
+    /// `--stream-errors`: an error is an event too.
+    errors: bool,
     before_rs: bool,
-    string: Option<usize>,
+    /// Inside a string; the window then starts after its quote.
+    string: bool,
     path: Vec<Slot>,
     seen: Seen,
     next: Option<Leaf>,
@@ -61,9 +54,13 @@ struct Reader<'a> {
     ended: bool,
 }
 
-/// @param byte: input byte. @returns whether it ends a literal.
-fn ends_literal(byte: u8) -> bool {
-    b" \t\r\n\x1e[]{},:\"".contains(&byte)
+/// @param data: string bytes. @param at: index of four hex digits. @returns the code they write.
+fn hex(data: &[u8], at: usize) -> Option<u32> {
+    let mut code = 0;
+    for byte in data.get(at..at + 4)? {
+        code = code * 16 + char::from(*byte).to_digit(16)?;
+    }
+    Some(code)
 }
 
 /// @param out: buffer to add to. @param code: code point, surrogates included, as jq encodes it.
@@ -79,7 +76,7 @@ fn push_code(out: &mut Vec<u8>, code: u32) {
 }
 
 /// @param raw: string bytes between the quotes. @param out: decoded bytes. @returns jq's message for a bad string.
-fn unescape(raw: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
+pub(super) fn unescape(raw: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
     let mut i = 0;
     loop {
         let from = i;
@@ -105,10 +102,10 @@ fn unescape(raw: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
                 if i + 4 > raw.len() {
                     return Err("Invalid \\uXXXX escape");
                 }
-                let Some(mut code) = seq_hex(raw, i) else { return Err("Invalid characters in \\uXXXX escape") };
+                let Some(mut code) = hex(raw, i) else { return Err("Invalid characters in \\uXXXX escape") };
                 i += 4;
                 if (0xd800..0xdc00).contains(&code) {
-                    let low = if raw.get(i..i + 2) == Some(b"\\u") { seq_hex(raw, i + 2) } else { None };
+                    let low = if raw.get(i..i + 2) == Some(b"\\u") { hex(raw, i + 2) } else { None };
                     match low {
                         Some(low) if (0xdc00..0xe000).contains(&low) => code = 0x10000 + ((code - 0xd800) << 10 | (low - 0xdc00)),
                         _ => return Err("Invalid \\uXXXX\\uXXXX surrogate pair escape"),
@@ -123,7 +120,7 @@ fn unescape(raw: &[u8], out: &mut Vec<u8>) -> Result<(), &'static str> {
 }
 
 /// @param bytes: decoded string. @returns it as text, with one U+FFFD for each sequence jq cannot decode.
-fn text(bytes: Vec<u8>) -> String {
+pub(super) fn text(bytes: Vec<u8>) -> String {
     let bytes = match String::from_utf8(bytes) {
         Ok(text) => return text,
         Err(error) => error.into_bytes(),
@@ -153,7 +150,36 @@ fn text(bytes: Vec<u8>) -> String {
     out
 }
 
-impl Reader<'_> {
+/// @param of: a value. @returns its paths and leaves, as jq reads them from its JSON.
+pub(super) fn events(of: &Val) -> Vec<Val> {
+    let mut reader = Reader::new(false, false);
+    reader.window.feed(of.json().into());
+    reader.window.last = true;
+    let mut events = Vec::new();
+    while let Read::Value(event) = reader.read() {
+        events.push(event);
+    }
+    events
+}
+
+impl Reader {
+    /// @param seq: `--seq`. @param errors: `--stream-errors`.
+    pub(super) fn new(seq: bool, errors: bool) -> Self {
+        Reader {
+            window: Window::default(),
+            seq,
+            errors,
+            before_rs: seq,
+            string: false,
+            path: Vec::new(),
+            seen: Seen::Nothing,
+            next: None,
+            output: None,
+            second: 0,
+            ended: false,
+        }
+    }
+
     /// @returns the path so far as a JSON array.
     fn path(&self) -> Val {
         let mut path = Vec::with_capacity(self.path.len());
@@ -164,18 +190,16 @@ impl Reader<'_> {
                 Slot::NoKey => Val::Null,
             });
         }
-        path.into_iter().collect()
+        Val::from(path)
     }
 
-    /// @param what: jq's message. @param note: whether jq adds its resync note. @returns the error event, after a reset.
-    fn error(&mut self, what: &str, note: bool) -> Step {
-        let before = sorted_before(self.lines, self.at);
-        let line_start = if before == 0 { self.bom } else { self.lines[before - 1] + 1 };
-        let note = if note { " (need RS to resync)" } else { "" };
-        let message = format!("{what} at line {}, column {}{note}", before + 1, self.at - line_start);
-        let event = vec![Val::from(message), self.path()];
+    /// @param what: jq's message. @param note: whether jq adds its resync note under `--seq`. @returns the error or its event, after a reset.
+    fn error(&mut self, what: &str, note: bool) -> Read {
+        let note = if note && self.seq { " (need RS to resync)" } else { "" };
+        let message = format!("{what} {}{note}", self.window.place());
+        let path = self.path();
         self.reset();
-        Step::Event(event.into_iter().collect())
+        if self.errors { Read::Fault(Val::from(vec![Val::from(message), path])) } else { Read::Error(message) }
     }
 
     fn reset(&mut self) {
@@ -183,7 +207,7 @@ impl Reader<'_> {
         self.seen = Seen::Nothing;
         self.next = None;
         self.output = None;
-        self.string = None;
+        self.string = false;
     }
 
     /// @returns the next finished event, if any.
@@ -191,7 +215,7 @@ impl Reader<'_> {
         if self.path.is_empty()
             && let Some(leaf) = self.next.take()
         {
-            return Some(vec![self.path(), leaf.value].into_iter().collect());
+            return Some(Val::from(vec![self.path(), leaf.value]));
         }
         let output = self.output.as_mut()?;
         if let Some(leaf) = output.leaf.take() {
@@ -199,10 +223,10 @@ impl Reader<'_> {
             if !output.closes {
                 self.output = None;
             }
-            return Some(event.into_iter().collect());
+            return Some(Val::from(event));
         }
         let output = self.output.take()?;
-        Some(vec![output.path].into_iter().collect())
+        Some(Val::from(vec![output.path]))
     }
 
     /// @param value: leaf just read. @param string: whether it is a string.
@@ -233,18 +257,7 @@ impl Reader<'_> {
         if token.len() == 1 {
             self.second = 0;
         }
-        let mut len = 0;
-        while len < token.len() && token[len] != 0 {
-            len += 1;
-        }
-        let number = &token[..len];
-        match number_token(number, 0, true, false) {
-            Some((end, Some(_))) if end == len => match parse_json_single(number) {
-                Ok(value) => self.place(value, false),
-                Err(_) => Err("Invalid numeric literal"),
-            },
-            _ => Err("Invalid numeric literal"),
-        }
+        self.place(number(token).ok_or("Invalid numeric literal")?, false)
     }
 
     /// @param raw: string bytes between the quotes.
@@ -344,7 +357,7 @@ impl Reader<'_> {
         };
         self.output = if empty {
             self.path.pop();
-            let value: Val = if object { Val::obj(jaq_json::Map::default()) } else { Vec::<Val>::new().into_iter().collect() };
+            let value = if object { Val::from(Map::default()) } else { Val::from(Vec::new()) };
             Some(Output { path: self.path(), leaf: Some(value), closes: false })
         } else {
             let path = self.path();
@@ -355,30 +368,30 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// @param token: literal or cut string before the record separator just read.
-    fn separator(&mut self, token: &[u8]) -> Step {
-        let cut = self.string.is_some();
+    /// @param token: literal or cut string before the record separator just read. @returns the event it finished, if any.
+    fn separator(&mut self, token: &[u8]) -> Option<Read> {
+        let cut = self.string;
         let read = self.literal(token);
         if !self.path.is_empty() {
-            return self.error("Truncated value", false);
+            return Some(self.error("Truncated value", false));
         }
         if let Err(what) = read {
-            return self.error(what, false);
+            return Some(self.error(what, false));
         }
         if !cut && let Some(event) = self.done() {
-            return Step::Event(event);
+            return Some(Read::Value(event));
         }
         self.reset();
-        Step::Pause
+        None
     }
 
     /// @param token: literal the input ends with. @returns the last event, if any.
-    fn finish(&mut self, token: &[u8]) -> Step {
+    fn finish(&mut self, token: &[u8]) -> Read {
         self.ended = true;
         if self.before_rs {
             return self.error("Unfinished abandoned text at EOF", false);
         }
-        if self.string.is_some() {
+        if self.string {
             return self.error("Unfinished string at EOF", false);
         }
         if let Err(what) = self.literal(token) {
@@ -388,70 +401,107 @@ impl Reader<'_> {
             return self.error("Unfinished JSON term at EOF", false);
         }
         match self.done() {
-            Some(event) => Step::Event(event),
-            None => Step::End,
+            Some(event) => Read::Value(event),
+            None => Read::End,
         }
     }
 
-    /// @param start: index just past the opening quote. @returns the event that closes or cuts the string, if any.
-    fn read_string(&mut self, start: usize) -> Option<Step> {
-        let data = self.data;
-        let mut escaped = false;
-        while let Some(&byte) = data.get(self.at) {
-            self.at += 1;
-            if byte == RS {
-                return Some(self.separator(&data[start..self.at - 1]));
-            }
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                if let Err(what) = self.found_string(&data[start..self.at - 1]) {
-                    return Some(self.error(what, true));
+    /// @param from: end of the bytes looked at. @returns the end of the token at hand, if the window holds it.
+    /// An escaped record separator still cuts a string.
+    fn token_end(&mut self, mut from: usize) -> Option<usize> {
+        let data = &self.window.data;
+        while let Some(&byte) = data.get(from) {
+            if self.string {
+                let far =
+                    if self.seq { memchr::memchr3(b'"', b'\\', RS, &data[from..]) } else { memchr::memchr2(b'"', b'\\', &data[from..]) };
+                from = far.map_or(data.len(), |far| from + far);
+                match data.get(from) {
+                    Some(b'\\') if self.seq && data.get(from + 1) == Some(&RS) => from += 1,
+                    Some(b'\\') if from + 1 < data.len() => from += 2,
+                    Some(b'\\') => break,
+                    Some(_) => return Some(from),
+                    None => {}
                 }
-                self.string = None;
-                return self.done().map(Step::Event);
+            } else if ends_literal(byte, self.seq) {
+                return Some(from);
+            } else {
+                from += 1;
             }
         }
-        Some(self.finish(&[]))
+        self.window.scanned = from - self.window.at;
+        None
     }
 
-    /// @returns what jq's reader returns next.
-    fn step(&mut self) -> Step {
-        let data = self.data;
+    /// @returns the next event, the end, or the need for more bytes.
+    pub(super) fn read(&mut self) -> Read {
         if let Some(event) = self.done() {
-            return Step::Event(event);
+            return Read::Value(event);
         }
-        while self.before_rs {
-            let Some(&byte) = data.get(self.at) else { return self.finish(&[]) };
-            self.at += 1;
-            self.before_rs = byte != RS;
+        if self.ended {
+            return Read::End;
+        }
+        match self.window.start() {
+            Start::More => return Read::More,
+            Start::BrokenBom if !self.seq => {
+                self.ended = true;
+                return Read::Error("Malformed BOM".to_owned());
+            }
+            Start::Ready | Start::BrokenBom => {}
         }
         loop {
-            if let Some(start) = self.string {
-                if let Some(step) = self.read_string(start) {
-                    return step;
+            let at = self.window.at;
+            if self.before_rs {
+                self.window.at = match memchr::memchr(RS, &self.window.data[at..]) {
+                    Some(far) => {
+                        self.before_rs = false;
+                        at + far + 1
+                    }
+                    None => self.window.data.len(),
+                };
+                self.window.seen = self.window.at;
+                if !self.before_rs {
+                    continue;
                 }
-                continue;
             }
-            let from = self.at;
-            while self.at < data.len() && !ends_literal(data[self.at]) {
-                self.at += 1;
+            let at = self.window.at;
+            let Some(end) = self.token_end(at + self.window.scanned) else {
+                self.window.seen = self.window.data.len();
+                if !self.window.last {
+                    return Read::More;
+                }
+                let token = self.window.data.slice(at..);
+                self.window.at = self.window.data.len();
+                self.window.scanned = 0;
+                return self.finish(&token);
+            };
+            let token = self.window.data.slice(at..end);
+            let byte = self.window.data[end];
+            self.window.scanned = 0;
+            self.window.at = end + 1;
+            self.window.seen = end + 1;
+            if byte == RS && self.seq {
+                match self.separator(&token) {
+                    Some(read) => return read,
+                    None => continue,
+                }
             }
-            let token = &data[from..self.at];
-            let Some(&byte) = data.get(self.at) else { return self.finish(token) };
-            self.at += 1;
-            if byte == RS {
-                return self.separator(token);
+            if self.string {
+                if let Err(what) = self.found_string(&token) {
+                    return self.error(what, true);
+                }
+                self.string = false;
+                match self.done() {
+                    Some(event) => return Read::Value(event),
+                    None => continue,
+                }
             }
-            if let Err(what) = self.literal(token) {
+            if let Err(what) = self.literal(&token) {
                 return self.error(what, true);
             }
             let ready = self.done();
             let read = match byte {
                 b'"' => {
-                    self.string = Some(self.at);
+                    self.string = true;
                     Ok(())
                 }
                 b'[' | b'{' => self.open(byte == b'{'),
@@ -464,39 +514,8 @@ impl Reader<'_> {
                 return self.error(what, true);
             }
             if let Some(event) = ready.or_else(|| self.done()) {
-                return Step::Event(event);
+                return Read::Value(event);
             }
         }
     }
-}
-
-/// @param data: json-seq input bytes. @param lines: newline indexes in it. @returns the stream values and how they were read.
-pub(super) fn parse(data: &[u8], lines: &[usize]) -> Parsed {
-    let bom = if data.starts_with(BOM) { BOM.len() } else { 0 };
-    let mut reader = Reader {
-        data,
-        lines,
-        bom,
-        at: bom,
-        before_rs: true,
-        string: None,
-        path: Vec::new(),
-        seen: Seen::Nothing,
-        next: None,
-        output: None,
-        second: 0,
-        ended: false,
-    };
-    let mut values: SeqValues = Vec::new();
-    let mut pauses = Vec::new();
-    let mut before_eof = 0;
-    while !reader.ended {
-        before_eof = values.len();
-        match reader.step() {
-            Step::Event(event) => values.push((reader.at, event)),
-            Step::Pause => pauses.push((values.len(), reader.at)),
-            Step::End => {}
-        }
-    }
-    Parsed { values, before_eof, pauses }
 }

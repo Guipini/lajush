@@ -38,6 +38,8 @@ jobs:
       # Debian's grep_3.12-1.dsc lists for the same tarball.
       GNU_GREP: grep-3.12
       GNU_GREP_SHA256: JkmyfA6Q5jLq3NdXvgbG6aT0jZQd5R58D4P/dkCKB7k=
+      JQ: jq-1.7.1
+      JQ_SHA256: WULJsJNOUQ7mHrPjAnPxs/4lkN+TkzqT18WLgdGcj/U=
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -63,6 +65,18 @@ jobs:
           fetch findutils "$FINDUTILS" "$FINDUTILS_SHA256"
           fetch gawk "$GAWK" "$GAWK_SHA256"
           fetch grep "$GNU_GREP" "$GNU_GREP_SHA256"
+      - name: Download and check jq
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/gnu/bin"
+          to="$RUNNER_TEMP/gnu/bin/jq"
+          curl --proto "=https" --proto-redir "=https" -fsSL --retry 3 -o "$to" "https://github.com/jqlang/jq/releases/download/$JQ/jq-linux-amd64"
+          got=$(openssl dgst -sha256 -binary "$to" | base64)
+          if [ "$got" != "$JQ_SHA256" ]; then
+            echo "::error::$JQ SHA256 $got, its release says $JQ_SHA256"
+            exit 1
+          fi
+          chmod +x "$to"
       - name: Build them (not installed)
         run: |
           set -euo pipefail
@@ -95,7 +109,7 @@ jobs:
             path=$(command -v "$tool")
             case "$path" in
               "$RUNNER_TEMP/gnu/"*) ;;
-              *) echo "::error::$tool resolves to $path, not the GNU build"; exit 1 ;;
+              *) echo "::error::$tool resolves to $path, not the pinned build"; exit 1 ;;
             esac
             while IFS= read -r cmd || [ -n "$cmd" ]; do
               case "$cmd" in ''|'#'*) continue ;; esac
