@@ -345,17 +345,17 @@ fn a_hook_for_a_known_client_denies_and_exits_while_stdin_is_open() {
     }
 }
 
-/// `hook pi` with stdin left open answers at once: a client with no hook
-/// needs no payload, so the answer must not wait for stdin EOF — or even
-/// for the payload grace period.
+/// `hook pi` answers at once with stdin left open, not after its end or the payload grace period:
+/// a client with no hook needs no payload. It may have ended before the payload is written.
 #[test]
 fn a_hook_for_a_client_with_no_hook_exits_while_stdin_is_open() {
     use std::io::BufRead;
     let mut child =
         Command::new(EXE).arg("hook").arg("pi").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(EVENT.as_bytes()).unwrap();
-    stdin.flush().unwrap();
+    if let Err(e) = stdin.write_all(EVENT.as_bytes()) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     // stdin stays open: `stdin` is kept alive until the process exits.
     let stderr = child.stderr.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
