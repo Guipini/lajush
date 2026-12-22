@@ -128,6 +128,14 @@ pub(crate) fn os_error_text(e: &io::Error) -> String {
     .to_string()
 }
 
+/// A word quoted for bash. @param word: the word.
+pub(crate) fn bash_quote(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./=:,+%@".contains(c)) {
+        return word.to_owned();
+    }
+    format!("'{}'", word.replace('\'', r"'\''"))
+}
+
 /// Text quoted as GNU's `quote` does in a UTF-8 locale, with `'` for its
 /// curly quotes: a backslash doubled, control characters escaped, and a
 /// byte that is not UTF-8 in octal.

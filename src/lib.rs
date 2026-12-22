@@ -103,6 +103,7 @@ pub mod unzip;
 pub mod update;
 pub mod usage;
 pub(crate) mod utf8;
+mod walk;
 pub mod wc;
 pub mod websearch;
 pub mod which;

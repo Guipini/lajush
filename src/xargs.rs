@@ -3,21 +3,19 @@
 mod input;
 mod options;
 
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::io::Write;
-use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::Poll;
 
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{CommandArg, ExecutionContext};
-use brush_core::extensions::{ShellExtensions, TaskSpawner};
+use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use brush_core::variables::{ShellValue, ShellVariable};
 use brush_core::{ExecutionParameters, ExecutionResult, Shell, rawbytes};
 
 use crate::builtin_io::{gnu_quote, os_error_text};
-use crate::launch::{Ended, is_process, run};
+use crate::launch::{Ended, WINDOWS_LINE, Work, apart, environment_size, first_done, is_process, line_room, run};
 use input::{Fault, Input, Item};
 use options::{Options, SPEC, Stop};
 
@@ -28,8 +26,6 @@ const NUL_WARNING: &str = "xargs: WARNING: a NUL character occurred in the input
 
 /// The bytes of a command line, unless `-s` says otherwise: GNU's choice.
 const DEFAULT_CHARS: usize = 128 * 1024;
-/// The bytes GNU leaves free in the system's own limit.
-const HEADROOM: usize = 2048;
 
 /// The status when something is wrong with the command line, the input or a command's length.
 const FAILED: u8 = 1;
@@ -151,20 +147,13 @@ struct Limit {
     line: Option<usize>,
 }
 
-/// Windows takes 32,767 characters for a command line, the program's path included.
-const WINDOWS_LINE: usize = 32_000;
-
 impl Limit {
     /// The limit `-s` asks for, within the system's, or GNU's default. `Err` is the status to end with.
     /// @param context: the running command. @param o: the options. @param name: the command. @param err: gets what there is to say.
     fn of<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, o: &Options, name: &str, err: &mut impl Write) -> Result<Self, u8> {
-        let environment = context.shell.env().iter_exported().map(|(name, value)| {
-            let value = value.value().to_cow_str(context.shell).len();
-            name.len() + value + 2
-        });
-        let environment: usize = environment.sum();
+        let environment = environment_size(context.shell);
         let line = (cfg!(windows) && is_process(context.shell, name)).then_some(WINDOWS_LINE);
-        let most = line.unwrap_or_else(|| argument_space().saturating_sub(HEADROOM + environment));
+        let most = line_room(context.shell, name);
         let mut chars = DEFAULT_CHARS.min(most);
         if let Some((text, wanted)) = &o.max_chars {
             chars = usize::try_from(*wanted).unwrap_or(0).clamp(1, most);
@@ -361,8 +350,8 @@ fn said(fault: &Fault) -> String {
     }
 }
 
-/// A command that runs, and the shell it had once it is done.
-type Work<SE> = Pin<Box<dyn Future<Output = (Option<Shell<SE>>, Ended)> + Send>>;
+/// What a command comes to: the shell it had, and how it ended.
+type Done<SE> = (Option<Shell<SE>>, Ended);
 
 /// The commands that run, at most so many at a time: processes by themselves, in-process commands on threads of their own.
 struct Pool<'s, SE: ShellExtensions> {
@@ -375,7 +364,7 @@ struct Pool<'s, SE: ShellExtensions> {
     /// Copies of the shell that no command uses.
     idle: Vec<Shell<SE>>,
     /// What runs, each with its number for `--process-slot-var`.
-    running: Vec<(usize, Work<SE>)>,
+    running: Vec<(usize, Work<Done<SE>>)>,
     err: Box<dyn Write + Send>,
     warned_of_nul: bool,
     status: u8,
@@ -489,39 +478,14 @@ impl<'s, SE: ShellExtensions> Pool<'s, SE> {
     }
 
     /// A command line on a thread of its own, or here if there is none to have. @param shell: the shell. @param words: the command line.
-    fn on_a_thread(&self, shell: Shell<SE>, words: Vec<String>) -> Work<SE> {
-        let spawner = shell.task_spawner().clone();
-        let parts = Arc::new(std::sync::Mutex::new(Some((shell, self.params.clone(), words))));
-        let theirs = Arc::clone(&parts);
-        let task = spawner.spawn(async move {
-            let (shell, params, words) = take(&theirs)?;
-            Some(here(shell, params, words).await)
-        });
-        Box::pin(async move {
-            let done = task.await;
-            if let Some((shell, params, words)) = take(&parts) {
-                return here(shell, params, words).await;
-            }
-            match done {
-                Ok(Some(done)) => done,
-                Ok(None) => (None, Ended::Exited(FAILED)),
-                Err(e) => (None, Ended::NotRun(crate::program::CANNOT_INVOKE, e.to_string())),
-            }
-        })
+    fn on_a_thread(&self, shell: Shell<SE>, words: Vec<String>) -> Work<Done<SE>> {
+        let work = apart(shell, (self.params.clone(), words), |shell, (params, words)| here(shell, params, words));
+        Box::pin(async move { work.await.unwrap_or_else(|why| (None, Ended::NotRun(crate::program::CANNOT_INVOKE, why))) })
     }
 
     /// Waits until one of the commands is done.
     async fn wait_for_one(&mut self) {
-        let next = poll_fn(|cx: &mut Context<'_>| {
-            for (i, (_, work)) in self.running.iter_mut().enumerate() {
-                if let Poll::Ready(done) = work.as_mut().poll(cx) {
-                    return Poll::Ready((i, done));
-                }
-            }
-            Poll::Pending
-        });
-        let (i, (shell, ended)) = next.await;
-        drop(self.running.swap_remove(i));
+        let (_, (shell, ended)) = first_done(&mut self.running).await;
         self.note(shell, ended);
     }
 
@@ -555,24 +519,9 @@ impl<'s, SE: ShellExtensions> Pool<'s, SE> {
 }
 
 /// A command line run by whoever waits for it. @param shell: the shell. @param params: its open files. @param words: the command line.
-fn here<SE: ShellExtensions>(mut shell: Shell<SE>, params: ExecutionParameters, words: Vec<String>) -> Work<SE> {
+fn here<SE: ShellExtensions>(mut shell: Shell<SE>, params: ExecutionParameters, words: Vec<String>) -> Work<Done<SE>> {
     Box::pin(async move {
         let ended = run(&mut shell, params, words).await;
         (Some(shell), ended)
     })
-}
-
-/// Takes what only one may have. @param from: where it is.
-fn take<T>(from: &std::sync::Mutex<Option<T>>) -> Option<T> {
-    from.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
-}
-
-/// The bytes the system gives a new process for its arguments and environment.
-fn argument_space() -> usize {
-    #[cfg(unix)]
-    // SAFETY: sysconf only reads a number.
-    let space = unsafe { libc::sysconf(libc::_SC_ARG_MAX) };
-    #[cfg(windows)]
-    let space = 2 * 1024 * 1024;
-    usize::try_from(space).unwrap_or(DEFAULT_CHARS)
 }

@@ -1,0 +1,339 @@
+# ripgrep 16.0.0 with PCRE2. Results are sorted, for ripgrep's own threads write them in any order; lajush's are in path order.
+# A tree with ignore files of its own, one UTF-16 file and one with CRLF.
+mkdir -p t/.git t/.hid t/build t/docs/node_modules t/node_modules/x t/src/deep t/target; cd t; printf '/node_modules\ntarget\n*.log\n!keep.log\nbuild/\n' > .gitignore; for f in .hid/h.ts a.ts docs/node_modules/g.js node_modules/x/e.js src/b.js src/deep/c.ts src/deep/d.rs src/i.tsx target/f.rs; do echo foo $f > $f; done; printf 'foo\n' | tee build/z keep.log > x.log; printf 'foo\r\nbar foo\r\n' > crlf.txt; printf '\377\376f\0o\0o\0\n\0' > u16.txt; printf 'foo\nbar\n' > pats
+cd t; rg --sort path foo
+cd t; rg --sort path -n foo
+cd t; rg --sort path --files
+cd t; rg --sort path --files --hidden
+cd t; rg --sort path --files -uu
+cd t; rg --sort path --files --no-ignore
+cd t; rg --sort path --files --no-ignore-vcs
+cd t; rg --sort path --files --no-ignore-dot
+cd t; rg --sort path --files --no-ignore-parent
+cd t; rg --sort path -g '*.{ts,js}' foo
+cd t; rg --sort path -g '!src/deep' foo
+cd t; rg --sort path -g '!node_modules' --no-ignore foo
+cd t; rg --sort path -g '**/*.rs' foo
+cd t; rg --sort path -g 'src/**' foo
+cd t; rg --sort path -g '/src/*' foo
+cd t; rg --sort path --iglob '*.TS' foo
+cd t; rg --sort path -t ts foo
+cd t; rg --sort path -T ts foo
+cd t; rg --sort path -t js -t ts foo
+cd t; rg --sort path -tbogus foo
+cd t; rg --sort path --type-add 'web:*.{js,ts}' -t web foo
+cd t; rg --sort path --type-clear ts -t ts foo
+cd t; rg --sort path -L foo
+cd t; rg --sort path foo ./src
+cd t; rg --sort path foo src/
+cd t; rg --sort path foo .
+cd t; rg --sort path --heading foo
+cd t; rg --sort path --heading -n foo src
+cd t; rg --sort path -p foo src
+cd t; rg --sort path --color always foo src
+cd t; rg --sort path --color always -n --column foo src
+cd t; rg --sort path --colors match:fg:blue --color always foo src
+cd t; rg --sort path --column foo
+cd t; rg --sort path --vimgrep foo
+cd t; rg --sort path --count-matches foo
+cd t; rg --sort path -c foo
+cd t; rg --sort path -c --include-zero foo src
+cd t; rg --sort path -l foo
+cd t; rg --sort path --files-without-match foo
+cd t; rg --sort path -o foo
+cd t; rg --sort path -o -n --column 'f.o' src
+cd t; rg --sort path -r bar foo src
+cd t; rg --sort path -r '$1-x' '(f)oo' src
+cd t; rg --sort path -r '${n}y' '(?P<n>f)oo' src
+cd t; rg --sort path -or 'Z$0' foo src
+cd t; rg --sort path -A1 foo src
+cd t; rg --sort path -B1 foo src
+cd t; rg --sort path -C1 foo
+cd t; rg --sort path -C1 -n foo
+cd t; rg --sort path -C1 --context-separator XX foo src
+cd t; rg --sort path -C1 --no-context-separator foo src
+cd t; rg --sort path -C1 --field-context-separator '~' -n foo src
+cd t; rg --sort path --field-match-separator '\t' -n foo src
+cd t; rg --sort path --passthru foo src
+cd t; rg --sort path -U 'foo\n' src
+cd t; rg --sort path -U --multiline-dotall 'f.*o' src
+cd t; rg --sort path 'foo\n' src
+cd t; rg --sort path -m1 o src
+cd t; rg --sort path -m1 -A1 o src
+cd t; rg --sort path -m 0 foo src
+cd t; rg --sort path -v foo src
+cd t; rg --sort path -vc foo src
+cd t; rg --sort path -v --count-matches foo src
+cd t; rg --sort path -co foo src
+cd t; rg --sort path -i FOO src
+cd t; rg --sort path -S Foo src
+cd t; rg --sort path -S foo src
+cd t; rg --sort path -w foo src
+cd t; rg --sort path -x foo src
+cd t; rg --sort path -F 'f.o' src
+cd t; rg --sort path -e foo -e bar src
+cd t; rg --sort path -e foo -e foo -c src
+cd t; rg --sort path -M 5 foo src
+cd t; rg --sort path -M 5 --max-columns-preview foo src
+cd t; rg --sort path -b foo src
+cd t; rg --sort path -ob foo src
+cd t; rg --sort path -0 -l foo src
+cd t; rg --sort path -0 foo src
+cd t; rg --sort path --trim foo src
+cd t; rg --sort path --json foo src | sed 's/"secs":[0-9]*//g;s/"nanos":[0-9]*//g;s/"human":"[^"]*"//g'
+cd t; rg --sort path --stats foo src | sed '/seconds/d'
+cd t; rg --sort path -q foo; echo $?
+cd t; rg --sort path -q nothere; echo $?
+cd t; rg --sort path nothere; echo $?
+cd t; rg foo missing 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}
+cd t; rg -q foo missing src | sort; echo ${PIPESTATUS[0]}
+cd t; rg --sort path --no-messages foo missing
+cd t; rg --files missing 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}
+cd t; rg --files nosuch src | sort; echo ${PIPESTATUS[0]}
+cd t; rg --sort path --files -g '*.ts'
+cd t; rg --sort path --files -0
+cd t; rg --sort path --files -q; echo $?
+cd t; rg --sort path foo
+cd t; rg --sortr path foo
+cd t; rg --sort path --max-depth 1 foo
+cd t; rg --sort path --max-depth 0 --files
+cd t; rg --sort path -d 2 --files
+cd t; rg --sort path --maxdepth 1 --files
+cd t; rg --sort path --max-filesize 10 --files
+cd t; rg --sort path --max-filesize 1K foo
+cd t; rg --sort path --max-filesize 1T foo
+cd t; rg --sort path --ignore-file extra foo
+cd t; rg --sort path '('
+cd t; rg --sort path -e '(' -e x
+cd t; rg --sort path '(?<=f)oo' src
+cd t; rg --sort path -P '(?<=f)oo' src
+cd t; rg --sort path -P '(\w)\1' src
+cd t; rg --sort path -P 'f(?!x)' src
+cd t; rg --sort path -Pi 'FOO(?= )' src
+cd t; rg --sort path -Pw foo src
+cd t; rg --sort path -Px 'foo.*' src
+cd t; rg --sort path -Po '\Kfoo' src
+cd t; rg --sort path -P -r '$1' '(f)(?=oo)' src
+cd t; rg --sort path --engine auto '(?<=f)oo' src
+cd t; rg --sort path --engine bogus x
+cd t; rg --sort path --bogus
+cd t; rg --sort path --colum foo
+cd t; rg --sort path -Z foo
+cd t; rg --sort path -e
+cd t; rg --sort path --max-depth
+cd t; rg --sort path --max-depth=x foo
+cd t; rg --sort path -mx foo
+cd t; rg --sort path --color=pink foo
+cd t; rg --sort bogus foo
+cd t; rg --sort path --count=3 foo
+cd t; rg --sort path -a foo
+cd t; rg --sort path --binary foo
+cd t; rg --sort path --encoding utf-16le foo
+cd t; rg --sort path -E none foo
+cd t; rg --sort path -E bogus foo
+cd t; rg --sort path --null-data foo src
+cd t; rg --sort path --crlf 'foo$'
+cd t; rg --sort path 'foo$'
+cd t; rg --sort path -N foo src
+cd t; rg --sort path -I foo src
+cd t; rg --sort path --no-filename -n foo src
+cd t; rg --sort path -f pats src
+cd t; rg --sort path -f missingpats src
+cd t; printf 'foo\n' | rg --sort path -f - src
+cd t; printf 'foo\nbar\n' | rg --sort path foo
+cd t; printf 'foo\nbar\n' | rg --sort path foo -
+cd t; printf 'foo\nbar\n' | rg --sort path -H foo -
+cd t; printf 'foo\nbar\n' | rg --sort path -c foo - src
+cd t; printf 'foo\nbar\n' | rg --sort path -l foo
+cd t; printf 'foo\0bar\n' | rg --sort path foo
+cd t; printf 'foo\0bar\n' | rg --sort path -a foo
+cd t; printf 'src\n' | rg --sort path --files -
+cd t; rg --sort path --path-separator '#' foo src
+cd t; rg --sort path --path-separator '##' foo src
+cd t; rg --sort path --no-ignore --hidden -g '!.git' foo
+cd t; rg --sort path -uuu foo -l
+cd t; rg --sort path -u foo -l
+cd t; rg --sort path -j1 foo
+cd t; rg --sort path -j 3 foo
+cd t; rg --sort path --no-config foo src
+cd t; rg --sort path --line-buffered foo src
+cd t; rg --sort path -s FOO src
+cd t; rg --sort path --no-unicode '\w+' -o src
+cd t; rg --sort path --stop-on-nonmatch foo src
+cd t; rg --sort path --hidden foo
+cd t; rg --sort path --hidden --glob '.h*/**' foo
+cd t; rg --sort path --no-require-git --files
+cd t; rg --sort path -g '[' foo
+cd t; rg --sort path '\bfoo\b' src
+cd t; rg --sort path '^foo' src
+cd t; rg --sort path '^$' src -c
+cd t; rg --sort path '' src -c
+cd t; rg foo src -- -x | sort; echo ${PIPESTATUS[0]}
+cd t; rg --sort path -- -foo src
+cd t; rg foo src/*.ts 2>&1 | sed 's/IO error for operation on [^:]*: //' | sort; echo ${PIPESTATUS[0]}
+cd t; rg --sort path --max-count=1 --files-with-matches foo
+cd t; rg --sort path foo --glob-case-insensitive -g '*.TS'
+cd t; rg --sort path --no-heading foo src
+cd t; rg -g '*.zzz' foo 2>&1 | head -1
+cd t; for i in 1 2 3 4; do rg foo | sort; done
+cd t; rg -c foo | sort; rg -l foo | sort; rg --files | sort
+cd t; rg foo missing src 2>&1 | sort; echo ${PIPESTATUS[0]}
+# Rules at several depths, what they are relative to, and what overrides them.
+mkdir -p i/.git/info i/a/b i/c; cd i; for f in 1.x 2.x a/1.x a/2.x a/b/1.x a/b/3.x c/1.x c/3.x c/4.y; do echo z > $f; done; printf '/1.x\n3.x\n' > .gitignore; printf '!3.x\nb/1.x\n' > a/.gitignore; printf '4.y\n' > .git/info/exclude; printf '2.x\n' > a/.ignore; printf '!2.x\n1.x\n' > a/.rgignore; printf 'c\n' > extra
+cd i; rg --sort path --files
+cd i; rg --sort path --files a
+cd i; rg --sort path --files a/b
+cd i; rg --sort path --files c
+cd i; rg --sort path --files ./a
+cd i; rg --sort path --files --no-ignore
+cd i; rg --sort path --files --no-ignore-vcs
+cd i; rg --sort path --files --no-ignore-dot
+cd i; rg --sort path --files --no-ignore-exclude
+cd i; rg --sort path --files --no-ignore-parent
+cd i; rg --sort path --files --ignore-file extra
+cd i; rg --sort path --files --ignore-file extra --no-ignore-files
+cd i; rg --sort path --files -g '!a'
+cd i; rg --sort path --files -g 'a/**'
+cd i; rg --sort path --files -g '/1.x'
+cd i; rg --sort path --files -g '*.x' -g '!2.x'
+cd i; rg --sort path --files -g '!*.x' -g '1.x'
+cd i; rg --sort path --files -u
+cd i; rg --sort path --files -uu
+cd i; rg --sort path --files --max-depth 1
+cd i; rg --sort path --files --max-depth 2 a
+cd i; rg --sort path -c z 1.x a/2.x c
+cd i; rg --sort path -l z a c
+cd i; rg --sort path --files --iglob '*.X'
+cd i; rg --sort path --files -g '{1,4}.*' --no-ignore
+cd i/a; rg --sort path --files; rg --sort path --files ..; rg --sort path --files b
+cd i/a/b; rg --sort path --files
+# Patterns in Perl's syntax.
+mkdir p; cd p; printf 'foo bar foo\nfoobar baz\nprice: $42.50 and 17\naa bb abab xyzzy\nHello World hello\ntab\there  two spaces\n\303\251t\303\251 caf\303\251 na\303\257ve \303\211COLE\n(nested (parens) here)\n{\"key\": \"value\", \"n\": 12}\nend of line \\\na.b.c a+b [x] ^y$\n2024-01-31 and 31/01/2024\nfn main() { println!(\"hi\"); }\n' > a.txt; printf 'foo\r\nbar foo\r\nbaz\r\n' > crlf.txt; printf 'start\nmiddle\nend\nstart\nend\n\n\nfoo\n' > multi.txt
+cd p; rg --sort path -nP '\bfoo\b' .
+cd p; rg --sort path -noP 'foo(?=bar)' .
+cd p; rg --sort path -noP 'foo(?!bar)' .
+cd p; rg --sort path -noP '(?<=\$)\d+' .
+cd p; rg --sort path -noP '(?<!\$)\b\d+' .
+cd p; rg --sort path -noP '(\w)\1' .
+cd p; rg --sort path -noP '(?<c>\w)\k<c>' .
+cd p; rg --sort path -noP "(?<c>\w)\k'c'" .
+cd p; rg --sort path -noP '(?P<c>\w)(?P=c)' .
+cd p; rg --sort path -noP '(\w\w)\g1' .
+cd p; rg --sort path -noP '(\w\w)\g{1}' .
+cd p; rg --sort path -noP '(\w\w)\g{-1}' .
+cd p; rg --sort path -noP '\((?:[^()]|(?R))*\)' .
+cd p; rg --sort path -noP '\((?:[^()]++|(?0))*\)' .
+cd p; rg --sort path -noP '(\((?:[^()]|(?1))*\))' .
+cd p; rg --sort path -noP '\Qa.b\E' .
+cd p; rg --sort path -noP '\Qa+b [x] ^y$\E' .
+cd p; rg --sort path -noP 'a\Q+\Eb' .
+cd p; rg --sort path -noP '\h+two\h' .
+cd p; rg --sort path -noP '\w+\K:' .
+cd p; rg --sort path -noP 'price\K.*' .
+cd p; rg --sort path -noP '^\N+$' multi.txt
+cd p; rg --sort path -noP '\Astart' .
+cd p; rg --sort path -noP 'end\z' .
+cd p; rg --sort path -noP 'end$' .
+cd p; rg --sort path -noP '(?i)HELLO' .
+cd p; rg --sort path -noP '(?i:h)ello' .
+cd p; rg --sort path -noP '[[:alpha:]]+' multi.txt
+cd p; rg --sort path -noP '[[:^alpha:]]+' multi.txt
+cd p; rg --sort path -noP '[^\W\d_]+' .
+cd p; rg --sort path -noP '\p{Lu}\w*' .
+cd p; rg --sort path -noP '\p{L}+' .
+cd p; rg --sort path -noP '\w+' a.txt
+cd p; rg --sort path -noP --no-unicode '\w+' a.txt
+cd p; rg --sort path -noP '\x{e9}' .
+cd p; rg --sort path -noP '\xe9' .
+cd p; rg --sort path -noP 'caf.' .
+cd p; rg --sort path -noP '\d{4}-\d\d-\d\d' .
+cd p; rg --sort path -noP '(a)?(?(1)b|x)' a.txt
+cd p; rg --sort path -noP '(?>a+)b' .
+cd p; rg --sort path -noP 'a*+b' .
+cd p; rg --sort path -noP 'x\w*?y' .
+cd p; rg --sort path -noP '[\]x]' .
+cd p; rg --sort path -noP '[]x]' .
+cd p; rg --sort path -noP '[\w.]+' multi.txt
+cd p; rg --sort path -noP '[a\-z]+' multi.txt
+cd p; rg --sort path -noP '[\d\-]+' .
+cd p; rg --sort path -noP '\\$' .
+cd p; rg --sort path -noP '\R' -U multi.txt
+cd p; rg --sort path -nUP 'start\n(?:.*\n)*?end' .
+cd p; rg --sort path -noUP '(?s)start.*?end' .
+cd p; rg --sort path -nUP --multiline-dotall 'start.*?end' .
+cd p; rg --sort path -nP '^$' .
+cd p; rg --sort path -cP 'foo' .
+cd p; rg --sort path -lP 'foo' .
+cd p; rg --sort path -nP -e foo -e bar .
+cd p; rg --sort path -nP -e '(f)oo\1' -e bar .
+cd p; rg --sort path -nPw 'foo' .
+cd p; rg --sort path -nPw 'foo|bar' .
+cd p; rg --sort path -nPx 'foo|baz' .
+cd p; rg --sort path -nPx 'foo' .
+cd p; rg --sort path -nP --crlf 'foo$' .
+cd p; rg --sort path -nPF 'a.b' .
+cd p; rg --sort path -nPF 'foo' .
+cd p; rg --sort path -nPi 'école' .
+cd p; rg --sort path -nPS 'hello' .
+cd p; rg --sort path -nPS 'Hello' .
+cd p; rg --sort path -nPS 'h\W?ello' .
+cd p; rg --sort path -nPS 'h\Sllo' .
+cd p; rg --sort path -P -r '$1' '(foo) (?=bar)' .
+cd p; rg --sort path -P -r '${x}!' '(?<x>foo) (?=bar)' .
+cd p; rg --sort path -Pv 'foo(?=bar)' a.txt
+cd p; rg --sort path -noP '\ba{1,2}\b' a.txt
+cd p; rg --sort path -noP '(?#comment)foo' .
+cd p; rg --sort path -noP 'foo(?=\s|$)' .
+cd p; rg --sort path -noP '\S+(?=:)' .
+cd p; rg --sort path -noP '(?<=^|\s)foo' .
+cd p; rg --sort path -noP '(?m)^foo' .
+cd p; rg --sort path -noP '\Gfoo' .
+cd p; rg --sort path -noP '"(?:[^"\\]|\\.)*"' .
+cd p; rg --sort path -noP '\bfn\s+\K\w+' .
+cd p; rg --sort path -noP '(\w)(\w)?\2' a.txt
+cd p; rg --sort path -noP '\cI' .
+cd p; rg --sort path -noP '\t\w' .
+cd p; rg --sort path -noP '\x09' .
+cd p; rg --sort path -noP '\011' .
+cd p; rg --sort path -noP '\o{11}' .
+cd p; rg --sort path -noP '\e' .
+cd p; rg --sort path --engine auto -no 'foo(?=bar)' .
+cd p; rg --sort path --engine auto -no '(\w)\1' .
+cd p; rg --sort path --engine auto -no 'foo' .
+cd p; rg --sort path --auto-hybrid-regex -no 'foo(?=bar)' .
+cd p; rg --sort path -no '(\w)\1' .
+cd p; rg --sort path -U -no 'end\s+foo' .
+cd p; rg --sort path -no '\d+(?:\.\d+)?' .
+cd p; rg --sort path -no '(?i)h(?-i)ello' .
+cd p; rg --sort path -no '[a-f&&[^c]]+' multi.txt
+cd p; rg --sort path -no '\b{start}foo' .
+cd p; rg --sort path -no 'É' .
+cd p; rg --sort path -noi 'é' .
+cd p; rg --sort path -no '(?-u)\w+' a.txt
+cd p; rg --sort path -no '\pL+' multi.txt
+cd p; rg --sort path -nw 'na' .
+cd p; rg --sort path -nw 'caf' .
+# The last option that says what to do wins, so a search after a list needs a pattern.
+cd t; rg --files -l; echo $?
+cd t; rg --files -c a | sort; echo ${PIPESTATUS[0]}
+cd t; rg --type-list -c; echo $?
+cd t; rg -c --files | sort
+cd t; rg --files --json; echo $?
+cd t; rg --type-list --files | sort
+cd t; rg --files --no-json | sort
+# The file of options.
+cd t; printf -- '# mine\n--sort=path\n\n  -i\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg FOO src; echo $?
+cd t; printf -- '--sort=path\n-i\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg -s FOO src; echo $?
+cd t; printf -- '--sort=path\n-i\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg --no-config FOO src; echo $?
+cd t; printf -- '-g\n!*.tsx\n--sort\npath\n' > ../rc; RIPGREP_CONFIG_PATH=../rc rg -l foo src; echo $?
+cd t; RIPGREP_CONFIG_PATH=../none rg --sort path foo src; echo $?
+cd t; RIPGREP_CONFIG_PATH= rg --sort path foo src; echo $?
+# What only PCRE2 itself knows, and its words.
+printf 'caf\303\251 \331\2433 A1_\n' > w; for p in '[[:alpha:]]+' '[[:digit:]]+' '[[:^alpha:]]' '[[:word:]]+' '[[:upper:]]' '\d+' '\w+' '\bA' '\X' '\N+' '\R' '\h\S+'; do rg -noP "$p" w; echo $?; done
+printf 'aab ab abc cd\n' > w; for p in '(?|a(b)|c(d))' 'a(*SKIP)b' 'a(*FAIL)|c' '(*UCP)b' '\Ca' '(?<n>a)\g{n}' '(?P<n>a)(?P=n)' '(a)(?1)b' '(?(?=a)aa|c)' '(?>a+)b' 'a++b' '\Ga'; do rg -oP -r '[$1]' "$p" w; echo $?; done
+for p in '(' ')' '[' '[z-a]' '*a' 'a**' 'a{2,1}' 'x{65536}' '(?<n' '(?<=a+)b' '(?=a\K)' '(a)\2' '\8' '\p{Foo}' '[[:foo:]]' '(?z)' '\i' '\u0041' '\x{110000}' '(?P>x)' '(?<n>a)(?<n>b)' '\'; do rg -P "$p" w; echo $?; done
+rg -P -e a -e '(' w; rg -Px 'a|(' w; rg -Pw 'a)' w; rg -PF '(' w; rg -PS 'AB' w; rg -PS '\Wab' w; echo $?
+rg --engine auto '(?<=a+)(' w; echo $?
+printf 'a%.0s' $(seq 40) > w; rg -P '^(a+)+$' w > /dev/null; echo $?; rg -P '^(a|a?)+b' w; echo $?
+rg --pcre2-version; echo $?
+rm w
