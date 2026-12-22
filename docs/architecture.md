@@ -17,6 +17,8 @@ Review date: 16 December 2026
 
 In-process shell execution reduces cold latency and process overhead. The trade-off is reduced crash isolation: a hard crash, abort or self-kill can terminate the containing session and concurrent calls. Worker execution improves isolation at additional process cost.
 
+On Linux the server gives memory back as soon as a command has freed it (unreleased): blocks of 1 MiB and more at once, and smaller ones once 1 MiB of them is free at the end of an arena. The C library would raise its own limit to 64 MB for each arena after the first large block, and a server that had run a few heavy commands held 90 to 240 MB for nothing. That is not only memory: `fork` copies the page tables of all of it, so each program the shell started took 3 to 14 ms where it takes 2.5.
+
 Output handling is part of the architecture. Long output is bounded for agent context while complete output remains available through a named file when truncation occurs. Status, errors and required facts must remain visible.
 
 On Windows MSVC, `build.rs` delay-loads the in-box system DLLs a plain

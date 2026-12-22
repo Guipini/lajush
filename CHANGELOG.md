@@ -484,6 +484,14 @@ published version.
 
 ### Changed
 
+- On Linux the MCP server gives memory back once a command has freed it. After
+  a few heavy commands (`sort` or `jq` over some megabytes) it held 90 to
+  240 MB that it did not use; it holds under 10 now. Starting a program takes
+  longer the more the server holds, so `seq 100 | xargs -n1 /bin/echo` after
+  such commands takes 216 ms, not 443 (v0.0.10: 394).
+- The server no longer loads its whole program file (28 MB) into memory soon
+  after it starts, nor once a minute in an installed layout, only to tell
+  whether an update has replaced it: it hashes the file in pieces.
 - A reply is meant to be enough, so that an agent need not ask again for what
   was cut (`docs/mcp.md`, "What a reply shows"):
   - An output stream of up to 30,000 bytes comes back whole; it was cut past
@@ -507,6 +515,8 @@ published version.
   up to eight processors, as GNU's does; `--parallel` says how many. For
   400,000 lines on four processors `sort -n` takes 93 ms, not 547 (GNU's: 155),
   `sort -k2,2 -u` 85, not 592 (199), and `sort -f` 80, not 1969 (282).
+  Lines that come in order, or in the opposite order, are not sorted again:
+  1,000,000 numbers from `seq` go through `sort -rn` in 80 ms (GNU's: 180).
 - The check of all output for secrets, control codes and error lines is several
   times as fast, with the same result: source text goes through the search for
   secrets at 300 to 550 MB a second, where it was 60 to 75. It was most of the

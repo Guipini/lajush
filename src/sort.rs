@@ -1451,23 +1451,44 @@ impl Order {
         self.last_resort(diff.then_with(|| self.keycompare(others, a.line, b.line)), a.line, b.line)
     }
 
-    /// Sorts lines, in halves at the same time while there are threads. @param lines: the lines, ranked here where `ranked` is not. @param threads: how many to use. @param here: what this thread does.
+    /// Ranks and sorts lines. Those in order, or in the opposite order, are seen to be before they are shared out: halves cannot tell.
+    /// @param lines: the lines, not ranked yet. @param threads: how many to use. @param here: what this thread does.
     fn sort(&self, lines: &mut [Ranked], threads: usize, here: &Here) {
-        if threads < 2 {
-            lines.iter_mut().for_each(|line| *line = self.ranked(line.line));
-        } else {
-            let (left, right) = lines.split_at_mut(lines.len() / threads * (threads / 2));
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _before = here.clone().enter();
-                    caught(|| self.sort(left, threads / 2, here))
-                });
-                self.sort(right, threads - threads / 2, here);
-            });
-            check_stop();
+        share_out(lines, threads, here, &|lines: &mut [Ranked]| lines.iter_mut().for_each(|line| *line = self.ranked(line.line)), &|_| ());
+        if lines.is_sorted_by(|a, b| self.compare_ranked(a, b) != Ordering::Greater) {
+            return;
         }
-        lines.sort_by(|a, b| self.compare_ranked(a, b));
+        if lines.is_sorted_by(|a, b| self.compare_ranked(a, b) == Ordering::Greater) {
+            return lines.reverse();
+        }
+        // @param lines: ranked lines.
+        let sort = |lines: &mut [Ranked]| lines.sort_by(|a, b| self.compare_ranked(a, b));
+        share_out(lines, threads, here, &sort, &sort);
     }
+}
+
+/// Works on lines in as many parts at the same time as there are threads. @param lines: the lines. @param threads: how many to use.
+/// @param here: what this thread does. @param part: the work on each part. @param join: the work on two parts that are done, together.
+fn share_out<'a>(
+    lines: &mut [Ranked<'a>],
+    threads: usize,
+    here: &Here,
+    part: &(impl Fn(&mut [Ranked<'a>]) + Sync),
+    join: &(impl Fn(&mut [Ranked<'a>]) + Sync),
+) {
+    if threads < 2 {
+        return part(lines);
+    }
+    let (left, right) = lines.split_at_mut(lines.len() / threads * (threads / 2));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _before = here.clone().enter();
+            caught(|| share_out(left, threads / 2, here, part, join))
+        });
+        share_out(right, threads - threads / 2, here, part, join);
+    });
+    check_stop();
+    join(lines);
 }
 
 /// GNU's `key_warnings`, for `--debug`.
@@ -1672,17 +1693,14 @@ impl<W: Write> Writer<'_, W> {
 }
 
 /// @param data: an input. @param eol: what ends a line. @returns its lines, without that.
-fn lines(data: &[u8], eol: u8) -> Vec<&[u8]> {
-    let mut lines = Vec::new();
+fn lines(data: &[u8], eol: u8) -> impl Iterator<Item = &[u8]> {
+    let last = data.last().is_some_and(|&b| b != eol).then_some(data.len());
     let mut start = 0;
-    for end in memchr::memchr_iter(eol, data) {
-        lines.push(&data[start..end]);
+    memchr::memchr_iter(eol, data).chain(last).map(move |end| {
+        let line = &data[start..end];
         start = end + 1;
-    }
-    if start < data.len() {
-        lines.push(&data[start..]);
-    }
-    lines
+        line
+    })
 }
 
 /// A failure reported as `sort: <message>`, exiting with [`FAILURE`].
@@ -1844,29 +1862,19 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, mut o: Options) 
         },
     };
     let read = o.files.iter().map(|name| io.read(name, "open failed")).collect::<Result<Vec<_>, _>>().map_err(|Fatal(m)| Stop::Fatal(m))?;
-    let inputs: Vec<_> = read.iter().map(|data| lines(data, o.eol)).collect();
-    let ordered: Vec<&[u8]> = if o.merge {
-        merge(&inputs, &order)
+    let written = if o.merge {
+        let inputs: Vec<Vec<_>> = read.iter().map(|data| lines(data, o.eol).collect()).collect();
+        write_to(output, context, (o.eol, o.debug), &order, merge(&inputs, &order).into_iter())
     } else {
-        let mut all: Vec<_> = inputs.iter().flatten().map(|&line| Ranked { rank: 0, key: line, line }).collect();
+        let mut all = Vec::with_capacity(read.iter().map(|data| memchr::memchr_iter(o.eol, data).count() + 1).sum());
+        all.extend(read.iter().flat_map(|data| lines(data, o.eol)).map(|line| Ranked { rank: 0, key: line, line }));
         let threads = o.threads.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from).min(THREADS));
         let threads = threads.min(all.len() / SHARE);
         order.sort(&mut all, threads, &Here::now());
         if order.unique {
             all.dedup_by(|later, kept| order.compare_ranked(kept, later) == Ordering::Equal);
         }
-        all.iter().map(|line| line.line).collect()
-    };
-    let written = match output {
-        Some((name, Output::Device(file))) => {
-            write_all(BufWriter::with_capacity(CHUNK, file), &order, o.eol, false, &ordered).map_err(|e| (name, e))
-        }
-        Some((name, Output::File(file))) => {
-            let result = file.set_len(0).and_then(|()| write_all(BufWriter::with_capacity(CHUNK, &file), &order, o.eol, false, &ordered));
-            result.map_err(|e| (name, e))
-        }
-        None => write_all(BufWriter::with_capacity(CHUNK, context.stdout()), &order, o.eol, o.debug, &ordered)
-            .map_err(|e| ("standard output".to_string(), e)),
+        write_to(output, context, (o.eol, o.debug), &order, all.iter().map(|line| line.line))
     };
     match written {
         Ok(()) => Ok(0),
@@ -1875,7 +1883,30 @@ fn run<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, mut o: Options) 
     }
 }
 
-fn write_all<W: Write>(out: W, order: &Order, eol: u8, debug: bool, lines: &[&[u8]]) -> io::Result<()> {
+/// Writes the sorted lines; an error comes with the name of what could not be written. @param output: what `-o` names, or standard output.
+/// @param context: has standard output. @param eol: ends each line; @param debug: `--debug`. @param order: how lines compare, for that. @param lines: the lines.
+fn write_to<'a, SE: ShellExtensions>(
+    output: Option<(String, Output)>,
+    context: &ExecutionContext<'_, SE>,
+    (eol, debug): (u8, bool),
+    order: &Order,
+    lines: impl Iterator<Item = &'a [u8]>,
+) -> Result<(), (String, io::Error)> {
+    match output {
+        Some((name, Output::Device(file))) => {
+            write_all(BufWriter::with_capacity(CHUNK, file), order, eol, false, lines).map_err(|e| (name, e))
+        }
+        Some((name, Output::File(file))) => {
+            let result = file.set_len(0).and_then(|()| write_all(BufWriter::with_capacity(CHUNK, &file), order, eol, false, lines));
+            result.map_err(|e| (name, e))
+        }
+        None => write_all(BufWriter::with_capacity(CHUNK, context.stdout()), order, eol, debug, lines)
+            .map_err(|e| ("standard output".to_string(), e)),
+    }
+}
+
+/// @param out: where to. @param order: how lines compare, for `debug`. @param eol: ends each line. @param debug: whether to mark the keys. @param lines: the lines.
+fn write_all<'a, W: Write>(out: W, order: &Order, eol: u8, debug: bool, lines: impl Iterator<Item = &'a [u8]>) -> io::Result<()> {
     let mut w = Writer { out, order, eol, debug };
     for line in lines {
         w.line(line)?;
@@ -1916,8 +1947,7 @@ fn merge<'a>(inputs: &[Vec<&'a [u8]>], order: &Order) -> Vec<&'a [u8]> {
 fn check<SE: ShellExtensions>(io: &Io<'_, '_, SE>, name: &str, report: bool, eol: u8, order: &Order) -> Result<u8, Fatal> {
     let data = io.read(name, "open failed")?;
     let worst = if order.unique { Ordering::Equal } else { Ordering::Greater };
-    for (n, pair) in lines(&data, eol).windows(2).enumerate() {
-        let (a, b) = (pair[0], pair[1]);
+    for (n, (a, b)) in lines(&data, eol).zip(lines(&data, eol).skip(1)).enumerate() {
         if order.compare(a, b) >= worst {
             if report {
                 let mut message = format!("sort: {}:{}: disorder: ", rawbytes::lossy(name), n + 2).into_bytes();
@@ -2188,6 +2218,7 @@ mod tests {
         }
     }
 
+    /// Nor does the way the lines come: those already in order, or the other way round, take a shorter path.
     #[test]
     fn threads_do_not_change_the_order() {
         let mut seed = 88_172_645_463_325_252;
@@ -2202,12 +2233,19 @@ mod tests {
             (vec!["2,2", "1,1n"], false, true, false),
         ] {
             let order = Order { unique, stable, reverse, ..order(&keys, None) };
-            let mut want: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
-            want.sort_by(|a, b| order.compare(a, b));
-            for threads in [0, 1, 2, 3, 7, 8] {
-                let mut got: Vec<_> = texts.iter().map(|line| Ranked { rank: 0, key: line, line }).collect();
-                order.sort(&mut got, threads, &Here::now());
-                assert!(got.iter().map(|line| line.line).eq(want.iter().copied()), "{keys:?} {threads}");
+            let mut input: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
+            for form in ["mixed", "in order", "in the opposite order"] {
+                let mut want = input.clone();
+                want.sort_by(|a, b| order.compare(a, b));
+                for threads in [0, 1, 2, 3, 7, 8] {
+                    let mut got: Vec<_> = input.iter().map(|&line| Ranked { rank: 0, key: line, line }).collect();
+                    order.sort(&mut got, threads, &Here::now());
+                    assert!(got.iter().map(|line| line.line).eq(want.iter().copied()), "{keys:?} {threads} {form}");
+                }
+                input = want;
+                if form == "in order" {
+                    input.reverse();
+                }
             }
         }
     }
