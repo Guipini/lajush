@@ -2,6 +2,8 @@
 
 use std::cell::Cell;
 
+use super::value::{apart, telling_apart};
+
 /// How much of the stack it starts on a filter may use; the threads that run built-ins have more than twice that.
 const FIRST: usize = 384 * 1024;
 /// The stack of each further thread. Only what is used of it takes memory.
@@ -55,6 +57,7 @@ unsafe impl<T> Send for Handed<T> {}
 #[inline(never)]
 pub(super) fn grow<T>(body: impl FnOnce() -> T) -> Option<T> {
     let waiting = WAITING.get();
+    let on = apart();
     if waiting == THREADS {
         return None;
     }
@@ -64,7 +67,7 @@ pub(super) fn grow<T>(body: impl FnOnce() -> T) -> Option<T> {
             let body = body;
             FLOOR.set(here() - NEXT + SPARE);
             WAITING.set(waiting + 1);
-            Handed((body.0)())
+            Handed(telling_apart(on, body.0))
         };
         match std::thread::Builder::new().stack_size(NEXT).spawn_scoped(scope, run).ok()?.join() {
             Ok(result) => Some(result.0),

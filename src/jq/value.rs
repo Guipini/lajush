@@ -23,6 +23,34 @@ pub(super) enum Str {
     Long(Rc<String>),
 }
 
+thread_local! {
+    /// Whether each text is to be shared, however short, so that it can be told from an equal one.
+    static APART: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether [`telling_apart`] is on for this thread.
+pub(super) fn apart() -> bool {
+    APART.get()
+}
+
+/// @param on: whether each text that the body makes is to be told from any equal one. @param body: what to run. @returns its result.
+pub(super) fn telling_apart<T>(on: bool, body: impl FnOnce() -> T) -> T {
+    /// Puts it back as it was, even if the body panics.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            APART.set(self.0);
+        }
+    }
+    let _restore = Restore(APART.replace(on));
+    body()
+}
+
+/// @param size: length of a text. @returns whether it stands in the value itself.
+fn in_place(size: usize) -> bool {
+    size <= SHORT && !APART.get()
+}
+
 impl Str {
     pub(super) fn as_str(&self) -> &str {
         match self {
@@ -42,7 +70,7 @@ impl Str {
     /// @param more: text to add at the end.
     fn push(&mut self, more: &str) {
         let size = self.as_str().len() + more.len();
-        if size <= SHORT {
+        if in_place(size) {
             let mut text = String::with_capacity(size);
             text.push_str(self.as_str());
             text.push_str(more);
@@ -65,14 +93,14 @@ impl Str {
 impl From<&str> for Str {
     /// @param text: what it says.
     fn from(text: &str) -> Self {
-        if text.len() <= SHORT { Str::short(text) } else { Str::Long(Rc::new(text.to_owned())) }
+        if in_place(text.len()) { Str::short(text) } else { Str::Long(Rc::new(text.to_owned())) }
     }
 }
 
 impl From<String> for Str {
     /// @param text: what it says.
     fn from(text: String) -> Self {
-        if text.len() <= SHORT { Str::short(&text) } else { Str::Long(Rc::new(text)) }
+        if in_place(text.len()) { Str::short(&text) } else { Str::Long(Rc::new(text)) }
     }
 }
 
@@ -82,7 +110,7 @@ impl PartialEq for Str {
         match (self, other) {
             (Str::Short(size, bytes), Str::Short(other_size, other_bytes)) => size == other_size && bytes == other_bytes,
             (Str::Long(text), Str::Long(other)) => Rc::ptr_eq(text, other) || text == other,
-            _ => false,
+            _ => self.as_str() == other.as_str(),
         }
     }
 }
@@ -460,13 +488,23 @@ impl Val {
         }
     }
 
+    /// @returns the value again if something else holds it too, so that it is still at hand when this one was changed.
+    pub(super) fn shared(&self) -> Option<Val> {
+        match self {
+            Val::Arr(list) if Rc::strong_count(list) > 1 => Some(self.clone()),
+            Val::Obj(map) if Rc::strong_count(map) > 1 => Some(self.clone()),
+            _ => None,
+        }
+    }
+
     /// @param other: a value. @returns whether it is this very one, as jq tells whether a path still leads to it.
     pub(super) fn identical(&self, other: &Self) -> bool {
         match (self, other) {
             (Val::Num(one), Val::Num(other)) => one.to_bits() == other.to_bits(),
             (Val::Literal(one), Val::Literal(other)) => Rc::ptr_eq(one, other),
             (Val::Str(Str::Long(one)), Val::Str(Str::Long(other))) => Rc::ptr_eq(one, other),
-            (Val::Str(one), Val::Str(other)) => one == other,
+            (Val::Str(one @ Str::Short(..)), Val::Str(other @ Str::Short(..))) => one == other,
+            (Val::Str(_), Val::Str(_)) => false,
             (Val::Arr(one), Val::Arr(other)) => Rc::ptr_eq(one, other),
             (Val::Obj(one), Val::Obj(other)) => Rc::ptr_eq(one, other),
             _ => self.rank() == other.rank(),
@@ -894,8 +932,7 @@ fn delete_keys(from: Val, keys: &[&Val]) -> Res {
         Val::Obj(mut map) => {
             for key in keys {
                 match key {
-                    Val::Str(key) if map.get(key).is_some() => Rc::make_mut(&mut map).remove(key),
-                    Val::Str(_) => {}
+                    Val::Str(key) => Rc::make_mut(&mut map).remove(key),
                     key => return fault(format!("Cannot delete {} field of object", key.kind())),
                 }
             }
@@ -967,6 +1004,9 @@ pub(super) fn mismatch<T>(one: &Val, other: &Val, what: &str) -> Res<T> {
 
 /// @param one: object to add to. @param other: object whose pairs win; objects in both are merged in turn.
 fn merge(one: &mut Rc<Map>, other: Rc<Map>) -> Res<()> {
+    if other.is_empty() {
+        return Ok(());
+    }
     step(|| {
         let one = Rc::make_mut(one);
         for (key, value) in pairs(other) {
@@ -1006,7 +1046,7 @@ pub(super) fn apply(op: Op, one: Val, other: Val) -> Res {
                     Ok(Val::Str(one))
                 }
                 (Val::Arr(mut one), Val::Arr(other)) => {
-                    if one.is_empty() {
+                    if one.is_empty() && !other.is_empty() && Rc::strong_count(&other) == 1 {
                         return Ok(Val::Arr(other));
                     }
                     if !other.is_empty() {
@@ -1015,9 +1055,11 @@ pub(super) fn apply(op: Op, one: Val, other: Val) -> Res {
                     Ok(Val::Arr(one))
                 }
                 (Val::Obj(mut one), Val::Obj(other)) => {
-                    let into = Rc::make_mut(&mut one);
-                    for (key, value) in pairs(other) {
-                        into.insert(key, value);
+                    if !other.is_empty() {
+                        let into = Rc::make_mut(&mut one);
+                        for (key, value) in pairs(other) {
+                            into.insert(key, value);
+                        }
                     }
                     Ok(Val::Obj(one))
                 }
@@ -1030,9 +1072,7 @@ pub(super) fn apply(op: Op, one: Val, other: Val) -> Res {
             }
             match (one, other) {
                 (Val::Arr(mut one), Val::Arr(other)) => {
-                    if one.iter().any(|item| other.iter().any(|gone| equal(item, gone))) {
-                        Rc::make_mut(&mut one).retain(|item| !other.iter().any(|gone| equal(item, gone)));
-                    }
+                    Rc::make_mut(&mut one).retain(|item| !other.iter().any(|gone| equal(item, gone)));
                     Ok(Val::Arr(one))
                 }
                 (one, other) => mismatch(&one, &other, "cannot be subtracted"),

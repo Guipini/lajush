@@ -864,7 +864,7 @@ fn filter(io: &mut Io, o: &Options, code: &str, styles: Option<&[String; 8]>) ->
         last: None,
         failure: None,
     };
-    let status = stack::enter(|| run_inputs(&machine, &mut output, &input, &err));
+    let status = stack::enter(|| value::telling_apart(program.apart, || run_inputs(&machine, &mut output, &input, &err)));
     let Output { out, failure, .. } = output;
     let flushed = out.flush();
     if flushed.is_err() {
@@ -965,12 +965,12 @@ fn run_inputs(machine: &Machine, output: &mut Output, input: &RefCell<input::Inp
         let mut write = |value: Val| {
             if o.raw_output0 && !o.ascii_output && matches!(&value, Val::Str(text) if text.as_str().contains('\0')) {
                 holds_nul = true;
-                return Err(Stop::Enough);
+                return Err(Stop::Closed);
             }
             output.last = Some(value.truthy());
             output.write(&value).map_err(|error| {
                 output.failure = Some(error);
-                Stop::Enough
+                Stop::Closed
             })
         };
         let mut ended = machine.run(value, &mut write);

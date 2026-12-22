@@ -551,3 +551,15 @@ printf 'null x' | jq .
 printf '\x1e1\n\x1ex\n' | jq --seq -e .
 printf '' | jq -e .
 printf '' | jq .
+# A path leads only to the very value that stood there: what makes a new one, though an equal one, loses it.
+for i in '{}' '{"x":null}' '{"x":{"y":null}}' '{"x":{"y":{"z":1}}}' null; do for f in 'del(.x.y)' 'del(.x)' 'del(.x,.y)' 'del(.x.y.z)' 'del(.[]?)' 'del(.[]?.x)' '.x|=.' '.x|=.y' '.x=.x' '.x+=1' '.+{}' '{}+.' '.*{}' '.+null' 'del(empty)' 'delpaths([])' 'del(.x?|select(false))'; do echo "$i" | jq -c "[path($f)]"; done; done
+for i in '[]' '[null]' '[[]]' '[[1,2],3]'; do for f in 'del(.[0].y)' 'del(.[0][0])' 'del(.[5])' 'del(.[0:0])' 'del(.[0]?[0:1])' '.-[]' '.-[7]' '.+[]' '[]+.' 'del(.[]?|if . then empty else . end)' '.[0]=.[0]' 'map(.)'; do echo "$i" | jq -c "[path($f)]"; done; done
+for i in '"s"' '""' '"a text that is longer than what stands in place"'; do for f in '"s"' '"\(.)"' '.+""' '""+.' 'tostring' '@text' '@uri' 'ltrimstr("q")' 'rtrimstr("q")' 'tojson|fromjson' 'explode|implode' '[.]|.[0]' '. as $x|$x' 'if .=="s" then "s" else . end' '.*1' '"s"//.' 'first("s",.)'; do echo "$i" | jq -c "[path($f)]"; done; done
+echo '{"a":"v1","b":"x"}' | jq -c '(.a|ltrimstr("v")) |= .+"!"'
+echo '{"a":"v1","b":"x"}' | jq -c '(.b|ltrimstr("v")) |= .+"!"'
+echo '{"a":"s"}' | jq -c '(.a|tojson|fromjson) |= 1'
+echo '{}' | jq -c 'del(del(.x.y))'
+# To a `?//`, whatever stops a filter early is an error: it goes on with its next pattern.
+for i in '"x"' '[1]' '[[1]]' '[false]'; do for f in 'first(. as $a ?// [$a] | 1)' '[limit(1; . as $a ?// [$a] | 1)]' 'first(. as [$a] ?// $a | $a)' 'first(.[]? as [$a] ?// $a | $a)' 'isempty(. as [$a] ?// $a | $a)' 'any(. as [$a] ?// $a | $a; .)' 'all(. as [$a] ?// $a | $a; .==1)' '[limit(2; . as [$a] ?// $a | $a)]' 'nth(0; . as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | empty)' '[limit(1; first(. as [$a] ?// $a | $a))]' 'first(. as [$a] ?// $a | $a)|error' 'isempty(. as [$a] ?// [[[$b]]] | $a // empty)|error'; do echo "$i" | jq -c "$f"; done; done
+# The source of `reduce` sees the input for the first start value only.
+for f in 'reduce .[] as $x (0,1; .+$x)' 'reduce (.[]?,7) as $x (0,1; .+$x)' 'reduce . as $x (0,1,2; [.,$x])' 'reduce any(.[0]?) as $x (.,.[]; .)'; do echo '[1,2]' | jq -c "$f"; done

@@ -327,19 +327,26 @@ fn upcase(of: Val) -> Res {
     recase(of, str::make_ascii_uppercase)
 }
 
-/// @param of: a string. @returns it without white space, Unicode's too, at its ends.
+/// @param of: a string. @param cut: takes white space, Unicode's too, off it. @returns what is left, or the very string if nothing was taken off.
+fn cut_space(of: Val, cut: fn(&str) -> &str) -> Res {
+    let text = string(&of, "trim input must be a string")?;
+    let left = cut(text);
+    if left.len() == text.len() { Ok(of) } else { Ok(Val::from(left)) }
+}
+
+/// @param of: a string. @returns it without white space at its ends.
 fn trim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim()))
+    cut_space(of, str::trim)
 }
 
 /// @param of: a string. @returns it without white space at its start.
 fn ltrim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim_start()))
+    cut_space(of, str::trim_start)
 }
 
 /// @param of: a string. @returns it without white space at its end.
 fn rtrim(of: Val) -> Res {
-    Ok(Val::from(string(&of, "trim input must be a string")?.trim_end()))
+    cut_space(of, str::trim_end)
 }
 
 /// @param of: a string. @returns the numbers of its characters.

@@ -103,6 +103,8 @@ pub(super) struct Definition {
 /// A filter ready to run: its definitions, the filter itself first.
 pub(super) struct Program {
     pub(super) definitions: Vec<Definition>,
+    /// Whether it has to tell a text from an equal one, as [`telling_apart`](super::value::telling_apart) does.
+    pub(super) apart: bool,
 }
 
 /// What a name in scope is; numbers are how many bindings stood when it was made.
@@ -1456,6 +1458,6 @@ pub(super) fn program(filter: &str, globals: &[(String, Val)], shelf: &Shelf) ->
         definition.unwrap_or_else(|| Definition { parameters: Vec::new(), body: term(Kind::Input), calls: Vec::new(), unknown: Vec::new() })
     };
     let mut definitions: Vec<Definition> = builder.definitions.into_iter().map(filled).collect();
-    settle(&mut definitions);
-    Ok(Program { definitions })
+    let apart = settle(&mut definitions);
+    Ok(Program { definitions, apart })
 }

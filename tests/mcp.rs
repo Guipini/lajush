@@ -1377,12 +1377,13 @@ fn a_closed_stderr_does_not_stop_the_server_ending() {
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1, "the named file survives the server");
 }
 
-/// The lajush processes whose parent is `pid` (not, say, a `conhost.exe`):
-/// their ids and program file names.
+/// @param pid: a process. @returns the ids and program file names of the lajush processes it started (not, say, a `conhost.exe`) that still run:
+/// Windows lists one that has ended for as long as anything, a virus scanner too, holds a handle to it.
 #[cfg(windows)]
 fn children_of(pid: u32) -> Vec<(u32, String)> {
     let all = lajush::job::processes().unwrap().into_iter().map(|p| (p.pid, p.parent, p.name.to_lowercase()));
-    all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name)).collect()
+    let own = all.filter(|(_, parent, name)| *parent == pid && name.starts_with("lajush")).map(|(pid, _, name)| (pid, name));
+    own.filter(|(pid, _)| lajush::job::process_alive(*pid)).collect()
 }
 
 /// With `LAJUSH_RELAY=on` (the default), `lajush mcp` relays to a core of its own:

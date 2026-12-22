@@ -53,9 +53,10 @@ struct Translator<'a> {
     /// Where in `out` the last atom starts.
     atom: usize,
     target: Target,
-    /// The names of the groups, and how many groups there are.
-    names: Vec<String>,
-    groups: usize,
+    /// The names of the groups met so far, `None` for those without.
+    met: Vec<Option<String>>,
+    /// Those of all groups; the first time through they are not known yet, and what refers to one is let pass.
+    names: Option<Vec<Option<String>>>,
 }
 
 type Translated<T = ()> = Result<T, String>;
@@ -88,55 +89,6 @@ fn posix(name: &str) -> Option<&'static str> {
         "xdigit" => "0-9A-Fa-f",
         _ => return None,
     })
-}
-
-/// @param pattern: a pattern. @returns the names of its groups by number, `None` for those without.
-/// In a class, a `]` that comes first is one of the characters.
-fn groups(pattern: &str) -> Vec<Option<String>> {
-    let bytes = pattern.as_bytes();
-    let mut found = Vec::new();
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' if bytes.get(at + 1) == Some(&b'Q') => {
-                at += pattern[at..].find("\\E").unwrap_or(pattern.len() - at);
-            }
-            b'\\' => at += 1,
-            b'[' => {
-                at += 1 + usize::from(bytes.get(at + 1) == Some(&b'^'));
-                at += usize::from(bytes.get(at) == Some(&b']'));
-                while at < bytes.len() && bytes[at] != b']' {
-                    if pattern[at..].starts_with("[:")
-                        && let Some(end) = pattern[at..].find(":]")
-                    {
-                        at += end + 1;
-                    }
-                    at += 1 + usize::from(bytes[at] == b'\\');
-                    while at < bytes.len() && !pattern.is_char_boundary(at) {
-                        at += 1;
-                    }
-                }
-            }
-            b'(' if bytes.get(at + 1) != Some(&b'?') => found.push(None),
-            b'(' => {
-                let rest = &pattern[at + 2..];
-                let end = match rest.as_bytes() {
-                    [b'<', next, ..] if *next != b'=' && *next != b'!' => rest.find('>'),
-                    [b'\'', ..] => rest[1..].find('\'').map(|end| end + 1),
-                    _ => None,
-                };
-                if let Some(end) = end {
-                    found.push(Some(rest[1..end].to_owned()));
-                }
-            }
-            _ => {}
-        }
-        at += 1;
-        while at < bytes.len() && !pattern.is_char_boundary(at) {
-            at += 1;
-        }
-    }
-    found
 }
 
 impl Translator<'_> {
@@ -219,10 +171,12 @@ impl Translator<'_> {
             Target::Atom => {}
         }
         self.out.push_str(quantifier);
-        if self.accept("?") {
+        // Of an exact count there is no least to take first, but `?` goes with it all the same, and leaves a `+` to repeat them both.
+        let least = self.accept("?");
+        if least && !(quantifier.starts_with('{') && !quantifier.contains(',')) {
             self.out.push('?');
         }
-        let start = if !self.out.ends_with("??") && !self.out.ends_with("*?") && self.accept("+") { "(?>" } else { "(?:" };
+        let start = if !least && self.accept("+") { "(?>" } else { "(?:" };
         self.out.insert_str(self.atom, start);
         self.out.push(')');
         Ok(())
@@ -265,6 +219,7 @@ impl Translator<'_> {
             return Err("undefined callout name".to_owned());
         }
         if !self.accept("?") {
+            self.met.push(None);
             self.enter(self.local, "(", Target::Atom);
             return Ok(());
         }
@@ -296,15 +251,16 @@ impl Translator<'_> {
         if self.accept("(") {
             let end = self.pattern[self.at..].find(')').ok_or("end pattern in group")?;
             let condition = &self.pattern[self.at..self.at + end];
-            let known = match condition.parse::<usize>() {
-                Ok(number) => (1..=self.groups).contains(&number),
-                Err(_) => self.names.iter().any(|name| name == condition.trim_matches(['<', '>', '\''])),
+            let name = condition.trim_matches(['<', '>', '\'']);
+            let number = match (&self.names, condition.parse::<usize>()) {
+                (None, _) => 0,
+                (Some(names), Ok(number)) if (1..=names.len()).contains(&number) => number,
+                (Some(names), Err(_)) if let Some(place) = names.iter().position(|known| known.as_deref() == Some(name)) => place + 1,
+                (Some(_), Err(_)) => return Err(format!("undefined name <{name}> reference")),
+                _ => return Err("invalid backref number/name".to_owned()),
             };
-            if !known {
-                return Err("invalid backref number/name".to_owned());
-            }
             self.at += end + 1;
-            self.enter(self.local, &format!("(?({condition})"), Target::Atom);
+            self.enter(self.local, &format!("(?({number})"), Target::Atom);
             return Ok(());
         }
         self.options()
@@ -352,34 +308,33 @@ impl Translator<'_> {
             }
             Some(_) => {}
         }
+        self.met.push(Some(name.to_owned()));
         self.at += length + 1;
         self.enter(self.local, "(", Target::Atom);
         Ok(())
     }
 
-    /// @param open: what the name starts with. @returns the group a `\k` or `\g` means.
-    fn reference(&mut self, open: char) -> Translated<usize> {
+    /// @param open: what the name starts with. @param call: whether for a `\g`, which may name a group further on, not a `\k`. @returns the group it means.
+    fn reference(&mut self, open: char, call: bool) -> Translated<usize> {
         let end = if open == '<' { '>' } else { '\'' };
         let rest = &self.pattern[self.at..];
         let Some(length) = rest.find(end) else { return Err("invalid group name <>".to_owned()) };
         let name = &rest[..length];
         self.at += length + 1;
+        let Some(names) = &self.names else { return Ok(0) };
         if let Ok(number) = name.parse::<i64>() {
-            let number = if number < 0 { number + 1 + self.open_groups() as i64 } else { number };
-            return match usize::try_from(number) {
-                Ok(number) if number <= self.groups && (number > 0 || name == "0") => Ok(number),
+            let from = if number < 0 { self.met.len() as i64 + 1 } else { i64::from(name.starts_with('+')) * self.met.len() as i64 };
+            return match usize::try_from(number.saturating_add(from)) {
+                Ok(number) if number <= names.len() && (number > 0 || call) => Ok(number),
+                _ if call => Err(format!("undefined group <{name}> reference")),
                 _ => Err("invalid backref number/name".to_owned()),
             };
         }
-        match self.names.iter().rposition(|known| known == name) {
+        let names = if call { names } else { &self.met };
+        match names.iter().rposition(|known| known.as_deref() == Some(name)) {
             Some(place) if !name.is_empty() => Ok(place + 1),
             _ => Err(format!("undefined name <{name}> reference")),
         }
-    }
-
-    /// @returns how many groups started before this place.
-    fn open_groups(&self) -> usize {
-        groups(&self.pattern[..self.at]).len()
     }
 
     /// Reads what stands behind a `\` outside of a class.
@@ -403,18 +358,18 @@ impl Translator<'_> {
             }
             'k' if matches!(self.peek(), Some('<' | '\'')) => {
                 let open = self.take().unwrap_or('<');
-                let number = self.reference(open)?;
+                let number = self.reference(open, false)?;
                 self.put(&format!("(?:\\{number})"), Target::Atom);
             }
             'g' if matches!(self.peek(), Some('<' | '\'')) => {
                 let open = self.take().unwrap_or('<');
-                let number = self.reference(open)?;
+                let number = self.reference(open, true)?;
                 self.put(&format!("\\g<{number}>"), Target::Atom);
             }
             '1'..='9' => {
                 let digits = self.pattern[from..].bytes().take_while(u8::is_ascii_digit).count();
                 let number = self.pattern[from..from + digits].parse::<usize>().unwrap_or(usize::MAX);
-                if number <= self.groups {
+                if self.names.as_ref().is_none_or(|names| number <= names.len()) {
                     self.at = from + digits;
                     self.put(&format!("(?:\\{number})"), Target::Atom);
                 } else if number <= 9 || one > '7' {
@@ -583,22 +538,29 @@ struct Compiled {
 
 /// @param pattern: jq's pattern. @param flags: its options. @returns it compiled, or what Oniguruma says is wrong.
 fn compile(pattern: &str, flags: Flags) -> Translated<Compiled> {
-    let named = groups(pattern);
-    let mut translator = Translator {
-        pattern,
-        at: 0,
-        out: String::with_capacity(pattern.len() * 2),
-        open: Vec::new(),
-        local: Local { extended: flags.extended, lines: false },
-        atom: 0,
-        target: Target::Nothing,
-        names: named.iter().map(|name| name.clone().unwrap_or_default()).collect(),
-        groups: named.len(),
+    // @param names: what is known of the groups. @returns the pattern in the new syntax, and the names of the groups in it.
+    let translate = |names| {
+        let mut translator = Translator {
+            pattern,
+            at: 0,
+            out: String::with_capacity(pattern.len() * 2),
+            open: Vec::new(),
+            local: Local { extended: flags.extended, lines: false },
+            atom: 0,
+            target: Target::Nothing,
+            met: Vec::new(),
+            names,
+        };
+        translator.run().map(|()| (translator.out, translator.met))
     };
-    translator.run()?;
-    let translated = translator.out;
+    let (_, names) = translate(None)?;
+    let (translated, named) = translate(Some(names))?;
     let regex = match built(&translated, flags) {
-        Err(Error::CompileError(why)) if matches!(*why, CompileError::PatternCanNeverMatch) => Regex::new("(?!)"),
+        Err(Error::CompileError(why)) => match *why {
+            CompileError::PatternCanNeverMatch => Regex::new("(?!)"),
+            CompileError::LeftRecursiveSubroutineCall(_) => return Err("never ending recursion".to_owned()),
+            why => Err(why.into()),
+        },
         built => built,
     }
     .map_err(|error| error.to_string())?;

@@ -20,6 +20,8 @@ pub(super) enum Stop {
     Enough,
     /// A term that was asked for its one value has none.
     Nothing,
+    /// Its outputs are no longer taken.
+    Closed,
     /// `halt` with its exit status, or `halt_error` with its value too.
     Halt(Box<(i32, Option<Val>)>),
 }
@@ -141,8 +143,19 @@ fn keys(at: &At) -> Vec<Val> {
 /// Takes the values of a term, each with where it stands.
 type Out<'x> = dyn FnMut(Val, At) -> Flow + 'x;
 
-/// What stands at a place after a change, if anything; and whether something was put there or below.
-type Changed = (Option<Val>, bool);
+/// How far a change went in a value. jq makes a new one only when it sets or deletes something, and only the same one still leads to its path.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Reach {
+    /// No path leads there.
+    None,
+    /// One does, to something below `null` to delete.
+    Null,
+    /// Something was set or deleted there or below.
+    Set,
+}
+
+/// What stands at a place after a change, if anything; and how far that went.
+type Changed = (Option<Val>, Reach);
 
 type Change<'x> = dyn FnMut(Val) -> Flow<Changed> + 'x;
 
@@ -334,8 +347,10 @@ impl<'p> Machine<'p> {
                     None => return Ok(()),
                 },
                 Kind::Reduce(source, patterns, start, body) => {
-                    return self.eval(start, &scope, input.clone(), at, &mut |state, at| {
-                        let state = self.fold(source, patterns, body, &scope, input.clone(), at.clone(), state)?;
+                    // jq hands its input over to the first start value; the source sees null for any later one.
+                    let mut of = input.clone();
+                    return self.eval(start, &scope, input, at, &mut |state, at| {
+                        let state = self.fold(source, patterns, body, &scope, std::mem::take(&mut of), at.clone(), state)?;
                         out(state, at)
                     });
                 }
@@ -973,7 +988,7 @@ impl<'p> Machine<'p> {
                 then(&inside, at)
             });
             match ended {
-                Err(Stop::Raise(_) | Stop::Passed) if number + 1 < patterns.list.len() => {}
+                Err(Stop::Raise(_) | Stop::Passed | Stop::Enough) if number + 1 < patterns.list.len() => {}
                 ended => return ended,
             }
         }
@@ -1045,19 +1060,20 @@ impl<'p> Machine<'p> {
     fn update(&self, term: &'p Term, scope: &Scope<'p>, input: Val, at: At, out: &mut Out<'_>) -> Flow {
         match &term.kind {
             Kind::Assign(paths, value) => self.each_or_one(value, scope, input, None, &mut |value, input, _| {
-                let changed = self.modify(paths, scope, input, &mut |_| Ok(Some(value.clone())))?;
+                let changed = self.modify(paths, scope, input, false, &mut |_| Ok(Some(value.clone())))?;
                 out(changed, at.clone())
             }),
             Kind::Update(paths, change) => {
-                let changed = self.modify(paths, scope, input, &mut |old| self.first(change, scope, old))?;
+                let changed = self.modify(paths, scope, input, at.is_some(), &mut |old| self.first(change, scope, old, at.clone()))?;
                 out(changed, at)
             }
             Kind::UpdateWith(op, paths, value) => self.each_or_one(value, scope, input, at, &mut |value, input, at| {
-                let changed = self.modify(paths, scope, input, &mut |old| Ok(Some(apply(*op, old, value.clone())?)))?;
+                let changed = self.modify(paths, scope, input, at.is_some(), &mut |old| Ok(Some(apply(*op, old, value.clone())?)))?;
                 out(changed, at)
             }),
             Kind::UpdateOtherwise(paths, value) => self.each_or_one(value, scope, input, at, &mut |value, input, at| {
-                let changed = self.modify(paths, scope, input, &mut |old| Ok(Some(if old.truthy() { old } else { value.clone() })))?;
+                let mut otherwise = |old: Val| Ok(Some(if old.truthy() { old } else { value.clone() }));
+                let changed = self.modify(paths, scope, input, at.is_some(), &mut otherwise)?;
                 out(changed, at)
             }),
             _ => Ok(()),
@@ -1076,30 +1092,39 @@ impl<'p> Machine<'p> {
         self.eval(term, scope, input.clone(), at, &mut |value, at| then(value, input.clone(), at))
     }
 
-    /// @param term: what to run. @param scope: the bindings there. @param input: what `.` is. @returns its first value, if it has any.
-    fn first(&self, term: &'p Term, scope: &Scope<'p>, input: Val) -> Flow<Option<Val>> {
-        if self.single(term, scope) {
+    /// Runs what `|=` changes a place with. @param term: that. @param scope: the bindings there. @param input: what stands at the place.
+    /// @param at: the path of the whole, if one is asked for, which leads to no part of it. @returns its first value, if it has any.
+    fn first(&self, term: &'p Term, scope: &Scope<'p>, input: Val, at: At) -> Flow<Option<Val>> {
+        if at.is_none() && self.single(term, scope) {
             return match self.one(term, scope, input) {
                 Ok(value) => Ok(Some(value)),
                 Err(Stop::Nothing) => Ok(None),
                 Err(stop) => Err(stop),
             };
         }
-        let mut first = None;
-        match self.eval(term, scope, input, None, &mut |value, _| {
-            first = Some(value);
-            Err(Stop::Enough)
-        }) {
-            Err(Stop::Enough) if first.is_some() => Ok(first),
-            ended => ended.map(|()| first),
+        let (mut found, ended) = stopped(|out| self.eval(term, scope, input, at, out));
+        let first = found.next();
+        ended?;
+        // jq has given the value it changes away by then, and with it its list of paths.
+        if found.next().is_some() {
+            return Err(Stop::Raise(Val::from("Paths must be specified as an array")));
         }
+        Ok(first.map(|(value, _)| value))
     }
 
     /// @param paths: which places to change, as they are in the input. @param scope: the bindings there. @param input: what `.` is.
+    /// @param traced: whether a path is asked for, which no `|=` leads to: jq takes its result out of an array it made, and says so.
     /// @param change: gives what to put there, or `None` to take it out. @returns the changed value.
-    fn modify(&self, paths: &'p Term, scope: &Scope<'p>, input: Val, change: &mut dyn FnMut(Val) -> Flow<Option<Val>>) -> Flow<Val> {
-        if self.plain(paths, scope) {
-            let changed = self.change(paths, scope, input, &mut |old| change(old).map(|new| (new.clone(), new.is_some())))?;
+    fn modify(
+        &self,
+        paths: &'p Term,
+        scope: &Scope<'p>,
+        input: Val,
+        traced: bool,
+        change: &mut dyn FnMut(Val) -> Flow<Option<Val>>,
+    ) -> Flow<Val> {
+        if !traced && self.plain(paths, scope) {
+            let changed = self.change(paths, scope, input, &mut |old| Ok((change(old)?, Reach::Set)))?;
             return Ok(changed.0.unwrap_or_default());
         }
         let mut state = input.clone();
@@ -1111,7 +1136,12 @@ impl<'p> Machine<'p> {
             }
             Ok(())
         })?;
-        Ok(delete_paths(state, &Val::from(gone))?)
+        let gone = Val::from(gone);
+        if traced {
+            let made = Val::from(vec![state, gone]);
+            return Err(Stop::Raise(Val::from(format!("Invalid path expression near attempt to access element 0 of {}", made.brief(29)))));
+        }
+        Ok(delete_paths(state, &gone)?)
     }
 
     /// @param term: what to run. @param scope: the bindings there. @param input: what `.` is. @param then: takes each path it gives.
@@ -1153,7 +1183,7 @@ impl<'p> Machine<'p> {
             Kind::Input => change(input),
             Kind::Index(of, key, optional) => {
                 let key = match self.one_of(key, scope, &input) {
-                    Err(Stop::Nothing) => return Ok((Some(input), false)),
+                    Err(Stop::Nothing) => return Ok((Some(input), Reach::None)),
                     ended => ended?,
                 };
                 self.change(of, scope, input, &mut |of| change_item(of, &key, *optional, change))
@@ -1164,17 +1194,17 @@ impl<'p> Machine<'p> {
                 (Ok(true), _) => self.change(then, scope, input, change),
                 (Ok(false), Some(otherwise)) => self.change(otherwise, scope, input, change),
                 (Ok(false), None) => change(input),
-                (Err(Stop::Nothing), _) => Ok((Some(input), false)),
+                (Err(Stop::Nothing), _) => Ok((Some(input), Reach::None)),
                 (Err(stop), _) => Err(stop),
             },
             Kind::Parameter(up) => match above(scope, *up) {
                 Some(frame) => match &frame.slot {
                     Slot::Closure(argument, around, _) => self.change(argument, around, input, change),
-                    _ => Ok((Some(input), false)),
+                    _ => Ok((Some(input), Reach::None)),
                 },
-                None => Ok((Some(input), false)),
+                None => Ok((Some(input), Reach::None)),
             },
-            _ => Ok((Some(input), false)),
+            _ => Ok((Some(input), Reach::None)),
         })
     }
 
@@ -1222,15 +1252,8 @@ impl<'p> Machine<'p> {
             (Special::Recurse, _) => self.descend(input, at, out),
             (Special::First, [of]) => {
                 self.label();
-                let mut first = None;
-                match self.eval(of, scope, input, at, &mut |value, at| {
-                    first = Some((value, at));
-                    Err(Stop::Enough)
-                }) {
-                    Err(Stop::Enough) if first.is_some() => {}
-                    ended => return ended,
-                }
-                first.map_or(Ok(()), |(value, at)| out(value, at))
+                let found = stopped(|out| self.eval(of, scope, input, at, out));
+                settled(found, out).map(drop)
             }
             (Special::Last, [of]) => {
                 let mut last = Val::Null;
@@ -1270,23 +1293,19 @@ impl<'p> Machine<'p> {
             }),
             (Special::IsEmpty, [of]) => {
                 self.label();
-                let first = self.first(of, scope, input)?;
-                out(Val::Bool(first.is_none()), at)
+                answered(stopped(|out| self.eval(of, scope, input, None, out)), false, &at, out)
             }
             (Special::Any | Special::All, [of, condition]) => {
                 self.label();
                 let sought = special == Special::Any;
-                let mut met = false;
-                match self.eval(of, scope, input, None, &mut |value, _| {
-                    self.eval(condition, scope, value, None, &mut |value, _| {
-                        met = value.truthy() == sought;
-                        if met { Err(Stop::Enough) } else { Ok(()) }
+                let found = stopped(|out| {
+                    self.eval(of, scope, input, None, &mut |value, _| {
+                        self.eval(condition, scope, value, None, &mut |value, _| {
+                            if value.truthy() == sought { out(value, None) } else { Ok(()) }
+                        })
                     })
-                }) {
-                    Err(Stop::Enough) if met => {}
-                    ended => ended?,
-                }
-                out(Val::Bool(met == sought), at)
+                });
+                answered(found, sought, &at, out)
             }
             (Special::Range, [to]) => self.eval(to, scope, input, None, &mut |to, _| range(&Val::Num(0.0), &to, &at, out)),
             (Special::Range, [from, to]) => self.eval(from, scope, input.clone(), None, &mut |from, _| {
@@ -1311,7 +1330,7 @@ impl<'p> Machine<'p> {
             }),
             (Special::Delete, [paths]) => {
                 if self.plain(paths, scope) {
-                    let changed = self.change(paths, scope, input, &mut |_| Ok((None, false)))?;
+                    let changed = self.change(paths, scope, input, &mut |_| Ok((None, Reach::Set)))?;
                     return out(changed.0.unwrap_or_default(), at);
                 }
                 let mut gone = Vec::new();
@@ -1436,6 +1455,7 @@ impl<'p> Machine<'p> {
         match self.eval(of, scope, input, at, &mut |value, at| {
             left = apply(Op::Subtract, std::mem::take(&mut left), Val::Num(1.0))?;
             let last = !compare(&left, &Val::Num(0.0)).is_gt();
+            done = false;
             then(value, at, last)?;
             done = last;
             if last { Err(Stop::Enough) } else { Ok(()) }
@@ -1446,6 +1466,44 @@ impl<'p> Machine<'p> {
     }
 }
 
+/// The values that [`stopped`] ended at, and whether it did at all.
+type Found = (std::iter::Chain<std::option::IntoIter<(Val, At)>, std::vec::IntoIter<(Val, At)>>, Flow<bool>);
+
+/// @param run: gives values to the function it gets. @returns the first of them; only a `?//` on the way goes on from there, to give one more for each further pattern.
+fn stopped(run: impl FnOnce(&mut Out<'_>) -> Flow) -> Found {
+    let (mut first, mut more) = (None, Vec::new());
+    let ended = run(&mut |value, at| {
+        match first {
+            None => first = Some((value, at)),
+            Some(_) => more.push((value, at)),
+        }
+        Err(Stop::Enough)
+    });
+    let ended = match ended {
+        Err(Stop::Enough) if first.is_some() => Ok(true),
+        ended => ended.map(|()| false),
+    };
+    (first.into_iter().chain(more), ended)
+}
+
+/// @param found: what [`stopped`] gave. @param then: takes each value; when it fails, a `?//` goes on just as where a function stops.
+/// @returns whether it was stopped.
+fn settled(found: Found, then: &mut Out<'_>) -> Flow<bool> {
+    let mut last = Ok(());
+    for (value, at) in found.0 {
+        last = match then(value, at) {
+            Err(stop @ (Stop::Nothing | Stop::Closed | Stop::Halt(_))) => return Err(stop),
+            ended => ended,
+        };
+    }
+    if found.1? { last.map(|()| true) } else { Ok(false) }
+}
+
+/// @param found: what [`stopped`] gave. @param answer: what each value of it means. @param at: a path, if asked for. @param out: takes the answers.
+fn answered(found: Found, answer: bool, at: &At, out: &mut Out<'_>) -> Flow {
+    if settled(found, &mut |_, _| out(Val::Bool(answer), at.clone()))? { Ok(()) } else { out(Val::Bool(!answer), at.clone()) }
+}
+
 /// A part of a value that `as` still has to look at.
 #[derive(Clone)]
 enum Part<'p> {
@@ -1454,74 +1512,88 @@ enum Part<'p> {
     Pair(Val, &'p Term, Option<usize>, Option<&'p Pattern>),
 }
 
+/// @param null: whether `null` stood where a change went. @param reach: how far that went. @returns whether jq then sets the place anew: it goes below all but `null`.
+fn settles(null: bool, reach: Reach) -> bool {
+    reach == Reach::Set || (reach == Reach::Null && !null)
+}
+
 /// @param of: a value. @param key: which part of it to change. @param optional: whether a `?` stands behind the key.
 /// @param change: gives what stands there afterwards.
 fn change_item(of: Val, key: &Val, optional: bool, change: &mut Change<'_>) -> Flow<Changed> {
+    let before = of.shared();
     let mut of = of;
     let slot = match (&mut of, key) {
         (Val::Obj(map), Val::Str(key)) => Rc::make_mut(map).get_mut(key),
         (Val::Arr(list), Val::Num(index)) if *index >= 0.0 => Rc::make_mut(list).get_mut(*index as usize),
         _ => None,
     };
-    if let Some(slot) = slot {
-        let (new, kept) = change(std::mem::take(slot))?;
-        match new {
-            Some(new) => {
-                *slot = new;
-                return Ok((Some(of), kept));
-            }
-            None => return Ok((Some(delete_paths(of, &Val::from(vec![Val::from(vec![key.clone()])]))?), kept)),
+    let (new, null, reach) = if let Some(slot) = slot {
+        let null = matches!(slot, Val::Null);
+        let (new, reach) = change(std::mem::take(slot))?;
+        if let Some(new) = new {
+            *slot = new;
+            return Ok(if settles(null, reach) { (Some(of), Reach::Set) } else { (Some(before.unwrap_or(of)), reach) });
         }
-    }
-    let old = match looked(get(&of, key), optional) {
-        Err(Stop::Nothing) => return Ok((Some(of), false)),
-        ended => ended?,
+        (None, null, reach)
+    } else {
+        let old = match looked(get(&of, key), optional) {
+            Err(Stop::Nothing) => return Ok((Some(before.unwrap_or(of)), Reach::None)),
+            ended => ended?,
+        };
+        let null = matches!(old, Val::Null);
+        let (new, reach) = change(old)?;
+        (new, null, reach)
     };
-    let missing = matches!(old, Val::Null);
-    match change(old)? {
-        (Some(_), false) if missing => Ok((Some(of), false)),
-        (Some(new), kept) => Ok((Some(set(of, key, new)?), kept)),
-        (None, kept) => Ok((Some(delete_paths(of, &Val::from(vec![Val::from(vec![key.clone()])]))?), kept)),
+    match new {
+        Some(new) if settles(null, reach) => Ok((Some(set(of, key, new)?), Reach::Set)),
+        Some(_) => Ok((Some(before.unwrap_or(of)), reach)),
+        None if matches!(of, Val::Null) => Ok((Some(of), Reach::Null)),
+        None => Ok((Some(delete_paths(of, &Val::from(vec![Val::from(vec![key.clone()])]))?), Reach::Set)),
     }
 }
 
 /// @param of: a value whose items are changed. @param optional: whether one without items is left as it is.
 /// @param change: gives what stands in their place. @returns one that has none as it is, as a path may lead to it.
 fn change_each(of: Val, optional: bool, change: &mut Change<'_>) -> Flow<Changed> {
-    let mut any = false;
-    match of {
-        Val::Arr(list) if list.is_empty() => Ok((Some(Val::Arr(list)), false)),
-        Val::Obj(map) if map.is_empty() => Ok((Some(Val::Obj(map)), false)),
+    let before = of.shared();
+    let mut all = Reach::None;
+    // @param value: an item. @returns what stands in its place, if anything.
+    let mut item = |value: Val| {
+        let null = matches!(value, Val::Null);
+        let (new, reach) = change(value)?;
+        let reach = if new.is_none() || settles(null, reach) { Reach::Set } else { reach };
+        if reach > all {
+            all = reach;
+        }
+        Ok::<_, Stop>(new)
+    };
+    let changed = match of {
         Val::Arr(mut list) => {
-            let items = Rc::make_mut(&mut list);
-            let mut holes = false;
-            let mut kept = Vec::new();
-            for item in items.iter_mut() {
-                let (new, set) = change(std::mem::take(item))?;
-                any |= set;
-                if new.is_none() && !holes {
-                    holes = true;
+            if !list.is_empty() {
+                let items = Rc::make_mut(&mut list);
+                let mut kept = Vec::new();
+                for value in items.iter_mut() {
+                    let new = item(std::mem::take(value))?;
+                    kept.push(new.is_some());
+                    *value = new.unwrap_or_default();
                 }
-                kept.push(new.is_some());
-                *item = new.unwrap_or_default();
+                if kept.contains(&false) {
+                    let mut kept = kept.into_iter();
+                    items.retain(|_| kept.next().unwrap_or(true));
+                }
             }
-            if holes {
-                let mut kept = kept.into_iter();
-                items.retain(|_| kept.next().unwrap_or(true));
-            }
-            Ok((Some(Val::Arr(list)), any))
+            Val::Arr(list)
         }
         Val::Obj(mut map) => {
-            Rc::make_mut(&mut map).change(|value| {
-                let (new, set) = change(value)?;
-                any |= set;
-                Ok::<_, Stop>(new)
-            })?;
-            Ok((Some(Val::Obj(map)), any))
+            if !map.is_empty() {
+                Rc::make_mut(&mut map).change(item)?;
+            }
+            Val::Obj(map)
         }
-        of if optional => Ok((Some(of), false)),
-        of => Err(Stop::Raise(Val::from(format!("Cannot iterate over {}", of.named())))),
-    }
+        of if optional => of,
+        of => return Err(Stop::Raise(Val::from(format!("Cannot iterate over {}", of.named())))),
+    };
+    Ok((Some(if all == Reach::Set { changed } else { before.unwrap_or(changed) }), all))
 }
 
 /// @param from: first number. @param to: what they stay below; jq goes on unless one has reached it, so a NaN never ends.

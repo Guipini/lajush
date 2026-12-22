@@ -1,5 +1,7 @@
 //! Finds the terms that give at most one value, which the machine then runs without a step behind them.
 
+use std::cell::Cell;
+
 use super::functions::Special;
 use super::parse::{Definition, Kind, Pattern, Patterns, Term};
 use super::stack::roomy;
@@ -37,15 +39,18 @@ impl One {
     }
 }
 
-/// What is known of the body of each definition, and how many parameters and `$name`s it has.
-struct Bodies(Vec<(One, usize, Vec<bool>)>);
+/// What is known of the body of each definition, and how many parameters and `$name`s it has;
+/// and whether a `?//` stands anywhere: it goes on with its next pattern where a function stops early; and [`makes_text`] of any path.
+struct Bodies(Vec<(One, usize, Vec<bool>)>, Cell<bool>, Cell<bool>);
 
 /// @param definitions: all of a program. Marks each of their terms.
 /// Starts from the best, as a function that calls itself gives no more values for it.
-pub(super) fn settle(definitions: &mut [Definition]) {
-    let mut bodies =
-        Bodies(definitions.iter().map(|definition| (One::Yes, definition.parameters.len(), definition.parameters.clone())).collect());
+/// @returns whether a path may lead through text that the program makes: jq then tells it from the same text of the input.
+pub(super) fn settle(definitions: &mut [Definition]) -> bool {
+    let unknown = definitions.iter().map(|definition| (One::Yes, definition.parameters.len(), definition.parameters.clone()));
+    let mut bodies = Bodies(unknown.collect(), Cell::new(false), Cell::new(false));
     loop {
+        let alternatives = bodies.1.get();
         let mut changed = false;
         for (id, definition) in definitions.iter_mut().enumerate() {
             let one = bodies.look(&mut definition.body);
@@ -54,10 +59,33 @@ pub(super) fn settle(definitions: &mut [Definition]) {
                 changed = true;
             }
         }
-        if !changed {
-            return;
+        if !changed && bodies.1.get() == alternatives {
+            return bodies.2.get();
         }
     }
+}
+
+/// @param term: a term whose paths are asked for. @returns whether its value, or one on the way, may be text that the program made.
+fn makes_text(term: &Term) -> bool {
+    roomy(|| match &term.kind {
+        Kind::Input
+        | Kind::Array(_)
+        | Kind::Object(_)
+        | Kind::And(..)
+        | Kind::Or(..)
+        | Kind::Negate(_)
+        | Kind::Break(_)
+        | Kind::Special(Special::Empty | Special::Recurse | Special::GetPath, _) => false,
+        Kind::Const(value) => value.text().is_some(),
+        Kind::Index(of, ..) | Kind::Slice(of, ..) | Kind::Each(of, _) => makes_text(of),
+        Kind::Pipe(left, right) | Kind::Comma(left, right) | Kind::Otherwise(left, right) => makes_text(left) || makes_text(right),
+        Kind::If(_, then, otherwise) => makes_text(then) || otherwise.as_deref().is_some_and(makes_text),
+        Kind::Try(body, handler) => makes_text(body) || handler.as_deref().is_some_and(makes_text),
+        Kind::Special(Special::First | Special::Last, terms) => terms.iter().any(makes_text),
+        Kind::Special(Special::Limit | Special::Skip | Special::Nth, terms) => terms.iter().skip(1).any(makes_text),
+        _ => true,
+    })
+    .unwrap_or(true)
 }
 
 impl Bodies {
@@ -75,7 +103,11 @@ impl Bodies {
 
     /// @param patterns: what `as` takes a value apart with. @returns whether that can be done in one way only.
     fn patterns(&self, patterns: &mut Patterns) -> One {
-        let mut one = if patterns.list.len() == 1 { One::Yes } else { One::No };
+        let mut one = One::Yes;
+        if patterns.list.len() > 1 {
+            self.1.set(true);
+            one = One::No;
+        }
         let mut left: Vec<&mut Pattern> = patterns.list.iter_mut().collect();
         while let Some(pattern) = left.pop() {
             match pattern {
@@ -116,7 +148,12 @@ impl Bodies {
                 one
             }
             Kind::Text(_, terms) | Kind::Function(_, terms) => self.all(terms),
-            Kind::Special(special, terms) => self.special(*special, terms),
+            Kind::Special(special, terms) => {
+                if matches!(special, Special::Path | Special::Delete) {
+                    self.lead(&terms[0]);
+                }
+                self.special(*special, terms)
+            }
             Kind::Negate(of) => self.look(of),
             Kind::Index(left, right, _)
             | Kind::Binary(_, left, right)
@@ -130,10 +167,12 @@ impl Bodies {
                 One::No
             }
             Kind::Assign(paths, value) | Kind::UpdateWith(_, paths, value) | Kind::UpdateOtherwise(paths, value) => {
+                self.lead(paths);
                 self.look(paths);
                 self.look(value)
             }
             Kind::Update(paths, change) => {
+                self.lead(paths);
                 self.look(paths);
                 self.look(change);
                 One::Yes
@@ -162,6 +201,13 @@ impl Bodies {
             Kind::Label(body) => self.look(body).without(1),
             Kind::Parameter(up) => One::If(vec![*up]),
             Kind::Call(id, up, arguments) => self.call(*id, *up, arguments),
+        }
+    }
+
+    /// @param paths: a term whose paths are asked for; notes whether it [`makes_text`].
+    fn lead(&self, paths: &Term) {
+        if !self.2.get() && makes_text(paths) {
+            self.2.set(true);
         }
     }
 
@@ -197,6 +243,7 @@ impl Bodies {
         let all = self.all(terms.iter_mut());
         match special {
             Special::Recurse | Special::Limit | Special::Skip | Special::Range => One::No,
+            Special::First | Special::Nth | Special::IsEmpty | Special::Any | Special::All if self.1.get() => One::No,
             Special::Nth => terms.first().map_or(One::No, |count| count.one.clone()),
             Special::Path
             | Special::GetPath
