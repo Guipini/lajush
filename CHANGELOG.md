@@ -21,6 +21,8 @@ published version.
   list, as it already was for claude-code: by a rule in
   `~/.gemini/policies/lajush.toml`, and by `tools.disabled`. In Qwen Code each model
   request is 5 KB smaller for it (40,663 to 35,521 bytes).
+- `/dev/zero`, `/dev/random` and `/dev/urandom` work on Windows for the
+  commands that run inside lajush, such as `head -c 32 /dev/urandom | xxd -p`.
 - The built-in `jq` and `yq` run on lajush's own jq, written for it, in
   place of the jaq crates. It answers as jq 1.7.1 does, to the byte, with
   the same messages and exit statuses: every CI run replays 557 answers
@@ -482,6 +484,8 @@ published version.
 
 ### Changed
 
+- `xargs` no longer finds a shell function, as GNU's does not:
+  `export -f f`, then `xargs bash -c 'f "$@"' _`.
 - `lajush install` and `lajush uninstall` name the clients that are not
   installed here on one line, not one line each. A client you name that
   is not here is still an error with the folder looked for.
@@ -563,6 +567,23 @@ published version.
 
 ### Fixed
 
+- The built-in `xargs` answers as GNU findutils 4.11.0's does; every CI run
+  replays 238 answers recorded from it. `-P` runs commands at the same time,
+  where it was taken and ignored: eight times `sleep 0.2` with `-P8` takes
+  0.25 s, not 1.7 s. Input is read as commands need it, so
+  `yes | xargs -n1 echo | head -n 2` ends. `-s` and `-x` count as GNU's do,
+  a command that a signal ended stops `xargs` with status 125, and a long
+  list on Windows is split where the system needs it. New are `-o`,
+  `--process-slot-var`, `--show-limits` and `--exit`.
+- `xargs -p` ran every command without asking. There is no terminal to ask
+  at, so it fails now, as GNU's does without one, and runs nothing.
+- `kill` on Linux sent `KILL` where no signal was named, so a program had no
+  chance to clean up; it sends `TERM` now, as bash does. It takes several
+  processes, `--` and process groups, uses bash's messages, and `kill $$` runs
+  the shell's own `trap`, where it ended the shell. `pkill -0` on Windows
+  ended the processes it was asked about.
+- `find -ok` and `-okdir` on Linux gave `find`'s own input to the command,
+  which could read the answers to the next questions.
 - File modes, owners, links and times on Linux. `chmod` and `chown` answered
   0 there and changed nothing, so `chmod +x f && ./f` failed: they are the
   system's now. `tar`, `zip`, `unzip`, `patch`, `xz`, `bzip2` and most of

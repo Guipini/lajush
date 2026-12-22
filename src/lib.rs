@@ -45,8 +45,8 @@ pub mod job;
 pub mod job;
 pub mod jq;
 pub mod jsonc;
-#[cfg(windows)]
 pub mod kill;
+pub(crate) mod launch;
 pub mod layout;
 pub(crate) mod ldouble;
 pub mod ls;

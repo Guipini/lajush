@@ -1833,6 +1833,7 @@ dependencies = [
  "fancy-regex 0.20.2",
  "flate2",
  "foldhash",
+ "getrandom 0.4.4",
  "jiff",
  "libc",
  "libm",

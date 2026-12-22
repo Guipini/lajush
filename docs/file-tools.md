@@ -14,7 +14,8 @@ On **Linux** a built-in takes nothing away from the system:
 
 | Commands | Who answers on Linux |
 |---|---|
-| `chmod`, `chown`, `ps`, `kill`, `pgrep`, `pkill`, `killall` | The system's program (`kill` is the shell's own). lajush has these on Windows only. |
+| `chmod`, `chown`, `ps`, `pgrep`, `pkill`, `killall` | The system's program. lajush has these on Windows only. |
+| `kill` | The shell's own, as in bash. |
 | `tar`, `zip`, `unzip`, `patch`, `xz`, `unxz`, `xzcat`, `bzip2`, `bunzip2`, `bzcat`, `gzip`, `gunzip` | The program `PATH` names, when there is one: archives and patches depend on all it can do. Where there is none, as in a small container, lajush's own. |
 | `zcat`, `gzip -dc`, `gunzip -c`, `gzip -d` in a pipe | lajush, in-process. |
 | `cmp`, `column`, `diff`, `dos2unix`, `unix2dos`, `fd`, `file`, `grep`, `iconv`, `rg`, `stat`, `strings`, `tree`, `which`, `xargs`, `xxd` | lajush, in-process. A command line with an option it does not know goes to the system's program as it stands (`grep -P`, `diff --color`), before anything is read. Where there is none, it is refused with the command's own message and status. |
@@ -92,11 +93,13 @@ Not there: ed scripts, binary patches, `--merge`, `--posix`, `-D`, `-Y`, `-B`, `
 | `stat` | The report, `-t`, `-L`, `-c`, `--printf` and the `%` directives of GNU coreutils; not `-f` (the file system); `%C` prints `?`. |
 | `tree` | `-a`, `-d`, `-L N`, `-I`, `-P`, `-f`, `-F`, `-i`, `--dirsfirst`, `--noreport`, as tree 2. |
 | `which` | `-a`; a command lajush runs itself, with no program on `PATH`, prints `NAME: shell built-in command`. |
-| `xargs` | `-n`, `-L`, `-I`, `-0`, `-d`, `-a`, `-E`, `-r`, `-t`, `-s`, `-x`, as GNU findutils; commands run in a copy of the shell, so functions and built-ins work, one after the other whatever `-P` says. |
+| `xargs` | Every option of GNU findutils 4.11.0, with its messages, statuses and size limits; CI replays its recorded answers. `-P N` runs N commands at a time, and input is read as commands need it. As with GNU's, a shell function is not found: `export -f f`, then `xargs bash -c 'f "$@"' _`. `-p` and `-o` need a terminal, which lajush never takes from its caller: they fail as GNU's do without one, and run nothing. On Windows a command line stops at 32,000 characters, as the system's limit is 32,767. |
 | `xxd` | `-p`, `-i`, `-u`, `-c N`, `-g N`, `-l N`, `-s N`, `-r`, as vim's. |
-| `ps`, `kill`, `pgrep`, `pkill`, `killall` | Windows only: processes by id or name. Any signal but 0 ends the process, with status 128 plus its number. |
+| `kill` | As bash's: `TERM` unless another signal is named, several processes, groups (`-- -ID`), `-l` and its messages. A signal the shell sends itself (`kill $$`) runs the shell's `trap`; one from another program does not yet, and has its default effect. On Windows any signal but 0 ends the process, with status 128 plus its number. |
+| `ps`, `pgrep`, `pkill`, `killall` | Windows only: processes by id or name. Signals as for `kill` there. |
 
 ## Known gaps
 
+- A job in the background (`cmd &`) has no process of its own for the shell: `$!` is empty, `kill %1` says so, and `wait` takes a job (`wait %1`, which gives its status) but no process ID. To end a server, end it by its name or port, or let it write its ID: `sh -c 'echo $$ > pid; exec server' &`, then `kill $(cat pid)`.
 - `cp -f` onto a file its owner may not write, run by the administrator, gives the copy the mode a new file gets: uutils 0.12.0, the coreutils copy lajush carries, does so.
 - `grep` prints a line that is not UTF-8 as it is, as GNU does in the C locale; in a UTF-8 locale GNU says `binary file matches` for it. A NUL byte makes a file binary in both.

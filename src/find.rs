@@ -40,13 +40,11 @@ use std::future::Future;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{self, CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
-use brush_core::openfiles::OpenFile;
 use brush_core::{ExecutionResult, rawbytes};
 use regex_automata::meta;
 use regex_syntax::hir::{Hir, Look};
@@ -2222,7 +2220,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         matches!(line.first(), Some(b'y' | b'Y'))
     }
 
-    /// Runs a command as `execvp` would find it; returns its status.
+    /// Runs a command as `execvp` would find it; returns its status. @param words: its name and arguments.
+    /// @param dir: the folder it runs in, if not this one. @param null_stdin: whether it reads the null device, not `find`'s input.
     async fn run(&mut self, words: &[String], dir: Option<PathBuf>, null_stdin: bool) -> u8 {
         let _ = self.out.flush();
         if let Err((_, why)) = findable(self.ctx.shell, &words[0]) {
@@ -2230,8 +2229,8 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
             return 1;
         }
         let mut params = self.ctx.params.clone();
-        if null_stdin && let Ok(nul) = File::open("NUL") {
-            params.set_fd(0, OpenFile::File(Arc::new(nul)));
+        if null_stdin && let Ok(null) = brush_core::openfiles::null() {
+            params.set_fd(0, null);
         }
         let args: Vec<CommandArg> = words.iter().cloned().map(CommandArg::String).collect();
         let name = words[0].clone();

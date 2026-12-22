@@ -99,7 +99,7 @@ jobs:
           TZ: UTC
         run: |
           set -euo pipefail
-          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/bin:$PATH"
+          export PATH="$RUNNER_TEMP/gnu/$COREUTILS/src:$RUNNER_TEMP/gnu/$GNU_SED/sed:$RUNNER_TEMP/gnu/$FINDUTILS/find:$RUNNER_TEMP/gnu/$FINDUTILS/xargs:$RUNNER_TEMP/gnu/$GNU_GREP/src:$RUNNER_TEMP/gnu/$GNU_PATCH/src:$RUNNER_TEMP/gnu/bin:$PATH"
           out="$RUNNER_TEMP/goldens"
           mkdir -p "$out"
           for probes in tests/oracle/*.probes; do
@@ -118,7 +118,7 @@ jobs:
               case "$cmd" in ''|'#'*) continue ;; esac
               set +e
               # Only PATH, the locale and the zone reach a probe.
-              (cd "$work" && timeout 20 env -i PATH="$PATH" LC_ALL="$LC_ALL" TZ="$TZ" bash -c "$cmd" \
+              (cd "$work" && timeout 20 env -i --default-signal=PIPE PATH="$PATH" LC_ALL="$LC_ALL" TZ="$TZ" bash -c "$cmd" \
                 < /dev/null > "$RUNNER_TEMP/o" 2> "$RUNNER_TEMP/e")
               status=$?
               set -e

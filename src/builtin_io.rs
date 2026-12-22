@@ -6,6 +6,8 @@ use brush_core::extensions::ShellExtensions;
 use brush_core::openfiles::OpenFile;
 use std::fs::File;
 use std::io;
+#[cfg(windows)]
+use std::io::{Read, Write};
 
 /// Bytes read and written at a time.
 pub(crate) const CHUNK: usize = 64 * 1024;
@@ -178,16 +180,15 @@ pub(crate) fn regular_file(file: Option<OpenFile>) -> Option<File> {
     file.metadata().ok()?.is_file().then_some(file)
 }
 
-/// The open file a device name stands for, as bash on Linux reads these
-/// names: `/dev/null` is the null device, and `/dev/stdin`, `/dev/stdout`,
-/// `/dev/stderr` and `/dev/fd/N` are the shell's descriptor 0, 1, 2 or N
-/// (`/dev/fd/N` is the name `<(…)` and `>(…)` pass). Windows has no such
-/// files, so a built-in asks here before it opens a file operand. `None` for
-/// any other name, and for a descriptor the shell does not have open, which
-/// then fails as a missing file, as on Linux.
+/// The open file a device name stands for on Linux, for Windows has no such files: `None` for any other name, and for a descriptor
+/// the shell does not have open, which then fails as a missing file. @param context: the running command. @param name: a file operand.
 pub(crate) fn device<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, name: &str) -> Option<OpenFile> {
     let fd: ShellFd = match name {
         "/dev/null" => return brush_core::sys::fs::open_null_file().ok().map(OpenFile::from),
+        #[cfg(windows)]
+        "/dev/zero" => return Some(OpenFile::Stream(Box::new(Endless::Zeros))),
+        #[cfg(windows)]
+        "/dev/random" | "/dev/urandom" => return Some(OpenFile::Stream(Box::new(Endless::Random))),
         "/dev/stdin" => 0,
         "/dev/stdout" => 1,
         "/dev/stderr" => 2,
@@ -200,6 +201,45 @@ pub(crate) fn device<SE: ShellExtensions>(context: &ExecutionContext<'_, SE>, na
         }
     };
     context.try_fd(fd)
+}
+
+/// The devices of Linux that give bytes without end, and take any.
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+enum Endless {
+    Zeros,
+    Random,
+}
+
+#[cfg(windows)]
+impl Read for Endless {
+    /// @param buf: filled whole.
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Zeros => buf.fill(0),
+            Self::Random => getrandom::fill(buf).map_err(io::Error::from)?,
+        }
+        Ok(buf.len())
+    }
+}
+
+#[cfg(windows)]
+impl Write for Endless {
+    /// @param buf: thrown away.
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl brush_core::openfiles::Stream for Endless {
+    fn clone_box(&self) -> Box<dyn brush_core::openfiles::Stream> {
+        Box::new(*self)
+    }
 }
 
 #[cfg(windows)]
