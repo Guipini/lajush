@@ -23,7 +23,7 @@ published version.
   request is 5 KB smaller for it (40,663 to 35,521 bytes).
 - The built-in `jq` and `yq` run on lajush's own jq, written for it, in
   place of the jaq crates. It answers as jq 1.7.1 does, to the byte, with
-  the same messages and exit statuses: every CI run replays 538 answers
+  the same messages and exit statuses: every CI run replays 557 answers
   recorded from the official build of 1.7.1, and where jq 1.8 mended
   1.7.1, lajush follows 1.8.1. `docs/commands.md` names those places and
   the known gaps. New with it:

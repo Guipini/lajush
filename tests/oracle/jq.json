@@ -3,7 +3,7 @@
     "version": "jq-1.7.1",
     "path": "/home/runner/work/_temp/gnu/bin/jq",
     "locale": "C.UTF-8",
-    "commit": "617f260fa1277c34e837f0551133c87c2220066e"
+    "commit": "34084c525fc84e72ecc28b4d4812f65ec247f7de"
   },
   "cases": [
     {
@@ -3231,6 +3231,120 @@
     {
       "cmd": "printf '' | jq .",
       "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for i in '{}' '{\"x\":null}' '{\"x\":{\"y\":null}}' '{\"x\":{\"y\":{\"z\":1}}}' null; do for f in 'del(.x.y)' 'del(.x)' 'del(.x,.y)' 'del(.x.y.z)' 'del(.[]?)' 'del(.[]?.x)' '.x|=.' '.x|=.y' '.x=.x' '.x+=1' '.+{}' '{}+.' '.*{}' '.+null' 'del(empty)' 'delpaths([])' 'del(.x?|select(false))'; do echo \"$i\" | jq -c \"[path($f)]\"; done; done",
+      "stdout": "[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n",
+      "stderr": "jq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":null},[]]\njq: error (at <stdin>:1): Invalid path expression near attempt to access element \"y\" of null\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":null}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":1},[]]\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":null},[]]\njq: error (at <stdin>:1): Invalid path expression near attempt to access element \"y\" of null\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":null}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":1},[]]\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":null}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{}}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":null}}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":null}}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":{\"y\":null}},[]]\njq: error (at <stdin>:1): Invalid path expression near attempt to access element \"y\" of {\"y\":null}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":null}}\njq: error (at <stdin>:1): object ({\"y\":null}) and number (1) cannot be added\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":null}}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{}}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":{}}}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":{\"z\":1}}}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":{\"y\":{\"z\":1}}},[]]\njq: error (at <stdin>:1): Invalid path expression near attempt to access element \"y\" of {\"y\":{\"z\":1}}\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":{\"z\":1}}}\njq: error (at <stdin>:1): object ({\"y\":{\"z\":1}}) and number (1) cannot be added\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":{\"y\":{\"z\":1}}}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":null},[]]\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":null},[]]\njq: error (at <stdin>:1): Invalid path expression with result {\"x\":null}\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [{\"x\":1},[]]\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): Invalid path expression with result {}\njq: error (at <stdin>:1): null (null) and object ({}) cannot be multiplied\n",
+      "status": 0
+    },
+    {
+      "cmd": "for i in '[]' '[null]' '[[]]' '[[1,2],3]'; do for f in 'del(.[0].y)' 'del(.[0][0])' 'del(.[5])' 'del(.[0:0])' 'del(.[0]?[0:1])' '.-[]' '.-[7]' '.+[]' '[]+.' 'del(.[]?|if . then empty else . end)' '.[0]=.[0]' 'map(.)'; do echo \"$i\" | jq -c \"[path($f)]\"; done; done",
+      "stdout": "[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n",
+      "stderr": "jq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result []\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Invalid path expression with result [null]\njq: error (at <stdin>:1): Cannot index array with string \"y\"\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Invalid path expression with result [[]]\njq: error (at <stdin>:1): Cannot index array with string \"y\"\njq: error (at <stdin>:1): Invalid path expression with result [[2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\njq: error (at <stdin>:1): Invalid path expression with result [[1,2],3]\n",
+      "status": 5
+    },
+    {
+      "cmd": "for i in '\"s\"' '\"\"' '\"a text that is longer than what stands in place\"'; do for f in '\"s\"' '\"\\(.)\"' '.+\"\"' '\"\"+.' 'tostring' '@text' '@uri' 'ltrimstr(\"q\")' 'rtrimstr(\"q\")' 'tojson|fromjson' 'explode|implode' '[.]|.[0]' '. as $x|$x' 'if .==\"s\" then \"s\" else . end' '.*1' '\"s\"//.' 'first(\"s\",.)'; do echo \"$i\" | jq -c \"[path($f)]\"; done; done",
+      "stdout": "[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n[[]]\n",
+      "stderr": "jq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [\"s\"]\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [\"\"]\njq: error (at <stdin>:1): Invalid path expression with result \"\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression with result \"a%20text%20that%20is%20lo...\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression near attempt to access element 0 of [\"a text that is longer th...\njq: error (at <stdin>:1): Invalid path expression with result \"a text that is longer tha...\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\njq: error (at <stdin>:1): Invalid path expression with result \"s\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":\"v1\",\"b\":\"x\"}' | jq -c '(.a|ltrimstr(\"v\")) |= .+\"!\"'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Invalid path expression with result \"1\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{\"a\":\"v1\",\"b\":\"x\"}' | jq -c '(.b|ltrimstr(\"v\")) |= .+\"!\"'",
+      "stdout": "{\"a\":\"v1\",\"b\":\"x!\"}\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo '{\"a\":\"s\"}' | jq -c '(.a|tojson|fromjson) |= 1'",
+      "stdout": "",
+      "stderr": "jq: error (at <stdin>:1): Invalid path expression with result \"s\"\n",
+      "status": 5
+    },
+    {
+      "cmd": "echo '{}' | jq -c 'del(del(.x.y))'",
+      "stdout": "null\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "for i in '\"x\"' '[1]' '[[1]]' '[false]'; do for f in 'first(. as $a ?// [$a] | 1)' '[limit(1; . as $a ?// [$a] | 1)]' 'first(. as [$a] ?// $a | $a)' 'first(.[]? as [$a] ?// $a | $a)' 'isempty(. as [$a] ?// $a | $a)' 'any(. as [$a] ?// $a | $a; .)' 'all(. as [$a] ?// $a | $a; .==1)' '[limit(2; . as [$a] ?// $a | $a)]' 'nth(0; . as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | $a)' '. |= (. as [$a] ?// $a | empty)' '[limit(1; first(. as [$a] ?// $a | $a))]' 'first(. as [$a] ?// $a | $a)|error' 'isempty(. as [$a] ?// [[[$b]]] | $a // empty)|error'; do echo \"$i\" | jq -c \"$f\"; done; done",
+      "stdout": "1\n\"x\"\nfalse\ntrue\nfalse\n[\"x\"]\n\"x\"\n\"x\"\nnull\n[\"x\"]\n1\n1\n[1,1]\n1\n[1]\n1\nfalse\nfalse\ntrue\ntrue\ntrue\n[1]\n1\n[1]\nnull\n[1,[1]]\n1\n1\n[1,1]\n[1]\n[[1]]\n1\n[1]\nfalse\nfalse\ntrue\ntrue\nfalse\nfalse\n[[1]]\n[1]\n[[1]]\nnull\n[[1],[[1]]]\n1\n1\n[1,1]\nfalse\n[false]\nfalse\nfalse\nfalse\nfalse\nfalse\nfalse\n[false]\nfalse\n[false]\nnull\n[false,[false]]\n",
+      "stderr": "jq: error (at <stdin>:1): Cannot index string with number\njq: error (at <stdin>:1): Cannot index string with number\njq: error (at <stdin>:1): x\njq: error (at <stdin>:1): Cannot index string with number\njq: error (at <stdin>:1): Paths must be specified as an array\njq: error (at <stdin>:1) (not a string): [1]\njq: error (at <stdin>:1): Cannot index number with number\njq: error (at <stdin>:1): Paths must be specified as an array\njq: error (at <stdin>:1) (not a string): [[1]]\njq: error (at <stdin>:1): Cannot index number with number\njq: error (at <stdin>:1): Paths must be specified as an array\njq: error (at <stdin>:1) (not a string): [false]\njq: error (at <stdin>:1) (not a string): true\n",
+      "status": 5
+    },
+    {
+      "cmd": "for f in 'reduce .[] as $x (0,1; .+$x)' 'reduce (.[]?,7) as $x (0,1; .+$x)' 'reduce . as $x (0,1,2; [.,$x])' 'reduce any(.[0]?) as $x (.,.[]; .)'; do echo '[1,2]' | jq -c \"$f\"; done",
+      "stdout": "3\n10\n8\n[0,[1,2]]\n[1,null]\n[2,null]\n[1,2]\n",
+      "stderr": "jq: error (at <stdin>:1): Cannot iterate over null (null)\njq: error (at <stdin>:1): Cannot iterate over null (null)\n",
+      "status": 5
+    },
+    {
+      "cmd": "jq -nc '(\"25 m² ok\"|[scan(\"\\\\w+\")], [match(\"\\\\b\";\"g\").offset]), (\"²³¹¼½¾ª\"|[scan(\"\\\\w\")], [scan(\"[\\\\w]\")], [scan(\"\\\\p{Word}\")]), (\"a\\u200cb\"|[scan(\"\\\\w+\")], [scan(\"[^\\\\w]\")], [match(\"\\\\b\";\"g\").offset])'",
+      "stdout": "[\"25\",\"m²\",\"ok\"]\n[0,2,3,5,6,8]\n[\"²\",\"³\",\"¹\",\"¼\",\"½\",\"¾\",\"ª\"]\n[\"ª\"]\n[\"²\",\"³\",\"¹\",\"¼\",\"½\",\"¾\",\"ª\"]\n[\"a\",\"b\"]\n[\"‌\"]\n[0,1,2,3]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"café\"|gsub(\"\\\\W*\";\"-\"), [match(\"\\\\b\";\"g\").offset], [match(\".??\";\"g\").offset]), (\"日本\"|gsub(\"\";\"-\"), [match(\"\\\\W?\";\"g\")|[.offset,.length,.string]]), (\"été\"|[splits(\"\\\\s*\")])'",
+      "stdout": "\"-c-a-f---\"\n[0,4]\n[0,1,2,3,4,4]\n\"-日---本---\"\n[[0,0,\"\"],[0,1,\"�\"],[0,1,\"�\"],[1,0,\"\"],[0,2,\"�\"],[0,2,\"�\"],[2,0,\"\"]]\n[\"\",\"é\",\"\",\"t\",\"é\",\"\",\"\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"bcb\" | [match(\"(?=b(c))\";\"g\")|.captures[0]|[.offset,.length,.string]], [match(\"(?=(?<n>b)c)\";\"g\").captures[0].name], [match(\"(b)(?=c)\";\"g\").captures[0].offset]'",
+      "stdout": "[[0,0,\"\"]]\n[\"n\"]\n[0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"aab abb\"|[match(\"a+|b+\";\"gl\").string], [match(\"(?:^|[^a])\";\"gl\")|[.offset,.string]], [match(\"a+?b\";\"gl\").string])'",
+      "stdout": "[\"aa\",\"bb\"]\n[[2,\"b\"],[3,\" \"],[5,\"b\"],[6,\"b\"]]\n[\"aab\",\"ab\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '(\"x\\u0301y 🇲🇾🇲🇾 👨\\u200d👩\\r\\n\"|[scan(\"\\\\X\")|length], [match(\"\\\\y\";\"g\").offset]), (\"a\\nb\"|[scan(\"\\\\O\")|length], [scan(\"\\\\N\")]), (\"vabc\"|[scan(\"\\\\v\")], [scan(\"\\\\o{141}\\\\x{62 63}\")], [scan(\"[\\\\x{61-62}\\\\v]\")])'",
+      "stdout": "[2,1,1,2,2,1,3,2]\n[0,2,3,4,5,5,5,6,7,7,7,8,9,10,10,10,12,14]\n[1,1,1]\n[\"a\",\"b\"]\n[\"v\"]\n[\"abc\"]\n[\"v\",\"a\",\"b\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"aab\" | [match(\"(?<=a+)b\",\"(?<=(?:aa)*)b\",\"(?<=a?)b\",\"(?<=(?i)a+)b\",\"(?<=(a)\\\\1)b\",\"(?<!(?<!a)a)b\").offset]'",
+      "stdout": "[2,2,2,2,2,2]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"aab\" | [(\"(?<=a|aa)b\",\"(?<=(a|aa))b\",\"(?<!(a))b\",\"(?<=(?=a)a)b\",\"(?<=$)b\",\"(?<=(?>a+))b\",\"(?<=\\\\R)b\") as $p | try test($p) catch .]'",
+      "stdout": "[\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\",\"Regex failure: invalid pattern in look-behind\"]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"aab\" | [(\"(?:^)*\",\"(?=a)+\",\"\\\\K*\",\"(?i)*\",\"(?:a|$)?\",\"\\\\g<1>\",\"(a\\\\g<1>)\",\"\\\\x{61\",\"\\\\x{61,62}\",\"\\\\o{9}\",\"(?(<n>)a)(?<n>b)\") as $p | try test($p) catch .], [match(\"(?i:^)?a\",\"(?>^)*a\").offset]'",
+      "stdout": "[\"Regex failure: target of repeat operator is invalid\",\"Regex failure: target of repeat operator is invalid\",\"Regex failure: target of repeat operator is invalid\",\"Regex failure: target of repeat operator is not specified\",\"Regex failure: target of repeat operator is invalid\",\"Regex failure: undefined group <1> reference\",\"Regex failure: never ending recursion\",\"Regex failure: invalid code point value\",\"Regex failure: invalid code point value\",\"Regex failure: too long wide-char value\",\"Regex failure: undefined name <n> reference\"]\n[0,0]\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"aab\" | try test(\"(?<=[\\\\w-])b\";\"i\") catch ., test(\"(?<=\\\\w)b\";\"i\"), test(\"(?<=[a-z])b\";\"i\"), test(\"(?<=[^a])b\";\"i\")'",
+      "stdout": "\"Regex failure: invalid pattern in look-behind\"\ntrue\ntrue\nfalse\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "jq -nc '\"aab ab\" | [(\"(a\\\\g<1>){0}b\",\"(?:(?<n>a\\\\g<n>)){0}b\",\"(a\\\\g<1>){0}\\\\g<1>\",\"(a\\\\g<1>?){0}\\\\g<1>b\",\"((a\\\\g<1>)(b)){0}\\\\g<3>\",\"(a\\\\g<2>){0}(b\\\\g<1>)\",\"(?:(a)(b)){0}(b)\\\\3?\") as $p | try [match($p;\"g\")|[.offset,.length,(.captures|length)]] catch .]'",
+      "stdout": "[[[2,1,1],[5,1,1]],[[2,1,1],[5,1,1]],\"Regex failure: never ending recursion\",[[0,3,1],[4,2,1]],[[2,1,3],[5,1,3]],\"Regex failure: never ending recursion\",[[2,1,3],[5,1,3]]]\n",
       "stderr": "",
       "status": 0
     }
