@@ -580,6 +580,16 @@ published version.
   again to update the entry.
 - `lajush uninstall` deletes a folder inside a client's own folder that
   it leaves empty, such as `~/.claude/rules` or `~/.grok/hooks`.
+- A forced single-process `lajush run` on Linux
+  (`LAJUSH_FORCE_SINGLE_PROCESS=1`, a test path) could hang at its
+  very end: it parks its other threads before it exits, and one
+  parked inside the allocator left the exiting thread waiting for the
+  allocator's lock for ever. Everything after the parking now needs no
+  lock and no memory. The programs a command left running are found
+  below the process itself, detached ones too, and stopped parent
+  first. It no longer leaves an empty `lajush-c2-*` cgroup behind for
+  every run, and a short command ends sooner.
+
 - A `trap ... EXIT` handler now runs when the command ends, in
   `lajush run`, the MCP `run` and `run_batch` tools, a script given to
   the bash mode on standard input, and a command started by awk or sed.
