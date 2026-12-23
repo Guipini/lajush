@@ -180,10 +180,14 @@ pub async fn run_one(
     readers.read(Job { pipe: err_r, id, stdout: false, tell, line: lines[1].clone() });
 
     let command = crate::winpath::normalize(command);
+    #[cfg(windows)]
+    crate::places::recall(&mut shell, &command);
     let (exit, note) = match shell.run_dash_c_command(command.as_ref()).await {
         Ok(result) => (u8::from(result.exit_code), None),
         Err(e) => (2, Some(format!("lajush: {e}\n"))),
     };
+    #[cfg(windows)]
+    crate::places::learn(&shell, &command);
     // Drop this command's ends of the pipes so the readers can see them close.
     drop(shell);
 
