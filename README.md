@@ -4,6 +4,13 @@
   <img alt="lajush" src="site/assets/logo/lockup-light.svg" width="215" height="64">
 </picture>
 
+<p>
+  <a href="https://github.com/UntaDotMy/lajush/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/UntaDotMy/lajush?label=release"></a>
+  <a href="https://github.com/UntaDotMy/lajush/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/UntaDotMy/lajush/actions/workflows/ci.yml/badge.svg?branch=dev"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/UntaDotMy/lajush"></a>
+  <a href="CONTRIBUTORS.md"><img alt="3 contributors" src="https://img.shields.io/badge/contributors-3-blue"></a>
+</p>
+
 > **Work in progress (v0.0.10).** v0.0.10 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below, the [v0.0.10 release notes](release-notes/v0.0.10.md) and the [changelog](CHANGELOG.md). Interfaces, output and numbers below may change.
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
@@ -200,7 +207,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, 
 
 ### Contributors
 
-[UntaDotMy](https://github.com/UntaDotMy), [Qwertyysl](https://github.com/Qwertyysl) and [Guipini](https://github.com/Guipini). [CONTRIBUTORS.md](CONTRIBUTORS.md) says what each did. An issue that proves right counts as much as a merged pull request.
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/UntaDotMy"><img src="https://avatars.githubusercontent.com/u/42847931?s=192" width="96" height="96" alt=""><br><b>UntaDotMy</b></a><br><sub>Owner and maintainer</sub></td>
+    <td align="center"><a href="https://github.com/Qwertyysl"><img src="https://avatars.githubusercontent.com/u/60127160?s=192" width="96" height="96" alt=""><br><b>Qwertyysl</b></a><br><sub>Pull requests</sub></td>
+    <td align="center"><a href="https://github.com/Guipini"><img src="https://avatars.githubusercontent.com/u/33492640?s=192" width="96" height="96" alt=""><br><b>Guipini</b></a><br><sub>Windows fixes and reports</sub></td>
+  </tr>
+</table>
+
+[CONTRIBUTORS.md](CONTRIBUTORS.md) says what each did. An issue that proves right counts as much as a merged pull request.
 
 ## License
 

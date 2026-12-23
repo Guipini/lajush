@@ -9,7 +9,8 @@ published version.
 ### Added
 
 - `CONTRIBUTORS.md`, linked from the README, lists everyone whose pull
-  request was merged or whose issue proved right.
+  request was merged or whose issue proved right. The README shows their
+  pictures and their number in a badge.
 - `lajush install` sets up eleven more clients, 22 in all: Gemini CLI
   (`gemini`), Qwen Code (`qwen`), GitHub Copilot CLI (`copilot-cli`),
   Droid (`droid`), Kiro (`kiro`), Qoder (`qoder`), Kilo Code (`kilo`),
