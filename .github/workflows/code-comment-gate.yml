@@ -28,6 +28,8 @@ jobs:
           persist-credentials: false
       - name: Checker unit tests
         run: python3 tests/test_check_code_comments.py
+      - name: The README shows the people of CONTRIBUTORS.md
+        run: python3 tests/test_contributors.py
       - name: Check code comments, @param and documentation
         shell: bash
         env:

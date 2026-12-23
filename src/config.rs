@@ -149,20 +149,16 @@ pub const MIN_FRAME_LIMIT: u32 = 64 * 1024;
 /// Most accepted commands at once.
 pub const MAX_CALLS: usize = 1024;
 
-/// Most blocking-pool threads a shell runtime may grow to. Shell tasks
-/// run there (see [`crate::spawner`]), so this bounds the threads a
-/// command can make the worker start.
-pub const MAX_BLOCKING_THREADS: usize = 64;
+/// Most blocking-pool threads a shell runtime may grow to: the shell tasks, which run there (see [`crate::spawner`]), and the headroom.
+/// A thread is started when a task needs one and ends once it has been idle for a while.
+pub const MAX_BLOCKING_THREADS: usize = MAX_SHELL_TASKS + BLOCKING_HEADROOM;
 
-/// Blocking-pool threads kept free of shell tasks for other blocking
-/// work (process-substitution draining, file I/O): the shell admission
-/// cap sits this far below [`MAX_BLOCKING_THREADS`]. The pool itself is
-/// not partitioned, so this is headroom, not a reservation.
+/// Blocking-pool threads kept free of shell tasks for other blocking work (process-substitution draining, file I/O).
+/// The pool itself is not partitioned, so this is headroom, not a reservation.
 pub const BLOCKING_HEADROOM: usize = 16;
 
-/// Most shell tasks admitted at once, and the largest accepted
-/// `LAJUSH_MAX_SHELL_TASKS`.
-pub const MAX_SHELL_TASKS: usize = MAX_BLOCKING_THREADS - BLOCKING_HEADROOM;
+/// Most shell tasks admitted at once, and the largest accepted `LAJUSH_MAX_SHELL_TASKS`: far more than scripts start, and few enough that one that starts them without end is stopped, as a system's limit of processes stops it.
+pub const MAX_SHELL_TASKS: usize = 1024;
 
 /// Shell tasks admitted at once when `LAJUSH_MAX_SHELL_TASKS` is unset.
 pub const DEFAULT_SHELL_TASKS: usize = MAX_SHELL_TASKS;
@@ -438,8 +434,8 @@ mod tests {
         };
         assert_eq!(with_cap(&[]), Ok(DEFAULT_SHELL_TASKS));
         assert_eq!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", "1")]), Ok(1));
-        assert_eq!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", "48")]), Ok(48));
-        for bad in ["0", "49", "lots", ""] {
+        assert_eq!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", "1024")]), Ok(1024));
+        for bad in ["0", "1025", "lots", ""] {
             assert!(with_cap(&[("LAJUSH_MAX_SHELL_TASKS", bad)]).is_err(), "{bad}");
         }
         assert_eq!(MAX_SHELL_TASKS + BLOCKING_HEADROOM, MAX_BLOCKING_THREADS);
@@ -471,7 +467,7 @@ mod tests {
             ("LAJUSH_DRAIN_MS", "60000"),
             ("LAJUSH_READY_MS", "600000"),
             ("LAJUSH_MAX_CALLS", "1024"),
-            ("LAJUSH_MAX_SHELL_TASKS", "48"),
+            ("LAJUSH_MAX_SHELL_TASKS", "1024"),
         ])
         .unwrap();
         assert_eq!((c.timeout.get(), c.drain, c.ready, c.max_calls), (MAX_TIMEOUT, MAX_DRAIN, MAX_READY, MAX_CALLS));
@@ -526,7 +522,7 @@ mod tests {
             ("LAJUSH_PIPE", PIPE_PREFIX),
             ("LAJUSH_CORE_IDLE_MS", "0"),
             ("LAJUSH_MAX_SHELL_TASKS", "0"),
-            ("LAJUSH_MAX_SHELL_TASKS", "49"),
+            ("LAJUSH_MAX_SHELL_TASKS", "1025"),
             ("LAJUSH_MAX_SHELL_TASKS", "many"),
             ("LAJUSH_MAX_SHELL_TASKS", ""),
         ] {

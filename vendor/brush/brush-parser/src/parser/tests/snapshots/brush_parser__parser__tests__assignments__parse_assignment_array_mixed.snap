@@ -1,0 +1,59 @@
+---
+source: brush-parser/src/parser/tests/assignments.rs
+expression: "ParseResult { input, result: &result }"
+---
+ParseResult(
+  input: "arr=(a [5]=b c)",
+  result: Program(
+    complete_commands: [
+      CompoundList([
+        CompoundListItem(AndOrList(
+          first: Pipeline(
+            seq: [
+              Simple(SimpleCommand(
+                prefix: Some(CommandPrefix([
+                  AssignmentWord(Assignment(
+                    name: VariableName("arr"),
+                    value: Array([
+                      ArrayElement(
+                        key: None,
+                        append: false,
+                        value: Word(
+                          value: "a",
+                          loc: "[location]",
+                        ),
+                      ),
+                      ArrayElement(
+                        key: Some(Word(
+                          value: "5",
+                          loc: "[location]",
+                        )),
+                        append: false,
+                        value: Word(
+                          value: "b",
+                          loc: "[location]",
+                        ),
+                      ),
+                      ArrayElement(
+                        key: None,
+                        append: false,
+                        value: Word(
+                          value: "c",
+                          loc: "[location]",
+                        ),
+                      ),
+                    ]),
+                    loc: "[location]",
+                  ), Word(
+                    value: "arr=(a [5]=b c)",
+                    loc: "[location]",
+                  )),
+                ])),
+              )),
+            ],
+          ),
+        ), Sequence),
+      ]),
+    ],
+  ),
+)

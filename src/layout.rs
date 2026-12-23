@@ -606,23 +606,14 @@ fn probe_lock() -> std::sync::MutexGuard<'static, ()> {
     PROBE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Spawns `probe --version`, retrying when the exec fails with "Text
-/// file busy": the kernel refuses the exec while any process holds the
-/// file open for writing, and in the probe the only writers are this
-/// process's own probe copies (and a forked child that inherited their
-/// handle), which close within milliseconds — so a busy file is a
-/// property of the moment, not of the candidate, and the spawn is
-/// retried a few times before the candidate is refused. A file that
-/// stays busy (a writer that does not go away) still fails, after a
-/// bounded wait, and the error says how many attempts were made. Any
-/// other spawn error fails at once: only a busy file is transient in
-/// this sense.
+/// Starts `probe --version`, again and again for a moment while the system says "Text file busy": it does so while any process holds the file open for writing, and here that is only this process's own copy of it, or a forked child that inherited the handle, which close within milliseconds.
+/// A file that stays busy fails after a bounded wait, any other error at once. @param command: the probe with its arguments. @param probe: the program, for the message.
 fn spawn_version_probe(command: &mut Command, probe: &Path) -> Result<std::process::Child, String> {
     const ATTEMPTS: u32 = 5;
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match command.spawn() {
+        match crate::orphans::spawn(command) {
             Ok(child) => return Ok(child),
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(10));

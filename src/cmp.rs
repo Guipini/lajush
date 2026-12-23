@@ -357,7 +357,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
     match files(io, &o).and_then(|is_same| Ok(io.out.flush().map(|()| is_same)?)) {
         Ok(is_same) => return u8::from(!is_same),
         Err(Fault::Write(e)) if broken_pipe(&e) => return BROKEN_PIPE_STATUS,
-        Err(Fault::Write(e)) => io.complain_io("cmp", "standard output", &e),
+        Err(Fault::Write(e)) => io.complain_out("cmp", &e),
         Err(Fault::Read(_, e)) if o.mode == Mode::Silent && e.kind() == io::ErrorKind::NotFound => {}
         Err(Fault::Read(at, e)) => {
             let message = format!("{}: {}", quotef(&rawbytes::encode(&o.names[at])), os_error_text(&e));

@@ -4,6 +4,13 @@
   <img alt="lajush" src="site/assets/logo/lockup-light.svg" width="215" height="64">
 </picture>
 
+<p>
+  <a href="https://github.com/UntaDotMy/lajush/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/UntaDotMy/lajush?label=release"></a>
+  <a href="https://github.com/UntaDotMy/lajush/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/UntaDotMy/lajush/actions/workflows/ci.yml/badge.svg?branch=dev"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/UntaDotMy/lajush"></a>
+  <a href="CONTRIBUTORS.md"><img alt="3 contributors" src="https://img.shields.io/badge/contributors-3-blue"></a>
+</p>
+
 > **Work in progress (v0.0.10).** v0.0.10 is the current build of the `release` lane ([releases](https://github.com/UntaDotMy/lajush/releases)); see [Known limitations](#known-limitations) below, the [v0.0.10 release notes](release-notes/v0.0.10.md) and the [changelog](CHANGELOG.md). Interfaces, output and numbers below may change.
 
 ![lajush run and run_batch in a terminal](docs/demo.svg)
@@ -157,9 +164,9 @@ the `dev` branch:
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
-later jobs (D-2, #24, fixed in v0.0.10). Up to 48
+later jobs (D-2, #24, fixed in v0.0.10). Up to 1024
 concurrent shell tasks are admitted per shell engine by default; set
-`LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
+`LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 1024 to lower this limit.
 Tasks past the limit are rejected rather than queued for admission, and
 nested commands and pipeline stages also consume capacity, so lowering
 the limit may make complex commands fail under concurrency. The limit
@@ -192,11 +199,23 @@ Start with the [documentation index](docs/index.md). It links the
 [security model](docs/security.md), [troubleshooting](docs/troubleshooting.md),
 [agent clients](docs/clients.md), [built-in commands](docs/commands.md),
 [releases and updates](docs/releases.md), [benchmark](docs/benchmark.md) and
-[contribution process](CONTRIBUTING.md).
+[contribution process](CONTRIBUTING.md) and [contributors](CONTRIBUTORS.md).
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+
+### Contributors
+
+<table>
+  <tr>
+    <td align="center"><a href="https://github.com/UntaDotMy"><img src="https://avatars.githubusercontent.com/u/42847931?s=192" width="96" height="96" alt=""><br><b>UntaDotMy</b></a><br><sub>Owner and maintainer</sub></td>
+    <td align="center"><a href="https://github.com/Qwertyysl"><img src="https://avatars.githubusercontent.com/u/60127160?s=192" width="96" height="96" alt=""><br><b>Qwertyysl</b></a><br><sub>Pull requests</sub></td>
+    <td align="center"><a href="https://github.com/Guipini"><img src="https://avatars.githubusercontent.com/u/33492640?s=192" width="96" height="96" alt=""><br><b>Guipini</b></a><br><sub>Windows fixes and reports</sub></td>
+  </tr>
+</table>
+
+[CONTRIBUTORS.md](CONTRIBUTORS.md) says what each did. An issue that proves right counts as much as a merged pull request.
 
 ## License
 

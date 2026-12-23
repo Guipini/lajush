@@ -77,26 +77,14 @@ pub fn mark(stage: &str) {
     }
 }
 
-/// Writes `bytes` to standard error in one call, bypassing the standard
-/// library's stderr lock. Best-effort only: a partial write or `EINTR`
-/// drops the rest without a retry, and the `PIPE_BUF` guarantee does not
-/// cover a file or a terminal. This is diagnostics, never output a
-/// caller may rely on.
-///
-/// Bypassing the lock is load-bearing in a single-process `lajush run`
-/// (#26 C2): the waiting thread holds the stderr lock for the whole run,
-/// so a mark from the execution thread through `eprint!` waited on it
-/// until the ready deadline and the run failed with 125 — in the worker
-/// the same mark was in another process, with a lock of its own.
-// The count cast is to the platform's `size_t`, so it is only redundant
-// where that is `usize` itself.
-#[cfg_attr(unix, allow(clippy::unnecessary_cast))]
+/// Writes to standard error in one call, as diagnostics only: a partial write or `EINTR` drops the rest without a retry, and the `PIPE_BUF` guarantee does not cover a file or a terminal. @param bytes: what to write.
+/// It passes by the standard library's lock, which matters in a single-process `lajush run` (#26 C2): the waiting thread holds that lock for the whole run, so a mark written through `eprint!` waited until the ready deadline and the run failed with 125.
 pub fn write_direct(bytes: &[u8]) {
     #[cfg(unix)]
     // SAFETY: plain arguments; the write is one call, and a failure
     // here is diagnostic only.
     unsafe {
-        libc::write(2, bytes.as_ptr().cast(), bytes.len() as _);
+        libc::write(2, bytes.as_ptr().cast(), bytes.len());
     }
     #[cfg(windows)]
     crate::job::write_stderr_direct(bytes);

@@ -96,11 +96,23 @@ fn a_cancelled_call_stops_promptly_and_the_next_call_works() {
     assert_eq!(s.run("echo next", None, None, None).stdout, "next\n");
 }
 
+/// A command that ends the process its shell runs in, from outside the shell.
+const END_SHELL: &str = if cfg!(windows) { "taskkill /F /PID $$ >/dev/null" } else { "/bin/sh -c 'kill -9 $PPID'" };
+
+/// `kill -9 $$` ends the command as it ends a bash of its own, and neither the worker nor the next call.
+#[test]
+fn a_shell_that_ends_itself_leaves_its_worker() {
+    let mut s = session(&[]);
+    let o = s.run("echo before; kill -9 $$; echo after", None, None, None);
+    assert_eq!((o.stdout.as_str(), o.stderr.as_str(), &o.status), ("before\n", "", &Status::Done { exit: 137 }));
+    assert_eq!(s.run("echo next", None, None, None).stdout, "next\n");
+}
+
 #[test]
 fn a_dead_worker_is_reported_promptly() {
     let mut s = session(&[]);
     let start = Instant::now();
-    let o = s.run(if cfg!(windows) { "taskkill /F /PID $$ >/dev/null" } else { "kill -9 $$" }, None, None, None);
+    let o = s.run(END_SHELL, None, None, None);
     assert_eq!(o.status, Status::WorkerDied, "{o:?}");
     assert!(start.elapsed() < Duration::from_secs(5));
     assert_eq!(s.run("echo next", None, None, None).stdout, "next\n");
@@ -353,7 +365,7 @@ fn a_single_forked_session_is_isolated_from_a_shell_kill() {
     // A command that ends its own shell ends the worker, not the session:
     // the call reports the worker died, and a fresh session works.
     let mut s = single_forked(&[]);
-    let o = s.run(if cfg!(windows) { "taskkill /F /PID $$ >/dev/null" } else { "kill -9 $$" }, None, None, None);
+    let o = s.run(END_SHELL, None, None, None);
     assert_eq!(o.status, Status::WorkerDied, "{o:?}");
     let mut s = single_forked(&[]);
     let o = s.run("echo ok-after-kill", None, None, None);

@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, Registration, UsageError};
 use brush_core::commands::{CommandArg, ExecutionContext};
+use brush_core::signals::Within;
 use brush_core::{BuiltinError, ErrorKind, ExecutionExitCode, ExecutionResult};
 
 use crate::background::Work;
@@ -22,21 +23,24 @@ const TURNS: u32 = 1 << 10;
 
 thread_local! {
     /// What this thread does.
-    static HERE: RefCell<Here> = const { RefCell::new(Here { work: None, gate: None }) };
+    static HERE: RefCell<Here> = RefCell::default();
     static TURN: Cell<u32> = const { Cell::new(0) };
 }
 
-/// What a thread does: the job it is part of, and the shell that can be stopped.
+/// What a thread does: the job it is part of, the shell that can be stopped, and the shells whose command this is part of.
 #[derive(Clone, Default)]
 pub(crate) struct Here {
     pub(crate) work: Option<Arc<Work>>,
     pub(crate) gate: Option<Arc<StopGate>>,
+    pub(crate) within: Within,
 }
 
 impl Here {
     /// What this thread does.
     pub(crate) fn now() -> Self {
-        HERE.with_borrow(Clone::clone)
+        let mut here = HERE.with_borrow(Clone::clone);
+        here.within.extend(Within::now());
+        here
     }
 
     /// Makes this what the thread does, until the answer is dropped.
@@ -51,7 +55,7 @@ impl Here {
         future: impl Future<Output = T>,
         drive: impl FnOnce(Pin<Box<dyn Future<Output = Option<T>> + '_>>) -> Option<T>,
     ) -> Option<T> {
-        let Here { work, gate } = self.clone();
+        let Here { work, gate, within } = self.clone();
         let _before = self.enter();
         let stopped = async {
             match gate {
@@ -59,9 +63,9 @@ impl Here {
                 None => std::future::pending().await,
             }
         };
-        let ended = async {
+        let cut = async {
             match work {
-                Some(work) => work.ended().await,
+                Some(work) => work.cut().await,
                 None => std::future::pending().await,
             }
         };
@@ -69,7 +73,8 @@ impl Here {
             tokio::select! {
                 biased;
                 () = stopped => None,
-                () = ended => None,
+                () = cut => None,
+                () = within.told() => None,
                 output = future => Some(output),
             }
         };
@@ -78,7 +83,12 @@ impl Here {
 
     /// Whether the thread was told to stop; for a thread that cannot leave by [`check`].
     pub(crate) fn is_told(&self) -> bool {
-        self.gate.as_ref().is_some_and(|gate| gate.is_stopped()) || self.work.as_ref().is_some_and(|work| work.ended_by().is_some())
+        self.gate.as_ref().is_some_and(|gate| gate.is_stopped()) || self.is_ended()
+    }
+
+    /// Whether a signal ended the job, or a shell this is part of.
+    pub(crate) fn is_ended(&self) -> bool {
+        self.work.as_ref().is_some_and(|work| work.is_cut()) || self.within.is_told()
     }
 }
 
@@ -96,7 +106,7 @@ struct Told;
 
 /// Leaves the command if it was told to stop. Does nothing while it is already leaving, for that would end the process.
 pub(crate) fn check() {
-    if HERE.with_borrow(Here::is_told) && !std::thread::panicking() {
+    if (HERE.with_borrow(Here::is_told) || brush_core::signals::is_told_to_stop()) && !std::thread::panicking() {
         resume_unwind(Box::new(Told));
     }
 }

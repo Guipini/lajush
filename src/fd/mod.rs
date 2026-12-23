@@ -204,7 +204,7 @@ fn roots<SE: ShellExtensions>(shell: &Shell<SE>, o: &Options, say: impl Fn(&str)
         let path: PathBuf = path.components().collect();
         let shown = match name.as_str() {
             _ if o.absolute && cfg!(unix) => path.canonicalize().unwrap_or_else(|_| path.clone()).to_string_lossy().into_owned(),
-            _ if o.absolute => path.to_string_lossy().into_owned(),
+            _ if o.absolute => path.to_string_lossy().replace('\\', "/"),
             "." => "./".to_owned(),
             "-" => "./-".to_owned(),
             name => name.to_owned(),

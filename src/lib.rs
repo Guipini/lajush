@@ -30,6 +30,7 @@ pub mod file;
 pub mod find;
 pub(crate) mod fnmatch;
 pub(crate) mod fold;
+mod foreground;
 pub mod frame;
 pub(crate) mod getopt;
 #[cfg(windows)]
@@ -60,6 +61,12 @@ pub(crate) mod ldouble;
 pub mod ls;
 pub mod mcp;
 pub mod mdblock;
+mod orphans;
+#[cfg(unix)]
+mod os_signals;
+#[cfg(windows)]
+#[path = "os_signals_windows.rs"]
+mod os_signals;
 pub mod outline;
 pub mod output;
 pub mod patch;
@@ -105,6 +112,7 @@ pub mod tar;
 pub mod timeout;
 pub mod toml_text;
 pub(crate) mod tool;
+pub mod touch;
 pub mod tr;
 pub mod tree;
 pub mod uniq;

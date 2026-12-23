@@ -1,19 +1,5 @@
-//! bash's command line, for `lajush.exe` copied (or linked) as `bash.exe` or
-//! `sh.exe`: tools that run Git Bash (`bash -c '<command>' [name [args]]`,
-//! `bash -lc ...`, `bash script args`, a script on standard input) run lajush
-//! instead, with no change on their side.
-//!
-//! The command runs as written: unlike `lajush run`, Windows paths are not
-//! rewritten (see [`crate::winpath`]); MSYS paths (`/c/dir`) name drives, as
-//! in Git Bash.
-//!
-//! Differences from bash: `-l`/`--login` reads no profile (nor does any run
-//! read `~/.bashrc`), so a login shell is a plain one; interactive (`-i`) and
-//! restricted (`-r`) shells are refused; a script on standard input is read
-//! whole before it runs, so its commands cannot read the rest of it; program
-//! arguments (beyond the built-in file commands) are passed as written,
-//! with no MSYS path conversion. `bash.exe seq 2` runs the bundled `seq`
-//! (lajush starts itself that way) unless a script named `seq` exists.
+//! bash's command line, for `lajush.exe` copied or linked as `bash.exe` or `sh.exe`: tools that run Git Bash (`bash -c '<command>' [name [args]]`, `bash -lc …`, `bash script args`, a script on standard input) run lajush instead. The command runs as written: Windows paths are not rewritten as in `lajush run` (see [`crate::winpath`]), and MSYS paths (`/c/dir`) name drives.
+//! Differences from bash: no profile and no `~/.bashrc` is read; `-i` and `-r` are refused, since an agent has no terminal and a shell with `sh` built in keeps nobody in; a program's arguments are passed as written, with no MSYS path conversion. `bash.exe seq 2` runs the bundled `seq` (lajush starts itself that way) unless a script named `seq` exists.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -64,6 +50,9 @@ struct Invocation {
     set: Vec<String>,
     /// `shopt` options turned on (`-O name`) or off (`+O name`).
     shopt: Vec<(bool, String)>,
+    /// Lists that `-o`, `+o`, `-O` and `+O` with no name ask for: the command that prints each.
+    lists: Vec<&'static str>,
+    is_login: bool,
 }
 
 /// What the command line asks for instead of running something.
@@ -71,38 +60,65 @@ struct Invocation {
 enum Other {
     Version,
     Help,
-    /// A usage error: its message.
-    Usage(String),
+    /// A usage error: its message, and whether it shows how to call the shell.
+    Usage(String, bool),
+}
+
+impl Other {
+    /// An option that isn't one. @param option: as given.
+    fn invalid(option: &str) -> Self {
+        Self::Usage(format!("{option}: invalid option"), true)
+    }
+
+    /// An option that lacks its argument. @param option: as bash names it.
+    fn lacks_argument(option: &str) -> Self {
+        Self::Usage(format!("{option}: option requires an argument"), false)
+    }
 }
 
 const USAGE: &str = "Usage:\tbash [option] ...\n\tbash [option] script-file ...\n\
-                     bash options: -c command, -s, -l (no profile is read), -e, -u, -x, -o option, -O shopt_option, ...";
+                     bash options: -c command, -s, -l (no profile is read), -e, -u, -x, -o option, -O shopt_option, --posix, ...";
 
 /// The `set` options bash takes as single letters on its command line.
 const SET_LETTERS: &str = "abefhkmnptuvxBCEHPT";
 
+/// Reads the command line. @param args: its words, without the program.
 fn parse(args: &[String]) -> Result<Invocation, Other> {
     let mut set = Vec::new();
     let mut shopt = Vec::new();
-    let mut command = false;
-    let mut stdin = false;
+    let mut lists = Vec::new();
+    let (mut command, mut stdin, mut is_login) = (false, false, false);
+    let (mut version, mut help) = (false, false);
     let mut i = 0;
-    // Long options come first, as in bash.
-    while let Some(arg) = args.get(i).filter(|a| a.starts_with("--") && a.len() > 2) {
-        match arg.as_str() {
-            "--login" | "--noprofile" | "--norc" | "--noediting" | "--posix" => {}
-            "--verbose" => set.push("-v".to_owned()),
-            "--rcfile" | "--init-file" => {
+    while let Some(arg) = args.get(i).filter(|a| a.starts_with('-') && a.len() > 1 && *a != "--") {
+        let name = arg.strip_prefix("--").unwrap_or(&arg[1..]);
+        match name {
+            "login" => is_login = true,
+            "posix" => set.extend(["-o", "posix"].map(str::to_owned)),
+            "verbose" => set.push("-v".to_owned()),
+            "version" => version = true,
+            "help" => help = true,
+            "noprofile" | "norc" | "noediting" | "debug" => {}
+            "rcfile" | "init-file" => {
                 i += 1;
                 if args.get(i).is_none() {
-                    return Err(Other::Usage(format!("{arg}: option requires an argument")));
+                    return Err(Other::lacks_argument(name));
                 }
             }
-            "--version" => return Err(Other::Version),
-            "--help" => return Err(Other::Help),
-            _ => return Err(Other::Usage(format!("{arg}: invalid option"))),
+            "restricted" => return Err(Other::Usage("--restricted: restricted shells are not supported".to_owned(), true)),
+            "debugger" | "dump-strings" | "dump-po-strings" | "pretty-print" => {
+                return Err(Other::Usage(format!("--{name}: not supported"), true));
+            }
+            _ if arg.starts_with("--") => return Err(Other::invalid(arg)),
+            _ => break,
         }
         i += 1;
+    }
+    if help {
+        return Err(Other::Help);
+    }
+    if version {
+        return Err(Other::Version);
     }
     while let Some(arg) = args.get(i) {
         let (on, letters) = match arg.as_bytes().first() {
@@ -120,12 +136,18 @@ fn parse(args: &[String]) -> Result<Invocation, Other> {
             match letter {
                 'c' if on => command = true,
                 's' if on => stdin = true,
-                'l' => {}
-                'i' => return Err(Other::Usage("-i: interactive shells are not supported".to_owned())),
-                'r' => return Err(Other::Usage("-r: restricted shells are not supported".to_owned())),
+                'l' => is_login = true,
+                'i' => return Err(Other::Usage("-i: interactive shells are not supported".to_owned(), true)),
+                'r' => return Err(Other::Usage("-r: restricted shells are not supported".to_owned(), true)),
                 'o' | 'O' => {
                     let Some(name) = args.get(i) else {
-                        return Err(Other::Usage(format!("{sign}{letter}: option requires an argument")));
+                        lists.push(match (letter, on) {
+                            ('o', true) => "set -o",
+                            ('o', false) => "set +o",
+                            (_, true) => "shopt",
+                            (_, false) => "shopt -p",
+                        });
+                        continue;
                     };
                     i += 1;
                     if letter == 'o' {
@@ -136,14 +158,14 @@ fn parse(args: &[String]) -> Result<Invocation, Other> {
                     }
                 }
                 l if SET_LETTERS.contains(l) => set.push(format!("{sign}{l}")),
-                l => return Err(Other::Usage(format!("{sign}{l}: invalid option"))),
+                l => return Err(Other::invalid(&format!("{sign}{l}"))),
             }
         }
     }
     let operands = &args[i.min(args.len())..];
     let (script, name, rest) = if command {
         let Some((text, rest)) = operands.split_first() else {
-            return Err(Other::Usage("-c: option requires an argument".to_owned()));
+            return Err(Other::lacks_argument("-c"));
         };
         match rest.split_first() {
             Some((name, rest)) => (Script::Command(text.clone()), Some(name.clone()), rest),
@@ -154,21 +176,7 @@ fn parse(args: &[String]) -> Result<Invocation, Other> {
     } else {
         (Script::File(operands[0].clone()), Some(operands[0].clone()), &operands[1..])
     };
-    Ok(Invocation { script, name, args: rest.to_vec(), set, shopt })
-}
-
-/// Runs a script read from standard input and then its EXIT trap, whose own `exit` replaces the status.
-/// @param shell: the shell, used for nothing after this; @param text: the script; @param params: its streams.
-async fn run_to_exit(
-    shell: &mut crate::engine::Shell,
-    text: String,
-    params: &brush_core::ExecutionParameters,
-) -> Result<brush_core::ExecutionResult, brush_core::Error> {
-    let mut ran = shell.run_string(text, &brush_core::SourceInfo::from("stdin"), params).await?;
-    shell.set_last_exit_status(ran.exit_code.into());
-    let _ = shell.on_exit().await;
-    ran.exit_code = shell.last_exit_status().into();
-    Ok(ran)
+    Ok(Invocation { script, name, args: rest.to_vec(), set, shopt, lists, is_login })
 }
 
 /// Runs bash's command line as a shell of the given name (`$0` when the line gives none); returns the exit status.
@@ -186,21 +194,10 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
         Err(Other::Help) => {
             return crate::cli::print_stdout_line("bash", USAGE);
         }
-        Err(Other::Usage(message)) => {
-            eprintln!("bash: {message}\n{USAGE}");
+        Err(Other::Usage(message, shows_usage)) => {
+            eprintln!("bash: {message}{}", if shows_usage { format!("\n{USAGE}") } else { String::new() });
             return 2;
         }
-    };
-    let script = match &invocation.script {
-        Script::Stdin => {
-            let mut text = Vec::new();
-            if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut text) {
-                eprintln!("bash: cannot read standard input: {e}");
-                return 2;
-            }
-            Some(String::from_utf8_lossy(&text).into_owned())
-        }
-        _ => None,
     };
     let cap = match crate::config::Config::max_shell_tasks_from_env() {
         Ok(cap) => cap,
@@ -209,6 +206,7 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
             return 2;
         }
     };
+    let files = inherited_files();
     let runtime =
         match tokio::runtime::Builder::new_multi_thread().enable_all().max_blocking_threads(crate::config::MAX_BLOCKING_THREADS).build() {
             Ok(rt) => rt,
@@ -220,35 +218,41 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
     let code = runtime.block_on(async {
         let name = invocation.name.clone().or_else(|| Some(shell_name.to_owned()));
         let spawner = crate::spawner::ShellTaskSpawner::new(cap);
-        let mut shell = match crate::engine::new_named_shell_with_spawner(name, invocation.args.clone(), spawner).await {
+        let mut shell = match crate::engine::new_process_shell(name, invocation.args.clone(), spawner).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("bash: cannot create shell: {e}");
                 return 2;
             }
         };
+        for (fd, file) in files {
+            shell.open_files_mut().set_fd(fd, file);
+        }
         let params = shell.default_exec_params();
         let source = brush_core::SourceInfo::from("bash");
-        if !invocation.set.is_empty() {
-            let words: Vec<String> = invocation.set.iter().map(|w| quote(w)).collect();
-            if let Err(e) = shell.run_string(format!("set {}", words.join(" ")), &source, &params).await {
-                eprintln!("bash: {e}");
-                return 2;
+        let options = shell.options_mut();
+        options.login_shell = invocation.is_login;
+        options.reads_env_file = shell_name != "sh";
+        options.posix_mode = shell_name == "sh";
+        for command in invocation.commands() {
+            match shell.run_string(command, &source, &params).await {
+                Ok(result) if result.is_success() => {}
+                Ok(_) => return 2,
+                Err(e) => {
+                    eprintln!("bash: {e}");
+                    return 2;
+                }
             }
         }
-        for (on, name) in &invocation.shopt {
-            let flag = if *on { "-s" } else { "-u" };
-            if let Err(e) = shell.run_string(format!("shopt {flag} {}", quote(name)), &source, &params).await {
-                eprintln!("bash: {e}");
-                return 2;
-            }
+        if !invocation.lists.is_empty() {
+            return 0;
         }
-        let result = match (&invocation.script, script) {
-            (Script::Command(text), _) => shell.run_dash_c_command(text.as_str()).await,
-            (Script::File(path), _) => shell.run_script(Path::new(path), invocation.args.iter().cloned()).await,
-            (Script::Stdin, Some(text)) => run_to_exit(&mut shell, text, &params).await,
-            (Script::Stdin, None) => unreachable!("standard input was read above"),
+        let result = match &invocation.script {
+            Script::Command(text) => shell.run_dash_c_command(text.as_str()).await,
+            Script::File(path) => shell.run_script(Path::new(path), invocation.args.iter().cloned()).await,
+            Script::Stdin => shell.run_standard_input().await,
         };
+        crate::engine::end_as(&shell);
         match result {
             Ok(result) => result.exit_code.into(),
             Err(e) => {
@@ -259,6 +263,54 @@ pub fn main(shell_name: &str, args: &[OsString]) -> u8 {
     });
     crate::spawner::leave_runtime(runtime);
     code
+}
+
+/// The files above the standard three that this process was given open, which its shell has under the same numbers. To be asked before anything here opens files of its own.
+/// They are closed to programs from here on: a program gets the files that its shell gives it, and no others.
+#[cfg(unix)]
+fn inherited_files() -> Vec<(i32, brush_core::openfiles::OpenFile)> {
+    use std::os::fd::FromRawFd;
+    let Ok(listed) = std::fs::read_dir("/proc/self/fd") else { return Vec::new() };
+    let numbers: Vec<i32> = listed.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).filter(|&fd| fd > 2).collect();
+    // @param fd: a descriptor.
+    let is_given = |&fd: &i32| {
+        // SAFETY: plain numbers; a descriptor that is closed already gives -1.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 || flags & libc::FD_CLOEXEC != 0 {
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) };
+        true
+    };
+    // @param fd: a descriptor that was given.
+    let own = |fd: i32| {
+        // SAFETY: nothing else in this process has a descriptor that programs would get.
+        (fd, unsafe { std::fs::File::from_raw_fd(fd) }.into())
+    };
+    numbers.into_iter().filter(is_given).map(own).collect()
+}
+
+/// The files above the standard three that this process was given open: Windows numbers none.
+#[cfg(not(unix))]
+fn inherited_files() -> Vec<(i32, brush_core::openfiles::OpenFile)> {
+    Vec::new()
+}
+
+impl Invocation {
+    /// The commands that set the options and print the lists asked for, in order.
+    fn commands(&self) -> Vec<String> {
+        let mut commands = Vec::new();
+        if !self.set.is_empty() {
+            let words: Vec<String> = self.set.iter().map(|w| quote(w)).collect();
+            commands.push(format!("set {}", words.join(" ")));
+        }
+        for (on, name) in &self.shopt {
+            commands.push(format!("shopt {} {}", if *on { "-s" } else { "-u" }, quote(name)));
+        }
+        commands.extend(self.lists.iter().map(|&list| list.to_owned()));
+        commands
+    }
 }
 
 /// `word` single-quoted for the shell.
@@ -311,6 +363,20 @@ mod tests {
     }
 
     #[test]
+    fn long_options_need_one_dash_only() {
+        let got = parse(&args(&["-norc", "-login", "-posix", "-c", ":"])).unwrap();
+        assert_eq!((got.is_login, got.commands()), (true, args(&["set '-o' 'posix'"])));
+        assert!(!parse(&args(&["-c", ":"])).unwrap().is_login);
+    }
+
+    #[test]
+    fn an_option_without_its_name_asks_for_the_list() {
+        for (option, command) in [("-o", "set -o"), ("+o", "set +o"), ("-O", "shopt"), ("+O", "shopt -p")] {
+            assert_eq!(parse(&args(&[option])).unwrap().commands(), args(&[command]), "{option}");
+        }
+    }
+
+    #[test]
     fn scripts_come_from_files_or_stdin() {
         let got = parse(&args(&["s.sh", "x"])).unwrap();
         assert_eq!((got.script, got.name.as_deref(), got.args), (Script::File("s.sh".into()), Some("s.sh"), args(&["x"])));
@@ -323,15 +389,19 @@ mod tests {
 
     #[test]
     fn usage_errors() {
+        // @param list: the words.
         let usage = |list: &[&str]| match parse(&args(list)) {
-            Err(Other::Usage(m)) => m,
+            Err(Other::Usage(m, _)) => m,
             other => panic!("{list:?}: {other:?}"),
         };
         assert_eq!(usage(&["-c"]), "-c: option requires an argument");
         assert_eq!(usage(&["-Z"]), "-Z: invalid option");
         assert_eq!(usage(&["--bogus"]), "--bogus: invalid option");
-        assert_eq!(usage(&["-o"]), "-o: option requires an argument");
+        assert_eq!(usage(&["--rcfile"]), "rcfile: option requires an argument");
+        assert!(usage(&["-r"]).starts_with("-r:"));
         assert!(usage(&["-i"]).starts_with("-i:"));
         assert_eq!(parse(&args(&["--version"])), Err(Other::Version));
+        assert_eq!(parse(&args(&["--version", "--help"])), Err(Other::Help));
+        assert_eq!(usage(&["--version", "--bogus"]), "--bogus: invalid option");
     }
 }

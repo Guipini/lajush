@@ -2,7 +2,7 @@
 
 Status: current
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 23 December 2026
 
 ## Contribution process
 
@@ -12,10 +12,11 @@ Review date: 16 December 2026
 4. Update user documentation, changelog and release notes in the same pull request when behaviour, configuration, limitations or installation changes.
 5. Ensure continuous integration passes on the exact pull-request head, including sibling jobs and supported operating systems.
 6. Address review findings and record unresolved limitations honestly.
+7. Answer the issue: say what was found, and which pull request fixes it. Whoever reported an issue that proved right, or had a pull request merged, is added to [CONTRIBUTORS.md](CONTRIBUTORS.md) in that pull request, with the picture of the account (`https://avatars.githubusercontent.com/u/<number>`, the number is the `id` at `https://api.github.com/users/<account>`) and the new count in the badge of the README.
 
 ## Documentation standard
 
-Documentation must be professional, factual and free of personal names and casual pronouns. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
+Documentation must be professional, factual and free of personal names and casual pronouns; [CONTRIBUTORS.md](CONTRIBUTORS.md) names GitHub accounts. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
 
 ## Code comments, `@param` and documentation
 
@@ -45,3 +46,10 @@ Run the test suite with `cargo test --workspace --locked` and formatting checks
 with `cargo fmt --check` before opening a pull request. Platform-specific
 behaviour must be verified in continuous integration on the supported
 operating systems; a local pass on one platform does not prove the other.
+
+What the GNU tools, jq, ripgrep and fd answer is recorded in `tests/oracle/`: a
+question per line in `TOOL.probes`, the answers in `TOOL.json`. The `oracle`
+workflow, started by hand on the branch, builds the tools and records; copy only
+the files whose answers changed, and never edit one. A question that starts
+programs at the same time must make them wait for each other, by a file as the
+ones about `xargs -P` do, never for a time: on a slow machine the order changes.

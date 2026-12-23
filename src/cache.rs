@@ -210,7 +210,7 @@ impl Cache {
         }
         let mut files = Vec::new();
         for operand in operands_all {
-            let path = cwd.join(&operand);
+            let path = brush_core::path_in(&cwd, Path::new(&operand));
             std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
             files.push(path);
         }

@@ -1,53 +1,5 @@
-//! `lajush run` in this process (#26 C2): the command's shell runs here
-//! instead of in a worker process, on Windows by default.
-//!
-//! Starting a second copy of this program to run `true` cost more than the
-//! command: the worker's image load, runtime and shell build sat on the
-//! measured path while the parent waited. Here the parent builds the shell
-//! itself, through the same execution core the worker uses
-//! ([`crate::exec_core`]), so cap, shaping, streams, stdin, cwd, config
-//! and exit-status semantics are the worker's by construction, not by
-//! reimplementation. `run_batch` and the MCP tools keep their workers:
-//! a process that serves more than one command must be able to retire a
-//! shell, and this one is spent after its single command.
-//!
-//! Containment is not given up with the worker. Before anything runs,
-//! this process joins a kill-on-close job of its own ([`Containment`]),
-//! so every descendant is in the job from its first instruction — no
-//! spawn/assign race — and nothing the command started outlives this
-//! process: when the command ends, times out or is cancelled, this
-//! process ends, the operating system closes the job handle it leaked
-//! on purpose, and the tree ends in that same instant — a background
-//! task in this process gets no window to run on after a descendant's
-//! death, as it got none when the worker died.
-//! If the job cannot be made or joined, nothing has run yet and the
-//! caller falls back to the worker; once joined there is no fallback,
-//! because a command must never run twice.
-//!
-//! What a supervisor process used to normalize, this process now reports
-//! itself: a timeout is enforced by the waiting thread exactly as the
-//! session enforced it (124), a closed output pipe cancels (130, then
-//! the host-write status), and a recoverable panic in the shell is the
-//! worker-died status (137) the session reported when its worker died.
-//! `kill -9 $$` through lajush's own `kill` builtin is intercepted the
-//! same way (see [`note_self_kill`]). What cannot be normalized is a
-//! hard crash, an abort, or another program ending this process: the
-//! native termination status stands, final output may be lost, and no
-//! `died` line is printed — where the worker's parent reported 137.
-//! That divergence is inherent to one process and is recorded on #26;
-//! it needs the owner's explicit acceptance before this merges.
-//!
-//! Ctrl-C and Ctrl-Break keep the worker's contract by having no handler
-//! at all: the console ends this process as it ended the parent (and the
-//! job ends the tree), with the console's own status. A handler turning
-//! it into 130 would be a new contract, not parity.
-//!
-//! Overrides: `LAJUSH_FORCE_WORKER=1` runs the command in a worker even
-//! on Windows (the emergency rollback, and the differential tests'
-//! oracle); `LAJUSH_FORCE_SINGLE_PROCESS=1` runs it here even off
-//! Windows, where the default stays the worker — that path exists for
-//! the shared-core differential tests and has no job containment, only
-//! a descendant scan, so it is not a production backend there.
+//! `lajush run` in this process (#26 C2), on Windows by default: a second copy of this program cost more than the command. The shell runs through the core the worker uses ([`crate::exec_core`]), so cap, streams, stdin, cwd and exit status are the worker's. Before anything runs, this process joins a kill-on-close job of its own ([`Containment`]), whose handle it leaks on purpose: every descendant is in it from its first instruction and ends in the instant this process does. If the job cannot be made, nothing has run yet and the caller falls back to the worker; once joined there is no fallback, because a command must never run twice.
+//! The waiting thread enforces a timeout (124), a closed output pipe cancels (130, then the host-write status), a panic in the shell is the worker-died status (137), and `kill -9 $$` through lajush's own `kill` ends the shell alone, with that status. A hard crash, an abort, or another program that ends this process keeps the system's own status, and final output may be lost. Ctrl-C is the shell's while it waits for a program or has a `trap` for it ([`crate::foreground`]); else the console ends the process, and the job its tree. `LAJUSH_FORCE_WORKER=1` runs the command in a worker even on Windows, `LAJUSH_FORCE_SINGLE_PROCESS=1` here even off it.
 
 use std::fs::File;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,9 +19,7 @@ pub const FORCE_WORKER_VAR: &str = "LAJUSH_FORCE_WORKER";
 /// even off Windows (tests; see the module docs).
 pub const FORCE_SINGLE_VAR: &str = "LAJUSH_FORCE_SINGLE_PROCESS";
 
-/// How often the waiting thread looks at the cancel and self-kill flags:
-/// the session's cancel poll, so a closed pipe stops the command as
-/// promptly here as it stopped the worker.
+/// How often the waiting thread looks at the cancel flag: the session's cancel poll, so a closed pipe stops the command as promptly here as it stopped the worker.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
 /// How long past the deadline the watchdog waits before ending the
@@ -83,17 +33,6 @@ const WATCHDOG_GRACE: Duration = Duration::from_millis(500);
 /// Chunks queued between the reader threads and the waiting thread: the
 /// session's event queue, so backpressure on a fast command matches.
 const EVENT_QUEUE: usize = 64;
-
-/// Whether this process is running a command single-process: the `kill`
-/// builtin asks before ending its own shell.
-static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The command ended its own shell through the `kill` builtin.
-static SELF_KILLED: AtomicBool = AtomicBool::new(false);
-
-/// The panic payload the `kill` builtin unwinds with when the command
-/// kills its own shell: caught at the execution boundary and reported as
-/// the worker-died status, never printed.
-pub struct SelfKill;
 
 /// Which backend a `lajush run` uses, decided before anything runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,8 +78,7 @@ struct Containment {
     /// background task run its next command (observed on Windows and
     /// Linux CI at f25b43c, `echo late` after a killed `sleep`).
     #[cfg(windows)]
-    #[allow(dead_code)]
-    job: crate::job::Job,
+    _job: crate::job::Job,
     /// Processes that were already here before the command: its
     /// descendants (normally none) off Windows.
     #[cfg(not(windows))]
@@ -156,7 +94,7 @@ impl Containment {
             let job = crate::job::Job::new()?;
             job.assign_self()?;
             crate::startup_trace::mark("c2-job-assigned");
-            Ok(Self { job })
+            Ok(Self { _job: job })
         }
         #[cfg(not(windows))]
         {
@@ -270,7 +208,6 @@ pub fn try_start(command: &str, cwd: Option<&str>, stdin: Option<File>, frame_li
     // yet, so none reads the environment.
     unsafe { std::env::remove_var(crate::worker::STDIN_VAR) };
     install_panic_hook();
-    ACTIVE.store(true, Ordering::Release);
     let (events_tx, events) = sync_channel(EVENT_QUEUE);
     let (config_tx, config_rx) = std::sync::mpsc::channel();
     let (go_tx, go_rx) = std::sync::mpsc::channel();
@@ -322,24 +259,6 @@ fn install_panic_hook() {
             }
         }));
     });
-}
-
-/// The `kill` builtin asks here before ending a process: when the
-/// command kills its own shell in this process, the kill is recorded
-/// and the builtin unwinds instead of terminating the process, so the
-/// run ends with the worker-died status (137) and the `died` line, its
-/// output flushed and its tree ended, as the worker's parent reported.
-/// Returns whether the kill was taken over. Only lajush's own builtin
-/// can be intercepted this way; another program ending this process is
-/// the recorded divergence in the module docs.
-#[cfg(windows)]
-pub fn note_self_kill(pid: u32) -> bool {
-    if ACTIVE.load(Ordering::Acquire) && pid == std::process::id() {
-        SELF_KILLED.store(true, Ordering::Release);
-        true
-    } else {
-        false
-    }
 }
 
 /// What the execution thread owns.
@@ -449,23 +368,14 @@ fn exec_main(exec: Exec) {
         runtime.block_on(crate::exec_core::run_one(prepared, config.drain, &readers, &spawner, call))
     }));
     match outcome {
-        Ok(outcome) if !SELF_KILLED.load(Ordering::Acquire) => {
+        Ok(outcome) => {
             if let Some(note) = &outcome.note {
                 let _ = events.send(Event::Chunk(Stream::Stderr, note.clone().into_bytes()));
             }
             crate::startup_trace::mark("c2-done-sent");
             let _ = events.send(Event::Done(CoreOutcome { note: None, ..outcome }));
         }
-        // The shell killed itself, or panicked mid-command: the
-        // worker-died status, with no note the worker's parent would
-        // not have printed. Output written before the death is kept:
-        // the readers get a bounded moment to deliver it ahead of the
-        // Died event, so `echo before; kill -9 $$` cannot lose the
-        // chunk to a reader that had not been scheduled yet (observed
-        // on Windows CI at b2e9fd8, single stdout empty). A pipe a
-        // background descendant still holds bounds the wait, as the
-        // drain bounded the worker's.
-        _ => {
+        Err(_) => {
             let until = Instant::now() + Duration::from_millis(500);
             while readers.busy() > 0 && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(1));
@@ -552,26 +462,6 @@ impl SingleProcess {
             }
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
                 break Status::Cancelled;
-            }
-            if SELF_KILLED.load(Ordering::Acquire) {
-                // The flag is set in the kill builtin, before the shell
-                // unwinds and before output written ahead of the kill
-                // has necessarily been delivered: drain events until
-                // the Died the execution thread sends after the
-                // readers, bounded, so that output is kept.
-                let until = Instant::now() + Duration::from_millis(500);
-                loop {
-                    let left = until.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    match self.events.recv_timeout(left) {
-                        Ok(Event::Chunk(stream, bytes)) => sink(stream, &bytes),
-                        Ok(Event::Ready) => {}
-                        Ok(Event::Done(_)) | Ok(Event::Died) | Ok(Event::Ended) | Err(_) => break,
-                    }
-                }
-                break Status::WorkerDied;
             }
             let wait = (deadline - now).min(CANCEL_POLL);
             match self.events.recv_timeout(wait) {

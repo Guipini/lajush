@@ -4474,15 +4474,50 @@ fn kill_sends_the_signal_asked_for() {
     let bad = outcomes_differ(
         &d,
         &[
-            ("sh -c 'kill $$'; echo $?", "143\n", "", 0),
-            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "", 0),
-            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "", 0),
+            ("sh -c 'kill $$'; echo $?", "143\n", "Terminated: sh -c 'kill $$'\n", 0),
+            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "Hangup: sh -c 'kill -HUP $$'\n", 0),
+            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "Killed: sh -c 'kill -n 9 $$'\n", 0),
             ("trap 'echo got $?' TERM; false; kill $$; echo after $?", "got 0\nafter 0\n", "", 0),
             ("trap 'echo bye; exit 3' USR1; kill -USR1 $$; echo after", "bye\n", "", 3),
             ("trap '' TERM; kill $$; echo after", "after\n", "", 0),
-            ("sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?", "out\n143\n", "", 0),
+            (
+                "sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?",
+                "out\n143\n",
+                "Terminated: sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'\n",
+                0,
+            ),
             ("kill -CHLD $$; echo alive", "alive\n", "", 0),
             ("kill -l RTMIN 36 63 65; echo $?", "34\nRTMIN+2\nRTMAX-1\n1\n", "kill: 65: invalid signal specification\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `$!` names the last job, and `$(jobs …)` and `jobs | …` see the jobs of the shell they are part of, as in bash 5.2.
+#[test]
+fn background_jobs_are_named_as_in_bash() {
+    let bad = outcomes_differ(
+        &command_fixtures("job_ids"),
+        &[
+            ("echo \"[$!]\"; sleep 5 & p=$!; kill -0 $p && kill $p; wait $p; echo $?", "[]\n143\n", "", 0),
+            ("sleep 5 & sleep 5 & kill $(jobs -p); wait; echo over", "over\n", "", 0),
+            ("(exit 3) & wait $!; echo $?; f() { sleep 0.1; return 4; }; f & wait $!; echo $?", "3\n4\n", "", 0),
+            ("sleep 5 & sh -c \"kill $!\"; wait $!; echo $?", "143\n", "", 0),
+            ("sleep 5 & p=$!; [ \"$(echo $!)\" = $p ] && echo same; [ \"$(jobs -p)\" = $p ] && echo same; kill $p", "same\nsame\n", "", 0),
+            ("(exit 3) & p=$!; sleep 0.2; [ $! = $p ] && echo same; wait $!; echo $?; wait $!; echo $?", "same\n3\n3\n", "", 0),
+            (
+                "sleep 5 & jobs | wc -l; echo \"$(jobs)\"; x=$(kill %1); wait %1; echo $?",
+                "1\n[1]+  Running                 sleep 5 &\n143\n",
+                "",
+                0,
+            ),
+            (
+                "for i in 1 2 3 4; do while [ $(jobs -r | wc -l) -ge 1 ]; do sleep 0.02; done; (sleep 0.05; echo $i) & done; wait",
+                "1\n2\n3\n4\n",
+                "",
+                0,
+            ),
+            ("trap 'kill $(jobs -p); echo bye' EXIT; sleep 6 & echo end", "end\nbye\n", "", 0),
         ],
     );
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
@@ -4514,7 +4549,7 @@ fn job_commands_answer_as_bash_does() {
         ("jobs %4; echo $?; jobs -q; echo $?".into(), "1\n2\n".into(), format!("jobs: %4: no such job\njobs: -q: invalid option\n{usage}")),
         (format!("{two}jobs %sl; echo $?"), "1\n".into(), "jobs: sl: ambiguous job spec\njobs: %sl: no such job\n".into()),
         ("set -m; (exit 3) & sleep 0.4; jobs; jobs".into(), "[1]+  Exit 3                  ( exit 3 )\n".into(), String::new()),
-        ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
+        ("set -m; sleep 0.1 & wait; echo $?".into(), "0\n".into(), "[1]+  Done                    sleep 0.1\n".into()),
         (format!("{spin}(exit 3) & spin; jobs -r; jobs; echo -; jobs %1; echo $?"), format!("{three}-\n1\n"), "jobs: %1: no such job\n".into()),
         (format!("{spin}(exit 3) & spin; jobs -p > ids; read p < ids; jobs; wait $p; echo $?"), format!("{three}3\n"), String::new()),
         (format!("{spin}(exit 3) & spin; (:); jobs; jobs -p; (exit 3) & spin; cat < /dev/null; jobs; wait %1; echo $?"), "3\n".into(), String::new()),
@@ -4565,8 +4600,10 @@ fn job_commands_answer_as_bash_does() {
             "0\n143\n1\n".into(),
             "kill: %1: no such job\n".into(),
         ),
-        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), String::new()),
-        ("f() { sleep 5; echo late; }; f & kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), "Killed: sleep 5\n".into()),
+        ("f() { sleep 1; echo late; }; f & sleep 0.5; kill -INT %f; wait %1; echo $?".into(), "late\n0\n".into(), String::new()),
+        ("f() { while :; do :; done; }; f & sleep 0.5; kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        ("f() { sleep 5; echo late; }; f & kill %f; wait %1; echo $?".into(), "143\n".into(), String::new()),
         (
             "while :; do sleep 0.05; done & jobs -p > ids; read p < ids; kill -0 $p; echo $?; kill $p; wait $p; echo $?".into(),
             "0\n143\n".into(),
@@ -4616,6 +4653,8 @@ fn a_busy_command_ends_with_its_job() {
         "jq -n 'last(range(1e12))'",
         "jq . /dev/zero",
         "awk 'BEGIN { while (1) print 1 }' | xargs -n1 echo",
+        "while ((1)); do x=1; done",
+        "for ((;;)); do x=1; done",
     ];
     // @param command: a busy command.
     let ended = |command: &str| format!("{{ {command}; }} > {reader} & sleep 0.1; kill %1; {look}");
@@ -5126,6 +5165,73 @@ fn msys_drive_paths_name_drives_in_file_commands() {
     ];
     let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out, err, code)| (c.as_str(), *out, *err, *code)).collect();
     let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// A name that is not there leads to nothing by `..` either: Windows takes `x/..` away unseen, so `rm -rf x/../dir` emptied `dir` (#166).
+#[test]
+fn a_missing_folder_has_no_parent() {
+    let d = command_fixtures("parents");
+    let rows = [
+        ("mkdir -p s/deep; rm -rf ./x/../s/deep; ls s", "deep\n"),
+        ("mkdir s; echo a > s/f; rm -f x/../s/f; cat s/f", "a\n"),
+        ("mkdir s; echo a > s/f; mv x/../s/f g 2>/dev/null; echo $?; ls s", "1\nf\n"),
+        ("mkdir s; echo a > s/f; cat x/../s/f 2>/dev/null; echo $?", "1\n"),
+        ("mkdir s; echo a > s/f; ls x/../s 2>/dev/null; echo $?", "2\n"),
+        ("mkdir s; echo a > s/f; find x/../s 2>/dev/null; echo $?", "1\n"),
+        ("mkdir s; { echo a > x/../s/f; } 2>/dev/null; echo $?; ls s", "1\n"),
+        ("cd x/.. 2>/dev/null; echo $?", "1\n"),
+        ("[ -e x/.. ]; echo $?", "1\n"),
+        ("mkdir s; echo a > f; cat s/../f; ls -d s/..", "a\ns/..\n"),
+        ("mkdir s; echo a > f; cd s; cp ../f ../g; cd ../s/..; cat g", "a\n"),
+        ("mkdir -p x/../y; ls -d x y", "x\ny\n"),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// Paths that the shell gives a script have `/` between names on Windows too, so that `${x##*/}` is the last one (#166).
+#[cfg(windows)]
+#[test]
+fn paths_for_scripts_have_slashes() {
+    let d = command_fixtures("slashes");
+    let rows = [
+        ("mkdir s; cd s; x=$(pwd); echo ${x##*/}", "s\n"),
+        ("mkdir s; cd s; x=$(pwd -P); echo ${x##*/}", "s\n"),
+        ("mkdir s; cd s; echo ${PWD##*/}; cd ..; echo ${OLDPWD##*/}", "s\ns\n"),
+        ("mkdir s; cd -P s; echo ${PWD##*/}; case $PWD in [A-Z]:/*) echo drive;; esac", "s\ndrive\n"),
+        ("mkdir s; (cd s; bash -c 'echo ${PWD##*/}')", "s\n"),
+        ("mkdir h; export HOME=$PWD/h; cd; echo ${PWD##*/}; x=~/f; echo ${x##*/}", "h\nf\n"),
+        ("for v in \"$HOME\" \"$TMPDIR\" \"$PWD\" ~; do case $v in *\\\\*) echo \"$v\";; esac; done", ""),
+        ("x=$(command -v cmd); echo ${x##*/} | tr A-Z a-z; x=$(type -p cmd); echo ${x##*/} | tr A-Z a-z", "cmd.exe\ncmd.exe\n"),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// A read-only file is replaced and removed as on Unix, where only the folder decides; Windows refuses both (#166).
+#[test]
+fn a_read_only_file_is_replaced() {
+    let d = command_fixtures("readonly");
+    let make = "echo a > f; chmod 444 f; ";
+    let rows = [
+        ("sed -i s/a/b/ f; echo $?; cat f; ls -l f | cut -c1-10; ls -A | grep '^sed' || :", "0\nb\n-r--r--r--\n"),
+        ("sed -i.old s/a/b/ f; echo $?; cat f f.old", "0\nb\na\n"),
+        ("echo b | gzip > g.gz; echo c > g; chmod 444 g; gunzip -f g.gz; echo $?; cat g", "0\nb\n"),
+        ("gzip f; echo $?; ls -A f*", "0\nf.gz\n"),
+        ("mkdir t; echo b > t/f; tar -cf t.tar -C t f; tar -xf t.tar; echo $?; cat f", "0\nb\n"),
+        ("printf -- '--- f\\n+++ f\\n@@ -1 +1 @@\\n-a\\n+b\\n' | patch -s f > said; echo $?; cat f", "0\nb\n"),
+        ("find . -name f -delete; echo $?; ls -A f || :", "0\n"),
+        ("rm -f f; echo $?; ls -A f || :", "0\n"),
+        ("echo b > g; mv -f g f; echo $?; cat f", "0\nb\n"),
+        ("echo b > g; cp -f g f; echo $?; cat f", "0\nb\n"),
+        ("mkdir s; mv f s; rm -rf s; echo $?; ls -A s || :", "0\n"),
+    ];
+    let rows: Vec<(String, &str)> = rows.iter().map(|(script, out)| (format!("exec 2>/dev/null; {make}{script}"), *out)).collect();
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
+    let bad: Vec<String> = outcomes_differ(&d, &cases);
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
 

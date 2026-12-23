@@ -1,16 +1,5 @@
-//! Differential parity for `lajush run` (#26 C2): the same command through
-//! the worker backend (the behavioral oracle) and the single-process
-//! backend must give the same status and the same bytes on each stream.
-//!
-//! On Windows single-process is the default and the worker is forced with
-//! `LAJUSH_FORCE_WORKER=1`; elsewhere the worker is the default and
-//! single-process is forced with `LAJUSH_FORCE_SINGLE_PROCESS=1`, so the
-//! shared execution core is exercised on both CI legs. The forced
-//! off-Windows path has no job containment (see `src/single_process.rs`),
-//! so the lifecycle cases that need it are Windows-only, as is the
-//! `kill -9 $$` interception (lajush's `kill` builtin is Windows-only;
-//! off Windows the shell's own kill ends the single process by signal,
-//! which is why single-process is not the default there).
+//! Differential parity for `lajush run` (#26 C2): the same command through the worker backend (the behavioral oracle) and the single-process backend must give the same status and the same bytes on each stream.
+//! On Windows single-process is the default and the worker is forced with `LAJUSH_FORCE_WORKER=1`; elsewhere the worker is the default and single-process is forced with `LAJUSH_FORCE_SINGLE_PROCESS=1`, so the shared execution core is exercised on both CI legs.
 
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -486,34 +475,16 @@ fn a_timed_out_command_runs_no_next_step() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// A command that ends its own shell: 137 and the `died` line on both
-/// backends. Windows-only: lajush's `kill` builtin is what single-process
-/// intercepts there (see the module docs).
+/// A command that ends its own shell gives the signal's status and nothing else on both backends, and keeps what it wrote before.
 #[test]
-#[cfg(windows)]
 fn killing_the_shell_matches() {
-    for command in ["kill -9 $$", "kill $$"] {
-        let out = parity(&[command], None, &[]);
-        assert_eq!(out.code, Some(137), "{command}: {}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("died"), "{command}: {}", text(&out.stderr));
-    }
-    // Output written before the kill: single-process keeps it; the
-    // worker may lose the chunk racing its own death (observed on
-    // Windows CI: worker stdout empty, single "before"). That race is
-    // the worker's, not a contract to reproduce by dropping output, so
-    // only the status and the died line are pinned here, and `after`
-    // must not run on either backend.
-    for single in [false, true] {
-        let out = run_backend(single, &["echo before; kill -9 $$; echo after"], None, &[]);
-        assert_eq!(out.code, Some(137), "single={single}: {}", text(&out.stderr));
-        assert!(text(&out.stderr).contains("died"), "single={single}: {}", text(&out.stderr));
-        assert!(!text(&out.stdout).contains("after"), "single={single}: {}", text(&out.stdout));
-        if single {
-            assert_eq!(text(&out.stdout), "before\n", "single-process keeps output written before the kill");
+    for (signal, status) in [("-9", 137), ("-TERM", 143), ("-INT", 130)] {
+        let command = format!("echo before; kill {signal} $$; echo after");
+        for args in [vec![command.as_str()], vec!["--cap", "0", &command]] {
+            let out = parity(&args, None, &[]);
+            assert_eq!((out.code, text(&out.stdout), text(&out.stderr)), (Some(status), "before\n".into(), String::new()), "{args:?}");
         }
     }
-    let out = parity(&["--cap", "0", "kill -9 $$"], None, &[]);
-    assert_eq!(out.code, Some(137));
 }
 
 /// A nested `lajush run` inside a run: the inner single-process joins

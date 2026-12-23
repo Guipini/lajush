@@ -1,6 +1,8 @@
 """@param argv: optional test runner arguments."""
 
+import contextlib
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -47,6 +49,13 @@ class CodeCommentGateTests(unittest.TestCase):
         for other in ("let read = of + 1;", "read(|line| line);", "fn read(line: u32) {}"):
             text = head + "    // @param line: buffer.\n    " + other + "\n}\n"
             self.assertIn("C002", self.codes(self.scan("sample.rs", text)), other)
+
+    def test_rust_file_may_end_with_blank_lines(self):
+        """The blank lines count as lines of the file, so the scan of its closures stays in step."""
+        head = "/// @param of: a number.\nfn f(of: u32) {\n"
+        binding = "    // @param line: buffer.\n    let read = |line: u32| line;\n}\n"
+        for blank in ("", "\n", "\n\n\n"):
+            self.assertEqual([], self.scan("sample.rs", head + binding + blank), repr(blank))
 
     def test_documented_tests_are_separate_blocks(self):
         text = "/// One.\n/// Two.\n#[test]\nfn first() {}\n\n/// Three.\n/// Four.\n#[test]\nfn second() {}\n"
@@ -402,6 +411,23 @@ class CodeCommentGateTests(unittest.TestCase):
             diff.write_text("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn run() {}\ndiff --git a/old.md b/docs/guide.md\nsimilarity index 100%\nrename from old.md\nrename to docs/guide.md\n")
             self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
             self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--doc-impact-reason", "reviewer approved: rename only, no behaviour change"]))
+
+    def test_an_added_file_is_read_once(self):
+        """The `mod` line of an added file leads to its module, which the diff may name too."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"lib.rs": "mod part;\n", "part.rs": "fn first(value: u8) {}\n"}
+            text = ""
+            for name, body in files.items():
+                (root / name).write_text(body)
+                lines = "".join("+" + line + "\n" for line in body.splitlines())
+                text += f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{body.count(chr(10))} @@\n{lines}"
+            diff = root / "change.diff"
+            diff.write_text(text)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                CHECKER.main(["--root", str(root), "--diff", str(diff), "--doc-impact-reason", "reviewer approved: a test"])
+            self.assertEqual(1, said.getvalue().count("missing @param value"), said.getvalue())
 
     def test_include_mod_symlink_targets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -914,6 +940,14 @@ class CodeCommentGateTests(unittest.TestCase):
             "/// @param value: v.\ntype F = Pair<[u8; 1], r#async<fn(value: u8)>>;\n",
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
+
+    def test_a_rust_raw_string_that_ends_in_a_backslash_is_whole(self):
+        """A backslash escapes nothing in a raw string, so what follows it is code, and the strings after it are strings."""
+        for literal in ('r"\\"', 'br"\\"', 'cr"\\"', 'r"a\\"', 'r#"\\"#'):
+            with self.subTest(literal=literal):
+                text = f'/// Rows.\nfn f() {{\n    let a = {literal};\n    let b = ("x/*y", 1);\n    let c = "*/ // z";\n}}\n'
+                self.assertEqual([], self.codes(self.scan("lib.rs", text)))
+                self.assertIn("C002", self.codes(self.scan("lib.rs", text.replace("let c", "// Said.\n    let c"))))
 
     def test_rust_doc_raw_let_and_qualified_assoc_regressions(self):
         for text in (
@@ -1662,6 +1696,62 @@ class CodeCommentGateTests(unittest.TestCase):
         self.assertEqual([], self.scan("lib.rs", documented))
         self.assertEqual(["C003"], [item.code for item in self.scan("lib.rs", earlier + "fn second(value: u8) {}\n")])
         self.assertEqual([], self.scan("lib.rs", "/// @param value: v.\n#[inline]\npub fn second(value: u8) {}\n"))
+
+    def test_doc_below_an_attributed_constant(self):
+        """The attribute of the item above is no part of the one that follows it."""
+        earlier = "/// How long to wait.\n#[cfg(unix)]\nconst WAIT: u8 = 1;\n\n"
+        documented = earlier + "/// Runs it.\n/// @param value: v.\n#[cfg(unix)]\nfn second(\n    value: u8,\n) {}\n"
+        self.assertEqual([], self.scan("lib.rs", documented))
+        quoted = 'const MARK: &str = "#[cfg(unix)]";\n\n' + documented.split("\n\n", 1)[1]
+        self.assertEqual([], self.scan("lib.rs", quoted))
+        bare = earlier + "#[cfg(unix)]\nfn second(\n    value: u8,\n) {}\n"
+        self.assertEqual(["C003"], self.codes(self.scan("lib.rs", bare)))
+
+    def test_a_certificate_holds_no_comments(self):
+        for name in ("root.crt", "root.pem"):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder, name)
+                path.write_text("-----BEGIN CERTIFICATE-----\nMIICGjCCAaGg\n-----END CERTIFICATE-----\n")
+                self.assertFalse(CHECKER.is_source(path), name)
+
+    def test_data_files_declare_no_functions(self):
+        """An expression in a workflow is a call, never a declaration."""
+        for name, text in (
+            ("ci.yml", "    if: endsWith(matrix.name, '-x64')\n"),
+            ("deploy.yaml", "  if: contains(name, 'a')\n"),
+            ("config.toml", "flags = \"a b(c)\"\n"),
+        ):
+            self.assertEqual([], self.scan(name, text), text)
+
+    def test_an_sql_table_is_no_function(self):
+        self.assertEqual([], self.scan("schema.sql", "CREATE TABLE IF NOT EXISTS edges (\n  id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE\n);\n"))
+        self.assertIn("C003", self.codes(self.scan("schema.sql", "CREATE FUNCTION first(value INTEGER) RETURNS INTEGER AS 'x';\n")))
+
+    def test_a_wildcard_in_a_line_comment_starts_no_block_comment(self):
+        """`src/*.ts` in one comment and `**/` in a later one used to make a block of all between them."""
+        for name, line in (("lib.rs", "///"), ("lib.rs", "//!"), ("sample.go", "// go:build linux //")):
+            text = f"{line} Reads `src/*.ts`.\nfn first() {{}}\n\nfn second() {{}}\n{line} `a/**/b`.\n"
+            found = [item for item in self.scan(name, text) if "block" in item.message]
+            self.assertEqual([], found, text)
+        kept = "fn first() {}\n/* one\ntwo\nthree */\nfn second() {}\n"
+        self.assertEqual(["C001", "C002"], sorted(self.codes(self.scan("lib.rs", kept))))
+        nested = "fn first() {}\n/* one /* two */\nthree */\nfn second() {}\n"
+        self.assertEqual(["C002"], self.codes(self.scan("lib.rs", nested)))
+
+    def test_alternatives_after_a_string_are_no_closure(self):
+        """The masked string left a bare `| x |` behind, which reads like a closure's parameters."""
+        text = 'fn f() -> u8 {\n    let of = match pair {\n        ("a" | "b", &[element] | &[element, _]) => element,\n        _ => 0,\n    };\n    of\n}\n'
+        self.assertEqual([], self.scan("lib.rs", text))
+        stored = "fn f() -> u8 {\n    let of = |element: u8| element;\n    of(1)\n}\n"
+        self.assertEqual(["C003"], self.codes(self.scan("lib.rs", stored)))
+
+    def test_only_sources_that_can_name_a_file_are_searched(self):
+        """`include!` and `#[path]` are the two ways a Rust source takes in another file."""
+        for text in ('include!("x.inc");', '#[path = "x.inc"]\nmod x;', '#[path /* c */ = "x.inc"]\nmod x;', '#[path // c\n = "x.inc"]\nmod x;'):
+            self.assertTrue(CHECKER.names_a_file(text), text)
+        for text in ('fn path(p: &str) {}', 'let includes = 1;', 'path.join("x")'):
+            self.assertFalse(CHECKER.names_a_file(text), text)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,10 @@
 //! The MCP core's shell, in the core process itself. A [`CoreSession`] keeps one warm shell engine ready: a runtime, a template shell cloned fresh for every call, output readers, and the next call's shell copy prepared while it waits. The engine builds on a thread of its own when the session is made, so `initialize` and the client's first messages overlap the build instead of waiting on it. Programs the shell starts are contained per engine ([`crate::psub::Containment`]): a timeout, a cancellation, retiring past the cap or the end of the session ends them and their trees. A call that leaves work running retires its engine (one kept, oldest stopped first), and a replacement builds at once, so the next call is warm. A recoverable panic in the shell reports that the shell died, and the next call runs in a fresh engine.
-//! What cannot be contained in one process, accepted by the owner when the worker was removed: a hard crash, an abort, or a command ending its own shell process (`kill -9 $$`, `taskkill /F /PID $$`, another program ending the core) ends the whole MCP session and every call running beside it, where a worker's death was one call's outcome. A command that is busy in this process looks for itself whether it is to end ([`crate::stop`]). What never looks (a loop of nothing but arithmetic or assignments, or one very large brace expansion) cannot be stopped from outside: its call still times out or cancels and the next call runs in a fresh engine, but the abandoned thread keeps its processor at the lowest priority until the core ends, and each such timeout leaves one. Programs that break out of their containment in the moment they start are named in [`crate::psub::Containment`].
+//! What cannot be contained in one process, accepted by the owner when the worker was removed: a hard crash, an abort, or a program ending the core (`/bin/kill -9 $$`, `taskkill /F /PID $$`; the shell's own `kill -9 $$` ends only its command) ends the whole MCP session and every call running beside it, where a worker's death was one call's outcome. A command that is busy in this process looks for itself whether it is to end ([`crate::stop`]). What never looks (one very large brace expansion) cannot be stopped from outside: its call still times out or cancels and the next call runs in a fresh engine, but the abandoned thread keeps its processor at the lowest priority until the core ends, and each such timeout leaves one. Programs that break out of their containment in the moment they start are named in [`crate::psub::Containment`].
 
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, Once, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -43,18 +43,14 @@ pub(crate) struct CoreSession {
 }
 
 impl CoreSession {
-    /// Starts the first engine building right away, so it is warm by
-    /// the first call.
+    /// Starts the first engine building right away, so it is warm by the first call. @param config: the settings.
     pub(crate) fn new(config: Config) -> Self {
-        install_panic_hook();
         let current = Engine::spawn(config.clone());
         Self { config, current: Some(current), retired: Vec::new(), next_id: 1 }
     }
 
-    /// A session with no engine yet: one builds with the first call,
-    /// so an HTTP session's `initialize` never waits on a shell build.
+    /// A session with no engine yet: one builds with the first call, so an HTTP session's `initialize` never waits on a shell build. @param config: the settings.
     pub(crate) fn cold(config: Config) -> Self {
-        install_panic_hook();
         Self { config, current: None, retired: Vec::new(), next_id: 1 }
     }
 
@@ -292,7 +288,7 @@ impl Engine {
         give_freed_memory_back();
         let shared = Arc::new(Shared {
             containment: match Containment::new() {
-                Ok(containment) => Arc::new(containment),
+                Ok(containment) => containment,
                 Err(e) => {
                     // No job, no containment: the engine must not run
                     // programs it cannot end. It reports ended instead.
@@ -396,7 +392,7 @@ const KEPT_FREE: libc::c_int = 1024 * 1024;
 fn give_freed_memory_back() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
-        static ONCE: Once = Once::new();
+        static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             // SAFETY: `mallopt` only sets a limit of the allocator, under the allocator's own lock.
             unsafe {
@@ -405,21 +401,6 @@ fn give_freed_memory_back() {
             }
         });
     }
-}
-
-/// An `exec` unwind is not a failure to print: the engine reports the
-/// shell died, as a worker that exec'd was reported. Every other panic
-/// keeps the hook that was there.
-fn install_panic_hook() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(move |info| {
-            if info.payload().downcast_ref::<crate::psub::ExecExit>().is_none() {
-                previous(info);
-            }
-        }));
-    });
 }
 
 /// Engine thread: builds runtime, shell and readers, then runs requests on the runtime until stopped.
@@ -449,7 +430,7 @@ fn engine_main(
     }
     crate::startup_trace::mark("core-shell-ready-sent");
     let shared_loop = shared.clone();
-    let _before = crate::stop::Here { work: None, gate: Some(shared.stop.clone()) }.enter();
+    let _before = crate::stop::Here { work: None, gate: Some(shared.stop.clone()), ..Default::default() }.enter();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let calls = async {
             loop {
@@ -472,7 +453,8 @@ fn engine_main(
                 }
                 let prepared = next.take().map_or_else(|| Prepared::from_template(&template, None), Ok);
                 let containment = shared_loop.containment.clone();
-                let check = move || containment.has_live();
+                let begun = crate::orphans::clock();
+                let check = move || containment.has_live() || crate::orphans::came_since(begun);
                 let call = Call { id: request.id, cwd: request.cwd.as_deref(), command: &request.command, others: Others::Check(&check) };
                 let ended = Ended {
                     stop: &shared_loop.stop,
@@ -518,10 +500,6 @@ fn engine_main(
         crate::stop::caught(|| runtime.block_on(calls));
     }));
     if outcome.is_err() {
-        // The shell panicked, or exec'd a program that has ended: the
-        // shell died. Output written before the death is kept: the
-        // readers get a bounded moment to deliver it ahead of the
-        // Died, as the single-process run gave them.
         let until = Instant::now() + Duration::from_millis(500);
         while readers.busy() > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(1));

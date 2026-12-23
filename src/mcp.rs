@@ -1,33 +1,5 @@
-//! `lajush mcp`: an MCP server on stdin and stdout with two tools, `run` and
-//! `run_batch`, backed by shell engines in this process
-//! ([`crate::core_shell`], no worker process). Messages are JSON-RPC 2.0,
-//! one per line.
-//!
-//! Calls run side by side, each in its own session, up to
-//! [`Config::max_calls`] commands at once; a call read past that waits in a
-//! queue of at most four times `max_calls` calls, and a call past that is
-//! refused with an error at once. A batch holds one place for itself and
-//! takes more while they are free, so it never waits on itself.
-//!
-//! Speed: threads take turns as the reader of stdin (the Leader/Followers
-//! pattern). The thread that reads a call gives the reader's turn to a
-//! waiting thread and then runs the call itself, so no hand-off between
-//! threads sits between a request arriving and its command starting. When no
-//! thread is left waiting, a new one starts, so stdin is always read and a
-//! cancellation takes effect at once.
-//!
-//! A cancelled call gets no reply. When stdin ends, every running call is
-//! stopped, queued calls are dropped, and the server exits once those calls
-//! have ended, ending the programs they started. A hard crash, abort or
-//! self-kill in a command ends this process and the whole session with it:
-//! the accepted divergence of running the shell here (see
-//! [`crate::core_shell`]).
-//!
-//! Sessions not in use are kept for the next calls, at most four of them
-//! (a further one is shut down, ending any background work it still held),
-//! each keeping its shell engine warm: rebuilding an engine per call
-//! churned runtimes and shell templates through the allocator, which
-//! the soak measured as steady RSS growth on Windows.
+//! `lajush mcp`: an MCP server on stdin and stdout with two tools, `run` and `run_batch`, backed by shell engines in this process ([`crate::core_shell`]). Messages are JSON-RPC 2.0, one per line.
+//! `docs/architecture.md` says how calls run side by side and wait, who reads stdin, which sessions stay warm, and what ends a call or the server.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, Write};
@@ -196,8 +168,7 @@ pub fn relayed() -> i32 {
     main_as(false)
 }
 
-/// Serves MCP on stdin and stdout; through a relay if `relaying` and the
-/// settings ask for one.
+/// Serves MCP on stdin and stdout. @param relaying: whether through a relay, if the settings ask for one.
 fn main_as(relaying: bool) -> i32 {
     let config = match Config::from_env() {
         Ok(c) => c,
@@ -209,6 +180,13 @@ fn main_as(relaying: bool) -> i32 {
     // Programs a command starts get their own pipes; none of them may
     // also hold the client's.
     crate::job::keep_std_handles_private();
+    #[cfg(unix)]
+    {
+        crate::job::leave_terminal();
+        crate::os_signals::end_programs_first();
+    }
+    #[cfg(target_os = "linux")]
+    crate::orphans::adopt(Duration::ZERO);
     if relaying && config.shared {
         return i32::from(proxy(&config));
     }
@@ -230,6 +208,8 @@ fn main_as(relaying: bool) -> i32 {
     let _ = writeln!(io::stderr(), "lajush: {}", core.stats.line());
     // Dropping the last handle drops every session, which stops
     // every engine and ends the programs they started.
+    drop((server, core));
+    crate::orphans::end();
     0
 }
 
@@ -301,11 +281,8 @@ fn connect_or_start(name: &str, ready: Duration) -> io::Result<crate::pipe::Conn
     })
 }
 
-/// Starts `lajush core <name>`, detached: no stdin or stdout, its program's
-/// folder (so no client's folder is held open), and out of this client's
-/// process tree (Windows: a hidden console and out of the client's job where
-/// the job allows it; Unix: a session of its own), so it outlives the
-/// client. Its stderr goes to the file returned.
+/// Starts `lajush core <name>`, detached: no stdin or stdout, its program's folder (so no client's folder is held open), and out of this client's process tree (Windows: a hidden console and out of the client's job where the job allows it; Unix: a session of its own), so it outlives the client.
+/// Its stderr goes to the file returned. @param name: the core's name.
 fn start_core(name: &str) -> io::Result<(std::process::Child, std::path::PathBuf)> {
     use std::process::{Command, Stdio};
     let exe = crate::self_exe::path()?;
@@ -322,15 +299,15 @@ fn start_core(name: &str) -> io::Result<(std::process::Child, std::path::PathBuf
         use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
         let flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
         // A job that does not allow breaking away refuses the flag.
-        match command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB).spawn() {
+        match crate::orphans::spawn(command.creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)) {
             Ok(child) => child,
-            Err(_) => command.creation_flags(flags).spawn()?,
+            Err(_) => crate::orphans::spawn(command.creation_flags(flags))?,
         }
     };
     #[cfg(unix)]
     let child = {
         crate::job::prepare(&mut command);
-        command.spawn()?
+        crate::orphans::spawn(&mut command)?
     };
     Ok((child, log))
 }
@@ -1850,8 +1827,7 @@ mod tests {
         let out = SharedOut::default();
         let core = Arc::new(Core::cold(Config::default()));
         let mut left = 1 + QUEUE_PER_PLACE;
-        /// Feeds one call after another, then end of input. @param line: the buffer each line is appended to.
-        #[allow(unused_doc_comments)]
+        // @param line: the buffer that one call after another is appended to, then nothing.
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| {
             if left == 0 {
                 return Ok(0);
@@ -1884,8 +1860,7 @@ mod tests {
             b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"__panic\"}\n".to_vec(),
             b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n".to_vec(),
         ]);
-        /// Feeds the queued lines, then end of input. @param line: the buffer each line is appended to.
-        #[allow(unused_doc_comments)]
+        // @param line: the buffer each queued line is appended to, then nothing.
         let input: ReadLine = Box::new(move |line: &mut Vec<u8>| match lines.pop_front() {
             Some(next) => {
                 line.extend_from_slice(&next);

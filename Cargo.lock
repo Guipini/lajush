@@ -296,30 +296,23 @@ dependencies = [
 [[package]]
 name = "brush-builtins"
 version = "0.3.0"
-source = "git+https://github.com/UntaDotMy/brush?rev=0cb4ee9af6be6071692b27012676edff3501cb89#0cb4ee9af6be6071692b27012676edff3501cb89"
 dependencies = [
  "brush-core",
  "brush-parser",
  "brush-winnow-args-adapter",
- "cfg-if",
- "fancy-regex 0.20.2",
  "itertools",
  "nix 0.31.4",
- "procfs",
- "rlimit",
+ "num-bigint",
  "strum",
  "thiserror",
  "tokio",
  "tracing",
- "utf8-chars",
- "uucore",
  "winnow-args",
 ]
 
 [[package]]
 name = "brush-core"
 version = "0.6.0"
-source = "git+https://github.com/UntaDotMy/brush?rev=0cb4ee9af6be6071692b27012676edff3501cb89#0cb4ee9af6be6071692b27012676edff3501cb89"
 dependencies = [
  "async-recursion",
  "async-trait",
@@ -349,15 +342,16 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "unicode-width",
  "uuid",
  "uzers",
  "whoami",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "brush-coreutils-builtins"
 version = "0.2.0"
-source = "git+https://github.com/UntaDotMy/brush?rev=0cb4ee9af6be6071692b27012676edff3501cb89#0cb4ee9af6be6071692b27012676edff3501cb89"
 dependencies = [
  "uu_arch",
  "uu_b2sum",
@@ -422,7 +416,6 @@ dependencies = [
  "uu_tac",
  "uu_tee",
  "uu_test",
- "uu_touch",
  "uu_true",
  "uu_truncate",
  "uu_tsort",
@@ -437,12 +430,10 @@ dependencies = [
 [[package]]
 name = "brush-parser"
 version = "0.5.0"
-source = "git+https://github.com/UntaDotMy/brush?rev=0cb4ee9af6be6071692b27012676edff3501cb89#0cb4ee9af6be6071692b27012676edff3501cb89"
 dependencies = [
  "bon",
  "cached",
  "getrandom 0.4.4",
- "indenter",
  "peg",
  "thiserror",
  "tracing",
@@ -453,7 +444,6 @@ dependencies = [
 [[package]]
 name = "brush-winnow-args-adapter"
 version = "0.1.0"
-source = "git+https://github.com/UntaDotMy/brush?rev=0cb4ee9af6be6071692b27012676edff3501cb89#0cb4ee9af6be6071692b27012676edff3501cb89"
 dependencies = [
  "brush-core",
  "winnow-args",
@@ -1795,12 +1785,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "indenter"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5"
-
-[[package]]
 name = "indicatif"
 version = "0.18.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2666,15 +2650,6 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "rlimit"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35ee2729c56bb610f6dba436bf78135f728b7373bdffae2ec815b2d3eb98cc3"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -4140,24 +4115,6 @@ dependencies = [
  "clap",
  "fluent",
  "libc",
- "rustix",
- "thiserror",
- "uucore",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "uu_touch"
-version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1784987c9ae4beeb3153c173e5866e1907752180289f6d219cc6c1223ae7a5f0"
-dependencies = [
- "clap",
- "filetime",
- "fluent",
- "jiff",
- "libc",
- "parse_datetime",
  "rustix",
  "thiserror",
  "uucore",

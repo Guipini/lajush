@@ -8,7 +8,7 @@
 use std::io::Write;
 use std::time::SystemTime;
 
-use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, link_text, os_error_text};
 use crate::ls::{Stat, device_numbers, exec_extension, stat_mode_string};
 use crate::tool::{Io, broken_pipe, tool, unknown_option};
 
@@ -80,9 +80,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
                 continue;
             }
         };
-        let link = if info.is_symlink { std::fs::read_link(&path).ok().map(|to| to.to_string_lossy().into_owned()) } else { None };
-        #[cfg(windows)]
-        let link = link.map(|to| to.replace('\\', "/"));
+        let link = if info.is_symlink { link_text(&path).ok() } else { None };
         let file = Shown { name, link: link.as_deref(), stat: &info };
         let text = render(&template, escapes, &file, &tz);
         if let Err(e) = io.out.write_all(text.as_bytes()) {

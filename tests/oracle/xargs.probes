@@ -205,7 +205,7 @@ printf 'words.txt nofile' | xargs -n1 cat > o; echo $?; wc -l o; rm o
 printf 'words.txt\n' | xargs grep -c zzz; echo $?
 f() { echo f; }; echo a | xargs f; echo $?
 mkdir -p dd; echo a | xargs ./dd; echo $?; rmdir dd
-# At the same time
+# At the same time: each of them (name, turn, status) waits until another has begun (b5) or has spoken (5), however long programs take to start
 seq 9 | xargs -P3 -n1 echo | sort
 seq 9 | xargs -P0 -n1 echo | sort
 seq 9 | xargs --max-procs=4 -n2 echo | sort
@@ -214,21 +214,21 @@ echo a | xargs --process-slot-var=A=B echo; echo $?
 echo a | xargs -P x echo; echo $?
 echo a | xargs -P -1 echo; echo $?
 echo a | xargs -P 2x echo; echo $?
-printf '9 1 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0'
-printf '9 1 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0; exit $0'; echo $?
-printf '1 9 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0; [ $0 != 1 ] || exit 255'; echo $?
-printf '1 9 5 7' | xargs -P2 -n1 sh -c 'sleep 0.$0; echo $0; [ $0 != 1 ] || exit 255'; echo $?
-printf '1 9' | xargs -P2 -n1 sh -c 'sleep 0.$0; echo $0; exit 255'; echo $?
-printf '1 9 5' | xargs -P2 -n1 --process-slot-var=S sh -c 'sleep 0.$0; echo $0 $S'
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 9 5 0 1 b5 0 5 1 0 | xargs -P3 -n3 sh -c "$t"; rm -r t
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 9 5 9 1 b5 1 5 1 5 | xargs -P3 -n3 sh -c "$t"; echo $?; rm -r t
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b5 255 9 5 0 5 1 0 | xargs -P3 -n3 sh -c "$t"; echo $?; rm -r t
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 255 9 1 0 5 b5 0 7 b7 0 | xargs -P2 -n3 sh -c "$t"; echo $?; rm -r t
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 255 9 1 255 | xargs -P2 -n3 sh -c "$t"; echo $?; rm -r t
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 0 9 5 0 5 b5 0 | xargs -P2 -n3 --process-slot-var=S sh -c "$t"; rm -r t
 printf 'a b' | xargs -n1 -P2 nosuch; echo $?
 seq 200 | xargs -P8 -n1 echo | sort -n | tail -1
-printf '5 1' | xargs -P0 -n1 sh -c 'sleep 0.$0; echo $0'
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 5 1 0 1 b5 0 | xargs -P0 -n3 sh -c "$t"; rm -r t
 echo a | xargs -P 99999999999 echo; echo $?
 # Input is read as it is needed
 yes | xargs -n1 echo | head -2
 yes a | xargs | head -c 20; echo
 yes a | xargs -P4 -n1 echo 2>/dev/null | head -2
-(echo a; sleep 0.5; echo b >&2; echo b) | xargs -n1 echo 2>&1
+mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; (echo 1 b1 0; sh -c "$t" 2 1 0 >&2; echo 3 2 0) | xargs -n3 sh -c "$t" 2>&1; rm -r t
 printf 'a\nb\nc\n' | (xargs -n1 sh -c 'exit 255'; echo $?)
 # Long names, and errors in options
 printf 'a\0b\0' | xargs --null echo

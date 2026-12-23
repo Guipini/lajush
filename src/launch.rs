@@ -150,7 +150,7 @@ fn ended(status: u8, own: bool) -> Ended {
 /// @param e: why a command has no status. @returns what that means.
 fn not_run(e: &brush_core::Error) -> Ended {
     match e.kind() {
-        ErrorKind::CommandNotFound(_) => Ended::NotRun(NOT_FOUND, "No such file or directory".to_owned()),
+        ErrorKind::CommandNotFound(_) | ErrorKind::ProgramNotFound(..) => Ended::NotRun(NOT_FOUND, "No such file or directory".to_owned()),
         ErrorKind::FailedToExecuteCommand(_, e) if is_too_long(e) => Ended::TooLong,
         ErrorKind::FailedToExecuteCommand(_, e) if is_shortage(e) => Ended::Busy(os_error_text(e)),
         ErrorKind::FailedToExecuteCommand(_, e) => Ended::NotRun(CANNOT_INVOKE, os_error_text(e)),
@@ -183,7 +183,7 @@ pub(crate) async fn wait(mut child: ChildProcess) -> Result<ExecutionResult, bru
     }
     Ok(match child.wait().await? {
         ProcessWaitResult::Completed(result) => result,
-        ProcessWaitResult::Stopped => ExecutionResult::stopped(),
+        ProcessWaitResult::Stopped(signal) => ExecutionResult::stopped(signal),
     })
 }
 

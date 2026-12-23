@@ -97,14 +97,13 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    /// A fresh copy of `template`, with `stdin` as its input when given.
-    /// The worker makes the next request's copy while it waits.
+    /// A fresh copy of a prepared shell; the worker makes the next request's while it waits. @param template: the shell. @param stdin: its input, if it has one.
     pub fn from_template(template: &Shell, stdin: Option<&File>) -> Result<Self, String> {
         let input = match stdin {
             Some(file) => OpenFile::from(file.try_clone().map_err(|e| format!("lajush: cannot use the input passed on: {e}\n"))?),
             None => brush_core::openfiles::null().map_err(|e| format!("lajush: cannot open the null device: {e}\n"))?,
         };
-        Self::with_input(template.clone(), input)
+        Self::with_input(template.to_main_shell(), input)
     }
 
     /// `shell` itself (the single-process adapter builds one shell for its
@@ -179,6 +178,9 @@ pub async fn run_one(
     readers.read(Job { pipe: out_r, id, stdout: true, tell: tell.clone(), line: lines[0].clone() });
     readers.read(Job { pipe: err_r, id, stdout: false, tell, line: lines[1].clone() });
 
+    if matches!(others, Others::OwnJob(_)) {
+        crate::os_signals::pass_on(shell.signals());
+    }
     let command = crate::winpath::normalize(command);
     #[cfg(windows)]
     crate::places::recall(&mut shell, &command);
