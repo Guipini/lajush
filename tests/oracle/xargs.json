@@ -3,7 +3,7 @@
     "version": "xargs (GNU findutils) 4.11.0",
     "path": "/home/runner/work/_temp/gnu/findutils-4.11.0/xargs/xargs",
     "locale": "C.UTF-8",
-    "commit": "3150b292bb252742b6ca93033e3175e8803cbcaf"
+    "commit": "bb8dfae96d3fe5db1bf282cff11cde553c2b0b19"
   },
   "cases": [
     {
@@ -1243,37 +1243,37 @@
       "status": 0
     },
     {
-      "cmd": "printf '9 1 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0'",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 9 5 0 1 b5 0 5 1 0 | xargs -P3 -n3 sh -c \"$t\"; rm -r t",
       "stdout": "1\n5\n9\n",
       "stderr": "",
       "status": 0
     },
     {
-      "cmd": "printf '9 1 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0; exit $0'; echo $?",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 9 5 9 1 b5 1 5 1 5 | xargs -P3 -n3 sh -c \"$t\"; echo $?; rm -r t",
       "stdout": "1\n5\n9\n123\n",
       "stderr": "",
       "status": 0
     },
     {
-      "cmd": "printf '1 9 5' | xargs -P3 -n1 sh -c 'sleep 0.$0; echo $0; [ $0 != 1 ] || exit 255'; echo $?",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b5 255 9 5 0 5 1 0 | xargs -P3 -n3 sh -c \"$t\"; echo $?; rm -r t",
       "stdout": "1\n5\n9\n124\n",
       "stderr": "xargs: sh: exited with status 255; aborting\n",
       "status": 0
     },
     {
-      "cmd": "printf '1 9 5 7' | xargs -P2 -n1 sh -c 'sleep 0.$0; echo $0; [ $0 != 1 ] || exit 255'; echo $?",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 255 9 1 0 5 b5 0 7 b7 0 | xargs -P2 -n3 sh -c \"$t\"; echo $?; rm -r t",
       "stdout": "1\n9\n124\n",
       "stderr": "xargs: sh: exited with status 255; aborting\n",
       "status": 0
     },
     {
-      "cmd": "printf '1 9' | xargs -P2 -n1 sh -c 'sleep 0.$0; echo $0; exit 255'; echo $?",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 255 9 1 255 | xargs -P2 -n3 sh -c \"$t\"; echo $?; rm -r t",
       "stdout": "1\n9\n124\n",
       "stderr": "xargs: sh: exited with status 255; aborting\nxargs: sh: exited with status 255; aborting\n",
       "status": 0
     },
     {
-      "cmd": "printf '1 9 5' | xargs -P2 -n1 --process-slot-var=S sh -c 'sleep 0.$0; echo $0 $S'",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 1 b9 0 9 5 0 5 b5 0 | xargs -P2 -n3 --process-slot-var=S sh -c \"$t\"; rm -r t",
       "stdout": "1 0\n5 0\n9 1\n",
       "stderr": "",
       "status": 0
@@ -1291,7 +1291,7 @@
       "status": 0
     },
     {
-      "cmd": "printf '5 1' | xargs -P0 -n1 sh -c 'sleep 0.$0; echo $0'",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; echo 5 1 0 1 b5 0 | xargs -P0 -n3 sh -c \"$t\"; rm -r t",
       "stdout": "1\n5\n",
       "stderr": "",
       "status": 0
@@ -1321,9 +1321,9 @@
       "status": 0
     },
     {
-      "cmd": "(echo a; sleep 0.5; echo b >&2; echo b) | xargs -n1 echo 2>&1",
-      "stdout": "a\nb\n",
-      "stderr": "b\n",
+      "cmd": "mkdir t; t=': > t/b$0; i=0; until [ -e t/$1 ] || [ $i = 400 ]; do i=$((i + 1)); sleep 0.025; done; echo $0 $S; : > t/$0; exit $2'; (echo 1 b1 0; sh -c \"$t\" 2 1 0 >&2; echo 3 2 0) | xargs -n3 sh -c \"$t\" 2>&1; rm -r t",
+      "stdout": "1\n3\n",
+      "stderr": "2\n",
       "status": 0
     },
     {

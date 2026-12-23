@@ -46,3 +46,10 @@ Run the test suite with `cargo test --workspace --locked` and formatting checks
 with `cargo fmt --check` before opening a pull request. Platform-specific
 behaviour must be verified in continuous integration on the supported
 operating systems; a local pass on one platform does not prove the other.
+
+What the GNU tools, jq, ripgrep and fd answer is recorded in `tests/oracle/`: a
+question per line in `TOOL.probes`, the answers in `TOOL.json`. The `oracle`
+workflow, started by hand on the branch, builds the tools and records; copy only
+the files whose answers changed, and never edit one. A question that starts
+programs at the same time must make them wait for each other, by a file as the
+ones about `xargs -P` do, never for a time: on a slow machine the order changes.

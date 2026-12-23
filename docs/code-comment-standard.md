@@ -156,7 +156,8 @@ be described as server-side enforced.
 Unknown text suffixes fail closed as source, and the trailing suffix decides
 the language, so a stem such as `go.rs` or `rs.go` cannot spoof another
 language; an earlier source component still fails closed for double suffixes
-such as `x.rs.md`. Renaming or copying a source file from a non-excluded path
+such as `x.rs.md`. Certificates (`.crt`, `.cer`, `.der`, `.pem`) hold no code,
+and an SQL table is no function. Renaming or copying a source file from a non-excluded path
 into an excluded root is full-scanned, so an excluded destination cannot hide
 company-written code. Only explicit fixture,
 generated, vendored and build-output roots in the workflow are excluded;

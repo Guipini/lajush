@@ -1,6 +1,8 @@
 """@param argv: optional test runner arguments."""
 
+import contextlib
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -409,6 +411,23 @@ class CodeCommentGateTests(unittest.TestCase):
             diff.write_text("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-fn old() {}\n+fn run() {}\ndiff --git a/old.md b/docs/guide.md\nsimilarity index 100%\nrename from old.md\nrename to docs/guide.md\n")
             self.assertEqual(1, CHECKER.main(["--root", str(root), "--diff", str(diff)]))
             self.assertEqual(0, CHECKER.main(["--root", str(root), "--diff", str(diff), "--doc-impact-reason", "reviewer approved: rename only, no behaviour change"]))
+
+    def test_an_added_file_is_read_once(self):
+        """The `mod` line of an added file leads to its module, which the diff may name too."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = {"lib.rs": "mod part;\n", "part.rs": "fn first(value: u8) {}\n"}
+            text = ""
+            for name, body in files.items():
+                (root / name).write_text(body)
+                lines = "".join("+" + line + "\n" for line in body.splitlines())
+                text += f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1,{body.count(chr(10))} @@\n{lines}"
+            diff = root / "change.diff"
+            diff.write_text(text)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                CHECKER.main(["--root", str(root), "--diff", str(diff), "--doc-impact-reason", "reviewer approved: a test"])
+            self.assertEqual(1, said.getvalue().count("missing @param value"), said.getvalue())
 
     def test_include_mod_symlink_targets(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1680,6 +1699,13 @@ class CodeCommentGateTests(unittest.TestCase):
         bare = earlier + "#[cfg(unix)]\nfn second(\n    value: u8,\n) {}\n"
         self.assertEqual(["C003"], self.codes(self.scan("lib.rs", bare)))
 
+    def test_a_certificate_holds_no_comments(self):
+        for name in ("root.crt", "root.pem"):
+            with tempfile.TemporaryDirectory() as folder:
+                path = Path(folder, name)
+                path.write_text("-----BEGIN CERTIFICATE-----\nMIICGjCCAaGg\n-----END CERTIFICATE-----\n")
+                self.assertFalse(CHECKER.is_source(path), name)
+
     def test_data_files_declare_no_functions(self):
         """An expression in a workflow is a call, never a declaration."""
         for name, text in (
@@ -1688,6 +1714,10 @@ class CodeCommentGateTests(unittest.TestCase):
             ("config.toml", "flags = \"a b(c)\"\n"),
         ):
             self.assertEqual([], self.scan(name, text), text)
+
+    def test_an_sql_table_is_no_function(self):
+        self.assertEqual([], self.scan("schema.sql", "CREATE TABLE IF NOT EXISTS edges (\n  id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE\n);\n"))
+        self.assertIn("C003", self.codes(self.scan("schema.sql", "CREATE FUNCTION first(value INTEGER) RETURNS INTEGER AS 'x';\n")))
 
     def test_a_wildcard_in_a_line_comment_starts_no_block_comment(self):
         """`src/*.ts` in one comment and `**/` in a later one used to make a block of all between them."""
