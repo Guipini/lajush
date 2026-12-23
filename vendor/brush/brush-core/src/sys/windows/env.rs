@@ -63,6 +63,15 @@ where
         vars.insert("TMPDIR".to_string(), tmp);
     }
 
+    // The two that only a shell's scripts and programs of Unix origin read.
+    for name in ["HOME", "TMPDIR"] {
+        if let Some(value) = vars.get_mut(name)
+            && let Some(shown) = super::fs::shell_path(value.as_str().into()).to_str()
+        {
+            shown.clone_into(value);
+        }
+    }
+
     vars.into_iter()
 }
 
@@ -134,7 +143,7 @@ mod tests {
         let vars = run(&[("UserProfile", r"C:\Users\reuben")]);
         assert_eq!(
             vars.get("HOME").map(String::as_str),
-            Some(r"C:\Users\reuben")
+            Some("C:/Users/reuben")
         );
         assert_eq!(
             vars.get("USERPROFILE").map(String::as_str),
@@ -147,7 +156,7 @@ mod tests {
         let vars = run(&[("HomeDrive", "C:"), ("HomePath", r"\Users\reuben")]);
         assert_eq!(
             vars.get("HOME").map(String::as_str),
-            Some(r"C:\Users\reuben")
+            Some("C:/Users/reuben")
         );
     }
 
@@ -162,7 +171,7 @@ mod tests {
         let vars = run(&[("Temp", r"C:\Windows\Temp")]);
         assert_eq!(
             vars.get("TMPDIR").map(String::as_str),
-            Some(r"C:\Windows\Temp")
+            Some("C:/Windows/Temp")
         );
     }
 

@@ -68,9 +68,8 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl std::io::Read + 'static {
-        self.try_stdin(shell).unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard input not available").into()
-        })
+        self.try_stdin(shell)
+            .unwrap_or_else(|| ioutils::ClosedDescriptor.into())
     }
 
     /// Tries to retrieve the standard input file. Returns `None` if not set.
@@ -94,9 +93,8 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl std::io::Write + 'static {
-        self.try_stdout(shell).unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard output not available").into()
-        })
+        self.try_stdout(shell)
+            .unwrap_or_else(|| ioutils::ClosedDescriptor.into())
     }
 
     /// Tries to retrieve the standard output file. Returns `None` if not set.
@@ -119,9 +117,8 @@ impl ExecutionParameters {
         &self,
         shell: &Shell<impl extensions::ShellExtensions>,
     ) -> impl std::io::Write + 'static {
-        self.try_stderr(shell).unwrap_or_else(|| {
-            ioutils::FailingReaderWriter::new("standard error not available").into()
-        })
+        self.try_stderr(shell)
+            .unwrap_or_else(|| ioutils::ClosedDescriptor.into())
     }
 
     /// Tries to retrieve the standard error file. Returns `None` if not set.
@@ -2307,8 +2304,9 @@ pub(crate) async fn setup_redirect(
                         return Err(error::ErrorKind::InvalidRedirection.into());
                     }
 
+                    let written_path = expanded_fields.remove(0);
                     let expanded_file_path: PathBuf =
-                        shell.absolute_path(Path::new(expanded_fields.remove(0).as_str()));
+                        shell.absolute_path(Path::new(written_path.as_str()));
 
                     let default_fd_if_unspecified = get_default_fd_for_redirect_kind(kind);
                     match kind {
@@ -2363,7 +2361,7 @@ pub(crate) async fn setup_redirect(
                         .open_file(&options, &expanded_file_path, params)
                         .map_err(|err| {
                             error::ErrorKind::RedirectionFailure(
-                                expanded_file_path.to_string_lossy().to_string(),
+                                written_path,
                                 crate::scripts::system_text(&err),
                             )
                         })?;

@@ -11,6 +11,7 @@ use brush_core::ExecutionResult;
 use brush_core::builtins::{Builtin, ContentOptions, ContentType, Invocation, ParseArgs, UsageError};
 use brush_core::commands::{CommandArg, ExecutionContext};
 use brush_core::extensions::ShellExtensions;
+use brush_core::sys::fs::shell_path;
 
 use crate::builtin_io::BROKEN_PIPE_STATUS;
 
@@ -64,9 +65,9 @@ impl<SE: ShellExtensions> Builtin<SE> for Which {
         for name in names {
             let mut found: Vec<String> = if name.contains(['/', '\\']) {
                 let path = context.shell.absolute_path(&name);
-                if path.is_file() { vec![path.display().to_string()] } else { Vec::new() }
+                if path.is_file() { vec![shell_path(path).display().to_string()] } else { Vec::new() }
             } else {
-                let paths = context.shell.find_executables_in_path(&name).map(|p| p.display().to_string());
+                let paths = context.shell.find_executables_in_path(&name).map(|p| shell_path(p).display().to_string());
                 if all { paths.collect() } else { paths.take(1).collect() }
             };
             let builtin = !name.contains(['/', '\\']) && context.shell.builtins().get(&name).is_some_and(|r| r.is_enabled());

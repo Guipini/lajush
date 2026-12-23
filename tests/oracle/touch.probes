@@ -1,0 +1,100 @@
+# Replayed through lajush by tests/engine.rs; recorded with GNU coreutils by
+# .github/workflows/oracle.yml. Times are asked for in seconds, so a row says
+# which moment the shown clock time was taken for.
+# A date without a zone is local time
+: > f; touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f
+: > f; TZ=America/New_York touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f
+: > f; TZ=America/New_York touch -d '2020-07-02 03:04:05' f; stat -c '%X %Y' f
+: > f; TZ=America/New_York touch -d '2024-11-03 01:30' f; stat -c '%X %Y' f
+: > f; TZ=Europe/London touch -d '2020-07-02' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -d 'Thu Jan  2 03:04:05 2020' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -t 202001020304.05 f; stat -c '%X %Y' f
+: > f; TZ=America/New_York touch -t 202007020304 f; stat -c '%X %Y' f
+: > f; export TZ=Asia/Tokyo; touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f
+# One with a zone is not
+: > f; TZ=Asia/Kuala_Lumpur touch -d '2020-01-02 03:04 +0200' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -d '2020-07-02T03:04:05Z' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -d '2020-07-02T03:04:05-03:00' f; stat -c '%X %Y' f
+: > f; touch -d '1 Jan 2021 10:00 UTC' f; stat -c '%X %Y' f
+: > f; touch -d 'TZ="Asia/Tokyo" 2021-01-01 10:00' f; stat -c '%X %Y' f
+: > f; TZ=Asia/Kuala_Lumpur touch -d @1234567890 f; stat -c '%X %Y' f
+# Other dates
+: > f; touch -d @1234567890.5 f; stat -c '%.9X %.9Y' f
+: > f; touch -d '2020-01-02 03:04:05.1234567' f; stat -c '%.9X %.9Y' f
+: > f; touch -d @-5 f; stat -c '%X %Y' f
+: > f; touch -d '10:00 2021-01-01' f; stat -c '%X %Y' f
+: > f; touch -d 20210101 f; stat -c '%X %Y' f
+: > f; touch -d '20210101 1030' f; stat -c '%X %Y' f
+: > f; touch -d '01/02/2021' f; stat -c '%X %Y' f
+: > f; touch -d '1902-01-01 00:00:00Z' f; stat -c '%X %Y' f
+: > f; touch -d '' f; [ $(stat -c %Y f) = $(date -d '' +%s) ]; echo $?
+: > f; touch -d yesterday f; [ $(( $(date +%s) - $(stat -c %Y f) )) -le 86402 ]; echo $?
+: > f; touch -d now f; [ $(( $(date +%s) - $(stat -c %Y f) )) -le 2 ]; echo $?
+: > f; touch -d 'bad date' f
+: > f; touch -d "it's" f
+: > f; touch -d '2020-01-02 25:04:05' f
+# -t
+: > f; touch -t 2001020304 f; stat -c '%X %Y' f
+: > f; touch -t 7001020304.60 f; stat -c '%X %Y' f
+: > f; touch -t 196901020304 f; stat -c '%X %Y' f
+: > f; touch -t 202002300304 f
+: > f; touch -t 202001022504 f
+: > f; touch -t 20200102030 f
+: > f; touch -t 202001020304.5 f
+: > f; touch -t 202001020304.61 f
+: > f; touch -t '' f
+: > f; touch -t x f
+: > f; touch -t 202001010000 -t 202101010000 f; stat -c '%X %Y' f
+# One of the two times
+: > f; touch -d @9 f; touch -a -d @5 f; stat -c '%X %Y' f
+: > f; touch -d @9 f; touch -m -d @5 f; stat -c '%X %Y' f
+: > f; touch -d @9 f; touch -am -d @5 f; stat -c '%X %Y' f
+: > f; touch -d @9 f; touch --time=atime -d @5 f; stat -c '%X %Y' f
+: > f; touch -d @9 f; touch --time=use -d @5 f; stat -c '%X %Y' f
+: > f; touch -d @9 f; touch --time=mod -d @5 f; stat -c '%X %Y' f
+: > f; touch --time=x f
+: > f; touch --time= f
+# -r, and a date counted from it
+: > f; touch -d @1000000 f; rm -f g; touch -r f g; stat -c '%X %Y %s' g
+: > f; touch -d @1000000 f; touch -d @5 g; touch -a -r f g; stat -c '%X %Y' g
+: > f; touch -d @1000000 f; touch -r f -d '+1 day' g; stat -c '%X %Y' g
+: > f; touch -d @1000000 f; touch -r f -d '2 hours ago' g; stat -c '%X %Y' g
+: > f; touch -d @1000000 f; touch -d @7 g; touch -r f -d '-3 seconds' -m g; stat -c '%X %Y' g
+: > f; touch -d @1000000 f; touch -r f -d '2020-01-01' g; stat -c '%X %Y' g
+: > f; touch -r f -d 'bad thing' g
+touch -r nosuch g
+: > f; touch -r f -t 202001020304 g
+touch -d now -t 202001020304 g
+# Files that are not there
+rm -f n; touch n; [ $(( $(date +%s) - $(stat -c %Y n) )) -le 2 ]; echo $?; wc -c < n
+rm -f n; touch -c n; echo $?; ls n
+rm -f n; touch --no-c n; echo $?; ls n
+rm -f n; touch -acm n; echo $?; ls n
+: > f; touch -cd @9 f; stat -c '%X %Y' f
+rm -rf d; mkdir d; cd d; touch a b 'c d' -- -e; ls -A
+touch nosuch/x y; echo $?; ls y; rm -f y
+: > f; touch f/x y; echo $?; ls y; rm -f y
+mkdir -p d; touch d; echo $?
+mkdir -p d; touch d/; echo $?
+touch ''
+touch -c ''
+touch "it's/x"
+# Standard output
+touch - > o; wc -c < o
+touch -d @5 - > o; stat -c %Y o
+touch - >&-
+touch -c - >&-; echo $?
+# The command line
+touch
+touch -c
+touch -q f
+touch --nosuch f
+touch --no f
+touch -t
+touch --date
+touch --help | sed '/^Report bugs to/,$d'
+touch --help f nosuch/x | head -n 2
+: > f; touch -f f; echo $?
+rm -f n1 n2; echo n1 n2 | xargs touch; ls n1 n2
+: > f; find f -exec touch -d @9 {} +; stat -c '%X %Y' f

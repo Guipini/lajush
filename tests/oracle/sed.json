@@ -3,7 +3,7 @@
     "version": "sed (GNU sed) 4.10",
     "path": "/home/runner/work/_temp/gnu/sed-4.10/sed/sed",
     "locale": "C.UTF-8",
-    "commit": "c4a0232f3e78c3bbc6e748c76af31b549cc42156"
+    "commit": "9a3815744251d8c3a81ef0f1803d992a878e7bf3"
   },
   "cases": [
     {
@@ -1115,6 +1115,24 @@
       "stdout": "",
       "stderr": "sed: can't read nofile: No such file or directory\n",
       "status": 2
+    },
+    {
+      "cmd": "echo a > r1 && chmod 444 r1 && sed -i s/a/b/ r1; echo $?; cat r1; ls -l r1 | cut -c1-10; ls -A | grep '^sed'; rm -f r1",
+      "stdout": "0\nb\n-r--r--r--\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo a > r2 && chmod 444 r2 && sed -i.old s/a/b/ r2; echo $?; cat r2 r2.old; rm -f r2 r2.old",
+      "stdout": "0\nb\na\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "echo a > r3 && sed -i'nosuch/*' s/a/b/ r3; echo $?; cat r3; ls -A | grep '^sed'",
+      "stdout": "4\na\n",
+      "stderr": "sed: cannot rename r3 to nosuch/r3: No such file or directory\n",
+      "status": 1
     },
     {
       "cmd": "printf 'aa\\nab\\nabab\\nxyzxyz\\n' | sed -n '/\\(.\\)\\1/p'",

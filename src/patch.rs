@@ -5,7 +5,7 @@ use std::fs::Metadata;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
-use crate::builtin_io::os_error_text;
+use crate::builtin_io::{move_over, os_error_text, remove};
 use crate::tool::{Io, tool};
 
 mod parse;
@@ -828,7 +828,7 @@ impl Run<'_, '_> {
                 .and_then(|()| std::fs::set_permissions(&to, rights?))
                 .map_err(trouble);
         }
-        put(&path, &to).map_err(|e| (format!("rename file {} to {}", shown(&w.name), shown(&kept)), e))
+        move_over(&path, &to).map_err(|e| (format!("rename file {} to {}", shown(&w.name), shown(&kept)), e))
     }
 
     /// Puts one file in its place, or removes it with the folders it leaves
@@ -854,7 +854,7 @@ impl Run<'_, '_> {
                     self.made.push(self.place_of(&w.name));
                 }
                 if std::fs::symlink_metadata(&path).is_ok() {
-                    std::fs::remove_file(&path).map_err(trouble)?;
+                    remove(&path).map_err(trouble)?;
                 }
                 for folder in Path::new(&w.name).ancestors().skip(1).filter(|a| *a != Path::new("")).map(Path::to_string_lossy) {
                     if std::fs::remove_dir(self.path(&folder)).is_err() {
@@ -873,9 +873,9 @@ impl Run<'_, '_> {
         } else {
             std::fs::File::create_new(&part).and_then(|mut file| file.write_all(data)).and_then(|()| set_rights(&part, w))
         };
-        let placed = made.map_err(trouble).and_then(|()| self.back_up(w, there)).and_then(|()| put(&part, &path).map_err(trouble));
+        let placed = made.map_err(trouble).and_then(|()| self.back_up(w, there)).and_then(|()| move_over(&part, &path).map_err(trouble));
         if placed.is_err() {
-            let _ = std::fs::remove_file(&part);
+            let _ = remove(&part);
         }
         self.made.push(self.place_of(&w.name));
         self.removed.retain(|(name, _)| *name != w.name);
@@ -929,21 +929,6 @@ fn part_of(path: &Path) -> PathBuf {
     PathBuf::from(part)
 }
 
-/// Moves a file over another, a link or a read-only one too.
-/// @param from: the file. @param to: its new place.
-fn put(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    if let Ok(old) = std::fs::metadata(to)
-        && old.permissions().readonly()
-    {
-        let mut rights = old.permissions();
-        #[expect(clippy::permissions_set_readonly_false, reason = "a read-only file is replaced too")]
-        rights.set_readonly(false);
-        std::fs::set_permissions(to, rights)?;
-    }
-    std::fs::rename(from, to)
-}
-
 /// Says that a folder is in the way where Windows only says that access is denied.
 /// @param path: what could not be written. @param e: the system's answer.
 fn folder_named(path: &Path, e: io::Error) -> io::Error {
@@ -955,7 +940,7 @@ fn folder_named(path: &Path, e: io::Error) -> io::Error {
 fn replace(path: &Path, data: &[u8]) -> io::Result<()> {
     path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
     let part = part_of(path);
-    let done = std::fs::File::create_new(&part).and_then(|mut file| file.write_all(data)).and_then(|()| put(&part, path));
+    let done = std::fs::File::create_new(&part).and_then(|mut file| file.write_all(data)).and_then(|()| move_over(&part, path));
     done.map_err(|e| {
         let _ = std::fs::remove_file(&part);
         folder_named(path, e)

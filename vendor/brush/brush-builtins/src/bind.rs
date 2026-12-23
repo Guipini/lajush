@@ -114,7 +114,14 @@ pub(crate) enum BindError {
     BindingParseError(#[from] brush_parser::BindingParseError),
 }
 
-impl brush_core::BuiltinError for BindError {}
+impl brush_core::BuiltinError for BindError {
+    fn as_io_error(&self) -> Option<&std::io::Error> {
+        match self {
+            Self::IoError(e) => Some(e),
+            _ => None,
+        }
+    }
+}
 
 impl From<&BindError> for brush_core::ExecutionExitCode {
     fn from(_err: &BindError) -> Self {

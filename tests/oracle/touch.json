@@ -1,0 +1,538 @@
+{
+  "oracle": {
+    "version": "touch (GNU coreutils) 9.12",
+    "path": "/home/runner/work/_temp/gnu/coreutils-9.12/src/touch",
+    "locale": "C.UTF-8",
+    "commit": "18c2a4e55b381967a6c8bfc9646f5a4682546517"
+  },
+  "cases": [
+    {
+      "cmd": ": > f; touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f",
+      "stdout": "1577934245 1577934245\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f",
+      "stdout": "1577905445 1577905445\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=America/New_York touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f",
+      "stdout": "1577952245 1577952245\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=America/New_York touch -d '2020-07-02 03:04:05' f; stat -c '%X %Y' f",
+      "stdout": "1593673445 1593673445\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=America/New_York touch -d '2024-11-03 01:30' f; stat -c '%X %Y' f",
+      "stdout": "1730611800 1730611800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Europe/London touch -d '2020-07-02' f; stat -c '%X %Y' f",
+      "stdout": "1593644400 1593644400\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d 'Thu Jan  2 03:04:05 2020' f; stat -c '%X %Y' f",
+      "stdout": "1577905445 1577905445\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -t 202001020304.05 f; stat -c '%X %Y' f",
+      "stdout": "1577905445 1577905445\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=America/New_York touch -t 202007020304 f; stat -c '%X %Y' f",
+      "stdout": "1593673440 1593673440\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; export TZ=Asia/Tokyo; touch -d '2020-01-02 03:04:05' f; stat -c '%X %Y' f",
+      "stdout": "1577901845 1577901845\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d '2020-01-02 03:04 +0200' f; stat -c '%X %Y' f",
+      "stdout": "1577927040 1577927040\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d '2020-07-02T03:04:05Z' f; stat -c '%X %Y' f",
+      "stdout": "1593659045 1593659045\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d '2020-07-02T03:04:05-03:00' f; stat -c '%X %Y' f",
+      "stdout": "1593669845 1593669845\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '1 Jan 2021 10:00 UTC' f; stat -c '%X %Y' f",
+      "stdout": "1609495200 1609495200\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d 'TZ=\"Asia/Tokyo\" 2021-01-01 10:00' f; stat -c '%X %Y' f",
+      "stdout": "1609462800 1609462800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; TZ=Asia/Kuala_Lumpur touch -d @1234567890 f; stat -c '%X %Y' f",
+      "stdout": "1234567890 1234567890\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1234567890.5 f; stat -c '%.9X %.9Y' f",
+      "stdout": "1234567890.500000000 1234567890.500000000\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '2020-01-02 03:04:05.1234567' f; stat -c '%.9X %.9Y' f",
+      "stdout": "1577934245.123456700 1577934245.123456700\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @-5 f; stat -c '%X %Y' f",
+      "stdout": "-5 -5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '10:00 2021-01-01' f; stat -c '%X %Y' f",
+      "stdout": "1609495200 1609495200\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d 20210101 f; stat -c '%X %Y' f",
+      "stdout": "1609459200 1609459200\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '20210101 1030' f; stat -c '%X %Y' f",
+      "stdout": "1609497000 1609497000\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '01/02/2021' f; stat -c '%X %Y' f",
+      "stdout": "1609545600 1609545600\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '1902-01-01 00:00:00Z' f; stat -c '%X %Y' f",
+      "stdout": "-2145916800 -2145916800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d '' f; [ $(stat -c %Y f) = $(date -d '' +%s) ]; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d yesterday f; [ $(( $(date +%s) - $(stat -c %Y f) )) -le 86402 ]; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d now f; [ $(( $(date +%s) - $(stat -c %Y f) )) -le 2 ]; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d 'bad date' f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘bad date’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -d \"it's\" f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘it's’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -d '2020-01-02 25:04:05' f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘2020-01-02 25:04:05’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 2001020304 f; stat -c '%X %Y' f",
+      "stdout": "1577934240 1577934240\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -t 7001020304.60 f; stat -c '%X %Y' f",
+      "stdout": "97500 97500\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -t 196901020304 f; stat -c '%X %Y' f",
+      "stdout": "-31438560 -31438560\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -t 202002300304 f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘202002300304’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 202001022504 f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘202001022504’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 20200102030 f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘20200102030’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 202001020304.5 f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘202001020304.5’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 202001020304.61 f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘202001020304.61’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t '' f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t x f",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘x’\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -t 202001010000 -t 202101010000 f; stat -c '%X %Y' f",
+      "stdout": "1609459200 1609459200\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch -a -d @5 f; stat -c '%X %Y' f",
+      "stdout": "5 9\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch -m -d @5 f; stat -c '%X %Y' f",
+      "stdout": "9 5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch -am -d @5 f; stat -c '%X %Y' f",
+      "stdout": "5 5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch --time=atime -d @5 f; stat -c '%X %Y' f",
+      "stdout": "5 9\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch --time=use -d @5 f; stat -c '%X %Y' f",
+      "stdout": "5 9\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @9 f; touch --time=mod -d @5 f; stat -c '%X %Y' f",
+      "stdout": "9 5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch --time=x f",
+      "stdout": "",
+      "stderr": "touch: invalid argument ‘x’ for ‘--time’\nValid arguments are:\n  - ‘atime’, ‘access’, ‘use’\n  - ‘mtime’, ‘modify’\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch --time= f",
+      "stdout": "",
+      "stderr": "touch: ambiguous argument ‘’ for ‘--time’\nValid arguments are:\n  - ‘atime’, ‘access’, ‘use’\n  - ‘mtime’, ‘modify’\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; rm -f g; touch -r f g; stat -c '%X %Y %s' g",
+      "stdout": "1000000 1000000 0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; touch -d @5 g; touch -a -r f g; stat -c '%X %Y' g",
+      "stdout": "1000000 5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; touch -r f -d '+1 day' g; stat -c '%X %Y' g",
+      "stdout": "1086400 1086400\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; touch -r f -d '2 hours ago' g; stat -c '%X %Y' g",
+      "stdout": "992800 992800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; touch -d @7 g; touch -r f -d '-3 seconds' -m g; stat -c '%X %Y' g",
+      "stdout": "7 999997\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -d @1000000 f; touch -r f -d '2020-01-01' g; stat -c '%X %Y' g",
+      "stdout": "1577836800 1577836800\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -r f -d 'bad thing' g",
+      "stdout": "",
+      "stderr": "touch: invalid date format ‘bad thing’\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -r nosuch g",
+      "stdout": "",
+      "stderr": "touch: failed to get attributes of 'nosuch': No such file or directory\n",
+      "status": 1
+    },
+    {
+      "cmd": ": > f; touch -r f -t 202001020304 g",
+      "stdout": "",
+      "stderr": "touch: cannot specify times from more than one source\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -d now -t 202001020304 g",
+      "stdout": "",
+      "stderr": "touch: cannot specify times from more than one source\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "rm -f n; touch n; [ $(( $(date +%s) - $(stat -c %Y n) )) -le 2 ]; echo $?; wc -c < n",
+      "stdout": "0\n0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "rm -f n; touch -c n; echo $?; ls n",
+      "stdout": "0\n",
+      "stderr": "ls: cannot access 'n': No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "rm -f n; touch --no-c n; echo $?; ls n",
+      "stdout": "0\n",
+      "stderr": "ls: cannot access 'n': No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": "rm -f n; touch -acm n; echo $?; ls n",
+      "stdout": "0\n",
+      "stderr": "ls: cannot access 'n': No such file or directory\n",
+      "status": 2
+    },
+    {
+      "cmd": ": > f; touch -cd @9 f; stat -c '%X %Y' f",
+      "stdout": "9 9\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "rm -rf d; mkdir d; cd d; touch a b 'c d' -- -e; ls -A",
+      "stdout": "-e\na\nb\nc d\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch nosuch/x y; echo $?; ls y; rm -f y",
+      "stdout": "1\ny\n",
+      "stderr": "touch: cannot touch 'nosuch/x': No such file or directory\n",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch f/x y; echo $?; ls y; rm -f y",
+      "stdout": "1\ny\n",
+      "stderr": "touch: cannot touch 'f/x': Not a directory\n",
+      "status": 0
+    },
+    {
+      "cmd": "mkdir -p d; touch d; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "mkdir -p d; touch d/; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch ''",
+      "stdout": "",
+      "stderr": "touch: cannot touch '': No such file or directory\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -c ''",
+      "stdout": "",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch \"it's/x\"",
+      "stdout": "",
+      "stderr": "touch: cannot touch \"it's/x\": No such file or directory\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch - > o; wc -c < o",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch -d @5 - > o; stat -c %Y o",
+      "stdout": "5\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch - >&-",
+      "stdout": "",
+      "stderr": "touch: setting times of '-': Bad file descriptor\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -c - >&-; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch",
+      "stdout": "",
+      "stderr": "touch: missing file operand\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -c",
+      "stdout": "",
+      "stderr": "touch: missing file operand\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -q f",
+      "stdout": "",
+      "stderr": "touch: invalid option -- 'q'\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch --nosuch f",
+      "stdout": "",
+      "stderr": "touch: unrecognized option '--nosuch'\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch --no f",
+      "stdout": "",
+      "stderr": "touch: option '--no' is ambiguous; possibilities: '--no-create' '--no-dereference'\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch -t",
+      "stdout": "",
+      "stderr": "touch: option requires an argument -- 't'\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch --date",
+      "stdout": "",
+      "stderr": "touch: option '--date' requires an argument\nTry 'touch --help' for more information.\n",
+      "status": 1
+    },
+    {
+      "cmd": "touch --help | sed '/^Report bugs to/,$d'",
+      "stdout": "Usage: touch [OPTION]... FILE...\nUpdate the access and modification times of each FILE to the current time.\n\nA FILE argument that does not exist is created empty, unless -c or -h\nis supplied.\n\nA FILE argument string of - is handled specially and causes touch to\nchange the times of the file associated with standard output.\n\nMandatory arguments to long options are mandatory for short options too.\n  -a\n         change only the access time\n  -c, --no-create\n         do not create any files\n  -d, --date=STRING\n         parse STRING and use it instead of current time\n  -f\n         (ignored)\n  -h, --no-dereference\n         affect each symbolic link instead of any referenced file;\n         useful only on systems that can change the timestamps of a symlink\n  -m\n         change only the modification time\n  -r, --reference=FILE\n         use this file's times instead of current time\n  -t [[CC]YY]MMDDhhmm[.ss]\n         use specified time instead of current time,\n         with a date-time format that differs from -d's\n      --time=WORD\n         specify which time to change:\n         access time (-a): 'access', 'atime', 'use';\n         modification time (-m): 'modify', 'mtime'\n      --help\n         display this help and exit\n      --version\n         output version information and exit\n\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "touch --help f nosuch/x | head -n 2",
+      "stdout": "Usage: touch [OPTION]... FILE...\nUpdate the access and modification times of each FILE to the current time.\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; touch -f f; echo $?",
+      "stdout": "0\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": "rm -f n1 n2; echo n1 n2 | xargs touch; ls n1 n2",
+      "stdout": "n1\nn2\n",
+      "stderr": "",
+      "status": 0
+    },
+    {
+      "cmd": ": > f; find f -exec touch -d @9 {} +; stat -c '%X %Y' f",
+      "stdout": "9 9\n",
+      "stderr": "",
+      "status": 0
+    }
+  ]
+}

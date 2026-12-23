@@ -245,6 +245,13 @@ def collect_paths(paths, patterns):
     return found
 
 
+def raw_string(line, index):
+    """The start of a Rust raw string, in which a backslash is a character like any other: `r"\\"` is whole. @param line: source line. @param index: where it may start."""
+    if index and (line[index - 1].isalnum() or line[index - 1] == "_"):
+        return None
+    return re.compile(r'(?:br|cr|r)(#*)"').match(line, index)
+
+
 def mask_strings(line, suffix=""):
     """@param line: source line. @param suffix: lowercase file suffix."""
     chars = list(line)
@@ -279,6 +286,13 @@ def mask_strings(line, suffix=""):
                     chars[index:stop] = " " * (stop - index)
                     index = stop
                     continue
+        raw = raw_string(line, index) if suffix == ".rs" and not quote else None
+        if raw:
+            end = line.find('"' + raw.group(1), raw.end())
+            stop = len(line) if end < 0 else end + 1 + len(raw.group(1))
+            chars[index:stop] = " " * (stop - index)
+            index = stop
+            continue
         if quote:
             if escaped:
                 escaped = False
@@ -304,6 +318,7 @@ def mask_multiline(lines, suffix):
     masked = []
     heredocs = []
     terminator = None
+    is_raw = False
     in_block = False
     for line in lines:
         if heredocs:
@@ -316,7 +331,7 @@ def mask_multiline(lines, suffix):
         while index < len(line):
             if terminator:
                 end = line.find(terminator, index)
-                if suffix in {".rs", ".sh"} and terminator == '"':
+                if suffix in {".rs", ".sh"} and terminator == '"' and not is_raw:
                     end = -1
                     probe = index
                     while probe < len(line):
@@ -348,7 +363,7 @@ def mask_multiline(lines, suffix):
                 in_block = True
                 index += 2
                 continue
-            raw = re.match(r'(?:br|r)(#+)"', line[index:]) if suffix == ".rs" else None
+            raw = raw_string(line, index) if suffix == ".rs" else None
             triple = line[index:index + 3] if suffix in {".py", ".java", ".kt", ".swift", ".toml"} and line[index:index + 3] in {'"""', "'''"} else None
             if suffix == ".cs" and line.startswith('@"', index):
                 triple = '"'
@@ -359,6 +374,7 @@ def mask_multiline(lines, suffix):
                 stop = len(line) if end < 0 else end + len(terminator)
                 chars[index:stop] = " " * (stop - index)
                 index = stop
+                is_raw = raw is not None
                 if end >= 0:
                     terminator = None
                 continue
@@ -404,6 +420,7 @@ def mask_multiline(lines, suffix):
                 chars[index:stop] = " " * (stop - index)
                 if suffix in {".sh", ".rs"} and quote == '"' and not closed:
                     terminator = quote
+                    is_raw = False
                 elif suffix == ".sh" and quote == "'" and not closed:
                     terminator = quote
                 index = stop
@@ -3762,7 +3779,7 @@ def rust_strip_comments(text):
                     chars[position] = " "
             index = stop
         else:
-            raw = re.match(r'(?:br|r)(#+)"', text[index:])
+            raw = raw_string(text, index)
             if raw:
                 terminator = '"' + raw.group(1)
                 stop = text.find(terminator, index + len(raw.group(0)))

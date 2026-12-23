@@ -42,23 +42,13 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for PwdCommand {
                 .do_not_resolve_symlinks_when_changing_dir;
 
         if should_canonicalize {
-            cwd = cwd.canonicalize()?.into();
+            cwd = brush_core::sys::fs::real_path(&cwd)?.into();
         }
 
-        let mut text = cwd.to_string_lossy();
-        // Canonical Windows paths are verbatim (`\\?\C:\dir`); show them the usual way.
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            text = format!(r"\\{rest}").into();
-        } else if let Some(rest) = text.strip_prefix(r"\\?\")
-            && rest.as_bytes().get(1) == Some(&b':')
-        {
-            text = rest.to_owned().into();
-        }
-        if self.windows_form {
-            text = text.replace('\\', "/").into();
-        }
+        let text = cwd.to_string_lossy();
+        let shown = brush_core::sys::fs::normalize_path_separators(&text);
 
-        writeln!(context.stdout(), "{text}")?;
+        writeln!(context.stdout(), "{shown}")?;
 
         Ok(ExecutionResult::success())
     }

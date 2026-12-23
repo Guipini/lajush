@@ -941,6 +941,14 @@ class CodeCommentGateTests(unittest.TestCase):
         ):
             self.assertEqual([], self.scan("lib.rs", text), text)
 
+    def test_a_rust_raw_string_that_ends_in_a_backslash_is_whole(self):
+        """A backslash escapes nothing in a raw string, so what follows it is code, and the strings after it are strings."""
+        for literal in ('r"\\"', 'br"\\"', 'cr"\\"', 'r"a\\"', 'r#"\\"#'):
+            with self.subTest(literal=literal):
+                text = f'/// Rows.\nfn f() {{\n    let a = {literal};\n    let b = ("x/*y", 1);\n    let c = "*/ // z";\n}}\n'
+                self.assertEqual([], self.codes(self.scan("lib.rs", text)))
+                self.assertIn("C002", self.codes(self.scan("lib.rs", text.replace("let c", "// Said.\n    let c"))))
+
     def test_rust_doc_raw_let_and_qualified_assoc_regressions(self):
         for text in (
             "/// @param value: v.\ntype F = Pair<[u8; 1], r#let<fn(value: u8)>>;\n",

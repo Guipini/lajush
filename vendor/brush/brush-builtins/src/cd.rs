@@ -163,7 +163,7 @@ fn enter<SE: brush_core::ShellExtensions>(
 ) -> Result<(), brush_core::Error> {
     if is_physical {
         // One that isn't there is reported by its name as written.
-        if let Ok(dir) = context.shell.absolute_path(dir).canonicalize() {
+        if let Ok(dir) = brush_core::sys::fs::real_path(&context.shell.absolute_path(dir)) {
             return context.shell.set_working_dir(dir);
         }
     }

@@ -612,6 +612,24 @@ published version.
 
 ### Fixed
 
+- Commands that write now do on Windows what they do in Git Bash (#166):
+  - `pwd`, `$PWD`, `$OLDPWD`, `$HOME`, `$TMPDIR`, `~`, `command -v`, `type`
+    and `hash` give paths with `/`. With `\`, `x=$(pwd); echo ${x##*/}`
+    printed the whole path;
+  - `sed -i` edits a read-only file, which stays read-only. It gave status 4
+    and left a `sedXXXXXX` file behind. `gzip -f`, `gunzip -f`, `gzip` and
+    `tar -x` had the same trouble;
+  - `x/..` names nothing where there is no folder `x`: `rm -rf x/../dir`
+    removed `dir`. `link/..` is the folder of what the link leads to;
+  - `tar` reads member names such as `/c/dir/f` as the file they name.
+- `touch` is lajush's own, compared with GNU's: every CI run replays 88
+  answers recorded from coreutils 9.12. The bundled copy read `-d 'DATE TIME'`
+  as UTC, on Linux too, and left out the files after one that failed (#166).
+- A command whose standard output is closed (`cmd >&-`) or cannot take what
+  is written says why and gives GNU's status; one that has nothing to write
+  no longer fails.
+- A redirection that fails names the file as it was written, as bash does,
+  and not its whole path.
 - The built-in `find` reads `/c/dir` as `C:/dir` on Windows, as `ls`, `cat` and
   the shell do, for its starting folders and for the files its tests name
   (`-newer`, `-samefile`). It answered "No such file or directory", which

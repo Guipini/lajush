@@ -1,7 +1,7 @@
 //! Filesystem utilities for Windows.
 
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::error;
@@ -370,6 +370,69 @@ pub fn normalize_path_separators(s: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
+/// Returns the path as the shell keeps and shows it: with `/`, which scripts take a path apart at
+/// (`${PWD##*/}`). A verbatim one (`\\?\`) has no other separator than `\` and stays as it is.
+pub fn shell_path(path: PathBuf) -> PathBuf {
+    match path.to_str() {
+        Some(text) if text.contains('\\') && !text.starts_with(r"\\?\") => {
+            PathBuf::from(normalize_path_separators(text).into_owned())
+        }
+        _ => path,
+    }
+}
+
+/// Returns the path to ask the system for.
+///
+/// Windows takes a `..` and the name before it away unseen, so that `x/../f` is `f` even with no
+/// `x`, where Unix finds nothing, and `link/..` is the link's directory, not that of what it leads
+/// to. Here the first `..` is left out, as nothing stands below a name that is no directory either,
+/// and the second goes from where the link leads. A relative path is one from `dir`.
+pub fn with_real_parents(dir: &Path, path: PathBuf) -> PathBuf {
+    let mut real = PathBuf::new();
+    let mut is_changed = false;
+    if path.components().any(|part| part == Component::ParentDir) {
+        for part in path.components() {
+            let is_after_name = matches!(real.components().next_back(), Some(Component::Normal(_)));
+            if part == Component::ParentDir && is_after_name {
+                let place = dir.join(&real);
+                if !place.is_dir() {
+                    is_changed = true;
+                    continue;
+                }
+                if place.is_symlink()
+                    && let Ok(target) = real_path(&place)
+                {
+                    is_changed = true;
+                    real = target;
+                }
+            }
+            real.push(part);
+        }
+    }
+    if is_changed { real } else { path }
+}
+
+/// Returns the path without links that names a file, in the usual form.
+///
+/// The system gives a verbatim one (`\\?\C:\dir`), which many programs do not read. One that only
+/// the verbatim form can name, with a dot or a space at the end of a name, stays as it is.
+pub fn real_path(path: &Path) -> std::io::Result<PathBuf> {
+    let real = path.canonicalize()?;
+    let needs_verbatim = real.components().any(|part| {
+        matches!(part, Component::Normal(name) if name.to_string_lossy().ends_with(['.', ' ']))
+    });
+    let Some(text) = real.to_str().filter(|_| !needs_verbatim) else {
+        return Ok(real);
+    };
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return Ok(PathBuf::from(std::format!(r"\\{share}")));
+    }
+    Ok(match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => real,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -482,6 +545,62 @@ mod tests {
         assert_eq!(normalized.as_ref(), "c:/foo/bar");
         let normalized = normalize_path_separators(r"c:\foo/bar");
         assert_eq!(normalized.as_ref(), "c:/foo/bar");
+    }
+
+    #[test]
+    fn shell_paths_have_forward_slashes() {
+        let cases = [
+            (r"C:\dir\sub", "C:/dir/sub"),
+            (r"C:\dir/sub", "C:/dir/sub"),
+            (r"\\server\share\dir", "//server/share/dir"),
+            (r"\\?\C:\dir\sub", r"\\?\C:\dir\sub"),
+            ("C:/dir", "C:/dir"),
+        ];
+        for (path, shown) in cases {
+            assert_eq!(
+                shell_path(PathBuf::from(path)).to_str(),
+                Some(shown),
+                "{path}"
+            );
+        }
+        assert!(shell_path(PathBuf::from(r"\\server\share\dir")).is_absolute());
+    }
+
+    #[test]
+    fn a_parent_is_taken_of_what_is_there() {
+        let dir = std::env::temp_dir().join(std::format!("brush-parents-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a")).unwrap();
+        std::fs::write(dir.join("f"), "").unwrap();
+        for (path, wanted) in [
+            (r"a\..\f", r"a\..\f"),
+            (r"x\..\f", r"x\f"),
+            (r"f\..\a", r"f\a"),
+            (r"a\..\x\..\..\a", r"a\..\x\a"),
+        ] {
+            assert_eq!(
+                with_real_parents(Path::new(""), dir.join(path)),
+                dir.join(wanted),
+                "{path}"
+            );
+            assert_eq!(
+                with_real_parents(&dir, path.into()),
+                Path::new(wanted),
+                "{path}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_real_path_is_not_a_verbatim_one() {
+        let dir = std::env::temp_dir();
+        let real = real_path(&dir).unwrap();
+        assert!(
+            !real.to_string_lossy().starts_with(r"\\?\"),
+            "{}",
+            real.display()
+        );
+        assert_eq!(real.canonicalize().unwrap(), dir.canonicalize().unwrap());
     }
 
     #[test]

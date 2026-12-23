@@ -78,7 +78,6 @@ brush-coreutils-builtins = { path = "vendor/brush/brush-coreutils-builtins", ver
     "coreutils.tac",
     "coreutils.tee",
     "coreutils.test",
-    "coreutils.touch",
     "coreutils.true",
     "coreutils.truncate",
     "coreutils.tsort",
@@ -187,7 +186,6 @@ uu_rm.opt-level = "s"
 uu_shred.opt-level = "s"
 uu_split.opt-level = "s"
 uu_test.opt-level = "s"
-uu_touch.opt-level = "s"
 uu_truncate.opt-level = "s"
 winnow.opt-level = "s"
 yaml-rust2.opt-level = "s"

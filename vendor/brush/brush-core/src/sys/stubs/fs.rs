@@ -161,3 +161,21 @@ pub(crate) fn resolve_executable_path(
 ) -> std::path::PathBuf {
     path
 }
+
+/// Returns the path as the shell keeps and shows it, which is the path itself.
+pub const fn shell_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    path
+}
+
+/// Returns the path without links that names a file.
+pub fn real_path(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    path.canonicalize()
+}
+
+/// Returns the path to ask the system for, which takes a `..` as the shell does.
+pub const fn with_real_parents(
+    _dir: &std::path::Path,
+    path: std::path::PathBuf,
+) -> std::path::PathBuf {
+    path
+}

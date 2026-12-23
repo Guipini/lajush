@@ -330,7 +330,7 @@ pub enum ErrorKind {
     UnhandledKeyCode(Vec<u8>),
 
     /// An error occurred in a built-in command.
-    #[error("{1}: {0}")]
+    #[error("{1}: {text}", text = builtin_text(&**.0))]
     BuiltinError(Box<dyn BuiltinError>, String),
 
     /// Operation not supported on this platform.
@@ -408,6 +408,15 @@ pub trait BuiltinError: std::error::Error + ConvertibleToExitCode + Send + Sync 
     fn is_reported(&self) -> bool {
         false
     }
+}
+
+/// What a failed built-in command says after its name. The files that it reads are named by errors
+/// of their own, so that a bare I/O error is one of what it wrote.
+fn builtin_text(error: &dyn BuiltinError) -> String {
+    error.as_io_error().map_or_else(
+        || error.to_string(),
+        |e| std::format!("write error: {}", crate::scripts::system_text(e)),
+    )
 }
 
 impl BuiltinError for Error {

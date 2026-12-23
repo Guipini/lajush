@@ -39,7 +39,14 @@ impl From<&DirError> for brush_core::ExecutionExitCode {
     }
 }
 
-impl brush_core::BuiltinError for DirError {}
+impl brush_core::BuiltinError for DirError {
+    fn as_io_error(&self) -> Option<&std::io::Error> {
+        match self {
+            Self::ShellError(e) => e.as_io_error(),
+            _ => None,
+        }
+    }
+}
 
 /// Which entry of the directory stack is meant: a number, counted from the working directory
 /// (`+N`) or from the other end (`-N`).

@@ -159,6 +159,7 @@ async fn build_shell(
     builtins.register_if_absent("wc", program::<crate::wc::Wc>());
     builtins.register_if_absent("find", program::<crate::find::Find>());
     builtins.register_if_absent("timeout", program::<crate::timeout::Timeout>());
+    builtins.register_if_absent("touch", program::<crate::touch::Touch>());
     builtins.register_if_absent("awk", program::<crate::awk::Awk>());
     builtins.register_if_absent("rev", program::<crate::rev::Rev>());
     builtins.register_if_absent("strings", program::<crate::strings::Strings>());

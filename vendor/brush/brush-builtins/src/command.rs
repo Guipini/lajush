@@ -93,7 +93,7 @@ impl CommandCommand {
                     && !sys::fs::contains_path_separator(name)
                 {
                     let relative = path.strip_prefix(".").unwrap_or(&*path);
-                    *path = context.shell.absolute_path(relative);
+                    *path = sys::fs::shell_path(context.shell.absolute_path(relative));
                 }
 
                 lookup::describe(context.stdout(), name, &found)?;

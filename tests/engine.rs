@@ -5155,6 +5155,73 @@ fn msys_drive_paths_name_drives_in_file_commands() {
     assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
 }
 
+/// A name that is not there leads to nothing by `..` either: Windows takes `x/..` away unseen, so `rm -rf x/../dir` emptied `dir` (#166).
+#[test]
+fn a_missing_folder_has_no_parent() {
+    let d = command_fixtures("parents");
+    let rows = [
+        ("mkdir -p s/deep; rm -rf ./x/../s/deep; ls s", "deep\n"),
+        ("mkdir s; echo a > s/f; rm -f x/../s/f; cat s/f", "a\n"),
+        ("mkdir s; echo a > s/f; mv x/../s/f g 2>/dev/null; echo $?; ls s", "1\nf\n"),
+        ("mkdir s; echo a > s/f; cat x/../s/f 2>/dev/null; echo $?", "1\n"),
+        ("mkdir s; echo a > s/f; ls x/../s 2>/dev/null; echo $?", "2\n"),
+        ("mkdir s; echo a > s/f; find x/../s 2>/dev/null; echo $?", "1\n"),
+        ("mkdir s; { echo a > x/../s/f; } 2>/dev/null; echo $?; ls s", "1\n"),
+        ("cd x/.. 2>/dev/null; echo $?", "1\n"),
+        ("[ -e x/.. ]; echo $?", "1\n"),
+        ("mkdir s; echo a > f; cat s/../f; ls -d s/..", "a\ns/..\n"),
+        ("mkdir s; echo a > f; cd s; cp ../f ../g; cd ../s/..; cat g", "a\n"),
+        ("mkdir -p x/../y; ls -d x y", "x\ny\n"),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// Paths that the shell gives a script have `/` between names on Windows too, so that `${x##*/}` is the last one (#166).
+#[cfg(windows)]
+#[test]
+fn paths_for_scripts_have_slashes() {
+    let d = command_fixtures("slashes");
+    let rows = [
+        ("mkdir s; cd s; x=$(pwd); echo ${x##*/}", "s\n"),
+        ("mkdir s; cd s; x=$(pwd -P); echo ${x##*/}", "s\n"),
+        ("mkdir s; cd s; echo ${PWD##*/}; cd ..; echo ${OLDPWD##*/}", "s\ns\n"),
+        ("mkdir s; cd -P s; echo ${PWD##*/}; case $PWD in [A-Z]:/*) echo drive;; esac", "s\ndrive\n"),
+        ("mkdir s; (cd s; bash -c 'echo ${PWD##*/}')", "s\n"),
+        ("mkdir h; export HOME=$PWD/h; cd; echo ${PWD##*/}; x=~/f; echo ${x##*/}", "h\nf\n"),
+        ("for v in \"$HOME\" \"$TMPDIR\" \"$PWD\" ~; do case $v in *\\\\*) echo \"$v\";; esac; done", ""),
+        ("x=$(command -v cmd); echo ${x##*/} | tr A-Z a-z; x=$(type -p cmd); echo ${x##*/} | tr A-Z a-z", "cmd.exe\ncmd.exe\n"),
+    ];
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|&(c, out)| (c, out, "", 0)).collect();
+    let bad = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
+/// A read-only file is replaced and removed as on Unix, where only the folder decides; Windows refuses both (#166).
+#[test]
+fn a_read_only_file_is_replaced() {
+    let d = command_fixtures("readonly");
+    let make = "echo a > f; chmod 444 f; ";
+    let rows = [
+        ("sed -i s/a/b/ f; echo $?; cat f; ls -l f | cut -c1-10; ls -A | grep '^sed' || :", "0\nb\n-r--r--r--\n"),
+        ("sed -i.old s/a/b/ f; echo $?; cat f f.old", "0\nb\na\n"),
+        ("echo b | gzip > g.gz; echo c > g; chmod 444 g; gunzip -f g.gz; echo $?; cat g", "0\nb\n"),
+        ("gzip f; echo $?; ls -A f*", "0\nf.gz\n"),
+        ("mkdir t; echo b > t/f; tar -cf t.tar -C t f; tar -xf t.tar; echo $?; cat f", "0\nb\n"),
+        ("printf -- '--- f\\n+++ f\\n@@ -1 +1 @@\\n-a\\n+b\\n' | patch -s f > said; echo $?; cat f", "0\nb\n"),
+        ("find . -name f -delete; echo $?; ls -A f || :", "0\n"),
+        ("rm -f f; echo $?; ls -A f || :", "0\n"),
+        ("echo b > g; mv -f g f; echo $?; cat f", "0\nb\n"),
+        ("echo b > g; cp -f g f; echo $?; cat f", "0\nb\n"),
+        ("mkdir s; mv f s; rm -rf s; echo $?; ls -A s || :", "0\n"),
+    ];
+    let rows: Vec<(String, &str)> = rows.iter().map(|(script, out)| (format!("exec 2>/dev/null; {make}{script}"), *out)).collect();
+    let cases: Vec<(&str, &str, &str, i32)> = rows.iter().map(|(c, out)| (c.as_str(), *out, "", 0)).collect();
+    let bad: Vec<String> = outcomes_differ(&d, &cases);
+    assert!(bad.is_empty(), "{} of {} differ:\n{}", bad.len(), cases.len(), bad.join("\n"));
+}
+
 /// `bash` and `sh` run lajush itself as a new shell, as Git Bash runs a new
 /// bash: exported variables pass, other variables and functions do not, and
 /// the caller's folder stays its own. (Before, `bash` reached WSL's bash.exe

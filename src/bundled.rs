@@ -45,6 +45,7 @@ use brush_core::{ExecutionExitCode, ExecutionResult};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
+use std::path::Path;
 use std::sync::OnceLock;
 
 /// Names that stay with the native program of the same name, unbundled:
@@ -91,36 +92,7 @@ pub fn dispatch(args: &[OsString]) -> Option<i32> {
     if name == "cp" && args.iter().any(|a| a.eq_ignore_ascii_case("NUL")) {
         return Some(quiet_broken_pipe(name, || cp_with_null(*func, args)));
     }
-    let mut args = args.to_vec();
-    if name == "touch" && touches_links_now(&args) {
-        args.push("--date=now".into());
-    }
-    Some(quiet_broken_pipe(name, || func(args)))
-}
-
-/// Whether these arguments of `touch` give links themselves the present time. uutils would write its mark for "now" there as if it were a time (in 1970).
-/// @param args: `touch`'s arguments.
-fn touches_links_now(args: &[OsString]) -> bool {
-    let mut links = false;
-    let mut value = false;
-    for arg in args.iter().skip(1).map(|a| a.to_string_lossy()).take_while(|a| a != "--") {
-        if std::mem::take(&mut value) {
-            continue;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            if ["d", "r"].iter().any(|first| long.starts_with(first)) {
-                return false;
-            }
-            links |= long.starts_with("no-d");
-        } else if let Some(short) = arg.strip_prefix('-') {
-            if short.contains(['d', 'r', 't']) {
-                return false;
-            }
-            links |= short.contains('h');
-        }
-        value = arg == "--time";
-    }
-    links
+    Some(quiet_broken_pipe(name, || func(args.to_vec())))
 }
 
 /// Runs a bundled command as a GNU program runs when its reader goes away
@@ -219,12 +191,8 @@ fn cp_with_null(func: BundledFn, args: &[OsString]) -> i32 {
     code
 }
 
-/// Bundled commands whose operands name files. Run as programs of their own,
-/// they would read an MSYS drive path (`/c/dir/f`) as `\c\dir\f` on the
-/// current drive, so [`relaunch`] gives them the path the shell reads
-/// (`C:/dir/f`, by [`brush_core::sys::fs::msys_drive_path`]). Commands whose
-/// arguments are text, not files (`echo`, `printf`, `expr`, `basename`, …),
-/// get theirs as written.
+/// Bundled commands whose operands name files. Run as programs of their own, they would read an MSYS drive path (`/c/dir/f`) as `\c\dir\f` on the current drive, so [`relaunch`] gives them the path the shell reads (`C:/dir/f`, by [`file_arg`]).
+/// Commands whose arguments are text, not files (`echo`, `printf`, `expr`, `basename`, …), get theirs as written.
 const FILE_NAMES: &[&str] = &[
     "b2sum",
     "base32",
@@ -268,7 +236,6 @@ const FILE_NAMES: &[&str] = &[
     "sum",
     "tac",
     "tee",
-    "touch",
     "truncate",
     "tsort",
     "unexpand",
@@ -276,16 +243,27 @@ const FILE_NAMES: &[&str] = &[
     "vdir",
 ];
 
-/// `arg` with an MSYS drive path in it made the Windows path it names: the
-/// whole argument, or the value of `--name=value` (and of `dd`'s `if=` and
-/// `of=`). Anything else, and every argument off Windows, is kept.
-fn drive_arg(name: &str, arg: CommandArg) -> CommandArg {
+/// Those of [`FILE_NAMES`] that read a `..` themselves: `ln` keeps the text, `mkdir -p` makes what is missing before it, and the others look at each name.
+const OWN_PARENTS: &[&str] = &["ln", "mkdir", "readlink", "realpath"];
+
+/// An argument with the path in it made the one the shell reads: an MSYS drive path the Windows path it names, and `x/../f` nothing where there is no `x` ([`brush_core::sys::fs::with_real_parents`]). The path is the whole argument, or the value of `--name=value` (and of `dd`'s `if=` and `of=`).
+/// Anything else, and every argument off Windows, is kept. @param name: the command. @param dir: where it runs. @param arg: the argument.
+fn file_arg(name: &str, dir: &Path, arg: CommandArg) -> CommandArg {
     let CommandArg::String(text) = &arg else { return arg };
     let (option, value) = match text.split_once('=') {
         Some((option, value)) if option.starts_with("--") || (name == "dd" && matches!(option, "if" | "of")) => (Some(option), value),
         _ => (None, text.as_str()),
     };
-    let Some(path) = brush_core::sys::fs::msys_drive_path(std::path::Path::new(value)) else { return arg };
+    let written = Path::new(value);
+    let drive = brush_core::sys::fs::msys_drive_path(written);
+    let is_drive = drive.is_some();
+    let mut path = drive.unwrap_or_else(|| written.to_path_buf());
+    if !OWN_PARENTS.contains(&name) {
+        path = brush_core::sys::fs::with_real_parents(dir, path);
+    }
+    if !is_drive && path == written {
+        return arg;
+    }
     let path = path.to_string_lossy();
     CommandArg::String(option.map_or_else(|| path.to_string(), |option| format!("{option}={path}")))
 }
@@ -330,7 +308,8 @@ async fn relaunch<SE: ShellExtensions>(
     // args[0] is dropped by the external-command path; argv0 below names the child.
     let mut child_args = vec![CommandArg::String(String::new()), CommandArg::String(name.clone())];
     if FILE_NAMES.contains(&name.as_str()) {
-        child_args.extend(args.into_iter().map(|arg| drive_arg(&name, arg)));
+        let dir = context.shell.working_dir();
+        child_args.extend(args.into_iter().map(|arg| file_arg(&name, dir, arg)));
     } else {
         child_args.extend(args);
     }
@@ -362,7 +341,8 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn drive_paths_become_the_windows_paths_they_name() {
-        let given = |name: &str, text: &str| drive_arg(name, CommandArg::String(text.to_owned())).to_string();
+        // @param name: the command. @param text: its argument.
+        let given = |name: &str, text: &str| file_arg(name, Path::new(""), CommandArg::String(text.to_owned())).to_string();
         assert_eq!(given("cp", "/c/dir/f"), "C:/dir/f");
         assert_eq!(given("rm", "/d"), "D:\\");
         assert_eq!(given("cp", "--target-directory=/c/x"), "--target-directory=C:/x");
@@ -372,20 +352,9 @@ mod tests {
         assert_eq!(given("cp", "/cd/x"), "/cd/x");
         assert_eq!(given("cp", "dir/f"), "dir/f");
         assert_eq!(given("cp", "-r"), "-r");
-    }
-
-    #[test]
-    fn a_link_touched_without_a_time_is_told_apart() {
-        // @param line: `touch`'s arguments.
-        let now = |line: &str| touches_links_now(&line.split(' ').map(OsString::from).collect::<Vec<_>>());
-        for line in
-            ["touch -h l", "touch -cmh l", "touch l --no-dereference", "touch --no-deref l", "touch -h --time atime l", "touch -h -- -d"]
-        {
-            assert!(now(line), "{line}");
-        }
-        for line in ["touch f", "touch -c f", "touch -hd 2020-01-01 l", "touch -h --date=now l", "touch -h --ref f l", "touch -- -h"] {
-            assert!(!now(line), "{line}");
-        }
+        assert_eq!(given("rm", "no_such_dir/../f"), r"no_such_dir\f");
+        assert_eq!(given("rm", "src/../f"), "src/../f");
+        assert_eq!(given("mkdir", "no_such_dir/../f"), "no_such_dir/../f");
     }
 
     #[test]

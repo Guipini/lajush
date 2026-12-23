@@ -866,7 +866,7 @@ impl<'a> Place<'a> {
     fn put(&mut self, io: &mut Io, said: &mut Vec<String>, m: &Member, relative: &str, archive: &mut Archive) -> Result<(), Put> {
         // @param what: what was tried. @param e: why it failed.
         let cannot = |what: &str, e: &io::Error| Put::Said(format!("Cannot {what}: {}", os_error_text(e)));
-        let path = self.root.join(relative);
+        let path = brush_core::path_in(&self.root, Path::new(relative));
         if self.links.iter().any(|(link, ..)| path.starts_with(link) && path != *link) {
             return Err(cannot("open", &io::Error::from(io::ErrorKind::NotADirectory)));
         }
@@ -883,7 +883,7 @@ impl<'a> Place<'a> {
             match self.o.old {
                 Old::Skip => return Ok(()),
                 Old::Refuse => return Err(cannot("open", &io::Error::from(io::ErrorKind::AlreadyExists))),
-                Old::Replace => std::fs::remove_file(&path).map_err(|e| cannot("open", &e))?,
+                Old::Replace => crate::builtin_io::remove(&path).map_err(|e| cannot("open", &e))?,
             }
         }
         match &m.kind {
@@ -894,7 +894,7 @@ impl<'a> Place<'a> {
             Kind::Hard(to) => {
                 let to = if self.o.absolute { to.clone() } else { safe(io, said, to, "hard link targets") };
                 let Some(to) = stripped(&to, self.o.strip) else { return Ok(()) };
-                let from = self.root.join(&to);
+                let from = brush_core::path_in(&self.root, Path::new(&to));
                 if let Some((_, target, link)) = self.links.iter().find(|(link, ..)| *link == from) {
                     let again = (path, target.clone(), link.clone());
                     self.links.push(again);
@@ -1238,7 +1238,7 @@ fn create(io: &mut Io, o: &Options, file: &str) -> u8 {
     for (dir, name) in &o.names {
         let base = dir.as_deref().map_or_else(|| io.path("."), |d| io.path(d));
         let stored = if o.absolute { name.replace('\\', "/") } else { safe(io, &mut said, name, "member names") };
-        found.add(o, &base.join(name), &stored, name, archive.as_deref());
+        found.add(o, &brush_core::path_in(&base, Path::new(name)), &stored, name, archive.as_deref());
     }
     let mut codec = o.codec;
     if o.by_suffix && codec.is_none() {

@@ -50,7 +50,7 @@ use regex_automata::meta;
 use regex_syntax::hir::{Hir, Look};
 
 use crate::backtrack::Backtrack;
-use crate::builtin_io::{BROKEN_PIPE_STATUS, gnu_quote, os_error_text};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, gnu_quote, link_text, os_error_text};
 use crate::fnmatch::fnmatch;
 use crate::gnu_regex::{self, Syntax};
 use crate::ls::{self, Stat};
@@ -666,9 +666,7 @@ struct Host {
 impl Host {
     /// @param name: a path as written; `/c/dir` is `C:/dir`, as the shell reads it.
     fn path(&self, name: &str) -> PathBuf {
-        let name = rawbytes::lossy(name);
-        let path = Path::new(name.as_ref());
-        brush_core::sys::fs::msys_drive_path(path).unwrap_or_else(|| self.base.join(path))
+        brush_core::path_in(&self.base, Path::new(name))
     }
 
     /// @param t: nanoseconds since the Unix epoch.
@@ -1192,7 +1190,7 @@ impl Parser<'_> {
         Ok((!ok).then_some(Stop::Invalid))
     }
 
-    /// `-newerXY REFERENCE`.
+    /// `-newerXY REFERENCE`. @param name: the test as written.
     fn newer_xy(&mut self, name: &str) -> Result<Option<Stop>, Fatal> {
         let b = name.as_bytes();
         let valid = |c: u8| b"aBcmt".contains(&c);
@@ -1210,14 +1208,12 @@ impl Parser<'_> {
             _ => Which::Modify,
         };
         let time = if b[7] == b't' {
-            let date = self
-                .host
-                .zoned(nanos(self.host.now))
-                .and_then(|now| parse_datetime::parse_datetime_at_date(now, reference.as_str()).ok()?.as_zoned().cloned());
+            let date =
+                self.host.zoned(nanos(self.host.now)).and_then(|now| crate::touch::relative(&reference, now.timestamp(), now.time_zone()));
             let Some(date) = date else {
                 return Err(fatal(format!("I cannot figure out how to interpret {} as a date or time", quoted(&reference))));
             };
-            date.timestamp().as_nanosecond()
+            date.as_nanosecond()
         } else {
             let y = match b[7] {
                 b'a' => Which::Access,
@@ -2296,9 +2292,9 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
                 if !e.lmeta.file_type().is_symlink() {
                     return false;
                 }
-                match fs::read_link(&e.fs) {
+                match link_text(&e.fs) {
                     Ok(target) => {
-                        let target: Vec<char> = target.to_string_lossy().chars().collect();
+                        let target: Vec<char> = target.chars().collect();
                         fnmatch(pattern, &target, *fold)
                     }
                     Err(_) => false,
@@ -2422,21 +2418,9 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
             return true;
         }
         let ft = e.lmeta.file_type();
-        let mut result = if ft.is_dir() { fs::remove_dir(&e.fs) } else { fs::remove_file(&e.fs) };
+        let mut result = if ft.is_dir() { fs::remove_dir(&e.fs) } else { crate::builtin_io::remove(&e.fs) };
         if result.is_err() && ft.is_symlink() {
             result = fs::remove_dir(&e.fs);
-        }
-        if let Err(err) = &result
-            && err.kind() == io::ErrorKind::PermissionDenied
-            && e.lmeta.permissions().readonly()
-            && !ft.is_dir()
-        {
-            let mut perms = e.lmeta.permissions();
-            #[expect(clippy::permissions_set_readonly_false, reason = "deleting a read-only file, as Cygwin's unlink does")]
-            perms.set_readonly(false);
-            if fs::set_permissions(&e.fs, perms).is_ok() {
-                result = fs::remove_file(&e.fs);
-            }
         }
         match result {
             Ok(()) => true,
@@ -2479,7 +2463,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         s
     }
 
-    /// One `-printf` directive's text.
+    /// One `-printf` directive's text. @param spec: its flags, width and precision; @param conv: its letter; @param aux: the letter after `A`, `B`, `C` or `T`; @param e: the file found.
     fn directive(&mut self, spec: &Spec, conv: char, aux: char, e: &mut Entry) -> Vec<u8> {
         let text = |s: &str| spec.text(&rawbytes::encode(s));
         match conv {
@@ -2519,11 +2503,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
             'H' => text(&e.path[..e.start_len.min(e.path.len())]),
             'i' => text(&e.stat(false).map_or(0, |s| s.ino).to_string()),
             'l' => {
-                let target = if e.lmeta.file_type().is_symlink() {
-                    fs::read_link(&e.fs).map(|t| t.to_string_lossy().into_owned()).unwrap_or_default()
-                } else {
-                    String::new()
-                };
+                let target = if e.lmeta.file_type().is_symlink() { link_text(&e.fs).unwrap_or_default() } else { String::new() };
                 text(&target)
             }
             'm' => spec.octal(e.perm_bits()),
@@ -2587,10 +2567,10 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         let mut line = format!("{ino:>9} {blocks:>6} {mode} {nlink:>3} {owner:<8} {group:<8} {size:>8} {date} ").into_bytes();
         line.extend(rawbytes::encode(&e.path).iter());
         if e.lmeta.file_type().is_symlink()
-            && let Ok(target) = fs::read_link(&e.fs)
+            && let Ok(target) = link_text(&e.fs)
         {
             line.extend(b" -> ");
-            line.extend(target.to_string_lossy().as_bytes());
+            line.extend(rawbytes::encode(&target).iter());
         }
         line.push(b'\n');
         line

@@ -1,4 +1,7 @@
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use brush_core::{ExecutionResult, builtins, escape};
 
@@ -79,11 +82,7 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
                             prefix.push('\t');
                         }
 
-                        writeln!(
-                            context.stdout(),
-                            "{prefix}{}",
-                            path.to_string_lossy().as_ref()
-                        )?;
+                        writeln!(context.stdout(), "{prefix}{}", shown(&path))?;
                     }
                 } else {
                     writeln!(context.stderr(), "{cmd}: {name}: not found")?;
@@ -143,14 +142,24 @@ impl<SE: brush_core::ShellExtensions> builtins::Builtin<SE> for HashCommand {
     }
 }
 
+/// Returns where a program is as the shell shows it.
+///
+/// # Arguments
+///
+/// * `path` - Where it is.
+fn shown(path: &Path) -> String {
+    let path = brush_core::sys::fs::shell_path(path.to_path_buf());
+    path.to_string_lossy().into_owned()
+}
+
 /// Returns the command that has the shell remember where a program is.
 ///
 /// # Arguments
 ///
 /// * `name` - The program's name.
 /// * `path` - Where it is.
-fn as_input(name: &str, path: &std::path::Path) -> String {
-    let path = path.to_string_lossy();
+fn as_input(name: &str, path: &Path) -> String {
+    let path = shown(path);
     let path = escape::quote_if_needed(&path, escape::QuoteMode::BackslashEscape);
     format!("builtin hash -p {path} {name}")
 }
@@ -178,7 +187,7 @@ impl HashCommand {
         } else {
             writeln!(out, "hits\tcommand")?;
             for (_, path, hits) in programs {
-                writeln!(out, "{hits:4}\t{}", path.display())?;
+                writeln!(out, "{hits:4}\t{}", shown(path))?;
             }
         }
         Ok(())

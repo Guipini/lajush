@@ -106,6 +106,7 @@ pub mod tar;
 pub mod timeout;
 pub mod toml_text;
 pub(crate) mod tool;
+pub mod touch;
 pub mod tr;
 pub mod tree;
 pub mod uniq;

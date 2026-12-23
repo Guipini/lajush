@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::Compression;
 use flate2::GzBuilder;
 
-use crate::builtin_io::{BROKEN_PIPE_STATUS, os_error_text};
+use crate::builtin_io::{BROKEN_PIPE_STATUS, move_over, os_error_text, remove};
 use crate::tool::{Io, broken_pipe, tool};
 
 tool!(Gzip, "gzip", "compress or expand files", run_gzip);
@@ -688,10 +688,10 @@ fn one(io: &mut Io, c: &Codec, o: &Options, name: &str) -> Result<u8, u8> {
     }
     let placed = dress(&file, &meta, time).and_then(|()| {
         drop(file);
-        std::fs::rename(&*part, &path)
+        move_over(&part, &path)
     });
     if let Err(e) = placed {
-        let _ = std::fs::remove_file(&*part);
+        let _ = remove(&part);
         io.complain(c.name, &format!("{target}: {}", os_error_text(&e)));
         return Ok(1);
     }
@@ -699,7 +699,7 @@ fn one(io: &mut Io, c: &Codec, o: &Options, name: &str) -> Result<u8, u8> {
         say(io, &done, &format!("{} {target}", if o.keep { "created" } else { "replaced with" }));
     }
     if !o.keep
-        && let Err(e) = std::fs::remove_file(io.path(name))
+        && let Err(e) = remove(&io.path(name))
     {
         io.complain(c.name, &format!("{name}: {}", os_error_text(&e)));
         return Ok(1);

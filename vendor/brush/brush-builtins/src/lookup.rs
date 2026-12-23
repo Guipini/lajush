@@ -97,7 +97,7 @@ fn resolve_in_filesystem<SE: ShellExtensions>(
     resolved: &mut Vec<Resolved<'_>>,
 ) {
     let to_file = |path| Resolved::File {
-        path,
+        path: sys::fs::shell_path(path),
         hashed: false,
     };
 
@@ -106,7 +106,10 @@ fn resolve_in_filesystem<SE: ShellExtensions>(
         // A directory is never a command, even though it carries the execute bit.
         let candidate = shell.absolute_path(Path::new(name));
         if !candidate.is_dir() && candidate.executable() {
-            resolved.push(to_file(PathBuf::from(name)));
+            resolved.push(Resolved::File {
+                path: PathBuf::from(name),
+                hashed: false,
+            });
         }
         return;
     }
@@ -115,7 +118,10 @@ fn resolve_in_filesystem<SE: ShellExtensions>(
     // name resolves to matches what the shell would actually try to run, which can be a
     // non-executable file if the search turns up nothing better.
     if let Some(path) = shell.known_program(name) {
-        resolved.push(Resolved::File { path, hashed: true });
+        resolved.push(Resolved::File {
+            path: sys::fs::shell_path(path),
+            hashed: true,
+        });
         if !options.all_locations {
             return;
         }

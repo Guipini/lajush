@@ -195,6 +195,9 @@ cat words.txt > w2 && sed -i.bak '1d' w2 && cat w2 w2.bak
 cat words.txt > w3 && cat csv.txt > w4 && sed -i '$d' w3 w4 && cat w3 w4
 cat words.txt > w5 && sed -n -i '$=' w5 && cat w5
 sed -i p nofile
+echo a > r1 && chmod 444 r1 && sed -i s/a/b/ r1; echo $?; cat r1; ls -l r1 | cut -c1-10; ls -A | grep '^sed'; rm -f r1
+echo a > r2 && chmod 444 r2 && sed -i.old s/a/b/ r2; echo $?; cat r2 r2.old; rm -f r2 r2.old
+echo a > r3 && sed -i'nosuch/*' s/a/b/ r3; echo $?; cat r3; ls -A | grep '^sed'
 # Back-references in patterns
 printf 'aa\nab\nabab\nxyzxyz\n' | sed -n '/\(.\)\1/p'
 printf 'aa\nab\nabab\nxyzxyz\n' | sed -n '/\(..*\)\1/p'

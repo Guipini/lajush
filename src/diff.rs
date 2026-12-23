@@ -635,7 +635,7 @@ fn run(io: &mut Io, args: &[&str]) -> u8 {
         Ok(status) => status,
         Err(e) if broken_pipe(&e) => BROKEN_PIPE_STATUS,
         Err(e) => {
-            io.complain_io("diff", "standard output", &e);
+            io.complain_out("diff", &e);
             2
         }
     }

@@ -26,6 +26,7 @@ pub(crate) struct Io<'a> {
     pub err: Box<dyn Write>,
     stdin: Box<dyn Read>,
     stdin_file: &'a dyn Fn() -> Option<File>,
+    stdout_file: &'a dyn Fn() -> io::Result<Option<File>>,
     open_device: &'a dyn Fn(&str) -> Option<Box<dyn Read>>,
     /// Makes a name absolute against the shell's folder.
     pub absolute: &'a dyn Fn(&str) -> PathBuf,
@@ -102,6 +103,11 @@ impl Io<'_> {
         (self.stdin_file)()
     }
 
+    /// The file standard output is, for the questions only the system answers; none for the shell's own streams, and an error if it is closed.
+    pub fn stdout_file(&self) -> io::Result<Option<File>> {
+        (self.stdout_file)()
+    }
+
     /// Standard input itself, for a reader that keeps it; nothing is left to read here.
     pub fn take_stdin(&mut self) -> Box<dyn Read> {
         std::mem::replace(&mut self.stdin, Box::new(io::empty()))
@@ -135,6 +141,13 @@ impl Io<'_> {
     /// Writes `tool: message` and a newline to stderr.
     pub fn complain(&mut self, tool: &str, message: &str) {
         let _ = writeln!(self.err, "{tool}: {message}");
+    }
+
+    /// Says that standard output cannot be written to, and lets go of what it did not take, so that it is said once.
+    /// @param tool: the name the command runs by; @param e: the error.
+    pub fn complain_out(&mut self, tool: &str, e: &io::Error) {
+        self.complain_io(tool, "standard output", e);
+        drop(std::mem::replace(&mut self.out, BufWriter::new(Box::new(io::sink()))).into_parts());
     }
 
     /// `tool: name: reason` for an I/O error on `name`.
@@ -172,6 +185,7 @@ fn run_tool<SE: ShellExtensions>(
     let env = |name: &str| context.shell.env_str(name).map(std::borrow::Cow::into_owned);
     let system = || crate::system::program(context);
     let stdin_file = || context.try_fd(OpenFiles::STDIN_FD).and_then(system_file);
+    let stdout_file = || context.try_fd(OpenFiles::STDOUT_FD).map(system_file).ok_or_else(|| io::Error::other("Bad file descriptor"));
     let environment = || {
         let exported = context.shell.env().iter_exported();
         exported.map(|(name, variable)| (name.clone(), variable.value().to_cow_str(context.shell).into_owned())).collect()
@@ -188,6 +202,7 @@ fn run_tool<SE: ShellExtensions>(
         err: Box::new(context.stderr()),
         stdin: Box::new(Watched(context.stdin())),
         stdin_file: &stdin_file,
+        stdout_file: &stdout_file,
         open_device: &open_device,
         absolute: &absolute,
         env: &env,
@@ -203,7 +218,7 @@ fn run_tool<SE: ShellExtensions>(
         Ok(()) => status,
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => BROKEN_PIPE_STATUS,
         Err(e) => {
-            let _ = writeln!(io.err, "write error: {}", os_error_text(&e));
+            io.complain(&context.command_name, &format!("write error: {}", os_error_text(&e)));
             1
         }
     })

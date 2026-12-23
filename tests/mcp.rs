@@ -232,12 +232,34 @@ fn mask_all(text: &str) -> String {
 /// A command that waits (up to about ten seconds) for the file `go` to exist.
 const AWAIT_GO: &str = "for i in $(seq 200); do [ -e go ] && break; sleep 0.05; done; [ -e go ] && echo went";
 
-/// A fresh, empty directory for one test.
-fn scratch(name: &str) -> PathBuf {
+/// A directory of one test, taken away with it: some hold copies of the program.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A fresh, empty directory for one test. @param name: the test's.
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("lajush_mcp_{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Scratch(dir)
 }
 
 /// Waits until `path` holds a whole line: a redirection creates the file
