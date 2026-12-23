@@ -200,7 +200,8 @@ pub(crate) fn warm() {
 
 /// Whether an argument names a commit by its id or from `HEAD`. @param arg: the argument.
 fn is_commit(arg: &str) -> bool {
-    arg.starts_with("HEAD") || ((7..=40).contains(&arg.len()) && arg.bytes().all(|b| b.is_ascii_hexdigit()))
+    arg.strip_prefix("HEAD").is_some_and(|rest| rest.is_empty() || rest.starts_with(['~', '^', '@']))
+        || ((7..=40).contains(&arg.len()) && arg.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Whether Ferabido 0.1.2 takes an argument that git refuses: an empty one, `:/text`, or a number of lines for `diff`.
@@ -230,7 +231,8 @@ fn silence_is_usual(args: &[String]) -> bool {
     let mut names = options.iter().take_while(|o| *o != "--").filter(|o| !o.starts_with('-'));
     match name.as_str() {
         "status" => names.next().is_none(),
-        "diff" => names.next().is_none_or(|n| n == "HEAD") && names.next().is_none(),
+        // Without a commit yet, a path after `HEAD` hides that there is no `HEAD`.
+        "diff" => names.next().is_none_or(|n| n == "HEAD" && !options.iter().any(|o| o == "--")) && names.next().is_none(),
         _ => false,
     }
 }
@@ -262,6 +264,11 @@ fn only_reads(args: &[String], work_tree: bool) -> bool {
     if is_patch && before_paths().any(|o| OTHER_PATCH.iter().any(|p| o.starts_with(p))) {
         return false;
     }
+    // Before `--` git takes only commits, and refuses a path there that Ferabido takes for one.
+    let named = |o: &&String| !o.starts_with('-') && !o.contains("..") && !is_commit(o);
+    if matches!(name.as_str(), "diff" | "diff-tree") && options.iter().any(|o| o == "--") && before_paths().any(|o| named(&o)) {
+        return false;
+    }
     let compared = || work_tree && before_paths().all(|o| is_compared(name, o));
     match name.as_str() {
         "diff" => {
@@ -269,7 +276,8 @@ fn only_reads(args: &[String], work_tree: bool) -> bool {
                 || before_paths().any(|o| o.contains("..") && !o.contains('/'))
                 || before_paths().filter(|o| is_commit(o)).count() > 1
         }
-        "status" => compared(),
+        // A path that is not there gets another answer in the middle of a merge.
+        "status" => compared() && options.iter().all(|o| o.starts_with('-') || o == "."),
         "branch" => options.iter().all(|o| matches!(o.as_str(), "-a" | "-r" | "-v" | "-vv" | "--show-current" | "--list" | "--all")),
         "worktree" | "stash" => options.first().is_some_and(|o| o == "list"),
         "remote" => options.iter().all(|o| o == "-v"),
@@ -463,7 +471,7 @@ mod tests {
             "status --short",
             "status -sb",
             "status --porcelain=v2 --branch",
-            "status -s -- a -v",
+            "status -s -- .",
             "diff",
             "diff HEAD --stat",
             "diff --cached --name-only",
@@ -473,12 +481,17 @@ mod tests {
             "diff -U3",
             "diff a/b",
             "diff -- -R",
+            "diff HEAD -- a.txt",
+            "diff HEAD~1 HEAD -- a.txt",
+            "diff HEAD^ -- a.txt",
         ] {
             assert!(only_reads(&args(line), true), "{line}");
         }
         for line in [
             "add x",
             "status -v",
+            "status a.txt",
+            "status -s -- a.txt",
             "status -sv",
             "status --column",
             "diff -U0",
@@ -493,6 +506,11 @@ mod tests {
             "diff --diff-filter=U --name-only",
             "diff --anything-new",
             "diff -",
+            "diff a.txt --",
+            "diff HEAD a.txt -- b",
+            "diff HEAD~2 HEAD a.txt --",
+            "diff-tree HEAD a.txt --",
+            "diff HEADER.txt --",
         ] {
             assert!(!only_reads(&args(line), true), "{line}");
         }
@@ -554,7 +572,18 @@ mod tests {
         ] {
             assert!(silence_is_usual(&args(line)), "{line}");
         }
-        for line in ["diff nosuch", "diff HEAD~1", "diff HEAD HEAD", "diff a..b", "diff a b -- x", "log -1", "stash list", "status x", ""] {
+        for line in [
+            "diff nosuch",
+            "diff HEAD~1",
+            "diff HEAD HEAD",
+            "diff a..b",
+            "diff a b -- x",
+            "diff HEAD -- x",
+            "log -1",
+            "stash list",
+            "status x",
+            "",
+        ] {
             assert!(!silence_is_usual(&args(line)), "{line}");
         }
     }
