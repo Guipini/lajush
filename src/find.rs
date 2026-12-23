@@ -664,8 +664,11 @@ struct Host {
 }
 
 impl Host {
+    /// @param name: a path as written; `/c/dir` is `C:/dir`, as the shell reads it.
     fn path(&self, name: &str) -> PathBuf {
-        self.base.join(&*rawbytes::lossy(name))
+        let name = rawbytes::lossy(name);
+        let path = Path::new(name.as_ref());
+        brush_core::sys::fs::msys_drive_path(path).unwrap_or_else(|| self.base.join(path))
     }
 
     /// @param t: nanoseconds since the Unix epoch.
