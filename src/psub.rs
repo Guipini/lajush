@@ -28,6 +28,8 @@ use brush_core::ShellFd;
 use brush_core::extensions::{DefaultProcessLauncher, ProcessLauncher};
 use brush_core::openfiles::OpenFile;
 use brush_core::processes::{ChildProcess, LaunchRequest, ProcessWaitResult};
+#[cfg(windows)]
+use brush_core::results::ExecutionResult;
 
 use crate::background::{self, Work};
 
@@ -201,6 +203,29 @@ impl Launcher {
         Self { containment: Some(containment) }
     }
 
+    /// A git command that a waiting process answers, and the real git if that one cannot. @param asked: the question.
+    /// @param stop: ends the process when the command is given up. @param request: the command.
+    #[cfg(windows)]
+    fn answered(&self, asked: crate::git_ready::Asked, stop: crate::git_ready::Stop, request: LaunchRequest) -> ChildProcess {
+        let containment = self.containment.clone();
+        let mut task = tokio::task::JoinSet::new();
+        task.spawn(async move {
+            let _stop = stop;
+            if let Some(status) = tokio::task::spawn_blocking(|| asked.answer()).await.map_err(std::io::Error::other)? {
+                return Ok(ExecutionResult::new(status));
+            }
+            let mut child = DefaultProcessLauncher.spawn(request)?;
+            if let (Some(containment), Some(pid)) = (&containment, child.pid()) {
+                containment.register(pid as u32);
+            }
+            match child.wait().await.map_err(std::io::Error::other)? {
+                ProcessWaitResult::Completed(result) => Ok(result),
+                ProcessWaitResult::Stopped => Err(std::io::Error::other("the program stopped")),
+            }
+        });
+        ChildProcess::from_future(async move { task.join_next().await.unwrap_or_else(|| unreachable!()).map_err(std::io::Error::other)? })
+    }
+
     /// Starts a program as brush does, and takes it into the containment when there is one. If its job is over by then, nothing ever hears that the
     /// program ended, so that the job does not go on to its next command. @param request: the program. @param work: the job that starts it, which `kill` may end.
     fn start(&self, request: LaunchRequest, work: Option<&Work>) -> Result<ChildProcess, std::io::Error> {
@@ -211,6 +236,12 @@ impl Launcher {
         crate::job::share_hidden_console();
         #[cfg(windows)]
         let request = crate::git_direct::skip_launcher(request);
+        #[cfg(windows)]
+        if self.containment.is_some()
+            && let Some((asked, stop)) = crate::git_ready::ask(&request)
+        {
+            return Ok(self.answered(asked, stop, request));
+        }
         let child = DefaultProcessLauncher.spawn(request)?;
         if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
             containment.register(pid as u32);

@@ -217,6 +217,8 @@ fn main_as(relaying: bool) -> i32 {
     }
     sweep_later(&config.output_files);
     let input: ReadLine = Box::new(|line: &mut Vec<u8>| io::stdin().lock().read_until(b'\n', line));
+    #[cfg(windows)]
+    crate::git_ready::warm();
     let core = Arc::new(Core::new(config));
     let server = Arc::new(Server::new(core.clone(), input, Box::new(io::stdout())));
     server.spawn_follower(&mut server.state());

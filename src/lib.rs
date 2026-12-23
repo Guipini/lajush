@@ -34,6 +34,8 @@ pub mod frame;
 pub(crate) mod getopt;
 #[cfg(windows)]
 pub(crate) mod git_direct;
+#[cfg(windows)]
+pub(crate) mod git_ready;
 pub(crate) mod gnu_regex;
 pub mod grep;
 pub(crate) mod group;
