@@ -2,7 +2,7 @@
 
 Status: current
 Owner role: Documentation
-Review date: 16 December 2026
+Review date: 23 December 2026
 
 ## Contribution process
 
@@ -12,10 +12,11 @@ Review date: 16 December 2026
 4. Update user documentation, changelog and release notes in the same pull request when behaviour, configuration, limitations or installation changes.
 5. Ensure continuous integration passes on the exact pull-request head, including sibling jobs and supported operating systems.
 6. Address review findings and record unresolved limitations honestly.
+7. Answer the issue: say what was found, and which pull request fixes it. Whoever reported an issue that proved right, or had a pull request merged, is added to [CONTRIBUTORS.md](CONTRIBUTORS.md) in that pull request.
 
 ## Documentation standard
 
-Documentation must be professional, factual and free of personal names and casual pronouns. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
+Documentation must be professional, factual and free of personal names and casual pronouns; [CONTRIBUTORS.md](CONTRIBUTORS.md) names GitHub accounts. Benchmark claims require method, versions, sample count, lane definitions, raw-result location and limitations. A limitation must not be removed until a merged fix and verification evidence exist.
 
 ## Code comments, `@param` and documentation
 

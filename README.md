@@ -192,11 +192,15 @@ Start with the [documentation index](docs/index.md). It links the
 [security model](docs/security.md), [troubleshooting](docs/troubleshooting.md),
 [agent clients](docs/clients.md), [built-in commands](docs/commands.md),
 [releases and updates](docs/releases.md), [benchmark](docs/benchmark.md) and
-[contribution process](CONTRIBUTING.md).
+[contribution process](CONTRIBUTING.md) and [contributors](CONTRIBUTORS.md).
 
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Code comments follow the [code comment, `@param` and documentation standard](docs/code-comment-standard.md): comment blocks of at most two lines, no summary `//` comments, `@param` for every named parameter, independent review, and documentation in the same change.
+
+### Contributors
+
+[UntaDotMy](https://github.com/UntaDotMy), [Qwertyysl](https://github.com/Qwertyysl) and [Guipini](https://github.com/Guipini). [CONTRIBUTORS.md](CONTRIBUTORS.md) says what each did. An issue that proves right counts as much as a merged pull request.
 
 ## License
 
