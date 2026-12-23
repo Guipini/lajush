@@ -308,6 +308,7 @@ pub(crate) fn read_tokens<R: ?Sized + BufRead>(
     let mut tokens = vec![];
     loop {
         tokenizer.expect_subscripts(names.subscripts());
+        tokenizer.expect_test(names.is_in_test);
         let result = tokenizer.next_token()?;
         if let Some(token) = result.token {
             names.pass(&token, tokens.last());
@@ -338,6 +339,7 @@ fn next_token<R: ?Sized + BufRead>(
         let is_next_to_alias = tokenizer.leave_aliases()?;
         let used: Vec<String> = tokenizer.aliases_in_use().map(str::to_owned).collect();
         tokenizer.expect_subscripts(names.subscripts());
+        tokenizer.expect_test(names.is_in_test);
         let result = tokenizer.next_token()?;
         let is_last = matches!(result.reason, TokenEndReason::EndOfInput);
         let Some(token) = result.token else {

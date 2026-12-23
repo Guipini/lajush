@@ -21,7 +21,7 @@ What agents call most (`grep`, `sed`, `awk`, `jq`, `rg`, `find`, `sort`, `tar`, 
 
 ## How it is checked
 
-- **Bash's own answers.** `tests/shell/bash.json` holds 4,825 scripts with what bash 5.2.21 answers: standard output, status, and whether it writes to standard error. CI on Linux replays them all through lajush (`tests/shell.rs`). 4,529 of them (93.9 %) are answered as by bash; the other 296 stand in a list of their own, which has to be true as well: a script that is answered right has to leave it. The scripts come from brush's compatibility cases and from lines written while each part was mended. They were chosen to find differences, so the share says nothing about everyday commands.
+- **Bash's own answers.** `tests/shell/bash.json` holds 4,834 scripts with what bash 5.2.21 answers: standard output, status, and whether it writes to standard error. CI on Linux replays them all through lajush (`tests/shell.rs`). 4,529 of them (93.9 %) are answered as by bash; the other 296 stand in a list of their own, which has to be true as well: a script that is answered right has to leave it. The scripts come from brush's compatibility cases and from lines written while each part was mended. They were chosen to find differences, so the share says nothing about everyday commands.
 - **The recording is checked too.** `python3 tools/record_shell.py` asks the bash of the machine again and fails when an answer differs; `--write` records anew. Both give the scripts the same resource limits and no other descriptors than the three standard ones, whatever the machine has. A script whose answer depends on the machine (its name, its processor, its coreutils) does not belong in the file.
 - The engine's own unit tests run in CI: `cargo test --manifest-path vendor/brush/Cargo.toml`.
 - Clippy and the compiler refuse any warning in the engine, as in lajush.
@@ -46,7 +46,6 @@ While the shell waits for a program, a pipeline or a `( … )`, Ctrl-C (`SIGINT`
 
 By choice:
 
-- `extglob` is on from the start.
 - `bash -i`, `-r`, `--debugger`, `--dump-strings`, `-D` and `--pretty-print` are refused with a message.
 - Messages of the shell itself start with `error:` or the command's name, not with `bash: line 1:`.
 - Associative arrays print in the order of their keys.

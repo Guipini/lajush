@@ -528,6 +528,8 @@ pub(crate) struct Tokenizer<'a, R: ?Sized + std::io::BufRead> {
     options: TokenizerOptions,
     /// Where a subscript can stand in the next word.
     subscripts: Subscripts,
+    /// Whether the next word is in a `[[ … ]]`, where extglob patterns are always read.
+    is_in_test: bool,
     /// The here-documents that the input's end cut short.
     unended_here_docs: Vec<crate::ast::UnendedHereDocument>,
     /// The aliases whose text is being read, innermost last.
@@ -938,6 +940,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
         Tokenizer {
             options: options.clone(),
             subscripts: Subscripts::None,
+            is_in_test: false,
             unended_here_docs: Vec::new(),
             aliases: Vec::new(),
             char_reader: CharReader::new(reader.chars()),
@@ -958,6 +961,15 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
     /// * `subscripts` - Where.
     pub const fn expect_subscripts(&mut self, subscripts: Subscripts) {
         self.subscripts = subscripts;
+    }
+
+    /// Notes whether the next word is in a `[[ … ]]`.
+    ///
+    /// # Arguments
+    ///
+    /// * `is_in_test` - Whether it is.
+    pub const fn expect_test(&mut self, is_in_test: bool) {
+        self.is_in_test = is_in_test;
     }
 
     #[expect(clippy::unnecessary_wraps)]
@@ -1717,7 +1729,7 @@ impl<'a, R: ?Sized + std::io::BufRead> Tokenizer<'a, R> {
             // unquoted start of an extglob pattern, *and* if the current character
             // is an open parenthesis, then this begins an extglob pattern.
             else if c == '('
-                && self.options.enable_extended_globbing
+                && (self.options.enable_extended_globbing || self.is_in_test)
                 && !in_parameter_expansion
                 && state.unquoted()
                 && !state.in_operator()
