@@ -609,6 +609,10 @@ published version.
 
 ### Fixed
 
+- On Windows 11 24H2 and later, programs start as fast when lajush has no
+  console as when it has one: it asks for one hidden console, once, that they
+  share. Windows made a new console for each, and `git rev-parse HEAD` took
+  730 ms where it takes 84 (#165).
 - `lajush mcp` no longer refuses a call with "too many calls waiting for a
   place" when a client sends as many as it takes right after a reply: the
   call that had just ended still held its place for a moment.

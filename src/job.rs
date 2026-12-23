@@ -14,7 +14,9 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType, WriteFile};
-use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Console::{
+    GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -24,11 +26,38 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicProcessIdList, JobObjectExtendedLimitInformation, OpenJobObjectW, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes, INFINITE, OpenProcess, OpenThread, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW,
     SetThreadPriority, THREAD_PRIORITY_IDLE, THREAD_SET_INFORMATION, TerminateProcess, WaitForSingleObject,
 };
+
+/// `AllocConsoleWithOptions` (Windows 11 24H2 and later): the options are a mode and two values about showing a window.
+type AllocConsoleWithOptions = unsafe extern "system" fn(*const [i32; 3], *mut i32) -> i32;
+
+/// Gives this process one hidden console if it has none, which the programs it starts then share.
+/// Without one, Windows makes a new console for each of them, which takes about half a second.
+pub(crate) fn share_hidden_console() {
+    static SHARED: std::sync::Once = std::sync::Once::new();
+    const NO_WINDOW: i32 = 2;
+    SHARED.call_once(|| {
+        // SAFETY: it takes nothing; 0 means there is no console.
+        if unsafe { GetConsoleCP() } != 0 {
+            return;
+        }
+        let kernel32: Vec<u16> = "kernel32.dll\0".encode_utf16().collect();
+        // SAFETY: both names end in a NUL, and kernel32 is never unloaded.
+        let found = unsafe { GetProcAddress(GetModuleHandleW(kernel32.as_ptr()), c"AllocConsoleWithOptions".as_ptr().cast()) };
+        let Some(found) = found else { return };
+        // SAFETY: this is the function's signature wherever it exists.
+        let alloc = unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, AllocConsoleWithOptions>(found) };
+        let options = [NO_WINDOW, 0, 0];
+        let mut result = 0;
+        // SAFETY: both pointers are to live values of the types it takes.
+        unsafe { alloc(&raw const options, &raw mut result) };
+    });
+}
 
 /// A kill-on-close job.
 pub struct Job(HANDLE);

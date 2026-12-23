@@ -153,7 +153,7 @@ ureq = "3.6"
 
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4"
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 # brush from the fork that carries lajush's changes, pinned by commit. The
 # commit is upstream's brush-shell-v0.5.0 tag (brush-core 0.6.0) plus the fork's

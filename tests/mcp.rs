@@ -640,6 +640,15 @@ fn works_without_a_console() {
     assert_eq!((mask(&text).as_str(), error), ("hi\n[exit 0 · N ms]", false));
 }
 
+/// A code page belongs to a console, so the second program sees the one the first set only if they share it.
+#[cfg(windows)]
+#[test]
+fn programs_share_a_console_when_the_server_has_none() {
+    let mut c = Client::start_with(DETACHED_PROCESS, "50");
+    let (text, error) = c.call(json!({"command": "chcp.com 65001 >/dev/null; chcp.com | grep -o 65001"}));
+    assert_eq!((mask(&text).as_str(), error), ("65001\n[exit 0 · N ms]", false));
+}
+
 #[test]
 fn calls_sent_together_run_together() {
     let dir = scratch("together");
