@@ -5,7 +5,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use brush_core::processes::LaunchRequest;
@@ -53,13 +53,85 @@ const REFUSED: [&str; 14] = [
     "--show-signature",
 ];
 
+/// Beginnings of options that make Ferabido 0.1.2 print a patch git would not: other compressed bytes, other lines around
+/// a function, or no word of a binary file of which only the spacing is said to matter.
+const OTHER_PATCH: [&str; 9] = [
+    "--binary",
+    "-w",
+    "-b",
+    "--ignore-all-space",
+    "--ignore-space",
+    "--ignore-blank-lines",
+    "--ignore-cr-at-eol",
+    "-W",
+    "--function-context",
+];
+
+/// Options of `status` whose answers were git's own in every repository of the comparison (git_worktree_test.py).
+const STATUS_OPTIONS: [&str; 22] = [
+    "-s",
+    "--short",
+    "-b",
+    "--branch",
+    "-sb",
+    "-bs",
+    "--long",
+    "--porcelain",
+    "--porcelain=v1",
+    "--porcelain=v2",
+    "-z",
+    "-u",
+    "-uno",
+    "-unormal",
+    "-uall",
+    "--untracked-files=no",
+    "--untracked-files=all",
+    "--ignored",
+    "--ignored=matching",
+    "--show-stash",
+    "--no-ahead-behind",
+    "--no-renames",
+];
+
+/// The same for a `diff` of the work tree or the index.
+const DIFF_OPTIONS: [&str; 21] = [
+    "--stat",
+    "--name-only",
+    "--name-status",
+    "--numstat",
+    "--shortstat",
+    "--summary",
+    "--compact-summary",
+    "--cached",
+    "--staged",
+    "--no-renames",
+    "-M",
+    "-z",
+    "--full-index",
+    "--word-diff",
+    "--patience",
+    "--histogram",
+    "--minimal",
+    "--color",
+    "--no-color",
+    "--no-ext-diff",
+    "-p",
+];
+
 /// The processes that wait, and how to start more.
 struct Ready {
     program: PathBuf,
     /// Also commands that look at the work tree, which are fast only where starting a process is slow.
     work_tree: bool,
     count: usize,
-    idle: Mutex<Vec<Child>>,
+    idle: Mutex<Idle>,
+}
+
+#[derive(Default)]
+struct Idle {
+    waiting: Vec<Child>,
+    /// How many more are being started.
+    starting: usize,
 }
 
 /// The pool the environment asks for, if any.
@@ -67,7 +139,7 @@ fn pool() -> Option<&'static Ready> {
     static POOL: OnceLock<Option<Ready>> = OnceLock::new();
     let from_environment = || {
         let program = PathBuf::from(std::env::var_os("LAJUSH_GIT_READY")?);
-        let count = std::env::var("LAJUSH_GIT_READY_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
+        let count = std::env::var("LAJUSH_GIT_READY_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(4);
         let work_tree = std::env::var("LAJUSH_GIT_READY_ALL").is_ok_and(|v| v == "on");
         program.is_file().then(|| Ready { program, work_tree, count, idle: Mutex::default() })
     };
@@ -84,19 +156,28 @@ impl Ready {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()
     }
 
-    /// Starts as many as are missing.
-    fn fill(&self) {
-        let missing = |idle: &Mutex<Vec<Child>>| idle.lock().unwrap_or_else(PoisonError::into_inner).len() < self.count;
-        while missing(&self.idle) {
-            let Ok(child) = self.start() else { return };
-            self.idle.lock().unwrap_or_else(PoisonError::into_inner).push(child);
+    fn lock(&self) -> MutexGuard<'_, Idle> {
+        self.idle.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Starts as many as are missing, side by side: where one start is slow, several one after the other are not ready in time.
+    fn fill(&'static self) {
+        let mut idle = self.lock();
+        while idle.waiting.len() + idle.starting < self.count {
+            idle.starting += 1;
+            std::thread::spawn(|| {
+                let child = self.start();
+                let mut idle = self.lock();
+                idle.starting -= 1;
+                idle.waiting.extend(child);
+            });
         }
     }
 
     /// One that waits, the longest first; the caller has another started once it has its answer, not while it waits for it.
     fn take(&self) -> Option<Child> {
-        let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
-        (!idle.is_empty()).then(|| idle.remove(0))
+        let mut idle = self.lock();
+        (!idle.waiting.is_empty()).then(|| idle.waiting.remove(0))
     }
 }
 
@@ -113,7 +194,7 @@ fn note(what: &str) {
 /// Starts the waiting processes, so that the first command finds one.
 pub(crate) fn warm() {
     if let Some(ready) = pool() {
-        std::thread::spawn(|| ready.fill());
+        ready.fill();
     }
 }
 
@@ -129,18 +210,47 @@ fn is_misread(name: &str, arg: &str) -> bool {
     arg.is_empty() || arg.starts_with(":/") || (name == "diff" && is_count())
 }
 
-/// Whether a command line only reads what commits hold, or with `work_tree` the work tree too.
-/// @param args: git's arguments. @param work_tree: whether those may be answered.
-fn only_reads(args: &[String], work_tree: bool) -> bool {
+/// The name of git's command and what follows it. @param args: git's arguments.
+fn command(args: &[String]) -> Option<(&String, &[String])> {
     let mut rest = args;
     loop {
         match rest {
             [flag, _, tail @ ..] if flag == "-C" => rest = tail,
             [flag, tail @ ..] if flag == "--no-pager" => rest = tail,
-            _ => break,
+            _ => return rest.split_first(),
         }
     }
-    let Some((name, options)) = rest.split_first() else { return false };
+}
+
+/// Whether a command that may be answered says nothing when all is well: `status` or `diff` of a clean work tree. With
+/// the name of a commit or a path it could be that Ferabido did not find it, unless the name is `HEAD` or follows `--`.
+/// @param args: git's arguments.
+fn silence_is_usual(args: &[String]) -> bool {
+    let Some((name, options)) = command(args) else { return false };
+    let mut names = options.iter().take_while(|o| *o != "--").filter(|o| !o.starts_with('-'));
+    match name.as_str() {
+        "status" => names.next().is_none(),
+        "diff" => names.next().is_none_or(|n| n == "HEAD") && names.next().is_none(),
+        _ => false,
+    }
+}
+
+/// Whether an argument of `status`, or of a `diff` that is not between commits, is a name or an option that was compared
+/// with git. An option not listed is git's to answer. @param name: the command. @param arg: the argument.
+fn is_compared(name: &str, arg: &str) -> bool {
+    let number = |start: &str, least: u16| arg.strip_prefix(start).and_then(|n| n.parse().ok()).is_some_and(|n: u16| n >= least);
+    match name {
+        _ if !arg.starts_with('-') => true,
+        // Fewer lines around a change than usual come out wrong for a file in conflict.
+        "status" => STATUS_OPTIONS.contains(&arg) || number("--find-renames=", 1),
+        _ => DIFF_OPTIONS.contains(&arg) || number("--stat=", 1) || number("-U", 3) || number("--unified=", 3),
+    }
+}
+
+/// Whether a command line only reads what commits hold, or with `work_tree` the work tree too.
+/// @param args: git's arguments. @param work_tree: whether those may be answered.
+fn only_reads(args: &[String], work_tree: bool) -> bool {
+    let Some((name, options)) = command(args) else { return false };
     if options.iter().take_while(|o| *o != "--").any(|o| REFUSED.iter().any(|r| o.starts_with(r))) {
         return false;
     }
@@ -148,11 +258,18 @@ fn only_reads(args: &[String], work_tree: bool) -> bool {
     if before_paths().any(|o| is_misread(name, o)) {
         return false;
     }
+    let is_patch = matches!(name.as_str(), "diff" | "show" | "log" | "diff-tree");
+    if is_patch && before_paths().any(|o| OTHER_PATCH.iter().any(|p| o.starts_with(p))) {
+        return false;
+    }
+    let compared = || work_tree && before_paths().all(|o| is_compared(name, o));
     match name.as_str() {
         "diff" => {
-            work_tree || before_paths().any(|o| o.contains("..") && !o.contains('/')) || before_paths().filter(|o| is_commit(o)).count() > 1
+            compared()
+                || before_paths().any(|o| o.contains("..") && !o.contains('/'))
+                || before_paths().filter(|o| is_commit(o)).count() > 1
         }
-        "status" => work_tree,
+        "status" => compared(),
         "branch" => options.iter().all(|o| matches!(o.as_str(), "-a" | "-r" | "-v" | "-vv" | "--show-current" | "--list" | "--all")),
         "worktree" | "stash" => options.first().is_some_and(|o| o == "list"),
         "remote" => options.iter().all(|o| o == "-v"),
@@ -190,6 +307,8 @@ fn encode(request: &LaunchRequest) -> Option<Vec<u8>> {
 pub(crate) struct Asked {
     child: Arc<Mutex<Child>>,
     body: Vec<u8>,
+    /// Whether an answer may be empty.
+    silence: bool,
     out: OpenFile,
     err: OpenFile,
 }
@@ -225,7 +344,7 @@ pub(crate) fn ask(request: &LaunchRequest) -> Option<(Asked, Stop)> {
         return None;
     };
     let child = Arc::new(Mutex::new(child));
-    Some((Asked { child: child.clone(), body, out, err }, Stop(child)))
+    Some((Asked { child: child.clone(), body, silence: silence_is_usual(&request.args), out, err }, Stop(child)))
 }
 
 impl Asked {
@@ -241,7 +360,7 @@ impl Asked {
         let output = read(stdout)?;
         let errors = errors.join().ok()??;
         let status = self.child.lock().unwrap_or_else(PoisonError::into_inner).wait().ok()?;
-        if !is_an_answer(status.success(), &output) {
+        if !is_an_answer(status.success(), &output, self.silence) {
             note("git asked");
             return None;
         }
@@ -254,10 +373,11 @@ impl Asked {
     }
 }
 
-/// Whether to believe what came back. Nothing at all is not enough: Ferabido 0.1.2 says nothing, and succeeds, for
+/// Whether to believe what came back. Nothing at all is often not enough: Ferabido 0.1.2 says nothing, and succeeds, for
 /// `diff <no such commit> <commit> -- <path>`. @param succeeded: whether the process did. @param output: what it wrote.
-fn is_an_answer(succeeded: bool, output: &[u8]) -> bool {
-    succeeded && !output.is_empty()
+/// @param silence: whether nothing is a usual answer.
+fn is_an_answer(succeeded: bool, output: &[u8], silence: bool) -> bool {
+    succeeded && (silence || !output.is_empty())
 }
 
 /// Everything a pipe holds, unless that is too much. @param pipe: the pipe.
@@ -269,7 +389,9 @@ fn read(pipe: impl Read) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_an_answer, is_ordinary, only_reads};
+    #[cfg(windows)]
+    use super::Ready;
+    use super::{is_an_answer, is_ordinary, only_reads, silence_is_usual};
 
     fn args(line: &str) -> Vec<String> {
         line.split(' ').map(str::to_owned).collect()
@@ -332,13 +454,109 @@ mod tests {
         ] {
             assert!(!only_reads(&args(line), false), "{line}");
         }
-        assert!(only_reads(&args("status --short"), true) && only_reads(&args("diff"), true) && !only_reads(&args("add x"), true));
     }
 
     #[test]
-    fn errors_and_silence_are_not_answers() {
-        assert!(is_an_answer(true, b"x"));
-        assert!(!is_an_answer(true, b"") && !is_an_answer(false, b"x") && !is_an_answer(false, b""));
+    fn the_work_tree_is_answered_only_for_options_that_were_compared() {
+        for line in [
+            "status",
+            "status --short",
+            "status -sb",
+            "status --porcelain=v2 --branch",
+            "status -s -- a -v",
+            "diff",
+            "diff HEAD --stat",
+            "diff --cached --name-only",
+            "diff --staged",
+            "diff --stat=60 HEAD",
+            "diff -U10",
+            "diff -U3",
+            "diff a/b",
+            "diff -- -R",
+        ] {
+            assert!(only_reads(&args(line), true), "{line}");
+        }
+        for line in [
+            "add x",
+            "status -v",
+            "status -sv",
+            "status --column",
+            "diff -U0",
+            "diff --unified=00",
+            "diff -U2",
+            "diff --unified=1",
+            "diff -U",
+            "diff -R",
+            "diff --raw",
+            "diff --check",
+            "diff -C HEAD",
+            "diff --diff-filter=U --name-only",
+            "diff --anything-new",
+            "diff -",
+        ] {
+            assert!(!only_reads(&args(line), true), "{line}");
+        }
+    }
+
+    #[test]
+    fn patches_that_leave_out_spacing_or_hold_binary_data_go_to_git() {
+        for line in [
+            "diff -w HEAD~2 HEAD",
+            "show -b",
+            "log -p --ignore-all-space",
+            "diff --binary a..b",
+            "show --ignore-cr-at-eol",
+            "log --binary -1",
+        ] {
+            assert!(!only_reads(&args(line), true), "{line}");
+        }
+        assert!(only_reads(&args("grep -w x"), false) && only_reads(&args("log --ignore-missing -1"), false));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn filling_again_while_it_fills_starts_no_more_than_asked() {
+        let program = std::path::PathBuf::from(std::env::var_os("ComSpec").expect("a command interpreter"));
+        let ready: &'static Ready = Box::leak(Box::new(Ready { program, work_tree: false, count: 3, idle: std::sync::Mutex::default() }));
+        for _ in 0..4 {
+            ready.fill();
+        }
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while ready.lock().starting > 0 && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut idle = ready.lock();
+        assert_eq!((idle.waiting.len(), idle.starting), (3, 0));
+        for child in &mut idle.waiting {
+            let _ = child.kill();
+        }
+    }
+
+    #[test]
+    fn errors_are_not_answers_and_silence_only_where_it_is_usual() {
+        for usual in [true, false] {
+            assert!(is_an_answer(true, b"x", usual));
+            assert!(!is_an_answer(false, b"x", usual) && !is_an_answer(false, b"", usual));
+        }
+        assert!(is_an_answer(true, b"", true) && !is_an_answer(true, b"", false));
+    }
+
+    #[test]
+    fn silence_is_usual_for_a_clean_work_tree_and_nothing_else() {
+        for line in [
+            "status -s",
+            "diff",
+            "-C C:/a diff --stat",
+            "diff HEAD",
+            "diff --cached --name-only",
+            "diff --stat -- src/x",
+            "--no-pager diff",
+        ] {
+            assert!(silence_is_usual(&args(line)), "{line}");
+        }
+        for line in ["diff nosuch", "diff HEAD~1", "diff HEAD HEAD", "diff a..b", "diff a b -- x", "log -1", "stash list", "status x", ""] {
+            assert!(!silence_is_usual(&args(line)), "{line}");
+        }
     }
 
     #[test]
