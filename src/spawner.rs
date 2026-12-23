@@ -28,6 +28,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 
 use brush_core::extensions::TaskSpawner;
+use brush_core::signals::{Signals, Within};
 use brush_core::tasks::TaskHandle;
 
 use crate::background::{self, Ends, Work};
@@ -184,13 +185,9 @@ impl ShellTaskSpawner {
         }))
     }
 
-    /// The handle of a task that does not start: an error each time it is asked. A job's still says whose work it is.
-    /// @param job: the job, if the task is one. @param cap: the limit it is past; none where the engine has stopped.
-    fn refused<T>(job: Option<Arc<Work>>, cap: Option<usize>) -> TaskHandle<T> {
+    /// The handle of a task that does not start: an error each time it is asked. @param cap: the limit it is past; none where the engine has stopped.
+    fn refused<T>(cap: Option<usize>) -> TaskHandle<T> {
         TaskHandle::from_future(std::future::poll_fn(move |_| {
-            if job.as_ref().is_some_and(background::answers) {
-                return Poll::Pending;
-            }
             let kind = cap.map_or(brush_core::ErrorKind::Interrupted, |cap| {
                 let why = format!("lajush: too many concurrent shell tasks (limit: {cap}); task not started");
                 brush_core::ErrorKind::TaskError(Box::new(std::io::Error::new(std::io::ErrorKind::ResourceBusy, why)))
@@ -207,24 +204,24 @@ impl ShellTaskSpawner {
         F::Output: Send + 'static,
     {
         let runtime = tokio::runtime::Handle::current();
-        let here = Here { work: work.clone(), gate: self.inner.stop.clone() };
-        let (job, part) = if whole { (work.clone(), None) } else { (None, work.clone()) };
+        let within = if whole { Within::default() } else { Within::now() };
+        let here = Here { work: work.clone(), gate: self.inner.stop.clone(), within };
+        let (job, part) = if whole { (work.clone(), None) } else { (None, Some(here.clone())) };
         let ends = job.clone().map(Ends);
-        let refused = job.clone();
         let run = move || {
             let _ends = ends;
             here.run(future, |whole| runtime.block_on(whole))
         };
-        match self.dispatch(run) {
+        let handle = match self.dispatch(run) {
             Ok(join) => TaskHandle::from_future(async move {
                 let mut join = std::pin::pin!(join);
                 let mut silent = false;
                 let done = std::future::poll_fn(|cx| {
-                    if silent || job.as_ref().is_some_and(background::answers) {
+                    if silent {
                         return Poll::Pending;
                     }
                     let done = join.as_mut().poll(cx);
-                    silent = matches!(done, Poll::Ready(Ok(None))) && part.as_ref().is_some_and(|work| work.ended_by().is_some());
+                    silent = matches!(done, Poll::Ready(Ok(None))) && part.as_ref().is_some_and(Here::is_ended);
                     if silent { Poll::Pending } else { done }
                 });
                 match done.await.map_err(join_error)? {
@@ -232,7 +229,11 @@ impl ShellTaskSpawner {
                     None => Err(brush_core::ErrorKind::Interrupted.into()),
                 }
             }),
-            Err(cap) => Self::refused(refused, (!self.stopped()).then_some(cap)),
+            Err(cap) => Self::refused((!self.stopped()).then_some(cap)),
+        };
+        match job {
+            Some(job) => handle.with_info(Arc::new(background::Known(job))),
+            None => handle,
         }
     }
 }
@@ -305,17 +306,8 @@ impl StopGate {
 
 /// What the shell is told of a task that did not end by itself. @param err: how it ended.
 fn join_error(err: tokio::task::JoinError) -> brush_core::Error {
-    // An `exec` unwind (see [`crate::psub::ExecExit`]) is the shell
-    // ending, not a task error: pass it through the join so it reaches
-    // the engine boundary that reports the shell died, instead of
-    // becoming an ordinary command failure the shell could continue
-    // past.
     if err.is_panic() {
-        let payload = err.into_panic();
-        if payload.downcast_ref::<crate::psub::ExecExit>().is_some() {
-            std::panic::panic_any(crate::psub::ExecExit);
-        }
-        drop(payload);
+        drop(err.into_panic());
         return brush_core::ErrorKind::TaskError(Box::new(Panicked)).into();
     }
     brush_core::ErrorKind::TaskError(Box::new(err)).into()
@@ -340,7 +332,29 @@ impl TaskSpawner for ShellTaskSpawner {
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.dispatch_future(future, Some(Arc::new(Work::new())), true)
+        self.dispatch_future(future, Some(Work::start(background::Shape::default(), Arc::default())), true)
+    }
+
+    /// @param future: the job. @param shell: starts it. @param command_line: its text. @param signals: those of the job's own shell.
+    fn spawn_job<F, SE>(
+        &self,
+        future: F,
+        shell: &brush_core::Shell<SE>,
+        command_line: &str,
+        signals: &Arc<Signals>,
+    ) -> TaskHandle<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+        SE: brush_core::extensions::ShellExtensions,
+    {
+        let work = Work::start(crate::jobs::shape(shell, command_line), Arc::clone(signals));
+        self.dispatch_future(future, Some(work), true)
+    }
+
+    /// @param signals: those of the subshell.
+    fn subshell_id(&self, signals: &Arc<Signals>) -> Option<i64> {
+        Some(background::subshell_id(signals))
     }
 
     /// @param future: a part of the job that this thread does, if it does one.

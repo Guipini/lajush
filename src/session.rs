@@ -657,7 +657,7 @@ impl Worker {
         Self::start_executed(program)
     }
 
-    /// Starts the worker by executing the program again, as before.
+    /// Starts the worker by executing the program again, as before. @param program: the program and what it is given.
     fn start_executed(program: &WorkerProgram) -> Result<(WorkerProcess, File, File), String> {
         let mut command = Command::new(&program.program);
         command.args(&program.args).envs(program.envs.iter().map(|(k, v)| (k, v))).stdin(Stdio::piped()).stdout(Stdio::piped());
@@ -673,7 +673,8 @@ impl Worker {
         command.creation_flags(CREATE_NO_WINDOW);
         #[cfg(unix)]
         crate::job::prepare(&mut command);
-        let mut child = command.spawn().map_err(|e| format!("cannot start a worker ({}): {e}", program.program.display()))?;
+        let mut child =
+            crate::orphans::spawn(&mut command).map_err(|e| format!("cannot start a worker ({}): {e}", program.program.display()))?;
         crate::startup_trace::mark("session-spawn-returned");
         let requests = child.stdin.take().expect("stdin is piped");
         let replies = child.stdout.take().expect("stdout is piped");

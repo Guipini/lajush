@@ -184,11 +184,14 @@ struct Output {
     /// The file it was, whose mode and owner it keeps.
     like: Option<Metadata>,
     /// The mode a git diff gives it.
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(unix)]
     mode: Option<u32>,
     link: bool,
     backup: bool,
 }
+
+/// The hunks that found no place, each with how far lines had moved.
+type Failed = Vec<(usize, isize)>;
 
 /// The state of a run.
 struct Run<'a, 'b> {
@@ -647,8 +650,7 @@ impl Run<'_, '_> {
 
     /// Applies the hunks. @returns the failed ones with how far lines had moved, and whether any had; `None` leaves the patch out.
     /// @param work: the file. @param p: its patch. @param size: the file's size.
-    #[allow(clippy::type_complexity)]
-    fn hunks(&mut self, work: &mut Work, p: &mut FilePatch, size: usize) -> Result<Option<(Vec<(usize, isize)>, bool)>, Fatal> {
+    fn hunks(&mut self, work: &mut Work, p: &mut FilePatch, size: usize) -> Result<Option<(Failed, bool)>, Fatal> {
         let (mut failed, mut mismatch) = (Vec::new(), false);
         for n in 0..p.hunks.len() {
             let context = p.hunks[n].context();
@@ -710,7 +712,7 @@ impl Run<'_, '_> {
 
     /// Keeps the result, to be written now or with the rest of a git diff.
     /// @param p: the patch. @param from: the file read. @param to: the file to write. @param meta: what `from` was. @param data: the result. @param changed: whether a hunk applied. @param backup: whether to keep the old file.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "what a patched file was, what it becomes and what is kept of it")]
     fn keep(
         &mut self,
         p: &FilePatch,
@@ -728,7 +730,15 @@ impl Run<'_, '_> {
         let link = p.is_link();
         let remove = p.missing[NEW] == 2;
         let mode = p.modes[NEW].filter(|m| p.modes[OLD] != Some(*m)).map(|m| m & 0o777);
-        let mut output = Output { name: to.to_owned(), what: What::Remove, like: meta, mode, link, backup };
+        let mut output = Output {
+            name: to.to_owned(),
+            what: What::Remove,
+            like: meta,
+            #[cfg(unix)]
+            mode,
+            link,
+            backup,
+        };
         if data.is_empty() && (self.o.remove_empty || remove || link) {
             if !self.o.dry_run {
                 self.pending.push(output);
@@ -746,7 +756,15 @@ impl Run<'_, '_> {
             output.what = What::Write(data);
             self.pending.push(output);
             if p.moves == Move::Rename && from != to {
-                self.pending.push(Output { name: from.to_owned(), what: What::Remove, like: None, mode: None, link, backup });
+                self.pending.push(Output {
+                    name: from.to_owned(),
+                    what: What::Remove,
+                    like: None,
+                    #[cfg(unix)]
+                    mode: None,
+                    link,
+                    backup,
+                });
             }
         } else if backup {
             output.what = What::Keep;
@@ -919,7 +937,7 @@ fn put(from: &Path, to: &Path) -> io::Result<()> {
         && old.permissions().readonly()
     {
         let mut rights = old.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[expect(clippy::permissions_set_readonly_false, reason = "a read-only file is replaced too")]
         rights.set_readonly(false);
         std::fs::set_permissions(to, rights)?;
     }

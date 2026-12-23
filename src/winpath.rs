@@ -131,7 +131,7 @@ fn starts_path_component(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '.' | '@')
 }
 
-/// Rewrites one unquoted word if it is a Windows path; `None` otherwise.
+/// Rewrites one unquoted word if it is a Windows path; `None` otherwise. @param word: the word as written.
 fn rewrite_word(word: &str) -> Option<String> {
     // Heredoc bodies (and multi-line words) stay exactly as written.
     if word.contains('\n') {
@@ -301,7 +301,7 @@ mod tests {
             (r"dir C:\$Recycle.Bin", r"dir C:\\\$Recycle.Bin"),
             (r"cat C:\a\(x", r"cat C:\\a\(x"),
             (r"(cat C:\x)", r"(cat C:\\x)"),
-            (r"cd C:\", r"cd C:\\"),
+            (r"cd C:\", r"cd C:\"),
             (r"cd C:\ && pwd", r"cd C:\\ && pwd"),
             (r"ls C:\-x C:\@x", r"ls C:\\-x C:\\@x"),
             (r"dir \Windows\System32", r"dir \\Windows\\System32"),

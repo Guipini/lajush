@@ -128,7 +128,7 @@ Studies of coding agents come to the same end: the number of turns explains most
 
 ## Isolation limitation
 
-The MCP shell runs in the core process on the cold path. A hard crash, abort or self-kill can terminate the MCP session and concurrent calls. MCP execution is therefore not equivalent to process-isolated execution.
+The MCP shell runs in the core process on the cold path. A hard crash, an abort, or a program that kills the process (`/bin/kill -9 $$`) can terminate the MCP session and concurrent calls. MCP execution is therefore not equivalent to process-isolated execution.
 
 ## Relay and shared core
 

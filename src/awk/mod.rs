@@ -240,6 +240,7 @@ impl ParseArgs for Awk {
 impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
     type Error = brush_core::Error;
 
+    /// Runs awk in the shell. @param context: the call.
     async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
         // Raw bytes stay as stand-ins: the interpreter carries them.
         let args: Vec<String> = self.args.iter().map(ToString::to_string).collect();
@@ -268,12 +269,14 @@ impl<SE: ShellExtensions> brush_core::builtins::Builtin<SE> for Awk {
                 _ => None,
             })
             .collect();
+        // @param command: its text. @param input: its standard input. @param capture: whether awk reads its output.
         let exec = |command: &str, input: Option<Vec<u8>>, capture: bool| {
             let stdout = if capture { None } else { context.try_fd(OpenFiles::STDOUT_FD) };
-            crate::popen::run(shell, command, input, stdout, context.try_fd(OpenFiles::STDERR_FD))
+            crate::popen::run(&context, command, input, stdout)
         };
+        // @param command: its text.
         let spawn = |command: &str| {
-            let child = crate::popen::spawn(shell, command, context.try_fd(OpenFiles::STDOUT_FD), context.try_fd(OpenFiles::STDERR_FD))?;
+            let child = crate::popen::spawn(&context, command)?;
             Ok(run::PipeChild {
                 writer: Box::new(child.writer),
                 wait: Box::new(move || child.join.join().unwrap_or_else(|_| Err("the command's thread stopped".into()))),

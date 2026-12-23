@@ -235,3 +235,11 @@ fn dash_c_passes_standard_input_on() {
     let o = bash(&d, &["-c", "cat"], Some("{\"tool\":\"x\"}\n"));
     assert_eq!((o.code, o.stdout.as_str()), (Some(0), "{\"tool\":\"x\"}\n"), "stderr: {}", o.stderr);
 }
+
+#[test]
+fn a_shell_named_sh_starts_in_posix_mode() {
+    let dir = fresh_dir("sh");
+    let script = "shopt -qo posix && echo posix; sh -c 'shopt -qo posix && echo posix; export -Z; echo on'; echo $?; bash -c 'shopt -qo posix; echo $?'";
+    let got = bash(&dir, &["-c", script], None);
+    assert_eq!((got.code, got.stdout.as_str()), (Some(0), "posix\n2\n1\n"), "{}", got.stderr);
+}

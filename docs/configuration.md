@@ -19,7 +19,7 @@ placed in command lines, repository files or logs.
 | `LAJUSH_OUTPUT_FILE_CAP` | Maximum bytes in one complete-output file; default 16 MiB. |
 | `LAJUSH_OUTPUT_TOTAL_CAP` | Maximum total bytes retained for complete-output files; default 256 MiB, oldest removed first. |
 | `LAJUSH_MAX_CALLS` | Maximum concurrent MCP or batch calls; default one per logical processor. |
-| `LAJUSH_MAX_SHELL_TASKS` | Maximum admitted shell tasks per engine, from 1 to 48; default 48. Tasks past the limit are rejected. |
+| `LAJUSH_MAX_SHELL_TASKS` | Maximum admitted shell tasks per engine, from 1 to 1024; default 1024. Tasks past the limit are rejected. |
 | `LAJUSH_TIMEOUT_MS` | Default MCP command timeout in milliseconds; default 120000 (120 seconds), accepted range 1 to 86400000. A per-call `timeout_ms` overrides it. This differs from the one-day CLI default. |
 | `LAJUSH_FRAME_LIMIT` | Largest command frame in bytes; default 16 MiB, minimum 64 KiB. |
 | `LAJUSH_DRAIN_MS` | Time to wait for output pipes to close after a command ends; default 200 ms, maximum 60000 ms. A background process holding the pipes past the limit is reported rather than waited for; what the command itself wrote is always in its reply, whatever the limit. |

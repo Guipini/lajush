@@ -363,12 +363,14 @@ fn pid_gone(pid: u32) -> bool {
 /// One process as `/proc/<pid>/stat` describes it.
 struct ProcStat {
     parent: u32,
+    group: i32,
     session: i32,
     /// Ended, not yet waited for.
     zombie: bool,
     name: String,
 }
 
+/// What the system says of a process. @param pid: its ID.
 fn proc_stat(pid: u32) -> Option<ProcStat> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // The name is in parentheses and may hold spaces or parentheses itself.
@@ -378,9 +380,9 @@ fn proc_stat(pid: u32) -> Option<ProcStat> {
     let mut rest = text.get(close + 1..)?.split_whitespace();
     let state = rest.next()?;
     let parent = rest.next()?.parse().ok()?;
-    let _group: i32 = rest.next()?.parse().ok()?;
+    let group = rest.next()?.parse().ok()?;
     let session = rest.next()?.parse().ok()?;
-    Some(ProcStat { parent, session, zombie: state == "Z" || state == "X", name })
+    Some(ProcStat { parent, group, session, zombie: state == "Z" || state == "X", name })
 }
 
 /// The fields of `/proc/<pid>/stat` the job scan needs: the parent, the
@@ -389,6 +391,7 @@ fn proc_stat(pid: u32) -> Option<ProcStat> {
 /// gone-checks use it (see [`proc_stat`] for the full read).
 struct ProcStatLight {
     parent: u32,
+    group: i32,
     session: i32,
     /// Ended, not yet waited for.
     zombie: bool,
@@ -421,7 +424,9 @@ fn proc_stat_checked(pid: u32) -> StatRead {
         LightStat::Gone => StatRead::Gone,
         LightStat::Unreadable => StatRead::Unreadable,
         LightStat::Unparsed => match proc_stat(pid) {
-            Some(stat) => StatRead::Parsed(ProcStatLight { parent: stat.parent, session: stat.session, zombie: stat.zombie }),
+            Some(stat) => {
+                StatRead::Parsed(ProcStatLight { parent: stat.parent, group: stat.group, session: stat.session, zombie: stat.zombie })
+            }
             None => match std::fs::File::open(format!("/proc/{pid}/stat")) {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => StatRead::Gone,
                 _ => StatRead::Unreadable,
@@ -486,10 +491,8 @@ fn light_stat(pid: u32) -> LightStat {
     }
 }
 
-/// Parses the fields [`ProcStatLight`] holds from one `/proc/<pid>/stat`
-/// line: the state, parent, group and session after the name, which is in
-/// parentheses and may hold spaces or parentheses itself. Only the fields
-/// up to the session are read, so a line cut short after them still parses.
+/// Parses the fields [`ProcStatLight`] holds: the state, parent, group and session after the name, which is in parentheses and may hold spaces or parentheses itself. Only the fields
+/// up to the session are read, so a line cut short after them still parses. @param line: the line of `/proc/<pid>/stat`.
 fn parse_stat_light(line: &[u8]) -> Option<ProcStatLight> {
     let close = line.iter().rposition(|&b| b == b')')?;
     // The name's opening parenthesis, as the full read requires one.
@@ -500,9 +503,9 @@ fn parse_stat_light(line: &[u8]) -> Option<ProcStatLight> {
     let mut fields = rest.split(|&b| b == b' ' || b == b'\t' || b == b'\n').filter(|t| !t.is_empty());
     let state = fields.next()?;
     let parent = parse_stat_u32(fields.next()?)?;
-    let _group = parse_stat_i32(fields.next()?)?;
+    let group = parse_stat_i32(fields.next()?)?;
     let session = parse_stat_i32(fields.next()?)?;
-    Some(ProcStatLight { parent, session, zombie: matches!(state, b"Z" | b"X") })
+    Some(ProcStatLight { parent, group, session, zombie: matches!(state, b"Z" | b"X") })
 }
 
 /// The whole number in `bytes`, or `None` when it is not one.
@@ -1248,6 +1251,57 @@ pub struct ProcessEntry {
     pub name: String,
     /// The program's full path, when this process may read it.
     pub image: Option<String>,
+}
+
+/// Processes, and every one below them that still runs. @param found: the processes.
+pub fn with_descendants(mut found: Vec<u32>) -> Vec<u32> {
+    if found.is_empty() {
+        return found;
+    }
+    // @param pid: a process.
+    let of = |pid: u32| proc_stat_light(pid).map(|stat| (pid, stat.parent));
+    let all: Vec<(u32, u32)> = all_pids().unwrap_or_default().into_iter().filter_map(of).collect();
+    let mut looked_at = 0;
+    while looked_at < found.len() {
+        let parent = found[looked_at];
+        looked_at += 1;
+        let below: Vec<u32> = all.iter().filter(|(pid, above)| *above == parent && !found.contains(pid)).map(|(pid, _)| *pid).collect();
+        found.extend(below);
+    }
+    found
+}
+
+/// The processes of some process groups, those that ended aside. @param groups: the groups' IDs.
+pub fn in_groups(groups: &[i32]) -> Vec<u32> {
+    // @param pid: a process.
+    let is_in = |pid: &u32| proc_stat_light(*pid).is_some_and(|stat| !stat.zombie && groups.contains(&stat.group));
+    all_pids().unwrap_or_default().into_iter().filter(is_in).collect()
+}
+
+/// The processes left in the groups that some programs led, those that ended aside. An ID that another process has by now names no such group: the
+/// system gives none out while a group still has it. @param leaders: the programs, each with the time it started.
+pub fn left_in_groups(leaders: &[(u32, Option<u64>)]) -> Vec<u32> {
+    // @param pid: the program. @param start: when it started.
+    let is_left = |&&(pid, start): &&(u32, Option<u64>)| {
+        // SAFETY: signal 0 only asks whether the group has a process.
+        let has_any = i32::try_from(pid).is_ok_and(|group| unsafe { libc::kill(-group, 0) } == 0);
+        has_any && process_start_time(pid).is_none_or(|now| start == Some(now))
+    };
+    let groups: Vec<i32> = leaders.iter().filter(is_left).filter_map(|&(pid, _)| i32::try_from(pid).ok()).collect();
+    if groups.is_empty() { Vec::new() } else { in_groups(&groups) }
+}
+
+/// Leaves the terminal this process was started from, so that no program it starts can ask the person there for anything, or be stopped for trying: one that
+/// opens `/dev/tty` is told at once that there is none. The first process of a session keeps it, for the session would lose it too.
+pub fn leave_terminal() {
+    // SAFETY: plain numbers, and a descriptor that is open.
+    unsafe {
+        if libc::getsid(0) != libc::getpid()
+            && let Ok(terminal) = File::open("/dev/tty")
+        {
+            libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&terminal), libc::TIOCNOTTY);
+        }
+    }
 }
 
 /// Every running process.

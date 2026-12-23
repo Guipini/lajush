@@ -27,7 +27,8 @@ use std::time::{Duration, SystemTime};
 use brush_core::ShellFd;
 use brush_core::extensions::{DefaultProcessLauncher, ProcessLauncher};
 use brush_core::openfiles::OpenFile;
-use brush_core::processes::{ChildProcess, LaunchRequest, ProcessWaitResult};
+use brush_core::processes::{ChildProcess, LaunchRequest, ProcessGroup, ProcessWaitResult};
+use brush_core::scripts::Interpreter;
 
 use crate::background::{self, Work};
 
@@ -38,19 +39,8 @@ const PREFIX: &str = "lajush-psub-";
 /// it could remove it is removed by the next one that makes such a file.
 const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The external programs one in-process shell engine started, contained
-/// as a worker's job contained its whole tree: on Windows each program
-/// is put in a kill-on-close job of the engine's own as soon as it
-/// starts, so everything it starts from then on is in the job too; on
-/// Unix each program is recorded by pid and start time, and ending the
-/// containment kills those programs and their descendants as found by
-/// parent chain. The shell itself is in the core process and cannot be
-/// in the job (ending it would end the core), so this contains only
-/// what the shell started outside itself. Two races a worker did not
-/// have stay: a program that starts another in the moment before it is
-/// put in the job leaves that other outside it (Windows), and a program
-/// that daemonizes out of the parent chain leaves the recorded tree
-/// (Unix). Both are recorded limitations of removing the worker.
+/// The programs one in-process shell engine started. On Windows each is put in a kill-on-close job of the engine's own as soon as it starts, so everything it starts from then on is in the job too, but not what it started in the moment before. On Unix they share a process group of the engine's own and each is recorded by pid and start time; ending the containment kills them, their descendants and what is left of the group.
+/// The shell itself is in the core process, and ending that would end the core. A daemon (Unix), which left its parent and the group, goes on after its command, as under bash, and ends with the server ([`crate::orphans`]).
 pub(crate) struct Containment {
     /// The engine's job (Windows). Unix has no job a process can be put
     /// in after it starts, so the recorded pids are the containment.
@@ -58,19 +48,43 @@ pub(crate) struct Containment {
     job: Option<crate::job::Job>,
     /// Programs started, by pid and start time, pruned as they end.
     pids: Mutex<Vec<(u32, Option<u64>)>>,
+    /// The process group they share.
+    #[cfg(target_os = "linux")]
+    group: crate::orphans::Group,
     /// Set once the engine is stopped for good: no program starts after
     /// it, and what is running is ended.
     stopped: AtomicBool,
 }
 
+/// The containments of this process.
+#[cfg(unix)]
+static ALL: Mutex<Vec<std::sync::Weak<Containment>>> = Mutex::new(Vec::new());
+
+/// Ends every program that the shells of this process started, for a process that is about to end itself.
+#[cfg(unix)]
+pub(crate) fn end_all() {
+    let all = ALL.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    all.iter().filter_map(std::sync::Weak::upgrade).for_each(|containment| containment.terminate());
+    crate::orphans::end();
+}
+
 impl Containment {
-    pub(crate) fn new() -> std::io::Result<Self> {
-        Ok(Self {
+    pub(crate) fn new() -> std::io::Result<Arc<Self>> {
+        let made = Arc::new(Self {
             #[cfg(windows)]
             job: Some(crate::job::Job::new()?),
             pids: Mutex::new(Vec::new()),
+            #[cfg(target_os = "linux")]
+            group: crate::orphans::Group::default(),
             stopped: AtomicBool::new(false),
-        })
+        });
+        #[cfg(unix)]
+        {
+            let mut all = ALL.lock().unwrap_or_else(PoisonError::into_inner);
+            all.retain(|containment| containment.strong_count() > 0);
+            all.push(Arc::downgrade(&made));
+        }
+        Ok(made)
     }
 
     /// A containment that contains nothing and refuses every program:
@@ -81,6 +95,8 @@ impl Containment {
             #[cfg(windows)]
             job: None,
             pids: Mutex::new(Vec::new()),
+            #[cfg(target_os = "linux")]
+            group: crate::orphans::Group::default(),
             stopped: AtomicBool::new(true),
         }
     }
@@ -90,16 +106,14 @@ impl Containment {
         self.stopped.load(Ordering::Acquire)
     }
 
-    /// Takes a program that just started into the containment. Called
-    /// before the shell is told the program exists, so the window in
-    /// which it can start something outside the job is as small as the
-    /// spawn itself leaves.
+    /// Takes a program that just started into the containment, before the shell is told that it exists: the window in which it can start something outside the job is as small as the spawn itself leaves.
+    /// @param pid: its process ID.
     fn register(&self, pid: u32) {
         #[cfg(windows)]
         if let Some(job) = &self.job {
             let _ = job.assign_pid(pid);
         }
-        let start = crate::job::process_start_time(pid);
+        let start = crate::orphans::start_of(pid);
         self.pids.lock().unwrap_or_else(PoisonError::into_inner).push((pid, start));
         if self.stopped() {
             // Stopped while the program was starting: it must not run on.
@@ -115,13 +129,19 @@ impl Containment {
             return true;
         }
         let mut pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(unix)]
+        pids.retain(|&(pid, start)| live(pid, start) || !crate::job::left_in_groups(&[(pid, start)]).is_empty());
+        #[cfg(windows)]
         pids.retain(|(pid, start)| live(*pid, *start));
+        #[cfg(target_os = "linux")]
+        if pids.is_empty() && !self.group.left().is_empty() {
+            return true;
+        }
         !pids.is_empty()
     }
 
-    /// Ends every program still running, and refuses new ones. Safe to
-    /// call again: a program registered after the first call ends
-    /// itself through `register`.
+    /// Ends every program still running, with what each started and what is left of their groups, and refuses new ones. Safe to call again: a program registered after the first call ends itself through `register`.
+    /// A recorded program counts only while it is still itself, for the pid of a dead one may have been used again.
     pub(crate) fn terminate(&self) {
         self.stopped.store(true, Ordering::Release);
         #[cfg(windows)]
@@ -131,28 +151,11 @@ impl Containment {
         let pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner).clone();
         #[cfg(unix)]
         {
-            // Descendants first, found by parent chain while the
-            // recorded programs are still there to be descended from;
-            // a daemon that already left the chain is not found.
-            // Only recorded programs still alive as themselves are
-            // roots: a dead one's pid may have been reused since.
-            let mut tree: Vec<u32> = pids.iter().filter(|(pid, start)| live(*pid, *start)).map(|(pid, _)| *pid).collect();
-            if let Ok(all) = crate::job::processes() {
-                loop {
-                    let before = tree.len();
-                    for entry in &all {
-                        if tree.contains(&entry.parent) && !tree.contains(&entry.pid) {
-                            tree.push(entry.pid);
-                        }
-                    }
-                    if tree.len() == before {
-                        break;
-                    }
-                }
-            }
-            for pid in tree {
-                crate::job::kill_process(pid);
-            }
+            let mut roots: Vec<u32> = pids.iter().filter(|(pid, start)| live(*pid, *start)).map(|(pid, _)| *pid).collect();
+            roots.extend(crate::job::left_in_groups(&pids));
+            #[cfg(target_os = "linux")]
+            roots.extend(self.group.left());
+            crate::job::with_descendants(roots).into_iter().for_each(crate::job::kill_process);
         }
         #[cfg(windows)]
         for (pid, start) in pids {
@@ -180,41 +183,66 @@ pub(crate) fn live(pid: u32, start: Option<u64>) -> bool {
     crate::job::process_alive(pid) && start.is_none_or(|start| crate::job::process_start_time(pid) == Some(start))
 }
 
-/// The panic payload an `exec` in an in-process shell unwinds with once
-/// the program it exec'd has ended: the shell is gone, as a worker that
-/// exec'd was gone, and the engine reports the shell died. Caught at
-/// the engine boundary; never printed (see [`crate::core_shell`]).
-pub(crate) struct ExecExit;
-
-/// Starts programs as brush does, after rewriting device names (see the
-/// module documentation). A launcher with a [`Containment`] is one
-/// in-process engine's: every program it starts is contained, and
-/// `exec` runs the program as a child and ends the shell after it,
-/// instead of replacing the core process the shell lives in.
+/// Starts programs as brush does, after rewriting device names (see the module documentation). A launcher with a [`Containment`] is one in-process engine's: every program it starts is contained.
 #[derive(Clone, Default)]
 pub struct Launcher {
     containment: Option<Arc<Containment>>,
+    /// Whether `exec` may put a program in this process's place. Only where the shell is all there is to the process: elsewhere the program runs as a child, and the shell ends after it.
+    replaces: bool,
 }
 
 impl Launcher {
-    pub(crate) fn with_containment(containment: Arc<Containment>) -> Self {
-        Self { containment: Some(containment) }
+    /// For a shell that is all there is to its process.
+    pub(crate) fn whole_process() -> Self {
+        Self { containment: None, replaces: true }
     }
 
-    /// Starts a program as brush does, and takes it into the containment when there is one. If its job is over by then, nothing ever hears that the
-    /// program ended, so that the job does not go on to its next command. @param request: the program. @param work: the job that starts it, which `kill` may end.
-    fn start(&self, request: LaunchRequest, work: Option<&Work>) -> Result<ChildProcess, std::io::Error> {
+    /// Sends a signal to every program that still runs. @param signal: the signal.
+    pub(crate) fn signal(&self, signal: i32) {
+        for (pid, start) in self.containment.iter().flat_map(|c| c.pids.lock().unwrap_or_else(PoisonError::into_inner).clone()) {
+            if live(pid, start) {
+                let _ = crate::kill::deliver(pid.into(), signal);
+            }
+        }
+    }
+
+    /// A launcher that contains what it starts. @param containment: where to.
+    pub(crate) fn with_containment(containment: Arc<Containment>) -> Self {
+        Self { containment: Some(containment), replaces: false }
+    }
+
+    /// Starts a program as brush does, and takes it into the containment when there is one, in a group that is not the server's: that is also the group of the agent's client, and a script's `trap 'kill 0' EXIT` would end both.
+    /// If its job is over by then, nothing ever hears that the program ended, so that the job does not go on to its next command. @param request: the program. @param work: the job that starts it, which `kill` may end.
+    fn start(&self, request: LaunchRequest, work: Option<&Arc<Work>>) -> Result<ChildProcess, std::io::Error> {
         if self.containment.as_ref().is_some_and(|c| c.stopped()) {
             return Err(std::io::Error::other("lajush: the shell has stopped"));
         }
         #[cfg(windows)]
         crate::job::share_hidden_console();
-        let child = DefaultProcessLauncher.spawn(request)?;
+        #[cfg(target_os = "linux")]
+        let (place, request) = {
+            let mut request = request;
+            let place = match &self.containment {
+                Some(containment) if request.process_group == ProcessGroup::Inherit => Some(containment.group.enter()?),
+                _ => None,
+            };
+            if let Some(place) = &place {
+                request.process_group = ProcessGroup::Placed(place.id);
+            }
+            (place, request)
+        };
+        let leads = matches!(request.process_group, ProcessGroup::New { .. });
+        let joins = if let ProcessGroup::Join(group) = request.process_group { u32::try_from(group).ok() } else { None };
+        // @param child: the program, if it started.
+        let id = |child: &std::io::Result<ChildProcess>| u32::try_from(child.as_ref().ok()?.pid()?).ok();
+        let child = crate::orphans::started(|| DefaultProcessLauncher.spawn(request), id)?;
+        #[cfg(target_os = "linux")]
+        drop(place);
         if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
             containment.register(pid as u32);
         }
         if let (Some(work), Some(pid)) = (work, child.pid())
-            && let Some(signal) = background::started(work, pid as u32)
+            && let Some(signal) = background::started(work, pid as u32, if leads { u32::try_from(pid).ok() } else { joins })
         {
             let _ = crate::kill::deliver(pid.into(), signal);
             return Ok(ChildProcess::from_future(async move {
@@ -222,7 +250,13 @@ impl Launcher {
                 std::future::pending().await
             }));
         }
-        Ok(child)
+        Ok(match work {
+            Some(work) => {
+                let work = Arc::clone(work);
+                child.watch_stops(move |signal| work.program_stopped(signal))
+            }
+            None => child,
+        })
     }
 }
 
@@ -242,7 +276,7 @@ impl ProcessLauncher for Launcher {
         }
         let pipes: Vec<(usize, OpenFile)> = found.into_iter().filter_map(|(i, fd)| Some((i, request.open_files.remove_fd(fd)?))).collect();
         if pipes.is_empty() {
-            return self.start(request, background::current().as_deref());
+            return self.start(request, background::current().as_ref());
         }
         // Started now, not when the shell first waits: a pipeline waits for its
         // stages in order, and an earlier stage may need this one running.
@@ -255,10 +289,10 @@ impl ProcessLauncher for Launcher {
                 request.args[i] = path.display().to_string();
                 files.0.push(path);
             }
-            let mut child = launcher.start(request, work.as_deref())?;
+            let mut child = launcher.start(request, work.as_ref())?;
             match child.wait().await.map_err(std::io::Error::other)? {
                 ProcessWaitResult::Completed(result) => Ok(result),
-                ProcessWaitResult::Stopped => Err(std::io::Error::other("the program stopped")),
+                ProcessWaitResult::Stopped(signal) => Ok(brush_core::ExecutionResult::stopped(signal)),
             }
         });
         Ok(ChildProcess::from_future(async move { task.await.map_err(std::io::Error::other)? }))
@@ -266,42 +300,18 @@ impl ProcessLauncher for Launcher {
 
     /// @param request: the program that takes the shell's place.
     fn exec(&self, request: LaunchRequest) -> std::io::Error {
-        let Some(containment) = &self.containment else {
-            #[cfg(windows)]
-            crate::job::share_hidden_console();
-            return DefaultProcessLauncher.exec(request);
-        };
-        // The shell lives in the core process: replacing it would end
-        // the MCP session, not just the shell. Run the program as a
-        // contained child instead, wait for it here (the shell task's
-        // thread; output still flows through the readers), then unwind
-        // as the shell having died, as a worker that exec'd was gone
-        // when its program ended. The program's exit status is the
-        // worker-died status either way, as it was through a worker.
-        let child = match self.start(request, background::current().as_deref()) {
-            Ok(child) => child,
-            Err(e) => return e,
-        };
-        match child.pid() {
-            Some(pid) => {
-                let pid = pid as u32;
-                let start = crate::job::process_start_time(pid);
-                while live(pid, start) {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-            // A program started after a process substitution is drained
-            // has no pid to wait on: wait until the containment is
-            // empty, which its registration and end bring about. A
-            // program that never registers (the drain failed) leaves
-            // the containment empty at once.
-            None => {
-                while containment.has_live() {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-        std::panic::panic_any(ExecExit);
+        #[cfg(windows)]
+        crate::job::share_hidden_console();
+        DefaultProcessLauncher.exec(request)
+    }
+
+    fn replaces_process(&self) -> bool {
+        self.replaces
+    }
+
+    /// This program, as `bash`.
+    fn script_shell(&self) -> Option<Interpreter> {
+        Some(Interpreter { program: crate::self_exe::path().ok()?, args: vec!["bash".to_owned()] })
     }
 }
 

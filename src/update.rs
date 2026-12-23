@@ -195,7 +195,7 @@ fn fetch(url: &str, to: Option<&Path>) -> Result<Vec<u8>, String> {
         }
         let mut cmd = Command::new(curl());
         cmd.args(curl_args(url, to, remaining)).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("cannot run {}: {e}", curl().display()))?;
+        let mut child = crate::orphans::spawn(&mut cmd).map_err(|e| format!("cannot run {}: {e}", curl().display()))?;
         let mut out_pipe = child.stdout.take().expect("stdout is piped");
         let mut err_pipe = child.stderr.take().expect("stderr is piped");
         let out_thread = std::thread::spawn(move || {
@@ -995,15 +995,14 @@ fn next_check_in(since: Option<Result<Duration, std::time::SystemTimeError>>, ev
     }
 }
 
-/// Runs `exe` with `args` and this process's standard streams, tied to this
-/// process's life; returns its exit status.
+/// Runs a program with this process's standard streams, tied to this process's life; returns its exit status. @param exe: the program. @param args: its arguments.
 fn run_in_place(exe: &Path, args: &[&str]) -> i32 {
     let job = crate::job::Job::new();
     let mut command = Command::new(exe);
     command.args(args);
     #[cfg(unix)]
     crate::job::prepare(&mut command);
-    let mut child = match command.spawn() {
+    let mut child = match crate::orphans::spawn(&mut command) {
         Ok(child) => child,
         Err(e) => {
             eprintln!("lajush: cannot start the updated program: {e}");

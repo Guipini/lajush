@@ -609,13 +609,94 @@ published version.
 
 ### Fixed
 
+- `lajush mcp` no longer refuses a call with "too many calls waiting for a
+  place" when a client sends as many as it takes right after a reply: the
+  call that had just ended still held its place for a moment.
+- **The shell engine stands in this repository** (`vendor/brush`), and 4,825
+  scripts with bash 5.2.21's own answers are replayed through it in CI; 4,529
+  are answered as by bash, the other 296 are listed. `docs/engine.md` says
+  how, and what differs. What was wrong before:
+  - **The server.** `umask` and `ulimit`, in a subshell or in one call,
+    changed the whole server and every later call of every session.
+    `kill $$` and `kill -9 $$` ended the MCP server, a trap for the signal or
+    not; the trap runs now, and without one only the command's shell ends, with
+    143 and 137. A script's `kill 0`, as in `trap 'kill 0' EXIT`, ended the
+    server and the agent's client with it; it reaches the programs of its own
+    command. More than 48 background jobs were refused;
+    the limit is 1,024. With `BASH_ENV` set, as some CI services do, lajush
+    could not run anything.
+  - **Programs that stay behind.** On Linux a program went on for good when its
+    parent had ended, when it had detached itself (`setsid`, a daemon), or when
+    the server got TERM or HUP. All of them end with the server now, and one
+    whose parent is gone leaves no zombie. A program that detached itself but
+    kept the output open (`setsid -f PROGRAM`) held the reply back until the
+    time limit; the reply comes at once and says that it is still running.
+  - **Jobs.** `kill %1` did not reach a job written as `( … )` or `{ …; }`, nor
+    run its trap. A program that stopped (`kill -STOP`) counted as ended, also
+    without job control; with it, `jobs` lists it as stopped, and `fg` and `bg`
+    let it go on. `jobs` in a subshell lists the subshell's own.
+    `exec 3>&-` ends the input of an earlier `exec 3> >(command)`.
+  - **Programs.** `(exec PROGRAM; echo no)` went on after the program. A script
+    without `#!` could not be run, and on Windows no `./script.sh` could. `bash FILE` and `. FILE` did not look in `PATH`, and a missing file
+    gave 2 instead of 127. A `bash` that lajush started did not get the
+    descriptors above 2 and the ignored signals it was given. Closed standard
+    streams were `/dev/null` to programs. The commands of `awk`'s `system()` and
+    pipes and of `sed`'s `e` ran without the `umask`, limits, ignored signals
+    and descriptors of the shell. Entries of `PATH` that are empty or
+    relative were looked up in the wrong folder.
+  - **Reading a program.** One syntax error, or binary data behind `exit`, kept
+    a script from running at all; what stands before it runs now. A syntax
+    error in `eval` or `.` ended the shell. A program on standard input was
+    read whole before it ran, so its own `read` got nothing. NUL bytes and
+    bytes that are not UTF-8 stopped a script. A here-document cut short by the
+    end of input was refused. `shopt -s extglob` and aliases had no effect on
+    the lines after them.
+  - **Signals and traps.** DEBUG traps never ran, EXIT traps did not in
+    subshells and when set in a function, and no trap did during `wait` and
+    `read`. On Windows `trap` refused the names of signals. Background jobs did
+    not ignore INT. A program that a signal ended was not reported.
+    Once `lajush run` or `bash` had waited for a program, Ctrl-C no longer
+    ended it in a loop or in `read`. As in bash, the shell now leaves Ctrl-C to
+    a program in the foreground, and ends if that ended the program.
+    `$BASH_COMMAND` was empty, and `wait -n` failed with 99.
+  - **Loops.** `while :; do echo y; done | head -1` never ended. `for x in; do`
+    went over the positional parameters. `select` was missing. A read-only loop variable
+    ended the shell.
+  - **Variables.** Name references (`local -n`) gave wrong values without a
+    word. `((count[$word]++))` on an associative array counted everything under
+    one key. `declare -i` with an expression gave 0. `${#x}` and `${x:1:2}`
+    counted bytes. `a[i++]++` counted twice. `[[ -v a[i] ]]`, `local -`,
+    `${x~}`, `${a[@]@K}`, `a=([1+1]=v)` and `m+=([k]+=v)` were unknown or wrong.
+    `declare -g` changed the local variable and `local -g` made one. Setting
+    `SECONDS`, `RANDOM`, `BASH_ALIASES`, `BASH_CMDS` or `DIRSTACK` had no effect
+    or failed with 99. `${x y}` and other expansions that are none were printed
+    as text, with status 0. `set -u` and `${x:?}` had the wrong status.
+  - **Patterns.** `[$x]`, `@($x)` and `@(a|"b")` as file patterns were printed
+    as text. A quoted `-` or `!` in brackets kept its meaning. `[\d]` matched
+    digits, not `d`. An invalid regular expression gave 1 without a message.
+  - **Redirections.** `2>/dev/null echo $(…)` hid the errors of the
+    substitution; `> f echo $(cat f)` emptied `f` first; `N>&M-` closed the
+    wrong descriptor; `exec {fd}>file` was unknown; errors of a redirected
+    `{ …; }` were still shown.
+  - **`read` and `mapfile`.** `read` took up to 8 KiB from an inherited
+    standard input, which the next program then missed; ended at the bytes
+    `\x03` and `\x04`; split at escaped blanks; had no `-t` on
+    Windows; ignored `TMOUT`; could not be interrupted, nor could a very large
+    brace expansion. `mapfile -C` and `-c` did nothing.
+  - **`printf`.** An invalid number gave status 0. `%b` with a width, `%n` and
+    `%(…)T` were errors, and `%q` ignored its width.
+  - **`cd`, `pushd`, `hash`, `ulimit`, `coproc`.** `CDPATH`, `cdable_vars`,
+    `cd -e` and `pushd +N` were missing, and errors did not name the folder.
+    A `coproc` did not end when its input was closed.
+  - **Options.** `bash -v`, `-l` and unknown `-o` names did nothing.
+    `sh` runs in POSIX mode, as bash does under that name. In POSIX mode an
+    error of a special built-in did not end the shell.
+    `shift` and `set --` in a sourced file brought the caller's parameters
+    back wrong.
 - On Windows 11 24H2 and later, programs start as fast when lajush has no
   console as when it has one: it asks for one hidden console, once, that they
   share. Windows made a new console for each, and `git rev-parse HEAD` took
   730 ms where it takes 84 (#165).
-- `lajush mcp` no longer refuses a call with "too many calls waiting for a
-  place" when a client sends as many as it takes right after a reply: the
-  call that had just ended still held its place for a moment.
 - The built-in `diff` and `cmp` answer as GNU diffutils 3.12 does; every CI run
   replays its recorded answers. Two files of 20,000 different lines took
   `diff` 5.7 GB of memory, which could end the shell: it is 9 MB now, for its
@@ -682,6 +763,9 @@ published version.
   few things that still cannot be stopped.
 - What awk's `system()` and pipes and sed's `e` run belongs to the job that awk
   or sed is part of, so `kill %1` ends it.
+- `$!` is the ID of the last job started with `&`; it was empty. `$(jobs -p)`
+  and `jobs | wc -l` see the jobs of the shell they are part of, so
+  `kill $(jobs -p)` works, and a loop that keeps `N` jobs running waits.
 - A job past the limit of concurrent shell tasks is told as such by `wait`,
   where it said `task error`.
 - `disown` and `logout` failed with status 99 and no message; `disown` works

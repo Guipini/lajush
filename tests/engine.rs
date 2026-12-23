@@ -4461,15 +4461,50 @@ fn kill_sends_the_signal_asked_for() {
     let bad = outcomes_differ(
         &d,
         &[
-            ("sh -c 'kill $$'; echo $?", "143\n", "", 0),
-            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "", 0),
-            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "", 0),
+            ("sh -c 'kill $$'; echo $?", "143\n", "Terminated: sh -c 'kill $$'\n", 0),
+            ("sh -c 'kill -HUP $$'; echo $?", "129\n", "Hangup: sh -c 'kill -HUP $$'\n", 0),
+            ("sh -c 'kill -n 9 $$'; echo $?", "137\n", "Killed: sh -c 'kill -n 9 $$'\n", 0),
             ("trap 'echo got $?' TERM; false; kill $$; echo after $?", "got 0\nafter 0\n", "", 0),
             ("trap 'echo bye; exit 3' USR1; kill -USR1 $$; echo after", "bye\n", "", 3),
             ("trap '' TERM; kill $$; echo after", "after\n", "", 0),
-            ("sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?", "out\n143\n", "", 0),
+            (
+                "sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'; echo $?",
+                "out\n143\n",
+                "Terminated: sh -c 'trap \"trap - TERM; echo out; kill \\$\\$\" TERM; kill $$; echo after'\n",
+                0,
+            ),
             ("kill -CHLD $$; echo alive", "alive\n", "", 0),
             ("kill -l RTMIN 36 63 65; echo $?", "34\nRTMIN+2\nRTMAX-1\n1\n", "kill: 65: invalid signal specification\n", 0),
+        ],
+    );
+    assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// `$!` names the last job, and `$(jobs …)` and `jobs | …` see the jobs of the shell they are part of, as in bash 5.2.
+#[test]
+fn background_jobs_are_named_as_in_bash() {
+    let bad = outcomes_differ(
+        &command_fixtures("job_ids"),
+        &[
+            ("echo \"[$!]\"; sleep 5 & p=$!; kill -0 $p && kill $p; wait $p; echo $?", "[]\n143\n", "", 0),
+            ("sleep 5 & sleep 5 & kill $(jobs -p); wait; echo over", "over\n", "", 0),
+            ("(exit 3) & wait $!; echo $?; f() { sleep 0.1; return 4; }; f & wait $!; echo $?", "3\n4\n", "", 0),
+            ("sleep 5 & sh -c \"kill $!\"; wait $!; echo $?", "143\n", "", 0),
+            ("sleep 5 & p=$!; [ \"$(echo $!)\" = $p ] && echo same; [ \"$(jobs -p)\" = $p ] && echo same; kill $p", "same\nsame\n", "", 0),
+            ("(exit 3) & p=$!; sleep 0.2; [ $! = $p ] && echo same; wait $!; echo $?; wait $!; echo $?", "same\n3\n3\n", "", 0),
+            (
+                "sleep 5 & jobs | wc -l; echo \"$(jobs)\"; x=$(kill %1); wait %1; echo $?",
+                "1\n[1]+  Running                 sleep 5 &\n143\n",
+                "",
+                0,
+            ),
+            (
+                "for i in 1 2 3 4; do while [ $(jobs -r | wc -l) -ge 1 ]; do sleep 0.02; done; (sleep 0.05; echo $i) & done; wait",
+                "1\n2\n3\n4\n",
+                "",
+                0,
+            ),
+            ("trap 'kill $(jobs -p); echo bye' EXIT; sleep 6 & echo end", "end\nbye\n", "", 0),
         ],
     );
     assert!(bad.is_empty(), "{} of 9 differ:\n{}", bad.len(), bad.join("\n"));
@@ -4501,7 +4536,7 @@ fn job_commands_answer_as_bash_does() {
         ("jobs %4; echo $?; jobs -q; echo $?".into(), "1\n2\n".into(), format!("jobs: %4: no such job\njobs: -q: invalid option\n{usage}")),
         (format!("{two}jobs %sl; echo $?"), "1\n".into(), "jobs: sl: ambiguous job spec\njobs: %sl: no such job\n".into()),
         ("set -m; (exit 3) & sleep 0.4; jobs; jobs".into(), "[1]+  Exit 3                  ( exit 3 )\n".into(), String::new()),
-        ("set -m; sleep 0.1 & wait; echo $?".into(), "[1]+  Done                    sleep 0.1\n0\n".into(), String::new()),
+        ("set -m; sleep 0.1 & wait; echo $?".into(), "0\n".into(), "[1]+  Done                    sleep 0.1\n".into()),
         (format!("{spin}(exit 3) & spin; jobs -r; jobs; echo -; jobs %1; echo $?"), format!("{three}-\n1\n"), "jobs: %1: no such job\n".into()),
         (format!("{spin}(exit 3) & spin; jobs -p > ids; read p < ids; jobs; wait $p; echo $?"), format!("{three}3\n"), String::new()),
         (format!("{spin}(exit 3) & spin; (:); jobs; jobs -p; (exit 3) & spin; cat < /dev/null; jobs; wait %1; echo $?"), "3\n".into(), String::new()),
@@ -4552,8 +4587,10 @@ fn job_commands_answer_as_bash_does() {
             "0\n143\n1\n".into(),
             "kill: %1: no such job\n".into(),
         ),
-        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), String::new()),
-        ("f() { sleep 5; echo late; }; f & kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        ("sleep 5 & kill -9 %1; wait %1; echo $?".into(), "137\n".into(), "Killed: sleep 5\n".into()),
+        ("f() { sleep 1; echo late; }; f & sleep 0.5; kill -INT %f; wait %1; echo $?".into(), "late\n0\n".into(), String::new()),
+        ("f() { while :; do :; done; }; f & sleep 0.5; kill -INT %f; wait %1; echo $?".into(), "130\n".into(), String::new()),
+        ("f() { sleep 5; echo late; }; f & kill %f; wait %1; echo $?".into(), "143\n".into(), String::new()),
         (
             "while :; do sleep 0.05; done & jobs -p > ids; read p < ids; kill -0 $p; echo $?; kill $p; wait $p; echo $?".into(),
             "0\n143\n".into(),
@@ -4603,6 +4640,8 @@ fn a_busy_command_ends_with_its_job() {
         "jq -n 'last(range(1e12))'",
         "jq . /dev/zero",
         "awk 'BEGIN { while (1) print 1 }' | xargs -n1 echo",
+        "while ((1)); do x=1; done",
+        "for ((;;)); do x=1; done",
     ];
     // @param command: a busy command.
     let ended = |command: &str| format!("{{ {command}; }} > {reader} & sleep 0.1; kill %1; {look}");

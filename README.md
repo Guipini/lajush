@@ -157,9 +157,9 @@ the `dev` branch:
 
 Shell tasks run on a bounded blocking pool, so CPU-bound shell jobs
 cannot monopolize the asynchronous worker executor and starve timers or
-later jobs (D-2, #24, fixed in v0.0.10). Up to 48
+later jobs (D-2, #24, fixed in v0.0.10). Up to 1024
 concurrent shell tasks are admitted per shell engine by default; set
-`LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 48 to lower this limit.
+`LAJUSH_MAX_SHELL_TASKS` to an integer from 1 to 1024 to lower this limit.
 Tasks past the limit are rejected rather than queued for admission, and
 nested commands and pipeline stages also consume capacity, so lowering
 the limit may make complex commands fail under concurrency. The limit

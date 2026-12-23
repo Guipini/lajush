@@ -594,7 +594,7 @@ async fn run<SE: ShellExtensions>(context: ExecutionContext<'_, SE>, plan: &Plan
     };
     let status = match result {
         Ok(ProcessWaitResult::Completed(result)) => exit_status(Some(result)),
-        Ok(ProcessWaitResult::Stopped) | Err(_) => exit_status(None),
+        Ok(ProcessWaitResult::Stopped(_)) | Err(_) => exit_status(None),
     };
     let status = match ended_by {
         Some(sig) => {

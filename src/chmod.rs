@@ -63,7 +63,6 @@ fn set_writable(path: &Path, effect: Owner) -> std::io::Result<()> {
         return Ok(());
     }
     let mut perms = std::fs::metadata(path)?.permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(effect == Owner::Take);
     std::fs::set_permissions(path, perms)
 }

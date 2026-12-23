@@ -419,8 +419,8 @@ def check_pinned_route():
     expected_timeouts = {
         "bench.yml": {"bench": 180},
         "bench-linux.yml": {"linux": 20},
-        "ci.yml": {"test-matrix": 45, "test": 5, "shim": 15,
-                       "installer": 30},
+        "ci.yml": {"test-matrix": 45, "bash-answers": 15, "test": 5,
+                   "shim": 15, "installer": 30},
         "code-comment-gate.yml": {"code-comments": 10},
         "f20-2.yml": {"windows-startup": 30},
         "format.yml": {"format": 15},
@@ -579,10 +579,10 @@ def check_pinned_route():
           "lajush-linux-x86_64 lajush-linux-aarch64 install.sh "
           "install.ps1 > SHA256SUMS" in release_text)
     check("ci aggregator carries the required test check name",
-          "\n  test:\n    name: test\n    needs: test-matrix\n"
+          "\n  test:\n    name: test\n    needs: [test-matrix, bash-answers]\n"
           in ci_text
           and "if: ${{ !cancelled() }}" in ci_text
-          and 'test "$RESULT" = "success"' in ci_text)
+          and 'test "$RESULT $ANSWERS" = "success success"' in ci_text)
     verify = ("gh attestation verify <file> -R UntaDotMy/lajush")
     signer = ("--signer-workflow "
               "UntaDotMy/lajush/.github/workflows/release.yml")

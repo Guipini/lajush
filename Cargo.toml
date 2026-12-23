@@ -11,9 +11,9 @@ documentation = "https://github.com/UntaDotMy/lajush/blob/dev/docs/index.md"
 readme = "README.md"
 
 [dependencies]
-brush-builtins = "0.3"
-brush-core = "0.6"
-brush-coreutils-builtins = { version = "0.2", features = [
+brush-builtins = { path = "vendor/brush/brush-builtins", version = "0.3" }
+brush-core = { path = "vendor/brush/brush-core", version = "0.6" }
+brush-coreutils-builtins = { path = "vendor/brush/brush-coreutils-builtins", version = "0.2", features = [
     # Every bundled command except those now built in natively (wc, tail, uniq).
     "coreutils.arch",
     "coreutils.base32",
@@ -89,7 +89,7 @@ brush-coreutils-builtins = { version = "0.2", features = [
     "coreutils.yes",
 ]}
 
-brush-parser = "0.5.0"
+brush-parser = { path = "vendor/brush/brush-parser", version = "0.5" }
 bytes = "1"
 bzip2 = "0.6.1"
 encoding_rs = "0.8.44"
@@ -142,6 +142,56 @@ codegen-units = 1
 strip = true
 # panic stays "unwind": a panicking job must not kill the server
 
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.release.package]
+brush-coreutils-builtins.opt-level = "s"
+clap_builder.opt-level = "s"
+clap_lex.opt-level = "s"
+fluent-bundle.opt-level = "s"
+fluent-syntax.opt-level = "s"
+http.opt-level = "s"
+icu_calendar.opt-level = "s"
+icu_collator.opt-level = "s"
+icu_datetime.opt-level = "s"
+icu_decimal.opt-level = "s"
+icu_locale_core.opt-level = "s"
+icu_normalizer.opt-level = "s"
+indicatif.opt-level = "s"
+jiff.opt-level = "s"
+jiff-core.opt-level = "s"
+num-prime.opt-level = "s"
+parse_datetime.opt-level = "s"
+rustls.opt-level = "s"
+rustls-webpki.opt-level = "s"
+terminfo.opt-level = "s"
+unic-langid-impl.opt-level = "s"
+ureq.opt-level = "s"
+ureq-proto.opt-level = "s"
+uu_cp.opt-level = "s"
+uu_csplit.opt-level = "s"
+uu_date.opt-level = "s"
+uu_dd.opt-level = "s"
+uu_df.opt-level = "s"
+uu_dircolors.opt-level = "s"
+uu_du.opt-level = "s"
+uu_env.opt-level = "s"
+uu_ln.opt-level = "s"
+uu_mkdir.opt-level = "s"
+uu_mktemp.opt-level = "s"
+uu_mv.opt-level = "s"
+uu_pr.opt-level = "s"
+uu_ptx.opt-level = "s"
+uu_rm.opt-level = "s"
+uu_shred.opt-level = "s"
+uu_split.opt-level = "s"
+uu_test.opt-level = "s"
+uu_touch.opt-level = "s"
+uu_truncate.opt-level = "s"
+winnow.opt-level = "s"
+yaml-rust2.opt-level = "s"
+
 [target.'cfg(unix)'.dependencies]
 # Owner and group names (crate::ls), process groups and signals; already in the
 # tree through tokio and uucore.
@@ -154,16 +204,3 @@ ureq = "3.6"
 [target.'cfg(windows)'.dependencies]
 getrandom = "0.4"
 windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Threading"] }
-
-# brush from the fork that carries lajush's changes, pinned by commit. The
-# commit is upstream's brush-shell-v0.5.0 tag (brush-core 0.6.0) plus the fork's
-# `lajush` branch: bytes that are not UTF-8 travel through the shell as stand-in
-# characters (brush_core::rawbytes), and bash and Git Bash behaviours brush lacked
-# on Windows (MSYS drive paths, `pwd -W`, parser and background-job fixes); the
-# branch's log lists each. Every brush crate must come from the same source.
-[patch.crates-io]
-brush-builtins = { git = "https://github.com/UntaDotMy/brush", rev = "0cb4ee9af6be6071692b27012676edff3501cb89" }
-brush-core = { git = "https://github.com/UntaDotMy/brush", rev = "0cb4ee9af6be6071692b27012676edff3501cb89" }
-brush-coreutils-builtins = { git = "https://github.com/UntaDotMy/brush", rev = "0cb4ee9af6be6071692b27012676edff3501cb89" }
-brush-parser = { git = "https://github.com/UntaDotMy/brush", rev = "0cb4ee9af6be6071692b27012676edff3501cb89" }
-brush-winnow-args-adapter = { git = "https://github.com/UntaDotMy/brush", rev = "0cb4ee9af6be6071692b27012676edff3501cb89" }

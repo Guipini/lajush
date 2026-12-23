@@ -74,11 +74,10 @@ impl Client {
         if let Some(dir) = dir {
             command.current_dir(dir);
         }
-        // Windows' process creation flags; Unix has none.
         #[cfg(windows)]
         command.creation_flags(flags);
         #[cfg(unix)]
-        let _ = flags;
+        std::os::unix::process::CommandExt::process_group(&mut command, i32::try_from(flags).unwrap());
         command.arg("mcp").env("LAJUSH_DRAIN_MS", "50").envs(vars.iter().copied());
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = spawn_copied(&mut command);
@@ -405,6 +404,124 @@ fn exec_does_not_end_the_server() {
     assert!(text.contains("[exit 0"), "{text}");
     let (text, error) = c.call(json!({"command": "echo next"}));
     assert_eq!((mask(&text).as_str(), error), ("next\n[exit 0 · N ms]", false));
+}
+
+/// `trap 'kill 0' EXIT` is how many scripts end what they started. The server, and the client that started it, are in no group such a program can reach.
+#[cfg(unix)]
+#[test]
+fn a_program_that_signals_its_group_ends_only_its_command() {
+    let mut c = Client::start();
+    let beside = c.start_call(json!({"command": "/bin/sleep 1; echo beside"}));
+    for (command, status) in [
+        ("/bin/sh -c \"trap 'kill 0' EXIT; echo bye\"", "exit 143"),
+        ("/bin/sh -c 'kill -9 0'", "exit 137"),
+        ("kill $$; echo no", "exit 143"),
+        ("kill -9 $$", "exit 137"),
+    ] {
+        let (text, _) = c.call(json!({"command": command}));
+        assert!(text.contains(status) && !text.contains("no\n"), "{command}: {text}");
+    }
+    let (text, error) = result_of(&c.reply(beside));
+    assert_eq!((mask(&text).lines().next(), error), (Some("beside"), false), "{text}");
+}
+
+/// The processes whose command line has a word. @param word: the word.
+#[cfg(target_os = "linux")]
+fn processes_with(word: &str) -> Vec<String> {
+    let folders = std::fs::read_dir("/proc").unwrap().flatten();
+    let lines = folders.filter_map(|f| std::fs::read_to_string(f.path().join("cmdline")).ok());
+    lines.filter(|line| line.split('\0').any(|w| w == word)).collect()
+}
+
+/// However the server ends, what its commands started ends with it, also a program whose own parent is gone or that left for a session of its own. The time tells the programs from those of any other test.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_program_outlives_the_server() {
+    for (row, signal) in [None, Some(libc::SIGTERM), Some(libc::SIGHUP), Some(libc::SIGINT)].into_iter().enumerate() {
+        let time = format!("7{}{row}", std::process::id());
+        let commands = [
+            format!("/bin/sleep {time}"),
+            format!("/bin/sh -c '/bin/sleep {time} & exit'; /bin/sleep {time}"),
+            format!("/bin/sleep {time} & sleep 60"),
+            format!("setsid -f /bin/sleep {time}"),
+        ];
+        let mut c = Client::start();
+        for command in &commands {
+            c.start_call(json!({"command": command}));
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while processes_with(&time).len() < 5 {
+            assert!(Instant::now() < until, "the programs did not start: {:?}", processes_with(&time));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        match signal {
+            None => c.close_stdin(),
+            // SAFETY: the server is a child that has not been waited for.
+            Some(signal) => assert_eq!(unsafe { libc::kill(c.child.id().try_into().unwrap(), signal) }, 0),
+        }
+        assert!(c.exited_within(Duration::from_secs(5)), "{signal:?}: the server is still up");
+        assert_eq!(processes_with(&time), Vec::<String>::new(), "{signal:?}: left behind");
+    }
+}
+
+/// No program leads the group it runs in, as under `bash -c`: one that does may not start a session.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_may_start_a_session() {
+    let mut c = Client::start();
+    let (text, _) = c.call(json!({"command": "setsid /bin/sh -c '/bin/sleep 0.3; echo waited for'"}));
+    assert!(text.starts_with("waited for\n"), "{text}");
+}
+
+/// A daemon that keeps its command's output open does not hold the reply back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_does_not_hold_the_reply() {
+    let mut c = Client::start();
+    let start = Instant::now();
+    let (text, error) = c.call(json!({"command": "setsid -f /bin/sleep 20; echo started"}));
+    assert!(!error && text.starts_with("started\n") && text.contains("background work still running"), "{text}");
+    assert!(start.elapsed() < Duration::from_secs(10), "{:?}", start.elapsed());
+}
+
+/// Programs whose parent ends first come to the server, which leaves none of them a zombie.
+#[cfg(target_os = "linux")]
+#[test]
+fn no_zombie_stays() {
+    let mut c = Client::start();
+    let (text, error) = c.call(json!({"command": "for i in 1 2 3 4 5; do /bin/sh -c '/bin/sleep 0.2 >/dev/null 2>&1 & exit'; done"}));
+    assert!(!error, "{text}");
+    let children = format!("/proc/{0}/task/{0}/children", c.child.id());
+    let until = Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&children).unwrap().trim().is_empty() {
+        assert!(Instant::now() < until, "left: {}", std::fs::read_to_string(&children).unwrap());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A core that dies cannot end what it started; the relay above it does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_core_that_dies_leaves_no_program() {
+    let dir = scratch("relay_dies");
+    let program = dir.join("lajush.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_lajush"), &program).unwrap();
+    let mut c = Client::start_program(&program, 0, &[("LAJUSH_RELAY", "on"), ("LAJUSH_READY_MS", "10000")], None);
+    let relay = c.child.id();
+    let update = dir.join("lajush.exe.update");
+    let mut later = std::fs::read(&program).unwrap();
+    later.push(0);
+    std::fs::write(&update, later).unwrap();
+    std::fs::set_permissions(&update, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let time = format!("6{relay}");
+    let (text, _) = c.call(json!({"command": format!("/bin/sleep {time} & setsid -f /bin/sleep {time}")}));
+    assert!(text.contains("background work still running"), "{text}");
+    let cores = relay_core_pids(relay);
+    let [core] = cores[..] else { panic!("no core of its own: {cores:?} {:?}", c.stderr.lock().unwrap()) };
+    assert_eq!(processes_with(&time).len(), 2);
+    kill_pid(core);
+    assert!(c.exited_within(Duration::from_secs(5)), "the relay is still up");
+    assert_eq!(processes_with(&time), Vec::<String>::new(), "left behind");
 }
 
 /// The C library keeps freed memory, which makes every program the server then starts slower. The commands held 55 to 124 MiB before.

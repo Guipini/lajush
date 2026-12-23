@@ -816,14 +816,16 @@ enum Put {
     Said(String),
 }
 
-/// Puts members in their places under a folder. Windows has no modes and owners to set.
-#[cfg_attr(windows, allow(dead_code))]
+/// Puts members in their places under a folder.
 struct Place<'a> {
     o: &'a Options,
     root: PathBuf,
-    /// Whether a member's mode is taken as it is, and its owner too.
+    /// Whether a member's mode is taken as it is, and its owner too; Windows has none to set.
+    #[cfg(unix)]
     same_mode: bool,
+    #[cfg(unix)]
     same_owner: bool,
+    #[cfg(unix)]
     umask: u32,
     /// Links made last, so that no member is written through one: where,
     /// what it names, and its time.
@@ -836,12 +838,16 @@ impl<'a> Place<'a> {
     /// A place to extract to.
     /// @param o: the options. @param root: the folder.
     fn new(o: &'a Options, root: PathBuf) -> Self {
+        #[cfg(unix)]
         let (admin, umask) = rights();
         Self {
             o,
             root,
+            #[cfg(unix)]
             same_mode: o.same_mode.unwrap_or(admin),
+            #[cfg(unix)]
             same_owner: o.same_owner.unwrap_or(admin),
+            #[cfg(unix)]
             umask,
             links: Vec::new(),
             dirs: Vec::new(),
@@ -910,9 +916,9 @@ impl<'a> Place<'a> {
                     Err(Copy::Read(bad)) => return Err(Put::Bad(bad)),
                     Err(Copy::Write(e)) => return Err(cannot("write", &e)),
                 }
-                self.own(&path, m);
                 #[cfg(unix)]
                 {
+                    self.own(&path, m);
                     let mode = std::os::unix::fs::PermissionsExt::from_mode(self.mode(m));
                     file.set_permissions(mode).map_err(|e| cannot("change mode", &e))?;
                 }
@@ -926,9 +932,8 @@ impl<'a> Place<'a> {
 
     /// Gives `path` the member's owner, where that is asked for and allowed.
     /// @param path: the file. @param m: the member.
-    #[cfg_attr(windows, allow(unused_variables, clippy::unused_self))]
+    #[cfg(unix)]
     fn own(&self, path: &Path, m: &Member) {
-        #[cfg(unix)]
         if self.same_owner {
             // @param n: an account number.
             let id = |n: u64| u32::try_from(n).ok();
@@ -943,6 +948,7 @@ impl<'a> Place<'a> {
         for (path, to, m) in std::mem::take(&mut self.links) {
             match symlink(&to, &path) {
                 Ok(()) => {
+                    #[cfg(unix)]
                     self.own(&path, &m);
                     if !self.o.touch {
                         let _ = set_link_time(&path, moment(m.mtime));
@@ -952,9 +958,9 @@ impl<'a> Place<'a> {
             }
         }
         for (path, m) in std::mem::take(&mut self.dirs).into_iter().rev() {
-            self.own(&path, &m);
             #[cfg(unix)]
             {
+                self.own(&path, &m);
                 let mode = std::os::unix::fs::PermissionsExt::from_mode(self.mode(&m));
                 let _ = std::fs::set_permissions(&path, mode);
             }
@@ -1014,10 +1020,10 @@ fn set_link_time(path: &Path, time: SystemTime) -> io::Result<()> {
     File::options().access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(flags).open(path)?.set_modified(time)
 }
 
-/// Whether this process is the administrator's, and its umask.
+/// Whether this process is the administrator's, and the mask of the shell that this command runs in: its thread has it.
 #[cfg(unix)]
 pub(crate) fn rights() -> (bool, u32) {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let status = std::fs::read_to_string("/proc/thread-self/status").unwrap_or_default();
     let told = status.lines().find_map(|l| u32::from_str_radix(l.strip_prefix("Umask:")?.trim(), 8).ok());
     let umask = told.unwrap_or_else(|| {
         // SAFETY: sets this process's umask and puts it back.
@@ -1029,11 +1035,6 @@ pub(crate) fn rights() -> (bool, u32) {
     });
     // SAFETY: only asks for this process's user.
     (unsafe { libc::geteuid() } == 0, umask)
-}
-
-#[cfg(windows)]
-pub(crate) fn rights() -> (bool, u32) {
-    (false, 0)
 }
 
 /// Makes `path` a symbolic link to `to`; where the system does not allow that, a copy of what `to` names.

@@ -2413,6 +2413,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
         }
     }
 
+    /// `-delete`: whether the entry is gone. @param e: the entry.
     fn delete(&mut self, e: &mut Entry) -> bool {
         if e.depth == 0 && match_name(&e.path) == "." {
             return true;
@@ -2428,7 +2429,7 @@ impl<SE: ShellExtensions> Finder<'_, SE> {
             && !ft.is_dir()
         {
             let mut perms = e.lmeta.permissions();
-            #[allow(clippy::permissions_set_readonly_false, reason = "deleting a read-only file, as Cygwin's unlink does")]
+            #[expect(clippy::permissions_set_readonly_false, reason = "deleting a read-only file, as Cygwin's unlink does")]
             perms.set_readonly(false);
             if fs::set_permissions(&e.fs, perms).is_ok() {
                 result = fs::remove_file(&e.fs);

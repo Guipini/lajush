@@ -88,6 +88,8 @@ struct Core {
     /// The copy of a program it runs from, removed once it has ended.
     copy: Option<PathBuf>,
     output: JoinHandle<()>,
+    /// The detached programs that were here before it (see [`crate::orphans`]): what comes later is what it leaves.
+    beside: Vec<u32>,
 }
 
 /// The first core in this process: the MCP server on threads of its
@@ -105,6 +107,7 @@ struct LocalCore {
 }
 
 impl LocalCore {
+    /// Starts the first core on threads of this process. @param config: the settings. @param shared: what the relay's threads share.
     fn start(config: Config, shared: &Shared) -> Self {
         let (tx, rx) = channel::<Vec<u8>>();
         let input: crate::mcp::ReadLine = Box::new(move |line: &mut Vec<u8>| match rx.recv() {
@@ -133,6 +136,7 @@ impl LocalCore {
                 let state = lock(&monitor_shared);
                 if state.current == Some(0) && !state.ending {
                     eprintln!("lajush: the core ended");
+                    crate::orphans::end();
                     std::process::exit(1);
                 }
             }
@@ -499,6 +503,7 @@ impl Relay {
             match self.cores[place].process.try_wait() {
                 Ok(Some(_)) => {
                     let core = self.cores.remove(place);
+                    crate::orphans::end_since(&core.beside);
                     join_output(core.output, self.ready);
                     if let Some(copy) = core.copy {
                         let _ = std::fs::remove_file(copy);
@@ -510,6 +515,7 @@ impl Relay {
                     let mut core = self.cores.remove(place);
                     let _ = core.process.kill();
                     let _ = core.process.wait();
+                    crate::orphans::end_since(&core.beside);
                     join_output(core.output, self.ready);
                     if let Some(copy) = core.copy {
                         let _ = std::fs::remove_file(copy);
@@ -544,11 +550,10 @@ impl Relay {
         }
     }
 
-    /// Ends one old core: its input closes, it is given the ready time to
-    /// end by itself, then it is killed and waited for, its output thread
-    /// joined and its copy removed. No lock is held while waiting.
+    /// Ends one old core: its input closes, it is given the ready time to end by itself, then it is killed and waited for, what it left is ended, its output thread joined and its copy removed. No lock is held while waiting.
+    /// @param core: the core.
     fn end_core(&self, core: Core) {
-        let Core { mut process, input, copy, output, .. } = core;
+        let Core { mut process, input, copy, output, beside, .. } = core;
         drop(input);
         let until = Instant::now() + self.ready;
         loop {
@@ -562,6 +567,7 @@ impl Relay {
                 }
             }
         }
+        crate::orphans::end_since(&beside);
         join_output(output, self.ready);
         if let Some(copy) = copy {
             // A copy still held (a program a command started may run from
@@ -580,7 +586,7 @@ impl Relay {
         };
         let (mut status, mut copies) = (1, Vec::new());
         for core in self.cores {
-            let Core { id, mut process, input, copy, output } = core;
+            let Core { id, mut process, input, copy, output, .. } = core;
             drop(input);
             let code = process.wait().ok().and_then(|s| s.code());
             join_output(output, self.ready);
@@ -612,6 +618,7 @@ impl Relay {
                 status = 0;
             }
         }
+        crate::orphans::end();
         status
     }
 }
@@ -860,8 +867,8 @@ fn greet(core: &mut Core, said: &Start, place: usize, shared: &Shared, ready: Du
     Ok(reply)
 }
 
-/// Starts core number `place` from `program`, in `job`, its output passed on.
-/// The number is the core's name for its whole life (see [`Core::id`]).
+/// Starts a core, its output passed on. @param program: what to run. @param copy: the copy of a program that this is, if it is one. @param place: its number, the core's name for its whole life (see [`Core::id`]).
+/// @param job: what it runs in. @param shared: what the relay's threads share.
 fn start(program: &Path, copy: Option<PathBuf>, place: usize, job: &Job, shared: &Shared) -> io::Result<Core> {
     let mut command = Command::new(program);
     command.arg("core").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
@@ -869,7 +876,8 @@ fn start(program: &Path, copy: Option<PathBuf>, place: usize, job: &Job, shared:
     command.creation_flags(CREATE_NO_WINDOW);
     #[cfg(unix)]
     crate::job::prepare(&mut command);
-    let mut process = command.spawn()?;
+    let beside = crate::orphans::adopted();
+    let mut process = crate::orphans::spawn(&mut command)?;
     if let Err(e) = job.assign(&process) {
         let _ = process.kill();
         let _ = process.wait();
@@ -878,14 +886,15 @@ fn start(program: &Path, copy: Option<PathBuf>, place: usize, job: &Job, shared:
     let (Some(input), Some(out)) = (process.stdin.take(), process.stdout.take()) else {
         return Err(io::Error::other("the core has no pipes"));
     };
-    let shared = shared.clone();
-    let output = std::thread::spawn(move || pass_on(out, place, &shared));
-    Ok(Core { id: place, process, input, copy, output })
+    let (shared, pid) = (shared.clone(), process.id());
+    let output = std::thread::spawn(move || pass_on(out, (place, pid), &shared));
+    Ok(Core { id: place, process, input, copy, output, beside })
 }
 
-/// Passes core number `place`'s lines to the client: replies to the
-/// client's requests, and anything else while it is the current core.
-fn pass_on(out: ChildStdout, place: usize, shared: &Shared) {
+/// Passes a core's lines to the client: replies to the client's requests, and anything else while it is the current core.
+/// @param out: the core's output. @param core: its number and its process ID. @param shared: what the relay's threads share.
+fn pass_on(out: ChildStdout, core: (usize, u32), shared: &Shared) {
+    let (place, pid) = core;
     let mut reader = BufReader::new(out);
     let mut line = Vec::new();
     loop {
@@ -918,6 +927,8 @@ fn pass_on(out: ChildStdout, place: usize, shared: &Shared) {
     let state = lock(shared);
     if state.current == Some(place) && !state.ending {
         eprintln!("lajush: the core ended");
+        crate::orphans::gone(pid);
+        crate::orphans::end();
         std::process::exit(1);
     }
 }

@@ -78,6 +78,35 @@ pub async fn new_named_shell(name: Option<String>, args: Vec<String>) -> Result<
     new_named_shell_with_spawner(name, args, crate::spawner::ShellTaskSpawner::default()).await
 }
 
+/// The shell a process is there for: `exec` puts a program in the process's place, and the shell takes the signals the process is sent.
+/// @param name: `$0`, `bash` when not given; @param args: `$1` and on; @param spawner: admits its tasks.
+pub(crate) async fn new_process_shell(
+    name: Option<String>,
+    args: Vec<String>,
+    spawner: crate::spawner::ShellTaskSpawner,
+) -> Result<Shell, brush_core::Error> {
+    let shell = build_shell(name, args, spawner, crate::psub::Launcher::whole_process()).await?;
+    #[cfg(unix)]
+    let shell = {
+        let mut shell = shell;
+        shell.traps_mut().ignore_for_good(crate::os_signals::ignored_at_start());
+        shell
+    };
+    crate::os_signals::pass_on(shell.signals());
+    Ok(shell)
+}
+
+/// Ends the process its shell was there for as the shell ended: by a signal where one ended it. @param shell: the shell, whose last trap has run.
+pub(crate) fn end_as(shell: &Shell) {
+    #[cfg(unix)]
+    if let Some(signal) = shell.signals().ended_by().and_then(|signal| i32::try_from(signal).ok()) {
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        crate::os_signals::die_of(signal);
+    }
+    #[cfg(not(unix))]
+    let _ = shell;
+}
+
 /// Like [`new_named_shell`], with tasks admitted by `spawner`.
 pub async fn new_named_shell_with_spawner(
     name: Option<String>,
@@ -89,7 +118,7 @@ pub async fn new_named_shell_with_spawner(
 
 /// A command that bash runs as a program.
 fn program<B: Builtin<Extensions> + Send>() -> Registration<Extensions> {
-    Registration::of::<crate::background::Program<B>>()
+    Registration::of::<crate::background::Program<B>>().program()
 }
 
 /// Builds a shell with every built-in command registered.
@@ -151,6 +180,8 @@ async fn build_shell(
     builtins.register("logout", Registration::of::<crate::jobs::Logout>());
     builtins.register("suspend", Registration::of::<crate::jobs::Suspend>());
     builtins.register("wait", Registration::of::<crate::jobs::Wait>());
+    builtins.register("fg", Registration::of::<crate::jobs::Fg>());
+    builtins.register("bg", Registration::of::<crate::jobs::Bg>());
     #[cfg(windows)]
     builtins.register_if_absent("pgrep", program::<crate::pgrep::Pgrep>());
     #[cfg(windows)]
@@ -213,7 +244,7 @@ pub fn run(command: &str) -> u8 {
             }
         };
     let code = runtime.block_on(async {
-        let mut shell = match new_shell_with_spawner(crate::spawner::ShellTaskSpawner::new(cap)).await {
+        let mut shell = match new_process_shell(None, Vec::new(), crate::spawner::ShellTaskSpawner::new(cap)).await {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("lajush: cannot create shell: {e}");
@@ -221,7 +252,9 @@ pub fn run(command: &str) -> u8 {
             }
         };
         let command = crate::winpath::normalize(command);
-        match shell.run_dash_c_command(command.as_ref()).await {
+        let result = shell.run_dash_c_command(command.as_ref()).await;
+        end_as(&shell);
+        match result {
             Ok(result) => result.exit_code.into(),
             Err(e) => {
                 eprintln!("lajush: {e}");
