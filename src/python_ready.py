@@ -22,7 +22,7 @@ def stream(fd, name, writes, first):
 
 
 def old_library():
-    """The older C library, msvcrt.dll, copied the first streams and variables when Windows loaded it. Makes it give up the streams, and returns what gives it the command's: one function takes a stream's number, one a variable as NAME=value."""
+    """The older C library, msvcrt.dll, copied the first streams and variables when Windows loaded it. Makes it give up the streams, whose handles are not to be closed for the newer library, and returns what gives it the command's: one function takes a stream's number, one a variable as NAME=value."""
     import nt
     from _frozen_importlib import ModuleSpec
     from _frozen_importlib_external import ExtensionFileLoader
@@ -48,7 +48,6 @@ def old_library():
     close, opened = Function(("_close", old)), Function(("_open_osfhandle", old))
     protect = Function(("SetHandleInformation", system))
     for fd in range(3):
-        # Both libraries hold the same handle: this one is to forget it, not to close it.
         handle = Handle(get_osfhandle(fd))
         protect(handle, 2, 2)
         close(fd)

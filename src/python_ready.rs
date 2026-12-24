@@ -192,6 +192,7 @@ fn has_own_code(folder: &Path) -> bool {
 fn can_wait(get: impl Fn(&str) -> Option<String>) -> bool {
     // @param name: a variable.
     let value = |name: &str| get(name).filter(|value| !value.is_empty());
+    // @param name: a variable. @param is_list: whether it holds more than one path.
     let is_absolute = |(name, is_list): &(&str, bool)| {
         value(name).is_none_or(|v| if *is_list { v.split(';').all(|p| Path::new(p).is_absolute()) } else { Path::new(&v).is_absolute() })
     };
@@ -199,11 +200,10 @@ fn can_wait(get: impl Fn(&str) -> Option<String>) -> bool {
 }
 
 /// The folders that a `.pth` file names, and the words in its code; none if it runs code that is not known.
-/// @param text: what it holds.
+/// Its lines end where Python's splitlines ends them. @param text: what it holds.
 fn read_pth(text: &[u8]) -> Option<(Vec<&str>, Vec<String>)> {
     let text = std::str::from_utf8(text).ok()?;
     let (mut folders, mut words) = (Vec::new(), Vec::new());
-    // The ends of lines that Python's splitlines knows.
     let ends = ['\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}'];
     for line in text.strip_prefix('\u{feff}').unwrap_or(text).split(ends).filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
         if !line.starts_with("import ") && !line.starts_with("import\t") {
@@ -243,12 +243,11 @@ impl Site {
         Some(Self { packages, files, places, words })
     }
 
-    /// Whether Python would read the same now.
+    /// Whether Python would read the same now. Only a folder that has changed can have got code of the user's own.
     fn is_current(&self) -> bool {
         self.packages.iter().all(|(folder, at)| changed(folder) == *at)
             && self.files.iter().all(|(file, text)| pth(file) == *text)
             && self.places.iter().all(|(path, before)| match (before, place(path)) {
-                // Only a folder that has changed can have got code of the user's own.
                 (Some((true, before)), Some((true, now))) => *before == now || !has_own_code(path),
                 (before, now) => *before == now,
             })
@@ -282,6 +281,7 @@ enum Refusal {
 }
 
 impl From<std::io::Error> for Refusal {
+    /// @param error: what failed.
     fn from(error: std::io::Error) -> Self {
         Self::Failed(error)
     }
@@ -497,13 +497,13 @@ fn encoding(comment: &str) -> Option<&str> {
     })
 }
 
-/// Whether a file is a script whose text Python reads the same from memory as from the file. @param text: what it holds.
+/// Whether a file is a script whose text Python reads the same from memory as from the file. Only a comment names an
+/// encoding, in the second line only below another comment or nothing. @param text: what it holds.
 fn is_plain(text: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(text) else { return false };
     if text.contains('\0') {
         return false;
     }
-    // Only a comment names an encoding, in the second line only below another comment or nothing.
     let mut rest = text.strip_prefix('\u{feff}').unwrap_or(text);
     for _ in 0..2 {
         let (line, next) = rest.split_once(['\n', '\r']).unwrap_or((rest, ""));

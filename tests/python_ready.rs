@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -750,6 +751,12 @@ fn a_changed_package_folder_ends_those_that_wait() {
     assert_eq!((server.counted("none ready"), server.counted("handed over")), (1, 0), "the one that waited was not used");
 }
 
+/// Lets the tests of refusals run one after the other: together they slow the PC enough to break the times of the others.
+fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Makes the folder for a user's own packages under another base. @param python: the program. @param base: the base.
 fn user_site(python: &Path, base: &Path) -> PathBuf {
     let ask = ["-c", "import site; print(site.getusersitepackages())"];
@@ -759,9 +766,8 @@ fn user_site(python: &Path, base: &Path) -> PathBuf {
     packages
 }
 
-/// What a command prints from a server where nothing waits and from one where two may wait, and the log of the second.
-/// @param python: the program. @param scratch: where. @param vars: more variables of both. @param command: the command.
-/// @param folder: its folder.
+/// What a command prints where nothing waits and where two may, and the log of the second. @param python: the program.
+/// @param scratch: where. @param vars: more variables of both. @param command: the command. @param folder: its folder.
 fn both(python: &Path, scratch: &Scratch, vars: &[(&str, &str)], command: &str, folder: &Path) -> (String, String, String) {
     // @param reply: what the run tool gave.
     let output = |reply: String| reply.rsplit_once("[exit ").unwrap().0.to_owned();
@@ -781,6 +787,7 @@ fn both(python: &Path, scratch: &Scratch, vars: &[(&str, &str)], command: &str, 
 /// A waiting process stands in another folder, where a relative path means something else.
 #[test]
 fn nothing_waits_with_a_relative_path_in_the_environment() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("relative");
     let wrong = scratch.folder("temp", &[("mymod.py", b"print('WRONG')"), ("src/mymod.py", b"print('WRONG')")]);
@@ -816,6 +823,7 @@ fn nothing_waits_with_a_relative_path_in_the_environment() {
 /// These print while Python starts, or have a `.pth` file act then, before a waiting process has the command's streams.
 #[test]
 fn nothing_waits_with_a_variable_that_prints_at_the_start() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("prints");
     let folder = scratch.folder("place", &[]);
@@ -835,6 +843,7 @@ fn nothing_waits_with_a_variable_that_prints_at_the_start() {
 /// Files that Python reads only while it starts, each changed while a process waits.
 #[test]
 fn changed_site_files_end_those_that_wait() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("site");
     let named = scratch.folder("named", &[("one/which.py", b"print('OLD')"), ("two/which.py", b"print('NEW')")]);
@@ -847,8 +856,7 @@ fn changed_site_files_end_those_that_wait() {
     std::fs::write(packages.join("b.pth"), format!("# a remark\n{}\n", late.display())).unwrap();
     let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONPATH", later.to_str().unwrap())];
     let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
-    let edit = || {
-        // The same length, and the time it had before.
+    let edit_keeping_length_and_time = || {
         let path = packages.join("a.pth");
         let time = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::fs::write(&path, &two).unwrap();
@@ -859,10 +867,11 @@ fn changed_site_files_end_those_that_wait() {
         std::fs::create_dir(path).unwrap();
         std::fs::write(path.join(name), "print('NEW')").unwrap();
     };
-    let steps: [(&str, &dyn Fn()); 3] = [("which", &edit), ("late", &|| make(&late, "late.py")), ("later", &|| make(&later, "later.py"))];
+    let steps: [(&str, &dyn Fn()); 3] =
+        [("which", &edit_keeping_length_and_time), ("late", &|| make(&late, "late.py")), ("later", &|| make(&later, "later.py"))];
     for (stale, (module, change)) in steps.into_iter().enumerate() {
-        // Those thrown away so far were ready too.
-        server.wait_until_ready(1 + stale);
+        let thrown_away = stale;
+        server.wait_until_ready(thrown_away + 1);
         change();
         let seen = server.run(&format!("python -c 'import {module}' 2>&1"), &folder, 60_000);
         assert!(seen.starts_with("NEW"), "{module}: {seen}");
@@ -883,6 +892,7 @@ const KNOWN_LINE: &str = r#"import os; exec('try: __import__("coloredlogs").auto
 /// Code that runs while Python starts sees the waiting process and not the command.
 #[test]
 fn code_that_runs_at_the_start_means_a_usual_start() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("code");
     let folder = scratch.folder("place", &[("x.py", b"import sys\nprint(getattr(sys, 'mark', None))\n")]);
@@ -923,6 +933,7 @@ unsafe extern "system" {
 /// The process stands still and the request is larger than its read and the pipe hold, so it ends with the request half sent.
 #[test]
 fn a_command_that_cannot_be_sent_is_not_started_again() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("half");
     let folder = scratch.folder("place", &[("x.py", b"open('runs', 'a').write('x')")]);
@@ -965,6 +976,7 @@ fn a_command_that_cannot_be_sent_is_not_started_again() {
 /// Each start that does not use a waiting process says why, in one word.
 #[test]
 fn the_log_says_why_a_command_started_as_usual() {
+    let _turn = turn();
     let Some(python) = python() else { return };
     let scratch = Scratch::new("why");
     let folder = scratch.folder("place", &[("x.py", b"# coding: latin-1\n"), ("y.py", b"x = '\xe9'\n"), ("z.py", b"")]);
