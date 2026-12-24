@@ -267,10 +267,10 @@ fn cases() -> Vec<Case> {
         case("output through msvcrt.dll beside 60 open files", "python x.py", &[("x.py", STRAY)]),
         case(
             "variables of msvcrt.dll",
-            "export NEW=1 PATH=\"$PATH;C:/x\"; unset OS; python x.py",
+            "export NEW=1 PATH=\"$PATH;C:/x\"; unset PUBLIC; python x.py",
             &[(
                 "x.py",
-                "import ctypes\nfor m in (ctypes.cdll.msvcrt, ctypes.cdll.ucrtbase):\n    m.getenv.restype = ctypes.c_char_p\n    m._wgetenv.restype = ctypes.c_wchar_p\n    for name in ('NEW', 'PATH', 'OS', 'PYTHONPATH', 'TEMP'): print(m.getenv(name.encode()), m._wgetenv(name))\n",
+                "import ctypes\nfor m in (ctypes.cdll.msvcrt, ctypes.cdll.ucrtbase):\n    m.getenv.restype = ctypes.c_char_p\n    m._wgetenv.restype = ctypes.c_wchar_p\n    for name in ('NEW', 'PATH', 'PUBLIC', 'PYTHONPATH', 'TEMP'): print(m.getenv(name.encode()), m._wgetenv(name))\n",
             )],
         ),
         case(
@@ -871,6 +871,11 @@ fn changed_site_files_end_those_that_wait() {
     server.wait_until_ready(4);
     server.run("python -c 'print(1)'", &folder, 60_000);
     assert_eq!(server.counted("handed over"), 1, "unchanged files keep it");
+    server.wait_until_ready(4);
+    std::fs::write(later.join("sitecustomize.py"), "import sys\nsys.mark = 'own code'\n").unwrap();
+    let seen = server.run("python -c 'import sys; print(sys.mark)' 2>&1", &folder, 60_000);
+    assert!(seen.starts_with("own code"), "{seen}");
+    assert_eq!((server.counted("stale"), server.counted("handed over")), (4, 1), "code of the user's own came");
 }
 
 const KNOWN_LINE: &str = r#"import os; exec('try: __import__("coloredlogs").auto_install() if os.environ.get("COLOREDLOGS_AUTO_INSTALL") else None\nexcept ImportError: pass')"#;

@@ -21,8 +21,49 @@ def stream(fd, name, writes, first):
     return text
 
 
-def take_streams(handles):
-    """Puts the command's own handles on 0, 1 and 2. @param handles: their values in this process."""
+def old_library():
+    """The older C library, msvcrt.dll, copied the first streams and variables when Windows loaded it. Makes it give up the streams, and returns what gives it the command's: one function takes a stream's number, one a variable as NAME=value."""
+    import nt
+    from _frozen_importlib import ModuleSpec
+    from _frozen_importlib_external import ExtensionFileLoader
+    from _imp import create_dynamic
+    from msvcrt import get_osfhandle
+
+    path = sys.base_prefix + "\\DLLs\\_ctypes.pyd"
+    ctypes = create_dynamic(ModuleSpec("_ctypes", ExtensionFileLoader("_ctypes", path), origin=path))
+
+    class Function(ctypes.CFuncPtr):
+        """A C function that returns an int."""
+
+        _flags_ = 1
+
+    class Handle(ctypes._SimpleCData):
+        """A value as wide as a pointer."""
+
+        _type_ = "P"
+
+    old, system = Step(), Step()
+    old._handle = ctypes.LoadLibrary("msvcrt.dll")
+    system._handle = ctypes.LoadLibrary("kernel32.dll")
+    close, opened = Function(("_close", old)), Function(("_open_osfhandle", old))
+    protect = Function(("SetHandleInformation", system))
+    for fd in range(3):
+        # Both libraries hold the same handle: this one is to forget it, not to close it.
+        handle = Handle(get_osfhandle(fd))
+        protect(handle, 2, 2)
+        close(fd)
+        protect(handle, 2, 0)
+
+    def give(fd):
+        """The lowest free number is given out, so 0, 1 and 2 in turn; text mode as in a normal start. @param fd: the stream."""
+        if opened(Handle(get_osfhandle(fd)), nt.O_TEXT) != fd:
+            raise OSError("msvcrt.dll did not take stream " + str(fd))
+
+    return give, Function(("_wputenv", old))
+
+
+def take_streams(handles, give):
+    """Puts the command's own handles on 0, 1 and 2. @param handles: their values in this process. @param give: gives one to msvcrt.dll."""
     import nt
     from msvcrt import open_osfhandle
 
@@ -30,23 +71,26 @@ def take_streams(handles):
         opened = open_osfhandle(int(handle), nt.O_BINARY)
         nt.dup2(opened, fd)
         nt.close(opened)
+        give(fd)
     for fd, name in enumerate(("stdin", "stdout", "stderr")):
         made = stream(fd, "<" + name + ">", fd > 0, getattr(sys, "__" + name + "__"))
         setattr(sys, "__" + name + "__", made)
         setattr(sys, name, made)
 
 
-def take_environment(new):
-    """Makes the variables those of the command, with their names as written. @param new: name to value."""
+def take_environment(new, put):
+    """Makes the variables those of the command, with their names as written. @param new: name to value. @param put: sets one in msvcrt.dll."""
     import nt
     import os
 
     old = nt.environ
     for name in [name for name in old if name not in new]:
         nt.unsetenv(name)
+        put(name + "=")
     for name, value in new.items():
         if old.get(name) != value:
             nt.putenv(name, value)
+            put(name + "=" + value)
     old.clear()
     old.update(new)
     known = os.environ._data
@@ -152,20 +196,21 @@ def wait(main, clean):
     del sys.modules["runpy"]
     if not sys.flags.safe_path:
         del sys.path[0]
+    held = set(sys.modules)
+    give, put = old_library()
     folders = site.getsitepackages() + [site.USER_SITE or ""]
-    nt.write(1, "\0".join([str(nt.getpid()), *folders]).encode("utf-8", "replace") + b"\n")
+    nt.write(1, "\0".join([str(nt.getpid()), str(len(folders)), *folders, *sys.path]).encode("utf-8", "replace") + b"\n")
     request = b""
     while len(request) < 4 or len(request) < 4 + int.from_bytes(request[:4], "little"):
         part = nt.read(0, 1 << 20)
         if not part:
             nt._exit(0)
         request += part
-    held = set(sys.modules)
     kind, stdin, stdout, stderr, program, directory, count, *rest = request[4:].decode().split("\0")
     args, variables = rest[: int(count)], rest[int(count) :]
-    take_streams((stdin, stdout, stderr))
+    take_streams((stdin, stdout, stderr), give)
     nt.chdir(directory)
-    take_environment(dict(variable.split("=", 1) for variable in variables))
+    take_environment(dict(variable.split("=", 1) for variable in variables), put)
     for finder in sys.path_importer_cache.values():
         if finder is not None:
             finder.invalidate_caches()
@@ -250,7 +295,20 @@ def leave():
     del sys.modules["sitecustomize"]
 
 
+def end_for_own_code():
+    """Ends this process if the user has a sitecustomize or usercustomize: that code is to see the command, not this process."""
+    import nt
+    import site
+    from _frozen_importlib_external import PathFinder
+
+    for name in ("sitecustomize", "usercustomize") if site.ENABLE_USER_SITE else ("sitecustomize",):
+        if PathFinder.find_spec(name):
+            nt.write(1, b"site-code\n")
+            nt._exit(1)
+
+
 leave()
+end_for_own_code()
 if sys.version_info[:2] == (3, 12) and sys.implementation.name == "cpython":
     install()
 import sitecustomize
