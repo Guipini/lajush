@@ -469,6 +469,8 @@ pub(crate) struct Core {
 
 impl Core {
     pub(crate) fn new(config: Config) -> Self {
+        #[cfg(windows)]
+        crate::python_ready::warm();
         // The first session's shell engine builds now, on its own
         // thread, so it is warm by the first call.
         let first = CoreSession::new(config.clone());

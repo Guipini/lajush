@@ -266,14 +266,26 @@ impl Launcher {
         };
         let leads = matches!(request.process_group, ProcessGroup::New { .. });
         let joins = if let ProcessGroup::Join(group) = request.process_group { u32::try_from(group).ok() } else { None };
-        let child = crate::orphans::started(|| DefaultProcessLauncher.spawn(request), started_id)?;
+        #[cfg(windows)]
+        let ready = self.containment.as_ref().and_then(|c| crate::python_ready::run(&request, |pid| c.register(pid)));
+        #[cfg(not(windows))]
+        let ready: Option<std::io::Result<(ChildProcess, u32)>> = None;
+        let (child, pid) = if let Some(handed_over) = ready {
+            let (child, pid) = handed_over?;
+            drop(request);
+            (child, Some(pid))
+        } else {
+            let child = crate::orphans::started(|| DefaultProcessLauncher.spawn(request), started_id)?;
+            let pid = child.pid().map(|pid| pid as u32);
+            if let (Some(containment), Some(pid)) = (&self.containment, pid) {
+                containment.register(pid);
+            }
+            (child, pid)
+        };
         #[cfg(target_os = "linux")]
         drop(place);
-        if let (Some(containment), Some(pid)) = (&self.containment, child.pid()) {
-            containment.register(pid as u32);
-        }
-        if let (Some(work), Some(pid)) = (work, child.pid())
-            && let Some(signal) = background::started(work, pid as u32, if leads { u32::try_from(pid).ok() } else { joins })
+        if let (Some(work), Some(pid)) = (work, pid)
+            && let Some(signal) = background::started(work, pid, if leads { Some(pid) } else { joins })
         {
             let _ = crate::kill::deliver(pid.into(), signal);
             return Ok(ChildProcess::from_future(async move {

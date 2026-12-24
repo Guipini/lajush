@@ -90,6 +90,8 @@ pub mod proto;
 #[cfg(windows)]
 pub mod ps;
 pub mod psub;
+#[cfg(windows)]
+pub(crate) mod python_ready;
 pub mod relay;
 pub mod rev;
 pub mod rg;

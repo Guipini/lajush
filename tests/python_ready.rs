@@ -1,0 +1,684 @@
+//! What a Python command gives from a waiting python.exe and from one started for it, byte for byte.
+#![cfg(windows)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// The python.exe on the PATH; none, with a message, where there is no Python 3.12.
+fn python() -> Option<PathBuf> {
+    let asked =
+        Command::new("python").args(["-c", "import sys; print(sys.version_info[:2] == (3, 12), sys._base_executable, sep='\\n')"]).output();
+    let text = asked.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    let mut lines = text.lines();
+    if lines.next() == Some("True") {
+        return lines.next().map(PathBuf::from);
+    }
+    eprintln!("skipped: no Python 3.12 on the PATH");
+    None
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    /// @param name: the test's.
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("lajush_python_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    /// Makes a folder anew with these files. @param name: the folder. @param files: names and contents.
+    fn folder(&self, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let folder = self.0.join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        for (name, content) in files {
+            let path = folder.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+struct Server {
+    child: Child,
+    stdin: ChildStdin,
+    replies: Receiver<Value>,
+    log: PathBuf,
+    next: u64,
+}
+
+impl Server {
+    /// @param python: the program that waits. @param count: how many of it. @param log: the file that counts.
+    /// @param vars: more variables.
+    fn start(python: &Path, count: usize, log: PathBuf, vars: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lajush"));
+        command.arg("mcp").env("LAJUSH_PYTHON_READY", python).env("LAJUSH_PYTHON_READY_COUNT", count.to_string());
+        command.env("LAJUSH_PYTHON_READY_LOG", &log).env_remove("PYTHONUTF8").envs(vars.iter().copied());
+        let path = format!("{};{}", python.parent().unwrap().display(), std::env::var("PATH").unwrap());
+        let mut child = command.env("PATH", path).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (tell, replies) = channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let _ = tell.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        let mut server = Self { stdin: child.stdin.take().unwrap(), child, replies, log, next: 0 };
+        let about = json!({"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}});
+        let id = server.send("initialize", about);
+        server.reply(id);
+        server
+    }
+
+    /// @param method: the request. @param params: its parameters.
+    fn send(&mut self, method: &str, params: Value) -> u64 {
+        self.next += 1;
+        writeln!(self.stdin, "{}", json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params})).unwrap();
+        self.next
+    }
+
+    /// @param id: the request.
+    fn reply(&self, id: u64) -> Value {
+        loop {
+            let reply = self.replies.recv_timeout(LIMIT).expect("a reply");
+            if reply["id"] == json!(id) {
+                return reply;
+            }
+        }
+    }
+
+    /// What the last process that was handed a command ended with.
+    fn last_code(&self) -> u32 {
+        let end = Instant::now() + LIMIT;
+        loop {
+            let log = std::fs::read_to_string(&self.log).unwrap();
+            let codes: Vec<_> = log.lines().filter_map(|line| line.strip_prefix("ended ")).collect();
+            if codes.len() == self.counted("handed over") {
+                return codes.last().expect("a code").parse().unwrap();
+            }
+            assert!(Instant::now() < end, "no code was noted: {log}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Runs a command and returns the text of the reply. @param command: the command. @param cwd: where.
+    /// @param timeout: after how many milliseconds it is stopped.
+    fn run(&mut self, command: &str, cwd: &Path, timeout: u64) -> String {
+        let arguments = json!({"command": command, "cwd": cwd.to_str().unwrap(), "timeout_ms": timeout});
+        let id = self.send("tools/call", json!({"name": "run", "arguments": arguments}));
+        self.reply(id)["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+
+    /// How many lines of the log are this. @param what: the line.
+    fn counted(&self, what: &str) -> usize {
+        std::fs::read_to_string(&self.log).unwrap_or_default().lines().filter(|line| *line == what).count()
+    }
+
+    /// Waits until this many processes wait. @param count: how many.
+    fn wait_until_ready(&self, count: usize) {
+        let end = Instant::now() + LIMIT;
+        while self.counted("waiting") < self.counted("handed over") + count {
+            assert!(Instant::now() < end, "nothing waits: {:?}", std::fs::read_to_string(&self.log));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A script or module and how it is run.
+struct Case {
+    name: &'static str,
+    files: Vec<(&'static str, Vec<u8>)>,
+    command: String,
+    /// Whether a waiting process must run it; otherwise it must be started as usual.
+    waits: bool,
+}
+
+/// @param name: the case. @param command: the command. @param files: the files it needs.
+fn case(name: &'static str, command: &str, files: &[(&'static str, &str)]) -> Case {
+    let files = files.iter().map(|(name, text)| (*name, text.as_bytes().to_vec())).collect();
+    Case { name, files, command: command.to_owned(), waits: true }
+}
+
+/// Everything a program can see of how it was started.
+const DUMP: &str = r#"
+import sys
+print(list(sys.modules))
+print(sorted(k for k in sys.path_importer_cache if sys.path_importer_cache[k] is None))
+main = sys.modules['__main__']
+print([(k, str(v)[:200]) for k, v in vars(main).items() if k not in ('main', '__builtins__')], type(main.__builtins__))
+import os, io, subprocess, locale
+print(sys.argv, sys.orig_argv, sys.path, sys.flags, sys._xoptions, sys.warnoptions, sys.executable, sys._base_executable)
+print(sys.prefix, sys.exec_prefix, os.getcwd(), sys.getrecursionlimit(), locale.getencoding(), sys.dont_write_bytecode)
+depth, frame = 0, sys._getframe()
+while frame:
+    depth, frame = depth + 1, frame.f_back
+print(depth, sys.excepthook is sys.__excepthook__, sys.meta_path, len(sys.path_hooks))
+for s in (sys.stdin, sys.stdout, sys.stderr, sys.__stdin__, sys.__stdout__, sys.__stderr__):
+    b = s.buffer
+    raw = getattr(b, 'raw', b)
+    print(s.name, s.mode, s.encoding, s.errors, s.line_buffering, s.write_through, s.newlines, s.isatty(), type(b), type(raw), raw.name, raw.mode, raw.closefd, raw._blksize, os.fstat(s.fileno()).st_mode, os.get_inheritable(s.fileno()))
+mine = lambda k: k.upper() not in ('LAJUSH_PYTHON_READY_COUNT', 'PROMPT')
+print([(k, v) for k, v in os.environ.items() if mine(k)])
+import nt
+print([(k, v) for k, v in nt.environ.items() if mine(k)])
+sys.stdout.flush()
+print([l for l in subprocess.run('cmd /d /c set', stdout=subprocess.PIPE).stdout.decode('oem').splitlines() if mine(l.split('=')[0])])
+import atexit, threading, signal, gc
+print(threading.active_count(), threading.current_thread() is threading.main_thread(), signal.getsignal(signal.SIGINT), gc.get_threshold())
+"#;
+
+const DEEP: &str = "import sys\ndef a(): b()\ndef b(): c()\ndef c():\n    raise ValueError('deep é')\nprint('before')\na()\n";
+
+/// A zip archive of one stored file. @param name: the file. @param text: what it holds.
+fn zip(name: &str, text: &[u8]) -> Vec<u8> {
+    let mut crc = !0u32;
+    for byte in text {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    let (size, names) = ((text.len() as u32).to_le_bytes(), (name.len() as u16).to_le_bytes());
+    let about = [[20u8, 0, 0, 0, 0, 0, 0, 0, 33, 0].as_slice(), &(!crc).to_le_bytes(), &size, &size, &names, &[0, 0]].concat();
+    let local = [b"PK\x03\x04", about.as_slice(), name.as_bytes(), text].concat();
+    let entry = [b"PK\x01\x02\x14\x00", about.as_slice(), &[0; 14], name.as_bytes()].concat();
+    let (length, at) = ((entry.len() as u32).to_le_bytes(), (local.len() as u32).to_le_bytes());
+    [local.as_slice(), &entry, b"PK\x05\x06\0\0\0\0\x01\0\x01\0", &length, &at, &[0, 0]].concat()
+}
+
+fn cases() -> Vec<Case> {
+    let mut all = vec![
+        case("dump of a script", "python x.py a 'b c' '' 'q\"t\\' é", &[("x.py", DUMP)]),
+        case("dump from a pipe", "echo in | python x.py | cat", &[("x.py", DUMP)]),
+        case("dump of a relative script in a folder", "python ./sub/../sub/x.py", &[("sub/x.py", DUMP)]),
+        case("dump of a script without an ending", "python x", &[("x", DUMP)]),
+        case("dump of a module", "python -m x a b", &[("x.py", DUMP)]),
+        case("dump of a package", "python -m p.q a", &[("p/__init__.py", "print(__name__)"), ("p/q.py", DUMP)]),
+        case("dump of a folder", "python sub a", &[("sub/__main__.py", DUMP)]),
+        case("dump of -c", &format!("python -c '{}' a -b", DUMP.replace('\'', "'\\''")), &[]),
+        case("dump of stdin", "python - a b < x.py", &[("x.py", DUMP)]),
+        case("dump of stdin without a dash", "cat x.py | python", &[("x.py", DUMP)]),
+        case(
+            "streams to the null device",
+            "python x.py > /dev/null; cat y",
+            &[("x.py", "import sys\nopen('y','w').write(repr((sys.stdout.isatty(), sys.stdout.line_buffering, sys.stdin.isatty())))")],
+        ),
+        case("a json.py beside the script", "python x.py", &[("x.py", "import json; print(json.mine)"), ("json.py", "mine = 1")]),
+        case("types.py beside a module", "python -m x", &[("x.py", "print(1)"), ("types.py", "print('mine')")]),
+        case(
+            "a runpy.py and an atexit.py beside",
+            "python x.py",
+            &[("x.py", "import runpy, atexit; print(runpy, atexit)"), ("runpy.py", ""), ("atexit.py", "")],
+        ),
+        case("a syntax error", "python x.py", &[("x.py", "print(1)\nif x\n  y\n")]),
+        case("a syntax error in the last line", "python x.py", &[("x.py", "print(1)\nx = (1,")]),
+        case("an unfinished string", "python x.py", &[("x.py", "x = 'abc\ny = 1\n")]),
+        case("an unfinished long string", "python x.py", &[("x.py", "x = 1\ny = '''abc\n\n")]),
+        case("wrong indentation", "python x.py", &[("x.py", "if 1:\n    x = 1\n  y = 2\n")]),
+        case("tabs and spaces", "python x.py", &[("x.py", "if 1:\n        x = 1\n\ty = 2\n")]),
+        case("return outside a function", "python x.py", &[("x.py", "x = 1\nreturn 'é'\n")]),
+        case("a syntax error in -c", "python -c 'print(1' a", &[]),
+        case("a syntax error on stdin", "python < x.py", &[("x.py", "print(1)\nif x\n  y\n")]),
+        case("a syntax warning", "python x.py", &[("x.py", "print('\\d', 1 is 1)\n")]),
+        case(
+            "a byte order mark and carriage returns",
+            "python x.py",
+            &[("x.py", "\u{feff}print(1)\r\nx = '''a\r\nb'''\r\nprint(repr(x))\r\n1/0")],
+        ),
+        case("an error three calls deep", "python x.py", &[("x.py", DEEP)]),
+        case("an error in one stream with the output", "python x.py 2>&1", &[("x.py", DEEP)]),
+        case("an error in -c in one stream", "python -c 'print(1); 1/0' 2>&1", &[]),
+        case("an error on stdin in one stream", "python 2>&1 < x.py", &[("x.py", DEEP)]),
+        case("an error in a module", "python -m x 2>&1", &[("x.py", DEEP)]),
+        case("an error in a folder", "python sub", &[("sub/__main__.py", DEEP)]),
+        case("a folder without __main__", "python sub", &[("sub/x.py", "")]),
+        case("a module that is not there", "python -m no_such_module", &[]),
+        case(
+            "attribute, stop and exit errors",
+            "for e in AttributeError StopIteration GeneratorExit IndexError KeyError RecursionError; do python x.py $e; done",
+            &[("x.py", "import sys\nraise getattr(__builtins__, sys.argv[1])('run')\n")],
+        ),
+        case(
+            "recursion without an end",
+            "python x.py",
+            &[("x.py", "n = 0\ndef f():\n    global n\n    n += 1\n    f()\ntry:\n    f()\nexcept RecursionError:\n    print(n)\nf()\n")],
+        ),
+        case(
+            "causes, notes and groups",
+            "python x.py",
+            &[(
+                "x.py",
+                "try:\n    1/0\nexcept Exception as e:\n    e.add_note('n')\n    raise ExceptionGroup('g', [e, KeyError(1)]) from e\n",
+            )],
+        ),
+        case(
+            "a hook for errors",
+            "python x.py",
+            &[(
+                "x.py",
+                "import sys, traceback\ndef hook(t, v, tb):\n    print(t, v, traceback.extract_tb(tb), sys.last_traceback is tb, __file__)\nsys.excepthook = hook\n1/0\n",
+            )],
+        ),
+        case("a hook that fails", "python x.py", &[("x.py", "import sys\ndef hook(*a): 1/0\nsys.excepthook = hook\n{}[1]\n")]),
+        case(
+            "a warning about the caller",
+            "python x.py",
+            &[("x.py", "import warnings\nfor n in range(1, 5): warnings.warn(str(n), stacklevel=n)\n")],
+        ),
+        case(
+            "the end of a script",
+            "python x.py",
+            &[(
+                "x.py",
+                "import atexit, threading, time\natexit.register(lambda: print('bye', '__file__' in globals()))\nthreading.Thread(target=lambda: (time.sleep(.2), print('thread', '__file__' in globals()))).start()\nprint('main')\n",
+            )],
+        ),
+        case(
+            "the end of a script by exit",
+            "python x.py",
+            &[("x.py", "import atexit, sys\natexit.register(lambda: print('bye', '__file__' in globals()))\nsys.exit(4)\n")],
+        ),
+        case(
+            "the end of a script by an error",
+            "python x.py",
+            &[("x.py", "import atexit, sys\natexit.register(lambda: print('bye', '__file__' in globals()))\n1/0\n")],
+        ),
+        case("an error in atexit", "python x.py", &[("x.py", "import atexit\n@atexit.register\ndef f(): 1/0\n")]),
+        case(
+            "input from a pipe",
+            "printf 'one\\r\\ntwo\\n' | python x.py",
+            &[("x.py", "import sys\nprint(repr(input('? ')), repr(sys.stdin.read()), sys.stdin.newlines)\n")],
+        ),
+        case("input that is not there", "python x.py", &[("x.py", "input('? ')\n")]),
+        case("input after a script on stdin", "python - < x.py", &[("x.py", "import sys\nprint(repr(sys.stdin.read()))\n")]),
+        case(
+            "the rest of the input goes to the next",
+            "{ python x.py; cat; } < in",
+            &[("x.py", "import os\nprint(os.read(0, 3))\n"), ("in", "abcdef")],
+        ),
+        case(
+            "five megabytes",
+            "python x.py | sha256sum",
+            &[("x.py", "import sys\nfor i in range(5 * 1024): sys.stdout.write(('%06d' % i + 'x' * 1017 + '\\n'))\n")],
+        ),
+        case(
+            "bytes and line ends",
+            "python x.py",
+            &[(
+                "x.py",
+                "import sys\nsys.stdout.write('a\\nb\\r\\n'); sys.stdout.flush(); sys.stdout.buffer.write(b'\\x00\\x1a\\xff\\n')\n",
+            )],
+        ),
+        case("a reader that leaves", "python x.py | head -1", &[("x.py", "for i in range(200000): print(i)\n")]),
+        case("a closed output", "python x.py", &[("x.py", "import sys\nsys.stdout.close()\n")]),
+        case(
+            "text that is not ASCII",
+            "python x.py 'ação €' 日本",
+            &[("x.py", "import sys\nprint('ação', '€', ascii(sys.argv))\nprint('ação', file=sys.stderr)\n")],
+        ),
+        case("text that cannot be written", "python x.py", &[("x.py", "print('日本')\n")]),
+        case("a surrogate on stderr", "python -c 'import sys; print(chr(0xd800), \"日\", file=sys.stderr)'", &[]),
+        case(
+            "children that print",
+            "echo in | python x.py",
+            &[(
+                "x.py",
+                "import subprocess, sys, os\nprint('first', flush=True)\nprint(subprocess.call([sys.executable, '-c', 'import sys; print(sys.stdin.read()); print(2, file=sys.stderr); sys.exit(3)']))\nsys.stdout.flush()\nos.system('echo from cmd')\n",
+            )],
+        ),
+        case(
+            "multiprocessing",
+            "python x.py",
+            &[(
+                "x.py",
+                "import multiprocessing as m, os\ndef f(n): return n * n\nif __name__ == '__main__':\n    with m.Pool(2) as p: print(p.map(f, range(5)))\n    q = m.Process(target=print, args=('child',)); q.start(); q.join(); print(q.exitcode)\n",
+            )],
+        ),
+        case(
+            "multiprocessing in a module",
+            "python -m x",
+            &[(
+                "x.py",
+                "import multiprocessing as m\ndef f(n): return n * n\nif __name__ == '__main__':\n    with m.Pool(2) as p: print(p.map(f, range(5)))\n",
+            )],
+        ),
+        case(
+            "asyncio and signals",
+            "python x.py",
+            &[(
+                "x.py",
+                "import asyncio, signal\nasync def f():\n    p = await asyncio.create_subprocess_exec('cmd', '/c', 'echo hi')\n    return await p.wait()\nprint(asyncio.run(f()))\nsignal.raise_signal(signal.SIGTERM)\n",
+            )],
+        ),
+        case(
+            "pickle, dataclass and inspect of the script",
+            "python x.py",
+            &[(
+                "x.py",
+                "import pickle, dataclasses, inspect\n@dataclasses.dataclass\nclass P:\n    a: int\nprint(pickle.dumps(P(1)), inspect.getsource(P), len(inspect.stack()))\n",
+            )],
+        ),
+        case(
+            "the environment",
+            "A=1 Mixed=x PATH=\"$PATH;C:/x\" python x.py",
+            &[(
+                "x.py",
+                "import os, subprocess\nprint(os.environ['A'], os.environ['MIXED'], os.environ['PATH'][-5:], flush=True)\nos.environ['NEW'] = '2'; del os.environ['A']\nsubprocess.call('cmd /d /c \"echo %A% %NEW% & set mixed\"')\n",
+            )],
+        ),
+        case(
+            "a variable that is gone",
+            "unset USERNAME; python x.py",
+            &[("x.py", "import os\nprint(os.environ.get('USERNAME'), os.getenv('OS'))\n")],
+        ),
+        case("a crash", "python x.py", &[("x.py", "import ctypes\nprint('before', flush=True)\nctypes.string_at(0)\n")]),
+        case("os._exit and abort", "python -c 'import os; print(1); os._exit(9)'; echo $?; python -c 'import os; os.abort()'", &[]),
+        case(
+            "the standard library's programs",
+            "echo '{\"a\":1}' | python -m json.tool; python -m base64 -e x.py; python -m py_compile x.py; python -m zipfile -h",
+            &[("x.py", "print(1)\n")],
+        ),
+        case(
+            "unittest",
+            "python -m unittest -q x 2>&1 | grep -v Ran",
+            &[("x.py", "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): self.assertEqual(1, 2)\n")],
+        ),
+        case(
+            "a command in the background",
+            "python x.py > o & wait $!; echo $?; cat o",
+            &[("x.py", "import sys\nprint(1)\nsys.exit(5)\n")],
+        ),
+    ];
+    let mut archive = case("dump of a zip", "python x.zip a", &[]);
+    archive.files.push(("x.zip", zip("__main__.py", DUMP.as_bytes())));
+    all.push(archive);
+    for (name, code) in [
+        ("exit with nothing", "None"),
+        ("exit with a number", "7"),
+        ("exit with a text", "'text é'"),
+        ("exit with a wide number", "3221225477"),
+        ("exit with -1", "-1"),
+        ("exit with too much", "2**40"),
+        ("exit with a tuple", "(1, 2)"),
+    ] {
+        let mut exit = case(name, "python x.py; echo $?; python -m x; echo $?; python - < x.py; echo $?; python -c \"$(cat x.py)\"", &[]);
+        exit.files.push(("x.py", format!("import sys\nprint('out')\nsys.exit({code})\n").into_bytes()));
+        all.push(exit);
+    }
+    for (name, command) in [
+        ("interrupted script", "python x.py"),
+        ("interrupted module", "python -m x"),
+        ("interrupted stdin", "python - < x.py"),
+        ("interrupted -c", "python -c 'raise KeyboardInterrupt'"),
+    ] {
+        all.push(case(name, command, &[("x.py", "def f(): raise KeyboardInterrupt\nf()\n")]));
+    }
+    let mut usual = vec![
+        case("an option", "python -u x.py", &[("x.py", DUMP)]),
+        case("another option before -c", "python -I -c 'print(1)'", &[]),
+        case("the version", "python -V", &[]),
+        case("a variable for Python", "PYTHONUTF8=1 python x.py", &[("x.py", "print('日本')\n")]),
+        case("a time zone", "TZ=EST5EDT python x.py", &[("x.py", "import time\nprint(time.tzname, time.timezone)\n")]),
+        case("an empty variable", "NOTHING= python x.py", &[("x.py", "import os\nprint(repr(os.environ.get('NOTHING')))\n")]),
+        case("a script that is not there", "python no.py", &[]),
+        case("another encoding", "python x.py", &[("x.py", "# coding: latin-1\nprint(ascii('é'))\n")]),
+        case("-c without code", "python -c", &[]),
+        case("a script from the null device", "python < /dev/null", &[]),
+    ];
+    let mut wrong = case("bytes that are not text", "python x.py", &[]);
+    wrong.files.push(("x.py", b"print(1)\nx = '\xe9'\n".to_vec()));
+    usual.push(wrong);
+    usual.iter_mut().for_each(|case| case.waits = false);
+    all.extend(usual);
+    all
+}
+
+/// The text with `0x…` addresses left out, which differ from run to run. @param text: the text.
+fn without_addresses(text: &str) -> String {
+    let mut parts = text.split("0x0");
+    let first = parts.next().unwrap_or_default().to_owned();
+    parts.fold(first, |all, part| all + "0x" + part.trim_start_matches(|c: char| c.is_ascii_hexdigit()))
+}
+
+/// The lines that differ, each from a little before its first difference. @param new: one text. @param waiting: the other.
+fn differences(new: &str, waiting: &str) -> String {
+    let (mut new, mut waiting) = (new.lines(), waiting.lines());
+    let mut all = String::new();
+    loop {
+        let (a, b) = match (new.next(), waiting.next()) {
+            (None, None) => return all,
+            (a, b) => (a.unwrap_or("(nothing)"), b.unwrap_or("(nothing)")),
+        };
+        if a != b {
+            let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count().saturating_sub(60);
+            // @param text: a line.
+            let part = |text: &str| text.chars().skip(same).take(300).collect::<String>();
+            all += &format!("  new:     {}\n  waiting: {}\n", part(a), part(b));
+        }
+    }
+}
+
+/// What a case leaves: standard output, error output and exit code. @param server: runs it. @param scratch: where.
+/// @param case: the case.
+fn answer(server: &mut Server, scratch: &Scratch, case: &Case) -> [String; 3] {
+    let files: Vec<_> = case.files.iter().map(|(name, content)| (*name, content.as_slice())).collect();
+    let folder = scratch.folder("place", &files);
+    let reply = server.run(&format!("{{ {}\n}} > ../out 2> ../err; echo $? > ../code", case.command), &folder, 60_000);
+    ["out", "err", "code"].map(|name| {
+        let bytes = std::fs::read(scratch.0.join(name)).unwrap_or_else(|e| panic!("{}: {e}: {reply}", case.name));
+        without_addresses(&bytes.escape_ascii().to_string().replace("\\n", "\n"))
+    })
+}
+
+#[test]
+fn a_waiting_python_gives_what_a_new_one_gives() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("table");
+    let mut usual = Server::start(&python, 0, scratch.0.join("log"), &[]);
+    let mut waiting = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    let only = std::env::var("ONLY").unwrap_or_default();
+    let mut different = Vec::new();
+    let mut compared = 0;
+    for case in cases().iter().filter(|case| case.name.contains(&only)) {
+        let expected = answer(&mut usual, &scratch, case);
+        waiting.wait_until_ready(2);
+        let before = waiting.counted("handed over");
+        let given = answer(&mut waiting, &scratch, case);
+        let handed_over = waiting.counted("handed over") > before;
+        let same = expected == given;
+        println!("{:<45} {} {}", case.name, if same { "same" } else { "DIFFERENT" }, if handed_over { "waiting" } else { "started" });
+        if !same || handed_over != case.waits {
+            different.push(format!(
+                "== {} (handed over: {handed_over})\n{}",
+                case.name,
+                differences(&expected.join("\n"), &given.join("\n"))
+            ));
+        }
+        compared += 1;
+    }
+    assert!(compared > 0, "no case was compared");
+    assert!(different.is_empty(), "{}", different.join("\n"));
+}
+
+/// The shell keeps eight bits of an exit code, so the log says what the process itself ended with.
+#[test]
+fn exit_codes_keep_32_bits() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("codes");
+    let folder = scratch.folder("place", &[]);
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    for code in [
+        "import sys; sys.exit(3221225477)",
+        "import sys; sys.exit(-1)",
+        "import sys; sys.exit(2**40)",
+        "import sys; sys.exit(259)",
+        "raise KeyboardInterrupt",
+        "import ctypes; ctypes.string_at(0)",
+        "import os; os.abort()",
+        "import sys; sys.stdout.close(); import os; os.close(1)",
+    ] {
+        for (command, args, script) in [("python -c \"$CODE\"", vec!["-c", code], None), ("python x.py", vec!["x.py"], Some(code))] {
+            if let Some(script) = script {
+                std::fs::write(folder.join("x.py"), script).unwrap();
+            }
+            let usual = Command::new(&python).args(args).current_dir(&folder).stdin(Stdio::null()).output().unwrap();
+            server.wait_until_ready(1);
+            server.run(&format!("CODE='{code}'; {command} > ../out 2> ../err"), &folder, 60_000);
+            assert_eq!(server.last_code(), usual.status.code().unwrap().cast_unsigned(), "{command}: {code}");
+        }
+    }
+}
+
+/// Waits for a file to hold something. @param path: the file.
+fn wait_for(path: &Path) -> String {
+    let end = Instant::now() + LIMIT;
+    loop {
+        match std::fs::read_to_string(path) {
+            Ok(text) if text.ends_with('\n') => return text,
+            _ => assert!(Instant::now() < end, "{} was not written", path.display()),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether a process runs. @param pid: the process.
+fn runs(pid: &str) -> bool {
+    let out = Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).split_whitespace().any(|word| word == pid)
+}
+
+/// Waits until a process has ended. @param pid: the process.
+fn wait_until_gone(pid: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while runs(pid) {
+        assert!(Instant::now() < end, "{pid} still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+const SLEEPS: &str = "import os, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+print('early', flush=True)
+with open('new', 'a') as f: f.write(f'{os.getpid()} {child.pid}\\n')
+os.rename('new', 'ids')
+time.sleep(60)
+";
+
+#[test]
+fn output_comes_early_and_a_stop_ends_the_children() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("stop");
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+    for cancelled in [false, true] {
+        let folder = scratch.folder(if cancelled { "cancelled" } else { "late" }, &[("x.py", SLEEPS.as_bytes())]);
+        server.wait_until_ready(1);
+        let arguments = json!({"command": "python x.py > out; echo > next", "cwd": folder.to_str().unwrap(), "timeout_ms": if cancelled { 60_000 } else { 5_000 }});
+        let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+        assert_eq!(wait_for(&folder.join("out")), "early\r\n");
+        let ids = wait_for(&folder.join("ids"));
+        assert!(ids.split_whitespace().count() == 2 && ids.split_whitespace().all(runs), "both run: {ids}");
+        if cancelled {
+            let notice = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}});
+            writeln!(server.stdin, "{notice}").unwrap();
+        } else {
+            assert!(server.reply(id).to_string().contains("timed out"));
+        }
+        ids.split_whitespace().for_each(wait_until_gone);
+        assert!(!folder.join("next").exists(), "the next step ran");
+    }
+    assert_eq!(server.counted("handed over"), 2);
+}
+
+#[test]
+fn a_command_that_dies_is_not_run_again() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("once");
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    let folder = scratch.folder("place", &[("x.py", b"import os\nwith open('runs', 'a') as f: f.write('x')\nos.kill(os.getpid(), 9)\n")]);
+    server.wait_until_ready(2);
+    let reply = server.run("python x.py", &folder, 60_000);
+    assert!(reply.contains("[exit 9"), "{reply}");
+    assert_eq!(std::fs::read_to_string(folder.join("runs")).unwrap(), "x");
+    assert_eq!(server.counted("handed over"), 1);
+}
+
+#[test]
+fn many_at_once_start_as_usual_when_none_waits() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("many");
+    let folder = scratch.folder("place", &[]);
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+    server.wait_until_ready(1);
+    let reply = server.run("for i in 1 2 3 4 5 6; do python -c \"print($i * 7)\" > $i & done; wait; cat 1 2 3 4 5 6", &folder, 60_000);
+    assert!(reply.replace('\r', "").starts_with("7\n14\n21\n28\n35\n42\n"), "{reply}");
+    assert!(server.counted("none ready") > 0 && server.counted("handed over") > 0, "both ways were used");
+}
+
+/// A server that ends leaves no waiting process, and one that waits holds neither the server's folder nor a place on the path.
+#[test]
+fn waiting_processes_end_with_the_server() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("end");
+    let folder = scratch.folder("place", &[]);
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    server.wait_until_ready(2);
+    let list = "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '-m lajush_ready' } | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }";
+    std::fs::write(folder.join("list.ps1"), list).unwrap();
+    let waiting = || {
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(folder.join("list.ps1"))
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let own = format!(" {}", server.child.id());
+    let ids: Vec<_> = waiting().lines().filter_map(|line| line.strip_suffix(&own).map(str::to_owned)).collect();
+    assert_eq!(ids.len(), 2, "two wait");
+    server.child.kill().unwrap();
+    ids.iter().for_each(|id| wait_until_gone(id));
+}
+
+/// A package installed after a process began to wait can add to the path with a file only read while Python starts.
+#[test]
+fn a_changed_package_folder_ends_those_that_wait() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("packages");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let asked =
+        Command::new(&python).args(["-c", "import site; print(site.getusersitepackages())"]).env("PYTHONUSERBASE", &base).output().unwrap();
+    let packages = PathBuf::from(String::from_utf8_lossy(&asked.stdout).trim());
+    std::fs::create_dir_all(&packages).unwrap();
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[("PYTHONUSERBASE", base.to_str().unwrap())]);
+    server.wait_until_ready(1);
+    std::fs::write(packages.join("late.pth"), format!("{}\n", folder.display())).unwrap();
+    let reply =
+        server.run("python -c 'import sys; print(sys.path[-1])'; python -c 'import sys; print(len(sys.path))' > n", &folder, 60_000);
+    assert!(std::fs::read_to_string(folder.join("n")).is_ok(), "{reply}");
+    let seen = server.run("python -c 'import sys; print([p for p in sys.path if p.endswith(\"place\")])'", &folder, 60_000);
+    assert!(seen.contains("place"), "{seen}");
+    assert!(server.counted("none ready") > 0, "the one that waited was not used");
+}
