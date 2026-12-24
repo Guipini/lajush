@@ -120,16 +120,10 @@ def source(main, clean, text, name):
         names.pop("__cached__", None)
 
     def failed():
-        """Forgets, and has the exit code say so if KeyboardInterrupt ended the script: only exec of a text notes it."""
+        """Forgets, if an error other than SystemExit ended the script."""
         error = getattr(sys, "last_exc", None)
-        if error is None or not error.__traceback__ or error.__traceback__.tb_frame.f_code is not code:
-            return
-        forget()
-        if type(error) is KeyboardInterrupt:
-            try:
-                exec("raise KeyboardInterrupt", {})
-            except KeyboardInterrupt:
-                pass
+        if error is not None and error.__traceback__ and error.__traceback__.tb_frame.f_code is code:
+            forget()
 
     code = None
     clean.run = forget

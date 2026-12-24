@@ -675,10 +675,7 @@ fn a_changed_package_folder_ends_those_that_wait() {
     let mut server = Server::start(&python, 1, scratch.0.join("log"), &[("PYTHONUSERBASE", base.to_str().unwrap())]);
     server.wait_until_ready(1);
     std::fs::write(packages.join("late.pth"), format!("{}\n", folder.display())).unwrap();
-    let reply =
-        server.run("python -c 'import sys; print(sys.path[-1])'; python -c 'import sys; print(len(sys.path))' > n", &folder, 60_000);
-    assert!(std::fs::read_to_string(folder.join("n")).is_ok(), "{reply}");
     let seen = server.run("python -c 'import sys; print([p for p in sys.path if p.endswith(\"place\")])'", &folder, 60_000);
     assert!(seen.contains("place"), "{seen}");
-    assert!(server.counted("none ready") > 0, "the one that waited was not used");
+    assert_eq!((server.counted("none ready"), server.counted("handed over")), (1, 0), "the one that waited was not used");
 }
