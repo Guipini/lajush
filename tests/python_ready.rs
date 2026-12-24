@@ -189,6 +189,26 @@ import atexit, threading, signal, gc
 print(threading.active_count(), threading.current_thread() is threading.main_thread(), signal.getsignal(signal.SIGINT), gc.get_threshold())
 "#;
 
+/// What msvcrt.dll holds for each stream, and the number it gives the next file.
+const OLD_LIBRARY: &str = r#"
+import ctypes, msvcrt, os
+old, k = ctypes.CDLL('msvcrt'), ctypes.WinDLL('kernel32')
+old._get_osfhandle.restype = k.GetStdHandle.restype = ctypes.c_ssize_t
+for fd in range(3):
+    print(old._get_osfhandle(fd) == msvcrt.get_osfhandle(fd) == k.GetStdHandle(-10 - fd), old._isatty(fd), hex(old._setmode(fd, 0x8000)))
+print(old._open(b'x.py', 0))
+"#;
+
+/// Prints through msvcrt.dll with many files open, and says which of them it reached.
+const STRAY: &str = r#"
+import ctypes, os
+files = [open(f'f{n}', 'wb') for n in range(60)]
+for n in range(3): ctypes.cdll.msvcrt.printf(b'STRAY\n')
+ctypes.cdll.msvcrt.fflush(None)
+for file in files: file.close()
+print([n for n in range(60) if os.path.getsize(f'f{n}')])
+"#;
+
 const DEEP: &str = "import sys\ndef a(): b()\ndef b(): c()\ndef c():\n    raise ValueError('deep é')\nprint('before')\na()\n";
 
 /// A zip archive of one stored file. @param name: the file. @param text: what it holds.
@@ -225,6 +245,44 @@ fn cases() -> Vec<Case> {
             "python x.py > /dev/null; cat y",
             &[("x.py", "import sys\nopen('y','w').write(repr((sys.stdout.isatty(), sys.stdout.line_buffering, sys.stdin.isatty())))")],
         ),
+        case(
+            "printing through msvcrt.dll",
+            "python x.py; python x.py > f; cat f",
+            &[("x.py", "import ctypes\nm = ctypes.cdll.msvcrt\nprint(m.printf(b'answer %d\\n', 42), m.fflush(None))\n")],
+        ),
+        case(
+            "reading through msvcrt.dll",
+            "printf 'hi\\r\\nyou' | python x.py; python x.py < in",
+            &[
+                ("x.py", "import ctypes\nb = ctypes.create_string_buffer(9)\nprint(ctypes.cdll.msvcrt._read(0, b, 9), b.raw)\n"),
+                ("in", "ab\r\nc"),
+            ],
+        ),
+        case(
+            "a program started through msvcrt.dll",
+            "echo in | python x.py",
+            &[("x.py", "import ctypes\nprint(ctypes.cdll.msvcrt.system(b'echo out & echo err>&2 & more'))\n")],
+        ),
+        case("the streams of msvcrt.dll", "python x.py > o < x.py; cat o", &[("x.py", OLD_LIBRARY)]),
+        case("output through msvcrt.dll beside 60 open files", "python x.py", &[("x.py", STRAY)]),
+        case(
+            "variables of msvcrt.dll",
+            "export NEW=1 PATH=\"$PATH;C:/x\"; unset OS; python x.py",
+            &[(
+                "x.py",
+                "import ctypes\nfor m in (ctypes.cdll.msvcrt, ctypes.cdll.ucrtbase):\n    m.getenv.restype = ctypes.c_char_p\n    m._wgetenv.restype = ctypes.c_wchar_p\n    for name in ('NEW', 'PATH', 'OS', 'PYTHONPATH', 'TEMP'): print(m.getenv(name.encode()), m._wgetenv(name))\n",
+            )],
+        ),
+        case(
+            "ctypes as new",
+            "python x.py",
+            &[(
+                "x.py",
+                "import _ctypes, sys\nprint(vars(_ctypes))\nimport ctypes\nprint(ctypes.cdll, ctypes._pointer_type_cache, list(sys.modules))\nf = ctypes.CFUNCTYPE(int, int)(lambda n: n + 1)\nprint(f(4), ctypes.get_errno())\n",
+            )],
+        ),
+        case("the word encoding in the first line", "python x.py", &[("x.py", "import sys; print(sys.stdout.encoding) # coding\n")]),
+        case("an encoding named too late", "python x.py", &[("x.py", "x = 1\n# coding: latin-1\nprint(ascii('é'))\n")]),
         case("a json.py beside the script", "python x.py", &[("x.py", "import json; print(json.mine)"), ("json.py", "mine = 1")]),
         case("types.py beside a module", "python -m x", &[("x.py", "print(1)"), ("types.py", "print('mine')")]),
         case(
@@ -444,6 +502,7 @@ fn cases() -> Vec<Case> {
         case("an empty variable", "NOTHING= python x.py", &[("x.py", "import os\nprint(repr(os.environ.get('NOTHING')))\n")]),
         case("a script that is not there", "python no.py", &[]),
         case("another encoding", "python x.py", &[("x.py", "# coding: latin-1\nprint(ascii('é'))\n")]),
+        case("another encoding after a mark", "python x.py", &[("x.py", "\u{feff}\r\n# vim: set fileencoding=latin-1 :\r\nprint(1)\r\n")]),
         case("-c without code", "python -c", &[]),
         case("a script from the null device", "python < /dev/null", &[]),
     ];
@@ -522,13 +581,20 @@ fn a_waiting_python_gives_what_a_new_one_gives() {
     assert!(different.is_empty(), "{}", different.join("\n"));
 }
 
-/// The shell keeps eight bits of an exit code, so the log says what the process itself ended with.
+/// The run tool gives eight bits of an exit code; the log says all 32 that the process itself ended with.
 #[test]
 fn exit_codes_keep_32_bits() {
     let Some(python) = python() else { return };
     let scratch = Scratch::new("codes");
     let folder = scratch.folder("place", &[]);
+    let mut started = Server::start(&python, 0, scratch.0.join("none"), &[]);
     let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    // @param reply: what the run tool gave.
+    let exit = |reply: &str| {
+        let (_, rest) = reply.rsplit_once("[exit ").unwrap_or_else(|| panic!("no exit code: {reply}"));
+        rest.split([' ', ']']).next().unwrap().parse::<u8>().unwrap()
+    };
+    let mut seen = Vec::new();
     for code in [
         "import sys; sys.exit(3221225477)",
         "import sys; sys.exit(-1)",
@@ -544,11 +610,15 @@ fn exit_codes_keep_32_bits() {
                 std::fs::write(folder.join("x.py"), script).unwrap();
             }
             let usual = Command::new(&python).args(args).current_dir(&folder).stdin(Stdio::null()).output().unwrap();
+            let line = format!("CODE='{code}'; {command} > ../out 2> ../err");
+            let expected = exit(&started.run(&line, &folder, 60_000));
             server.wait_until_ready(1);
-            server.run(&format!("CODE='{code}'; {command} > ../out 2> ../err"), &folder, 60_000);
+            assert_eq!(exit(&server.run(&line, &folder, 60_000)), expected, "as returned, {command}: {code}");
             assert_eq!(server.last_code(), usual.status.code().unwrap().cast_unsigned(), "{command}: {code}");
+            seen.push(expected);
         }
     }
+    assert!(seen.iter().any(|code| *code > 127), "a code that needs all eight bits: {seen:?}");
 }
 
 /// Waits for a file to hold something. @param path: the file.
@@ -678,4 +748,237 @@ fn a_changed_package_folder_ends_those_that_wait() {
     let seen = server.run("python -c 'import sys; print([p for p in sys.path if p.endswith(\"place\")])'", &folder, 60_000);
     assert!(seen.contains("place"), "{seen}");
     assert_eq!((server.counted("none ready"), server.counted("handed over")), (1, 0), "the one that waited was not used");
+}
+
+/// Makes the folder for a user's own packages under another base. @param python: the program. @param base: the base.
+fn user_site(python: &Path, base: &Path) -> PathBuf {
+    let ask = ["-c", "import site; print(site.getusersitepackages())"];
+    let asked = Command::new(python).args(ask).env("PYTHONUSERBASE", base).output().unwrap();
+    let packages = PathBuf::from(String::from_utf8_lossy(&asked.stdout).trim());
+    std::fs::create_dir_all(&packages).unwrap();
+    packages
+}
+
+/// What a command prints from a server where nothing waits and from one where two may wait, and the log of the second.
+/// @param python: the program. @param scratch: where. @param vars: more variables of both. @param command: the command.
+/// @param folder: its folder.
+fn both(python: &Path, scratch: &Scratch, vars: &[(&str, &str)], command: &str, folder: &Path) -> (String, String, String) {
+    // @param reply: what the run tool gave.
+    let output = |reply: String| reply.rsplit_once("[exit ").unwrap().0.to_owned();
+    let log = scratch.0.join("both");
+    let _ = std::fs::remove_file(&log);
+    let command = format!("{command} 2>&1");
+    let usual = output(Server::start(python, 0, scratch.0.join("none"), vars).run(&command, folder, 60_000));
+    let mut server = Server::start(python, 2, log.clone(), vars);
+    let end = Instant::now() + Duration::from_secs(2);
+    while server.counted("waiting") < 2 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let given = output(server.run(&command, folder, 60_000));
+    (usual, given, std::fs::read_to_string(log).unwrap_or_default())
+}
+
+/// A waiting process stands in another folder, where a relative path means something else.
+#[test]
+fn nothing_waits_with_a_relative_path_in_the_environment() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("relative");
+    let wrong = scratch.folder("temp", &[("mymod.py", b"print('WRONG')"), ("src/mymod.py", b"print('WRONG')")]);
+    let files: [(&str, &[u8]); 3] = [
+        ("mymod.py", b"print('right')"),
+        ("src/mymod.py", b"print('right')"),
+        ("sub/x.py", b"import sys, mymod\nprint(sys.path, mymod.__cached__)"),
+    ];
+    let folder = scratch.folder("place", &files);
+    let temp = wrong.to_str().unwrap();
+    let absolute = format!("{}\\src", folder.display());
+    for (name, value, waits) in [
+        ("PYTHONPATH", "C:\\nowhere;", false),
+        ("PYTHONPATH", ".", false),
+        ("PYTHONPATH", ".;src", false),
+        ("PYTHONPATH", "src", false),
+        ("PYTHONPATH", &absolute, true),
+        ("PYTHONUSERBASE", "base", false),
+        ("PYTHONPYCACHEPREFIX", "cache", false),
+    ] {
+        let mut vars = vec![("TEMP", temp), ("TMP", temp), (name, value)];
+        if name != "PYTHONPATH" {
+            vars.push(("PYTHONPATH", &absolute));
+        }
+        let (usual, given, log) = both(&python, &scratch, &vars, "python sub/x.py", &folder);
+        assert_eq!(given, usual, "{name}={value}");
+        assert!(usual.contains("right"), "{usual}");
+        assert_eq!(log.contains("handed over"), waits, "{name}={value}: {log}");
+        assert_eq!(log.contains("usual variable"), !waits, "{name}={value}: {log}");
+    }
+}
+
+/// These print while Python starts, or have a `.pth` file act then, before a waiting process has the command's streams.
+#[test]
+fn nothing_waits_with_a_variable_that_prints_at_the_start() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("prints");
+    let folder = scratch.folder("place", &[]);
+    for (name, first) in [
+        ("PYTHONVERBOSE", "import _frozen_importlib"),
+        ("PYTHONMALLOCSTATS", "Small block threshold"),
+        ("PYTHONPROFILEIMPORTTIME", "import time:"),
+        ("COLOREDLOGS_AUTO_INSTALL", ""),
+        ("COV_CORE_SOURCE", ""),
+    ] {
+        let (_, given, log) = both(&python, &scratch, &[(name, "1")], "python -c 'print(5)'", &folder);
+        assert!(given.contains(first) && given.contains('5'), "{name}: {given}");
+        assert!(log.contains("usual variable") && !log.contains("waiting"), "{name}: {log}");
+    }
+}
+
+/// Files that Python reads only while it starts, each changed while a process waits.
+#[test]
+fn changed_site_files_end_those_that_wait() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("site");
+    let named = scratch.folder("named", &[("one/which.py", b"print('OLD')"), ("two/which.py", b"print('NEW')")]);
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    let (one, two) = (format!("{}\n", named.join("one").display()), format!("{}\n", named.join("two").display()));
+    let (late, later) = (named.join("late"), named.join("later"));
+    std::fs::write(packages.join("a.pth"), &one).unwrap();
+    std::fs::write(packages.join("b.pth"), format!("# a remark\n{}\n", late.display())).unwrap();
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONPATH", later.to_str().unwrap())];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    let edit = || {
+        // The same length, and the time it had before.
+        let path = packages.join("a.pth");
+        let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &two).unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    };
+    // @param path: a folder. @param name: a module in it.
+    let make = |path: &Path, name: &str| {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(path.join(name), "print('NEW')").unwrap();
+    };
+    let steps: [(&str, &dyn Fn()); 3] = [("which", &edit), ("late", &|| make(&late, "late.py")), ("later", &|| make(&later, "later.py"))];
+    for (stale, (module, change)) in steps.into_iter().enumerate() {
+        // Those thrown away so far were ready too.
+        server.wait_until_ready(1 + stale);
+        change();
+        let seen = server.run(&format!("python -c 'import {module}' 2>&1"), &folder, 60_000);
+        assert!(seen.starts_with("NEW"), "{module}: {seen}");
+        assert_eq!((server.counted("stale"), server.counted("handed over")), (stale + 1, 0), "{module}");
+    }
+    server.wait_until_ready(4);
+    server.run("python -c 'print(1)'", &folder, 60_000);
+    assert_eq!(server.counted("handed over"), 1, "unchanged files keep it");
+}
+
+const KNOWN_LINE: &str = r#"import os; exec('try: __import__("coloredlogs").auto_install() if os.environ.get("COLOREDLOGS_AUTO_INSTALL") else None\nexcept ImportError: pass')"#;
+
+/// Code that runs while Python starts sees the waiting process and not the command.
+#[test]
+fn code_that_runs_at_the_start_means_a_usual_start() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("code");
+    let folder = scratch.folder("place", &[("x.py", b"import sys\nprint(getattr(sys, 'mark', None))\n")]);
+    let own = "import os, sys; sys.mark = (os.environ.get('MARK'), os.getcwd(), sys.orig_argv[1:])\n";
+    let acts = "import sys\ndef auto_install(): sys.mark = 'installed'\n";
+    for (files, command, reason) in [
+        (vec![("usercustomize.py", own)], "MARK=1 python x.py a", "usual site-code"),
+        (vec![("sitecustomize.py", own)], "MARK=1 python x.py a", "usual site-code"),
+        (vec![("own.pth", own)], "MARK=1 python x.py a", "usual site-code"),
+        (vec![("own.pth", "\u{feff}import os\n")], "python x.py a", "usual site-code"),
+        (vec![("c.pth", KNOWN_LINE), ("coloredlogs.py", acts)], "COLOREDLOGS_AUTO_INSTALL=1 python x.py", "usual site-variable"),
+        (vec![("c.pth", KNOWN_LINE), ("coloredlogs.py", acts)], "python x.py", "handed over"),
+    ] {
+        let base = scratch.folder("base", &[]);
+        let packages = user_site(&python, &base);
+        for (name, text) in &files {
+            std::fs::write(packages.join(name), text).unwrap();
+        }
+        let (usual, given, log) = both(&python, &scratch, &[("PYTHONUSERBASE", base.to_str().unwrap())], command, &folder);
+        assert_eq!(given, usual, "{files:?}");
+        assert!(log.lines().any(|line| line == reason), "{files:?}: {log}");
+    }
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    /// @param process: which one is to stand still.
+    fn NtSuspendProcess(process: std::os::windows::io::RawHandle) -> i32;
+}
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// @param access: the rights. @param inherit: whether children get it. @param pid: the process.
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> std::os::windows::io::RawHandle;
+    /// @param process: the process. @param code: its exit code.
+    fn TerminateProcess(process: std::os::windows::io::RawHandle, code: u32) -> i32;
+}
+
+/// The process stands still and the request is larger than its read and the pipe hold, so it ends with the request half sent.
+#[test]
+fn a_command_that_cannot_be_sent_is_not_started_again() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("half");
+    let folder = scratch.folder("place", &[("x.py", b"open('runs', 'a').write('x')")]);
+    let large = "x".repeat(25_000);
+    let names: Vec<_> = (0..50).map(|n| format!("LARGE{n}")).collect();
+    let vars: Vec<_> = names.iter().map(|name| (name.as_str(), large.as_str())).collect();
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    server.wait_until_ready(1);
+    let list = format!(
+        "Get-CimInstance Win32_Process -Filter 'ParentProcessId={}' | Where-Object {{ $_.CommandLine -match 'lajush_ready' }} | ForEach-Object {{ $_.ProcessId }}",
+        server.child.id()
+    );
+    std::fs::write(folder.join("list.ps1"), list).unwrap();
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(folder.join("list.ps1"))
+        .output()
+        .unwrap();
+    let pid = String::from_utf8_lossy(&out.stdout).trim().parse().expect("one waits");
+    // SAFETY: the process is this test's own; terminate and suspend are the rights asked for.
+    let process = unsafe { OpenProcess(0x0801, 0, pid) };
+    assert!(!process.is_null());
+    // SAFETY: the handle is open.
+    assert_eq!(unsafe { NtSuspendProcess(process) }, 0);
+    let arguments = json!({"command": "python x.py", "cwd": folder.to_str().unwrap(), "timeout_ms": 60_000});
+    let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+    let end = Instant::now() + LIMIT;
+    while server.counted("handed over") == 0 {
+        assert!(Instant::now() < end, "nothing was handed over");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    // SAFETY: the handle is open.
+    assert_ne!(unsafe { TerminateProcess(process, 7) }, 0);
+    let reply = server.reply(id).to_string();
+    assert!(reply.contains("ended before its command") && !reply.contains("[exit 0"), "{reply}");
+    assert!(!folder.join("runs").exists(), "the command ran after all");
+}
+
+/// Each start that does not use a waiting process says why, in one word.
+#[test]
+fn the_log_says_why_a_command_started_as_usual() {
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("why");
+    let folder = scratch.folder("place", &[("x.py", b"# coding: latin-1\n"), ("y.py", b"x = '\xe9'\n"), ("z.py", b"")]);
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+    server.wait_until_ready(1);
+    for (command, word) in [
+        ("python -V", "options"),
+        ("python -m pip --version", "module"),
+        ("PYTHONUTF8=1 python z.py", "variable"),
+        ("TZ=UTC python z.py", "variable"),
+        ("NOTHING= python z.py", "odd-variable"),
+        ("python x.py", "encoding"),
+        ("python y.py", "encoding"),
+        ("python no.py", "script"),
+        ("python < /dev/null", "stdin"),
+        ("python z.py $(printf '%040000d' 0)", "long"),
+    ] {
+        let before = std::fs::read_to_string(&server.log).unwrap().len();
+        server.run(command, &folder, 60_000);
+        assert_eq!(std::fs::read_to_string(&server.log).unwrap()[before..], format!("usual {word}\n"), "{command}");
+    }
 }
