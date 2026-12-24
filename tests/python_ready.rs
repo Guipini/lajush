@@ -897,12 +897,14 @@ fn code_that_runs_at_the_start_means_a_usual_start() {
     let scratch = Scratch::new("code");
     let folder = scratch.folder("place", &[("x.py", b"import sys\nprint(getattr(sys, 'mark', None))\n")]);
     let own = "import os, sys; sys.mark = (os.environ.get('MARK'), os.getcwd(), sys.orig_argv[1:])\n";
+    let speaks = "import sys; print('said at the start', file=sys.stderr)\n";
     let acts = "import sys\ndef auto_install(): sys.mark = 'installed'\n";
     for (files, command, reason) in [
         (vec![("usercustomize.py", own)], "MARK=1 python x.py a", "usual site-code"),
         (vec![("sitecustomize.py", own)], "MARK=1 python x.py a", "usual site-code"),
         (vec![("own.pth", own)], "MARK=1 python x.py a", "usual site-code"),
         (vec![("own.pth", "\u{feff}import os\n")], "python x.py a", "usual site-code"),
+        (vec![("p.pth", "import pywin32_bootstrap\n"), ("pywin32_bootstrap.py", speaks)], "python x.py", "usual site-code"),
         (vec![("c.pth", KNOWN_LINE), ("coloredlogs.py", acts)], "COLOREDLOGS_AUTO_INSTALL=1 python x.py", "usual site-variable"),
         (vec![("c.pth", KNOWN_LINE), ("coloredlogs.py", acts)], "python x.py", "handed over"),
     ] {
