@@ -187,18 +187,39 @@ def release(held):
         del sys.modules[name]
 
 
+def imported():
+    """The files of the modules that site code has imported so far: those outside the standard library."""
+    library = str(sys._stdlib_dir) + "\\"
+    files = []
+    for module in list(sys.modules.values()):
+        spec = getattr(module, "__spec__", None)
+        file = getattr(spec, "origin", None) if getattr(spec, "has_location", False) else None
+        if file and (not file.startswith(library) or file.startswith(library + "site-packages\\")):
+            files.append(file)
+    return files
+
+
+def say(first, files):
+    """Tells lajush what this process is and what it has read. @param first: its ID, or what keeps it from waiting. @param files: those of modules."""
+    import nt
+    import site
+
+    folders = site.getsitepackages() + [site.USER_SITE or ""]
+    fields = [first, str(len(folders)), str(len(files)), *folders, *files, *sys.path]
+    nt.write(1, "\0".join(fields).encode("utf-8", "replace") + b"\n")
+
+
 def wait(main, clean):
     """Says that this process is ready, waits for the command and prepares it. @param main: the step that runs it. @param clean: the step after it."""
     import nt
-    import site
 
     del sys.modules["runpy"]
     if not sys.flags.safe_path:
         del sys.path[0]
     held = set(sys.modules)
+    files = imported()
     give, put = old_library()
-    folders = site.getsitepackages() + [site.USER_SITE or ""]
-    nt.write(1, "\0".join([str(nt.getpid()), str(len(folders)), *folders, *sys.path]).encode("utf-8", "replace") + b"\n")
+    say(str(nt.getpid()), files)
     request = b""
     while len(request) < 4 or len(request) < 4 + int.from_bytes(request[:4], "little"):
         part = nt.read(0, 1 << 20)
@@ -301,8 +322,8 @@ def end_for_own_code():
     from _frozen_importlib_external import PathFinder
 
     for name in ("sitecustomize", "usercustomize") if site.ENABLE_USER_SITE else ("sitecustomize",):
-        if PathFinder.find_spec(name):
-            nt.write(1, b"site-code\n")
+        if spec := PathFinder.find_spec(name):
+            say("site-code " + (spec.origin or name), imported())
             nt._exit(1)
 
 

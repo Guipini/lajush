@@ -6,8 +6,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime};
 
 use brush_core::openfiles::{OpenFile, OpenFiles};
 use brush_core::processes::{ChildProcess, LaunchRequest};
@@ -30,8 +30,11 @@ const LEAST_FREE: u64 = 2 << 30;
 /// Starts that may fail one after the other before no more are tried.
 const FAILURES: u32 = 3;
 
-/// How often a process is started again because the packages were changing.
-const CHANGING: u32 = 20;
+/// How many starts more there are after each command because packages were changing, for all that are to wait together.
+const CHANGING: u32 = 3;
+
+/// The clock of files may be behind by less than this.
+const CLOCK: Duration = Duration::from_millis(100);
 
 /// A longer script, or longer arguments and variables, start Python as usual.
 const LARGEST_SCRIPT: u64 = 8 << 20;
@@ -81,11 +84,18 @@ const KNOWN_CODE: [&str; 4] = [
     "import pywin32_bootstrap",
 ];
 
-/// How a program that Python would import by itself is searched for: the user's own code at the start.
-const OWN_CODE: [&str; 2] = ["sitecustomize*", "usercustomize*"];
+/// How the modules are searched for that Python imports by itself while it starts: the user's own code, and what the known lines name.
+const AT_START_IMPORTED: [&str; 6] =
+    ["sitecustomize*", "usercustomize*", "coloredlogs*", "_distutils_hack*", "pytest_cov*", "pywin32_bootstrap*"];
+
+/// The bits of the user's own code among them.
+const OWN_CODE: u32 = 0b11;
 
 /// The log line when all processes are in use.
 const NONE_READY: &str = "none ready";
+
+/// Why none waits while code of the user's own runs at the start; said once, not for every command.
+const SITE_CODE: &str = "site-code";
 
 /// Modules that start Python as usual for now.
 const NOT_YET: [&str; 3] = ["pytest", "py.test", "pip"];
@@ -108,17 +118,38 @@ struct Idle {
     failed: u32,
     /// Why none waits, if that is known.
     why: Option<&'static str>,
+    /// How many starts more there may be because packages were changing, until the next command.
+    again: u32,
+    /// What the last process has read, and since when that is so.
+    seen: Option<(Arc<Site>, Instant)>,
+    /// What was read by the last process that code of the user's own kept from waiting: none is started until that changes.
+    off: Option<Arc<Site>>,
+    /// The log line that said so, until one waits again.
+    said: Option<String>,
+    /// Whether a command has started as usual since then, so that the log need not say it again.
+    told: bool,
 }
 
 /// A process that waits.
 struct Waiter {
     child: Child,
     stdin: ChildStdin,
-    site: Site,
+    site: Arc<Site>,
 }
 
 /// What stands at a path: whether it is a folder, and when it last changed.
 type Place = Option<(bool, Option<SystemTime>)>;
+
+/// The size of a file and when it last changed.
+type Stamp = Option<(u64, SystemTime)>;
+
+/// The file of a module that site code has imported.
+struct Module {
+    file: PathBuf,
+    /// As it was when its content was last compared.
+    stamp: Mutex<Stamp>,
+    text: Option<Vec<u8>>,
+}
 
 /// What Python has read of the installed packages while it started.
 struct Site {
@@ -126,10 +157,24 @@ struct Site {
     packages: Vec<(PathBuf, Option<SystemTime>)>,
     /// The `.pth` files, and what each holds.
     files: Vec<(PathBuf, Option<Vec<u8>>)>,
-    /// The rest of `sys.path`, and the folders a `.pth` file names that are not there.
-    places: Vec<(PathBuf, Place)>,
+    /// What those files have imported, and what that has imported.
+    modules: Vec<Module>,
+    /// The rest of `sys.path`, and the folders a `.pth` file names that are not there; and which of [`AT_START_IMPORTED`] is there.
+    places: Vec<(PathBuf, Place, u32)>,
     /// The words in the code of the `.pth` files, in capitals: each may be a variable it reads.
     words: Vec<String>,
+    /// The first `.pth` file with code that is not known.
+    unknown: Option<PathBuf>,
+    /// All of it again, with its times, to tell what changes while the next one starts.
+    marks: Vec<Mark>,
+}
+
+/// A thing that Python has read, when it last changed and, for a file, what it holds.
+#[derive(PartialEq, Eq)]
+struct Mark {
+    path: PathBuf,
+    at: Option<SystemTime>,
+    text: Option<Vec<u8>>,
 }
 
 /// How the program is to be found in the arguments.
@@ -173,10 +218,16 @@ fn pth(path: &Path) -> Option<Vec<u8>> {
     (file.metadata().ok()?.file_attributes() & FILE_ATTRIBUTE_HIDDEN == 0 && file.read_to_end(&mut text).is_ok()).then_some(text)
 }
 
-/// Whether a folder holds something named like the user's own code at the start. @param folder: the folder.
-fn has_own_code(folder: &Path) -> bool {
+/// The size of a file and when it last changed. @param file: the file.
+fn stamp(file: &Path) -> Stamp {
+    std::fs::metadata(file).and_then(|about| Ok((about.len(), about.modified()?))).ok()
+}
+
+/// Which of [`AT_START_IMPORTED`] a folder holds, a bit for each. @param folder: the folder.
+fn imported_from(folder: &Path) -> u32 {
     use std::os::windows::ffi::OsStrExt;
-    OWN_CODE.iter().any(|name| {
+    // @param name: one of them.
+    let holds = |name: &str| {
         let pattern: Vec<u16> = folder.join(name).as_os_str().encode_wide().chain([0]).collect();
         // SAFETY: the structure is plain data, for which zeros are valid.
         let mut found: WIN32_FIND_DATAW = unsafe { std::mem::zeroed() };
@@ -184,7 +235,8 @@ fn has_own_code(folder: &Path) -> bool {
         let search = unsafe { FindFirstFileW(pattern.as_ptr(), &raw mut found) };
         // SAFETY: the handle is the search's own and is closed once.
         search != INVALID_HANDLE_VALUE && unsafe { FindClose(search) } != 0
-    })
+    };
+    AT_START_IMPORTED.iter().enumerate().map(|(bit, name)| u32::from(holds(name)) << bit).sum()
 }
 
 /// Whether a process that waits elsewhere, without the command's streams, can start with lajush's own variables.
@@ -218,10 +270,30 @@ fn read_pth(text: &[u8]) -> Option<(Vec<&str>, Vec<String>)> {
     Some((folders, words))
 }
 
+impl Module {
+    /// Reads one. @param file: its file.
+    fn read(file: PathBuf) -> Self {
+        let stamp = Mutex::new(stamp(&file));
+        Self { stamp, text: std::fs::read(&file).ok(), file }
+    }
+
+    /// Whether it holds the same now. Its content is read only if its size or time is not as at the last look: an edit that
+    /// keeps both is not seen, as Python itself does not see it when it uses its compiled copy.
+    fn is_current(&self) -> bool {
+        let now = stamp(&self.file);
+        let mut before = self.stamp.lock().unwrap_or_else(PoisonError::into_inner);
+        let same = *before == now || std::fs::read(&self.file).ok() == self.text;
+        if same {
+            *before = now;
+        }
+        same
+    }
+}
+
 impl Site {
-    /// Reads what Python has just read; none if code of the user's own runs there. @param packages: the folders of packages.
-    /// @param path: `sys.path`.
-    fn read(packages: Vec<PathBuf>, path: Vec<PathBuf>) -> Option<Self> {
+    /// Reads what Python has just read. @param packages: the folders of packages. @param modules: the files of the modules that
+    /// site code has imported. @param path: `sys.path`.
+    fn read(packages: Vec<PathBuf>, modules: Vec<PathBuf>, path: Vec<PathBuf>) -> Self {
         let packages: Vec<_> = packages.into_iter().map(|folder| (changed(&folder), folder)).map(|(at, folder)| (folder, at)).collect();
         let mut files = Vec::new();
         for entry in packages.iter().filter_map(|(folder, _)| std::fs::read_dir(folder).ok()).flatten().flatten() {
@@ -232,34 +304,62 @@ impl Site {
         }
         let files: Vec<_> = files.into_iter().map(|(text, file)| (file, text)).collect();
         let rest = path.into_iter().filter(|path| !packages.iter().any(|(folder, _)| folder == path));
-        let mut places: Vec<_> = rest.map(|path| (place(&path), path)).map(|(at, path)| (path, at)).collect();
-        let mut words = Vec::new();
+        let mut places: Vec<_> =
+            rest.map(|path| (place(&path), imported_from(&path), path)).map(|(at, held, path)| (path, at, held)).collect();
+        let (mut words, mut unknown) = (Vec::new(), None);
         for (file, text) in &files {
-            let (folders, more) = read_pth(text.as_deref().unwrap_or_default())?;
+            let Some((folders, more)) = read_pth(text.as_deref().unwrap_or_default()) else {
+                unknown = unknown.or_else(|| Some(file.clone()));
+                continue;
+            };
             words.extend(more);
             let named = folders.into_iter().map(|folder| file.with_file_name("").join(folder));
-            places.extend(named.filter(|folder| !folder.exists()).map(|folder| (folder, None)));
+            places.extend(named.filter(|folder| !folder.exists()).map(|folder| (folder, None, 0)));
         }
-        Some(Self { packages, files, places, words })
+        let modules: Vec<_> = modules.into_iter().map(Module::read).collect();
+        // @param path: a file. @param text: what it holds.
+        let of_file = |(path, text): (&PathBuf, &Option<Vec<u8>>)| Mark { at: changed(path), path: path.clone(), text: text.clone() };
+        // @param path: a place. @param held: what of the user's own it holds, from whose time on it counts; otherwise from its own.
+        let of_place = |(path, _, held): &(PathBuf, Place, u32)| {
+            let about = std::fs::metadata(path);
+            let at = about.and_then(|about| if held & OWN_CODE == 0 { about.created() } else { about.modified() }).ok();
+            Mark { at, path: path.clone(), text: None }
+        };
+        let mut marks: Vec<_> = packages.iter().map(|(folder, at)| Mark { path: folder.clone(), at: *at, text: None }).collect();
+        marks.extend(files.iter().map(|(path, text)| of_file((path, text))));
+        marks.extend(modules.iter().map(|module| of_file((&module.file, &module.text))));
+        marks.extend(places.iter().map(of_place));
+        Self { packages, files, modules, places, words, unknown, marks }
     }
 
-    /// Whether Python would read the same now. Only a folder that has changed can have got code of the user's own.
-    fn is_current(&self) -> bool {
+    /// Whether Python would read the same now. @param of_folder: whether a folder on the path that has changed can be let pass,
+    /// by what of [`AT_START_IMPORTED`] it held and holds.
+    fn holds(&self, of_folder: impl Fn(u32, u32) -> bool) -> bool {
         self.packages.iter().all(|(folder, at)| changed(folder) == *at)
             && self.files.iter().all(|(file, text)| pth(file) == *text)
-            && self.places.iter().all(|(path, before)| match (before, place(path)) {
-                (Some((true, before)), Some((true, now))) => *before == now || !has_own_code(path),
+            && self.modules.iter().all(Module::is_current)
+            && self.places.iter().all(|(path, before, held)| match (before, place(path)) {
+                (Some((true, before)), Some((true, now))) => *before == now || of_folder(*held, imported_from(path)),
                 (before, now) => *before == now,
             })
     }
 
-    /// Whether something changed since a time, or so shortly before it that the clock of files may be behind. @param time: the time.
-    fn changed_since(&self, time: SystemTime) -> bool {
-        // @param at: when something changed.
-        let late = |at: Option<SystemTime>| at.is_some_and(|at| at + Duration::from_millis(100) > time);
-        self.packages.iter().any(|(_, at)| late(*at))
-            || self.files.iter().any(|(file, _)| late(changed(file)))
-            || self.places.iter().any(|(path, _)| late(std::fs::metadata(path).and_then(|about| about.created()).ok()))
+    /// Whether a process that has read this may be given a command: a folder that has changed holds nothing imported at the start.
+    fn is_current(&self) -> bool {
+        self.holds(|_, now| now == 0)
+    }
+
+    /// Whether code of the user's own that was found is still all there is: no other came or went.
+    fn is_still_off(&self) -> bool {
+        self.holds(|before, now| before == now)
+    }
+
+    /// What changed while the process that has read this started, or just before, as the clock of files may be behind; a date in the
+    /// future alone does not count. @param begun: when it was started. @param seen: what was read before; the same now is unchanged.
+    fn changed_during(&self, begun: SystemTime, seen: Option<&Self>) -> Option<PathBuf> {
+        // @param mark: one of the things read.
+        let is_new = |mark: &&Mark| mark.at.is_some_and(|at| at + CLOCK > begun) && !seen.is_some_and(|seen| seen.marks.contains(mark));
+        self.marks.iter().find(is_new).map(|mark| mark.path.clone())
     }
 }
 
@@ -273,10 +373,10 @@ fn holds_text(pipe: &impl AsRawHandle) -> bool {
 
 /// Why a process does not wait.
 enum Refusal {
-    /// It may, a moment later.
-    Changing,
-    /// The user's own code runs while Python starts.
-    OwnCode,
+    /// It may, a moment later: this changed while it started.
+    Changing(Arc<Site>, PathBuf),
+    /// This code of the user's own runs while Python starts.
+    OwnCode(Arc<Site>, String),
     Failed(std::io::Error),
 }
 
@@ -306,10 +406,11 @@ fn bootstrap() -> std::io::Result<PathBuf> {
 }
 
 impl Waiter {
-    /// Starts one, in the temporary folder so that it keeps none of the user's, and returns it once it waits. One that starts
-    /// another program in its place, as in a virtual environment, gives another ID and is refused. @param program: the python.exe.
-    fn start(program: &Path) -> Result<Self, Refusal> {
+    /// Starts one, in the temporary folder so that it keeps none of the user's, and returns it once it waits; one that gives another
+    /// ID, as in a virtual environment, is refused. @param program: the python.exe. @param seen: what was read last, and since when.
+    fn start(program: &Path, seen: Option<(Arc<Site>, Instant)>) -> Result<Self, Refusal> {
         crate::job::share_hidden_console();
+        let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
         let begun = SystemTime::now();
         let mut path = bootstrap()?.into_os_string();
         if let Some(own) = std::env::var_os("PYTHONPATH").filter(|own| !own.is_empty()) {
@@ -320,28 +421,39 @@ impl Waiter {
         command.args(["-m", "lajush_ready"]).env("PYTHONPATH", path).current_dir(std::env::temp_dir());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let mut line = Vec::new();
-        let read = stdout.map(|out| BufReader::new(out).read_until(b'\n', &mut line));
-        let text = String::from_utf8_lossy(&line);
-        let mut fields = text.trim_end_matches('\n').split('\0');
-        let itself = fields.next() == Some(child.id().to_string().as_str());
-        let (Some(Ok(_)), Some(stdin), true, true) = (read, stdin, itself, line.ends_with(b"\n")) else {
-            end(child);
-            return Err(if text == "site-code\n" { Refusal::OwnCode } else { std::io::Error::other("python.exe does not wait").into() });
-        };
-        let count = fields.next().and_then(|count| count.parse().ok()).unwrap_or(0);
-        let mut packages: Vec<_> = fields.map(PathBuf::from).collect();
-        let path = packages.split_off(count.min(packages.len()));
-        packages.retain(|folder| !folder.as_os_str().is_empty());
-        let site = Site::read(packages, path);
-        let printed = child.stderr.take().is_none_or(|err| holds_text(&err));
-        match site {
-            Some(site) if !printed && !site.changed_since(begun) => Ok(Self { child, stdin, site }),
-            site => {
-                end(child);
-                Err(if site.is_some() && !printed { Refusal::Changing } else { Refusal::OwnCode })
+        let own_id = child.id().to_string();
+        let (mut text, mut printed) = (String::new(), false);
+        for line in stdout.into_iter().flat_map(|out| BufReader::new(out).split(b'\n')).map_while(Result::ok) {
+            text = String::from_utf8_lossy(&line).into_owned();
+            if text.starts_with(SITE_CODE) || text.split('\0').next() == Some(own_id.as_str()) {
+                break;
             }
+            printed = true;
         }
+        let mut fields = text.split('\0');
+        let first = fields.next().unwrap_or_default();
+        let own_code = first.strip_prefix("site-code ");
+        let (Some(stdin), true) = (stdin, own_code.is_some() || first == own_id) else {
+            end(child);
+            return Err(std::io::Error::other("python.exe does not wait").into());
+        };
+        let mut counts = [0; 2].map(|_: usize| fields.next().and_then(|count| count.parse().ok()).unwrap_or(0)).into_iter();
+        let mut paths = fields.map(PathBuf::from);
+        let mut next = || paths.by_ref().take(counts.next().unwrap_or(usize::MAX)).filter(|path| !path.as_os_str().is_empty()).collect();
+        let site = Arc::new(Site::read(next(), next(), next()));
+        printed |= child.stderr.take().is_none_or(|err| holds_text(&err));
+        let gone = own_code.map(PathBuf::from).filter(|file| file.parent().is_some_and(Path::is_dir) && !file.exists());
+        let refusal = if let Some(changed) = gone.or_else(|| site.changed_during(begun, seen.as_deref())) {
+            Refusal::Changing(site, changed)
+        } else if let Some(code) = own_code.map(str::to_owned).or_else(|| site.unknown.as_ref().map(|file| file.display().to_string())) {
+            Refusal::OwnCode(site, code)
+        } else if printed {
+            Refusal::OwnCode(site, "it prints".to_owned())
+        } else {
+            return Ok(Self { child, stdin, site });
+        };
+        end(child);
+        Err(refusal)
     }
 
     /// Whether a command would find Python in it as a new start gives it.
@@ -399,42 +511,86 @@ impl Ready {
         if count == 0 {
             idle.waiting.drain(..).for_each(|waiter| end(waiter.child));
         }
-        while idle.failed < FAILURES && idle.waiting.len() + idle.starting < count {
+        idle.again = CHANGING;
+        while idle.off.is_none() && idle.failed < FAILURES && idle.waiting.len() + idle.starting < count {
             idle.starting += 1;
-            std::thread::spawn(|| {
-                let mut started = Waiter::start(&self.program);
-                for _ in 0..CHANGING {
-                    if matches!(started, Err(Refusal::Changing)) {
-                        std::thread::sleep(Duration::from_millis(100));
-                        started = Waiter::start(&self.program);
-                    }
+            std::thread::spawn(|| self.start_one());
+        }
+    }
+
+    /// Starts one, again a little later if packages were changing, and says what became of it.
+    fn start_one(&self) {
+        let mut pause = CLOCK * 2;
+        loop {
+            let seen = self.lock().seen.clone();
+            let started = Waiter::start(&self.program, seen);
+            let mut idle = self.lock();
+            let (Ok(Waiter { site, .. }) | Err(Refusal::Changing(site, _) | Refusal::OwnCode(site, _))) = &started else {
+                idle.failed += 1;
+                if idle.failed >= FAILURES {
+                    idle.why = idle.why.or(Some("failed"));
                 }
-                let mut idle = self.lock();
                 idle.starting -= 1;
-                match started {
-                    Ok(waiter) => {
-                        idle.failed = 0;
-                        idle.waiting.push(waiter);
+                drop(idle);
+                if let Err(Refusal::Failed(e)) = started {
+                    note(&format!("not started: {e}"));
+                }
+                return;
+            };
+            if !idle.seen.as_ref().is_some_and(|(before, _)| before.marks == site.marks) {
+                idle.seen = Some((Arc::clone(site), Instant::now()));
+            }
+            let line = match started {
+                Ok(waiter) => {
+                    (idle.failed, idle.why, idle.off, idle.said, idle.told) = (0, None, None, None, false);
+                    idle.waiting.push(waiter);
+                    Some("waiting".to_owned())
+                }
+                Err(Refusal::Changing(_, path)) => {
+                    let line = format!("not started: changing: {}", path.display());
+                    if idle.again > 0 {
+                        idle.again -= 1;
                         drop(idle);
-                        note("waiting");
+                        note(&line);
+                        std::thread::sleep(pause);
+                        pause *= 2;
+                        continue;
                     }
-                    Err(Refusal::Changing) => {}
-                    Err(Refusal::OwnCode) => {
-                        idle.failed = FAILURES;
-                        idle.why = Some("site-code");
-                        drop(idle);
-                        note("not started: site-code");
-                    }
-                    Err(Refusal::Failed(e)) => {
-                        idle.failed += 1;
-                        if idle.failed >= FAILURES {
-                            idle.why = idle.why.or(Some("failed"));
-                        }
-                        drop(idle);
-                        note(&format!("not started: {e}"));
+                    idle.why = Some("changing");
+                    Some(line)
+                }
+                Err(Refusal::OwnCode(site, code)) => {
+                    idle.off = Some(site);
+                    let line = Some(format!("not started: {SITE_CODE}: {code}"));
+                    if idle.said == line {
+                        None
+                    } else {
+                        idle.told = false;
+                        idle.said.clone_from(&line);
+                        line
                     }
                 }
-            });
+                Err(Refusal::Failed(_)) => None,
+            };
+            idle.starting -= 1;
+            drop(idle);
+            line.iter().for_each(|line| note(line));
+            return;
+        }
+    }
+
+    /// Why none waits; if code of the user's own is the cause, looks whether it still is, so that others are started if not.
+    /// @param idle: what is known.
+    fn why(&self, idle: MutexGuard<'_, Idle>) -> &'static str {
+        let (off, why) = (idle.off.clone(), idle.why.unwrap_or(NONE_READY));
+        drop(idle);
+        match off {
+            Some(off) if off.is_still_off() => SITE_CODE,
+            Some(_) => {
+                self.lock().off = None;
+                NONE_READY
+            }
+            None => why,
         }
     }
 
@@ -444,7 +600,7 @@ impl Ready {
         loop {
             let mut idle = self.lock();
             if idle.waiting.is_empty() {
-                return Err(idle.why.unwrap_or(NONE_READY));
+                return Err(self.why(idle));
             }
             let mut waiter = idle.waiting.remove(0);
             drop(idle);
@@ -545,18 +701,16 @@ fn differing(own: &[(String, String)], env: &[(String, String)]) -> Vec<String> 
     sorted(own).symmetric_difference(&sorted(env)).map(|(name, _)| name.clone()).collect()
 }
 
-/// Whether a waiting process can still be given these variables: those read at the start are the same, and none is newly
-/// empty, which the C runtime cannot set. @param own: those it started with. @param env: the command's.
-fn fits(own: &[(String, String)], env: &[(String, String)]) -> bool {
+/// Whether a waiting process can be given these variables: none is newly empty, which the C runtime cannot set, and none is there
+/// twice. @param own: those it started with. @param env: the command's.
+fn can_be_set(own: &[(String, String)], env: &[(String, String)]) -> bool {
     // @param name: a variable. @param value: what it holds.
     let is_settable = |(name, value): &(String, String)| {
         !name.is_empty() && !name.contains('=') && (!value.is_empty() || own.iter().any(|(n, v)| n == name && v.is_empty()))
     };
     let mut names: Vec<_> = env.iter().map(|(name, _)| name.to_uppercase()).collect();
     names.sort();
-    !differing(own, env).iter().any(|name| is_read_at_start(name))
-        && env.iter().all(is_settable)
-        && names.windows(2).all(|pair| pair[0] != pair[1])
+    env.iter().all(is_settable) && names.windows(2).all(|pair| pair[0] != pair[1])
 }
 
 /// The handle a program would get for a stream; none if it would not be the stream's own. @param file: the stream.
@@ -614,8 +768,8 @@ fn encode(request: &LaunchRequest, kind: Kind, handles: [usize; 3]) -> Option<Ve
 }
 
 /// Hands a command to a waiting process: it and its ID, or why it failed once handed over; none if Python must be started.
-/// @param request: the command. @param contain: takes the process, by its ID, to where the shell's programs are ended together.
-pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(u32)) -> Option<std::io::Result<(ChildProcess, u32)>> {
+/// @param request: the command. @param contain: takes the process to where the shell's programs are ended together.
+pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(&Child)) -> Option<std::io::Result<(ChildProcess, u32)>> {
     let ready = pool()?;
     if request.program.to_str()?.replace('/', "\\") != ready.program.to_str()?.replace('/', "\\") {
         return None;
@@ -623,7 +777,9 @@ pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(u32)) -> Option<
     match hand_over(ready, request, contain) {
         Ok(handed_over) => Some(handed_over),
         Err(why) => {
-            note(&if why == NONE_READY { why.to_owned() } else { format!("usual {why}") });
+            if why != SITE_CODE || !std::mem::replace(&mut ready.lock().told, true) {
+                note(&if why == NONE_READY { why.to_owned() } else { format!("usual {why}") });
+            }
             None
         }
     }
@@ -634,7 +790,7 @@ pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(u32)) -> Option<
 fn hand_over(
     ready: &'static Ready,
     request: &LaunchRequest,
-    contain: impl FnOnce(u32),
+    contain: impl FnOnce(&Child),
 ) -> Result<std::io::Result<(ChildProcess, u32)>, &'static str> {
     let kind = kind(&request.args).ok_or(if request.args.first().is_some_and(|a| a == "-m") { "module" } else { "options" })?;
     if ready.unfit {
@@ -652,7 +808,7 @@ fn hand_over(
     if differing.iter().any(|name| is_read_at_start(name)) {
         return Err("variable");
     }
-    if !fits(&own, &request.env) {
+    if !can_be_set(&own, &request.env) {
         return Err("odd-variable");
     }
     if kind == Kind::File {
@@ -677,7 +833,7 @@ fn hand_over(
     };
     let Waiter { mut child, mut stdin, .. } = waiter;
     let pid = child.id();
-    contain(pid);
+    contain(&child);
     note("handed over");
     let sent = stdin.write_all(&body);
     drop(stdin);
@@ -704,7 +860,12 @@ fn hand_over(
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, LEAST_FREE, allowed, can_wait, fits, is_plain, kind, read_pth};
+    use super::{Kind, LEAST_FREE, allowed, can_be_set, can_wait, differing, is_plain, is_read_at_start, kind, read_pth};
+
+    /// What a command's variables have to pass. @param own: those of a waiting process. @param env: the command's.
+    fn fits(own: &[(String, String)], env: &[(String, String)]) -> bool {
+        !differing(own, env).iter().any(|name| is_read_at_start(name)) && can_be_set(own, env)
+    }
 
     /// @param line: arguments with one space between them.
     fn args(line: &str) -> Vec<String> {

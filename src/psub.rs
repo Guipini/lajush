@@ -123,6 +123,20 @@ impl Containment {
         }
     }
 
+    /// Does what `register` does for a waiting process that is given a command. Its own handle is used, as opening it anew took 1 to 3 ms.
+    /// @param child: the process.
+    #[cfg(windows)]
+    fn register_waiting(&self, child: &std::process::Child) {
+        if let Some(job) = &self.job {
+            let _ = job.assign(child);
+        }
+        let start = crate::orphans::start_of(child.id());
+        self.pids.lock().unwrap_or_else(PoisonError::into_inner).push((child.id(), start));
+        if self.stopped() {
+            self.terminate();
+        }
+    }
+
     /// Whether any program the shell started is still running: work
     /// left behind, as a worker's job holding a new process was.
     pub(crate) fn has_live(&self) -> bool {
@@ -267,7 +281,7 @@ impl Launcher {
         let leads = matches!(request.process_group, ProcessGroup::New { .. });
         let joins = if let ProcessGroup::Join(group) = request.process_group { u32::try_from(group).ok() } else { None };
         #[cfg(windows)]
-        let ready = self.containment.as_ref().and_then(|c| crate::python_ready::run(&request, |pid| c.register(pid)));
+        let ready = self.containment.as_ref().and_then(|c| crate::python_ready::run(&request, |child| c.register_waiting(child)));
         #[cfg(not(windows))]
         let ready: Option<std::io::Result<(ChildProcess, u32)>> = None;
         let (child, pid) = if let Some(handed_over) = ready {

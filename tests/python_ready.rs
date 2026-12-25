@@ -1054,18 +1054,18 @@ fn few_are_started_while_packages_keep_changing_and_the_log_says_why() {
     let Some(python) = python() else { return };
     let scratch = Scratch::new("changing");
     let folder = scratch.folder("place", &[]);
+    let starts = scratch.folder("starts", &[]);
     let base = scratch.folder("base", &[]);
     let packages = user_site(&python, &base);
-    let starts = folder.join("starts");
-    let changes = "import os, time\nwith open(os.environ['STARTS'], 'a') as f: f.write('x')\nwith open(__file__[:-20] + 'a.pth', 'w') as f: f.write('# %d\\n' % time.time_ns())\n";
+    let changes = "import os, time\nopen(os.path.join(os.environ['STARTS'], str(os.getpid())), 'w').close()\nwith open(__file__[:-20] + 'a.pth', 'w') as f: f.write('# %d\\n' % time.time_ns())\n";
     std::fs::write(packages.join("a.pth"), "# a remark\n").unwrap();
     std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
     std::fs::write(packages.join("pywin32_bootstrap.py"), changes).unwrap();
     let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1"), ("STARTS", starts.to_str().unwrap())];
     let mut server = Server::start(&python, 2, scratch.0.join("log"), &vars);
-    let started = || std::fs::metadata(&starts).map_or(0, |about| about.len());
+    let started = || std::fs::read_dir(&starts).unwrap().count();
     // @param more: how many starts there may be now.
-    let settle = |more: u64| {
+    let settle = |more: usize| {
         let (mut before, mut since) = (0, Instant::now());
         while since.elapsed() < Duration::from_secs(4) {
             if started() != before {
@@ -1076,14 +1076,14 @@ fn few_are_started_while_packages_keep_changing_and_the_log_says_why() {
         }
         before
     };
-    let first = settle(6);
+    let first = settle(5);
     assert!(first > 0, "none was started");
-    assert_eq!(lines_with(&server, "not started: changing: ") as u64, first);
+    assert_eq!(lines_with(&server, "not started: changing: "), first);
     let log = std::fs::read_to_string(&server.log).unwrap();
     assert!(log.contains("a.pth") && !log.contains("waiting"), "{log}");
     let seen = server.run("python -c 'print(1)'", &folder, 60_000);
     assert!(seen.starts_with('1') && server.counted("usual changing") == 1, "{seen}");
-    settle(first + 7);
+    settle(first + 6);
 }
 
 /// The first start changes a `.pth` file that it has already read; later, the file is hidden, and Python reads no hidden one.
@@ -1173,12 +1173,12 @@ fn site_code_turns_waiting_off_and_on_again_and_is_named_once() {
     let base = scratch.folder("base", &[]);
     let path = scratch.folder("path", &[]);
     let packages = user_site(&python, &base);
-    let vars =
-        [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONPATH", path.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1")];
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONPATH", path.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1")];
     let mut server = Server::start(&python, 2, scratch.0.join("log"), &vars);
     let show = "python -c 'import sys; print(getattr(sys, \"mark\", None))' 2>&1";
     wait_for_lines(&server, "waiting", 2);
-    for (round, own) in [packages.join("own.pth"), path.join("sitecustomize.py"), packages.join("usercustomize.py")].into_iter().enumerate() {
+    for (round, own) in [packages.join("own.pth"), path.join("sitecustomize.py"), packages.join("usercustomize.py")].into_iter().enumerate()
+    {
         std::fs::write(&own, "import sys; sys.mark = 'own code'\n").unwrap();
         assert!(server.run(show, &folder, 60_000).starts_with("own code"), "{own:?}");
         wait_for_lines(&server, "not started: site-code: ", round + 1);
@@ -1187,7 +1187,7 @@ fn site_code_turns_waiting_off_and_on_again_and_is_named_once() {
             assert!(server.run(show, &folder, 60_000).starts_with("own code"), "{own:?}");
         }
         let log = std::fs::read_to_string(&server.log).unwrap();
-        assert_eq!((lines_with(&server, "not started: "), server.counted("usual site-code")), (round + 1, round + 1), "{log}");
+        assert_eq!((lines_with(&server, "not started: site-code: "), server.counted("usual site-code")), (round + 1, round + 1), "{log}");
         assert!(log.contains(own.file_name().unwrap().to_str().unwrap()), "{log}");
         let (waiting, handed_over) = (server.counted("waiting"), server.counted("handed over"));
         std::fs::remove_file(&own).unwrap();
@@ -1197,4 +1197,7 @@ fn site_code_turns_waiting_off_and_on_again_and_is_named_once() {
         assert_eq!(server.counted("handed over"), handed_over + 1, "{own:?}");
         wait_for_lines(&server, "waiting", waiting + 3);
     }
+    std::fs::create_dir(path.join("sitecustomize")).unwrap();
+    assert!(server.run(show, &folder, 60_000).starts_with("None"));
+    wait_for_lines(&server, "not started: site-code: sitecustomize", 1);
 }
