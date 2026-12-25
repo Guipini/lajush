@@ -46,6 +46,9 @@ const CLOCK: Duration = Duration::from_millis(100);
 const LARGEST_SCRIPT: u64 = 8 << 20;
 const LONGEST: usize = 30_000;
 
+/// A process that starts and writes a longer line is given up.
+const LONGEST_LINE: usize = 1 << 20;
+
 /// Variables besides `PYTHON*` that Python, the C runtime or a `.pth` file reads while Python starts.
 const AT_START: [&str; 9] = [
     "TZ",
@@ -501,7 +504,7 @@ fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
             let own = first.find(SITE_CODE).or_else(|| first.strip_suffix(own_id.as_str()).map(str::len)).ok_or_else(not_waiting)?;
             return Ok((line[own..].to_owned(), printed || own > 0 || !written(&mut err)?.is_empty()));
         }
-        if is_over && new.is_empty() {
+        if is_over && new.is_empty() || held.len() > LONGEST_LINE {
             return Err(not_waiting().into());
         }
         if begun.elapsed() > limit {
@@ -741,7 +744,8 @@ impl Ready {
         }
     }
 
-    /// One that waits, the longest first, or why there is none. It is not given back, as others may have been started by then. @param differing: the variables, in capitals, that the command
+    /// One that waits, the longest first, or why there is none. What the command needs is compared first: one given back could be one
+    /// too many, as others may have been started by then. @param differing: the variables, in capitals, that the command
     /// does not share with it.
     fn take(&self, differing: &[String]) -> Result<Waiter, &'static str> {
         loop {
