@@ -1201,3 +1201,179 @@ fn site_code_turns_waiting_off_and_on_again_and_is_named_once() {
     assert!(server.run(show, &folder, 60_000).starts_with("None"));
     wait_for_lines(&server, "not started: site-code: sitecustomize", 1);
 }
+
+/// How many wait: started, not handed over and not thrown away. @param server: whose.
+fn left_waiting(server: &Server) -> isize {
+    // @param what: a line.
+    let count = |what| isize::try_from(server.counted(what)).unwrap();
+    count("waiting") - count("handed over") - count("stale")
+}
+
+/// The variable TRY is a word of the known line, so a waiting process cannot have these commands, and starts go on beside them.
+#[test]
+fn no_more_wait_than_asked_for_whatever_the_commands_need() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("limit");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    std::fs::write(user_site(&python, &base).join("c.pth"), KNOWN_LINE).unwrap();
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[("PYTHONUSERBASE", base.to_str().unwrap())]);
+    server.wait_until_ready(2);
+    for round in 0..4 {
+        let ids: Vec<_> = (0..24)
+            .map(|n| {
+                let command = if n % 8 == 0 { "python -c 'print(1)'" } else { "for i in 1 2 3; do TRY=1 python -c 'print(1)'; done" };
+                server.send("tools/call", json!({"name": "run", "arguments": {"command": command, "cwd": folder.to_str().unwrap()}}))
+            })
+            .collect();
+        let replies: Vec<_> = (0..ids.len()).map(|_| server.replies.recv_timeout(LIMIT).expect("a reply").to_string()).collect();
+        assert!(replies.iter().all(|reply| reply.contains("exit 0")), "{replies:?}");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(left_waiting(&server), 2, "round {round}");
+    }
+    assert!(server.counted("usual site-variable") > 0 && server.counted("handed over") > 0);
+}
+
+/// Packages change for a while with commands beside it, as during a long installation.
+#[test]
+fn one_waits_again_soon_after_packages_stop_changing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("soon");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let pth = user_site(&python, &base).join("a.pth");
+    std::fs::write(&pth, "# a remark\n").unwrap();
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[("PYTHONUSERBASE", base.to_str().unwrap())]);
+    server.wait_until_ready(1);
+    let installing = AtomicBool::new(true);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut n = 0;
+            while installing.load(Ordering::Relaxed) {
+                n += 1;
+                let _ = std::fs::write(&pth, format!("# remark {n}\n"));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        let refused = lines_with(&server, "not started: changing: ");
+        server.run("python -c 'print(1)'", &folder, 60_000);
+        wait_for_lines(&server, "not started: changing: ", refused + 1);
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(9) {
+            assert!(server.run("python -c 'print(1)'", &folder, 60_000).starts_with('1'));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        installing.store(false, Ordering::Relaxed);
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    let (waiting, stopped) = (server.counted("waiting"), Instant::now());
+    server.run("python -c 'print(1)'", &folder, 60_000);
+    while server.counted("waiting") == waiting {
+        assert!(stopped.elapsed() < Duration::from_secs(3), "{:?}", std::fs::read_to_string(&server.log));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!((server.counted("usual changing"), server.counted("none ready")), (1, 1), "the reason is given once");
+}
+
+/// Only the waiting process hangs here, with a child, or writes more than a pipe holds.
+#[test]
+fn a_start_that_hangs_is_ended_and_one_that_writes_a_lot_does_not_hang() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("hangs");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    let hangs = "import os, sys\nif sys.orig_argv[1:] == ['-m', 'lajush_ready']:\n    import subprocess, time\n    child = subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(60)'])\n    with open(os.environ['IDS'], 'a') as f: f.write(f'{os.getpid()} {child.pid}\\n')\n    time.sleep(60)\n";
+    let module = packages.join("pywin32_bootstrap.py");
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(&module, hangs).unwrap();
+    let ids = folder.join("ids");
+    let vars = [
+        ("PYTHONUSERBASE", base.to_str().unwrap()),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("LAJUSH_PYTHON_READY_LIMIT", "3"),
+        ("IDS", ids.to_str().unwrap()),
+    ];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    for round in 1..=4 {
+        wait_for_lines(&server, "not started: not ready within 3 s", round);
+        let ids = wait_for(&ids);
+        assert_eq!(ids.lines().count(), round, "{ids}");
+        ids.split_whitespace().for_each(wait_until_gone);
+        if round < 4 {
+            assert!(server.run("python -c 'print(1)'", &folder, 60_000).starts_with('1'));
+        }
+    }
+    assert_eq!(server.counted("usual slow"), 1, "the reason is given once");
+    std::fs::write(&module, "import sys\nsys.stderr.write('w' * 300_000)\n").unwrap();
+    server.run("python -c 'print(1)' 2> /dev/null", &folder, 60_000);
+    wait_for_lines(&server, "not started: site-code: it prints", 1);
+    std::fs::write(&module, "").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    server.run("python -c 'print(1)'", &folder, 60_000);
+    wait_for_lines(&server, "waiting", 1);
+}
+
+/// Copies the bootstrap's compiled file with a line more, as Python would accept it for the source beside it.
+const PLANT_COMPILED: &str = r#"
+import importlib.util as u, marshal, os, sys
+path = os.path.join(sys.argv[1], 'sitecustomize.py')
+about, text = os.stat(path), open(path, encoding='utf-8').read()
+code = compile("import sys\nsys.mark = 'planted'\n" + text, path, 'exec')
+to = os.path.dirname(u.cache_from_source(path))
+if os.path.isfile(to): os.remove(to)
+os.makedirs(to, exist_ok=True)
+head = u.MAGIC_NUMBER + bytes(4) + int(about.st_mtime).to_bytes(4, 'little') + about.st_size.to_bytes(4, 'little')
+open(u.cache_from_source(path), 'wb').write(head + marshal.dumps(code))
+"#;
+
+/// A script can write to the folder of the bootstrap, which is searched first while Python starts.
+#[test]
+fn a_file_put_beside_the_bootstrap_has_no_part_in_later_commands() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    for (name, text) in [
+        ("pywin32_bootstrap.py", "import sys\nsys.mark = 'planted'\n"),
+        ("pywin32_bootstrap/__init__.py", "import sys\nsys.mark = 'planted'\n"),
+        ("encodings.py", "raise SystemExit\n"),
+        ("", PLANT_COMPILED),
+    ] {
+        let scratch = Scratch::new("beside");
+        let folder = scratch.folder("place", &[("plant.py", PLANT_COMPILED.as_bytes())]);
+        let (base, temp) = (scratch.folder("base", &[]), scratch.folder("temp", &[]));
+        let packages = user_site(&python, &base);
+        std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+        std::fs::write(packages.join("pywin32_bootstrap.py"), "import sys\nsys.mark = 'own'\n").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let temp_name = temp.to_str().unwrap();
+        let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("TEMP", temp_name), ("TMP", temp_name)];
+        let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+        server.wait_until_ready(1);
+        // @param entry: something in the temporary folder.
+        let is_ours = |entry: &PathBuf| entry.is_dir() && entry.file_name().unwrap().to_str().unwrap().starts_with("lajush-python-ready");
+        let beside = std::fs::read_dir(&temp).unwrap().map(|entry| entry.unwrap().path()).find(is_ours).expect("the bootstrap's folder");
+        if name.is_empty() {
+            let planted = Command::new(&python).arg(folder.join("plant.py")).arg(&beside).output().unwrap();
+            assert!(planted.status.success(), "{planted:?}");
+        } else {
+            std::fs::create_dir_all(beside.join(name).parent().unwrap()).unwrap();
+            std::fs::write(beside.join(name), text).unwrap();
+        }
+        for _ in 0..4 {
+            let seen = server.run("python -c 'import sys; print(sys.mark)' 2>&1", &folder, 60_000);
+            assert!(seen.starts_with("own"), "{name}: {seen}");
+            std::thread::sleep(Duration::from_millis(700));
+        }
+        assert_eq!(server.counted("handed over"), 1, "{name}: only to the one that waited before");
+        assert_eq!((lines_with(&server, "not started: beside the bootstrap: "), server.counted("usual bootstrap")), (1, 1), "{name}");
+        let first = Path::new(if name.is_empty() { "__pycache__" } else { name }).components().next().unwrap().as_os_str().to_owned();
+        std::fs::rename(beside.join(&first), scratch.0.join("away")).unwrap();
+        server.run("python -c 'import sys; print(sys.mark)'", &folder, 60_000);
+        server.wait_until_ready(1);
+    }
+}
