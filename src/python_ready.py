@@ -78,11 +78,15 @@ def take_streams(handles, give):
 
 
 def take_environment(new, put):
-    """Makes the variables those of the command, with their names as written. @param new: name to value. @param put: sets one in msvcrt.dll."""
+    """Makes the variables those of the command, with their names as written. Those for Python were the same for both when this process started, but the python.exe of the Microsoft Store sets one of them by itself, so they stay as they are. @param new: name to value. @param put: sets one in msvcrt.dll."""
     import nt
     import os
 
     old = nt.environ
+    given = {name.upper(): name for name in new}
+    for name, value in old.items():
+        if name.upper().startswith("PYTHON") and name.upper() != "PYTHONPATH":
+            new[given.get(name.upper(), name)] = value
     for name in [name for name in old if name not in new]:
         nt.unsetenv(name)
         put(name + "=")

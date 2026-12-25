@@ -15,9 +15,10 @@ use brush_core::rawbytes;
 use brush_core::results::ExecutionResult;
 use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_HIDDEN, FILE_TYPE_CHAR, FindClose, FindFirstFileW, GetFileType, WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_HIDDEN, FILE_FLAG_OPEN_REPARSE_POINT, FILE_TYPE_CHAR, FindClose, FindFirstFileW, GetFileType, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Console::GetConsoleMode;
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
@@ -185,6 +186,8 @@ struct Waiter {
     child: Child,
     stdin: ChildStdin,
     site: Arc<Site>,
+    /// What the program's path held when the process was started, if it is a shortcut.
+    shortcut: Option<Vec<u8>>,
     /// Holds the process and what it starts from its start on, and ends them when it is dropped or lajush ends.
     job: Job,
 }
@@ -273,6 +276,22 @@ fn pth(path: &Path) -> Option<Vec<u8>> {
 /// The size of a file and when it last changed. @param file: the file.
 fn stamp(file: &Path) -> Stamp {
     std::fs::metadata(file).and_then(|about| Ok((about.len(), about.modified()?))).ok()
+}
+
+/// What a link holds, as the shortcuts of the Microsoft Store are, which cannot be read as files: the program it names, with its
+/// version. None for any other file. @param path: the link.
+fn shortcut(path: &Path) -> Option<Vec<u8>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const GET_REPARSE_POINT: u32 = 0x0009_00A8;
+    const LARGEST: u32 = 16 << 10;
+    let link = std::fs::OpenOptions::new().access_mode(0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
+    let (mut held, mut length, none) = (vec![0u8; LARGEST as usize], 0, std::ptr::null_mut());
+    // SAFETY: the handle is open, what is filled is as large as the call is told, and nothing is read.
+    let ok = unsafe {
+        DeviceIoControl(link.as_raw_handle(), GET_REPARSE_POINT, none, 0, held.as_mut_ptr().cast(), LARGEST, &raw mut length, none.cast())
+    };
+    held.truncate(length as usize);
+    (ok != 0).then_some(held)
 }
 
 /// Which of [`AT_START_IMPORTED`] a folder holds, a bit for each. @param folder: the folder.
@@ -535,6 +554,7 @@ impl Waiter {
         crate::job::share_hidden_console();
         let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
         let begun = SystemTime::now();
+        let shortcut = shortcut(program);
         let folder = bootstrap()?;
         if let Some(other) = beside(&folder)? {
             return Err(Refusal::Beside(other));
@@ -577,7 +597,7 @@ impl Waiter {
             Refusal::OwnCode(site, "it prints".to_owned())
         } else {
             match job {
-                Ok(job) => return Ok(Self { child, stdin, site, job }),
+                Ok(job) => return Ok(Self { child, stdin, site, shortcut, job }),
                 Err(e) => Refusal::Failed(e),
             }
         };
@@ -585,9 +605,9 @@ impl Waiter {
         Err(refusal)
     }
 
-    /// Whether a command would find Python in it as a new start gives it.
-    fn is_current(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None)) && self.site.is_current()
+    /// Whether a command would find Python in it as a new start gives it. @param program: the python.exe.
+    fn is_current(&mut self, program: &Path) -> bool {
+        matches!(self.child.try_wait(), Ok(None)) && shortcut(program) == self.shortcut && self.site.is_current()
     }
 }
 
@@ -782,7 +802,7 @@ impl Ready {
             }
             let mut waiter = idle.waiting.remove(0);
             drop(idle);
-            if waiter.is_current() {
+            if waiter.is_current(&self.program) {
                 return Ok(waiter);
             }
             end(waiter.child);
