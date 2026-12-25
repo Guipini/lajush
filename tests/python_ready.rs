@@ -1460,6 +1460,124 @@ fn commands_handed_over_and_started_as_usual_end_together() {
     }
 }
 
+/// Starts the script of [`SLEEPS`] in two folders at once, both handed over, whose children hold the output; a stop ends all four.
+#[test]
+fn a_stop_ends_two_commands_handed_over_with_their_children() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("two");
+    let folders = ["one", "two"].map(|name| scratch.folder(name, &[("x.py", SLEEPS.as_bytes())]));
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    server.wait_until_ready(2);
+    let arguments = json!({"command": "(cd one; python x.py) & cd two; python x.py", "cwd": scratch.0.to_str().unwrap()});
+    let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+    let ids = folders.map(|folder| wait_for(&folder.join("ids"))).concat();
+    let ids: Vec<_> = ids.split_whitespace().collect();
+    assert!(ids.len() == 4 && running(&ids) == ids, "{ids:?}");
+    assert_eq!(server.counted("handed over"), 2);
+    writeln!(server.stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}})).unwrap();
+    wait_until_all_gone(&ids);
+}
+
+/// Each command after the first is handed over while that one still runs in the same shell.
+#[test]
+fn a_long_command_handed_over_lives_beside_short_ones() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("long");
+    let long =
+        "import os, time\nopen('begun', 'w').write('yes\\n')\nwhile not os.path.exists('end'): time.sleep(0.02)\nprint('to its end')\n";
+    let folder = scratch.folder("place", &[("x.py", long.as_bytes())]);
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+    server.wait_until_ready(1);
+    let short = "for i in 1 2 3; do until [ -e go$i ]; do sleep 0.02; done; python -c 'print(1)' > new; mv new done$i; done";
+    let arguments =
+        json!({"command": format!("python x.py & {short}; echo > end; wait $!; echo \"code $?\""), "cwd": folder.to_str().unwrap()});
+    let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+    wait_for(&folder.join("begun"));
+    for i in 1..=3 {
+        server.wait_until_ready(1);
+        std::fs::write(folder.join(format!("go{i}")), "").unwrap();
+        wait_for(&folder.join(format!("done{i}")));
+    }
+    let reply = server.reply(id)["result"]["content"][0]["text"].as_str().unwrap().replace('\r', "");
+    assert!(reply.starts_with("to its end\ncode 0\n"), "{reply}");
+    assert_eq!(server.counted("handed over"), 4);
+}
+
+/// A script that starts a program which goes on without it, as a server does, and notes its ID.
+const LEAVES: &str = "import os, subprocess, sys
+nothing = subprocess.DEVNULL
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'], stdin=nothing, stdout=nothing, stderr=nothing)
+with open('new', 'w') as f: f.write(f'{child.pid}\\n')
+os.replace('new', 'ids')
+";
+
+/// Has a script start a program that goes on, three times: each reply says that work is running, and only the last one's still is.
+/// @param server: runs it. @param scratch: where. @param command: starts the script x.py. @param count: how many wait.
+fn check_that_the_next_replaces_it(server: &mut Server, scratch: &Scratch, command: &str, count: usize) {
+    let mut before: Option<String> = None;
+    for _ in 0..3 {
+        let folder = scratch.folder("place", &[("x.py", LEAVES.as_bytes())]);
+        server.wait_until_ready(count);
+        let reply = server.run(command, &folder, 60_000);
+        assert!(reply.contains("[exit 0") && reply.contains("background work still running"), "{command}: {reply}");
+        let id = wait_for(&folder.join("ids")).trim().to_owned();
+        assert_eq!(running(&[&id]), [&id], "{command}: it goes on");
+        if let Some(before) = before.replace(id) {
+            wait_until_all_gone(&[&before]);
+        }
+    }
+    server.wait_until_ready(count);
+    assert!(!server.run("echo 1", &scratch.0, 60_000).contains("background"), "{command}: a call that leaves nothing says nothing");
+    let id = before.unwrap();
+    assert_eq!(running(&[&id]), [&id], "{command}: it goes on beside other calls");
+}
+
+#[test]
+fn a_server_started_by_a_command_handed_over_is_running_work_and_the_next_replaces_it() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("leaves");
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+    check_that_the_next_replaces_it(&mut server, &scratch, "python x.py", 1);
+    assert_eq!(server.counted("handed over"), 3);
+}
+
+/// Each command handed over brings a job, which is a handle of the server's until it is let go.
+#[test]
+fn a_hundred_commands_handed_over_leave_no_handles() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        /// @param process: a process. @param count: how many handles it has.
+        fn GetProcessHandleCount(process: std::os::windows::io::RawHandle, count: *mut u32) -> i32;
+    }
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("handles");
+    let folder = scratch.folder("place", &[]);
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &[]);
+    // @param server: whose handles, once as many wait as before.
+    let handles = |server: &Server| {
+        server.wait_until_ready(2);
+        let mut count = 0;
+        // SAFETY: the handle is the child's own, and the count is writable.
+        assert_ne!(unsafe { GetProcessHandleCount(server.child.as_raw_handle(), &raw mut count) }, 0);
+        count
+    };
+    let mut before = 0;
+    for n in 0..120 {
+        if n == 20 {
+            before = handles(&server);
+        }
+        server.wait_until_ready(1);
+        assert!(server.run("python -c 'print(1)'", &folder, 60_000).starts_with('1'));
+    }
+    let after = handles(&server);
+    assert_eq!(server.counted("handed over"), 120);
+    assert!(after < before + 50, "{before} handles after 20 commands, {after} after 100 more");
+}
+
 /// What a shortcut of the Microsoft Store holds; none for any other file. @param path: the file.
 fn shortcut(path: &Path) -> Option<Vec<u8>> {
     let file = open_shortcut(path, 0);
