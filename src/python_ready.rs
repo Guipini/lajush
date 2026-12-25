@@ -51,7 +51,8 @@ const LONGEST: usize = 30_000;
 /// The start of a longer line that a process writes while it starts is forgotten; its own line may not be longer.
 const LONGEST_LINE: usize = 1 << 20;
 
-/// How the line begins that a process writes about itself, as `say` in the bootstrap has it.
+/// How the line begins that a process writes about itself, as `say` in the bootstrap has it: after a line end of its own, so that
+/// it stands alone whatever bytes site code has printed.
 const OWN_LINE: &[u8] = b"lajush-python-ready\0";
 
 /// Variables besides `PYTHON*` that Python, the C runtime or a `.pth` file reads while Python starts.
@@ -497,7 +498,6 @@ fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
     let is_known = |line: &str| line.split('\0').next().is_some_and(|first| first == own_id || first.starts_with(SITE_CODE));
     let not_waiting = || std::io::Error::other("python.exe does not wait");
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return Err(not_waiting().into()) };
-    // Site code may print any bytes. The process's own line begins with a line end, so nothing was printed if that is all there is before it.
     let (mut held, mut before, mut printed) = (Vec::new(), 0, false);
     loop {
         let is_over = !matches!(child.try_wait(), Ok(None));
@@ -547,7 +547,6 @@ impl Waiter {
         let mut command = Command::new(program);
         command.args(["-m", "lajush_ready"]).env("PYTHONPATH", path).current_dir(std::env::temp_dir());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        // At once, before Python runs any site code. It may have ended by itself, so that this fails; its line then says why.
         let job = Job::new().and_then(|job| job.assign(&child).map(|()| job));
         let stdin = child.stdin.take();
         let (text, printed) = match hear(&mut child, limit) {
@@ -1159,7 +1158,8 @@ mod tests {
             let all: Vec<_> = (0..16).map(|_| scope.spawn(|| ready.reserve(3).0)).collect();
             all.into_iter().map(|one| one.join().unwrap()).sum()
         });
-        assert_eq!((taken, ready.lock().starting, ready.reserve(3).0), (3, 3, 0));
+        let starting = ready.lock().starting;
+        assert_eq!((taken, starting, ready.reserve(3).0), (3, 3, 0));
     }
 
     #[test]
