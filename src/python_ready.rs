@@ -515,9 +515,8 @@ fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
 }
 
 impl Waiter {
-    /// Starts one, in the temporary folder so that it keeps none of the user's, and returns it once it waits; one that gives another
-    /// ID, as in a virtual environment, is refused. @param program: the python.exe. @param limit: how long it may take.
-    /// @param seen: what was read last, and since when.
+    /// Starts one, in the temporary folder so that it keeps none of the user's; one that gives another ID, as in a virtual environment,
+    /// is refused. @param program: the python.exe. @param limit: how long it may take. @param seen: what was read last, and since when.
     fn start(program: &Path, limit: Duration, seen: Option<(Arc<Site>, Instant)>) -> Result<Self, Refusal> {
         crate::job::share_hidden_console();
         let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
@@ -744,9 +743,8 @@ impl Ready {
         }
     }
 
-    /// One that waits, the longest first, or why there is none. What the command needs is compared first: one given back could be one
-    /// too many, as others may have been started by then. @param differing: the variables, in capitals, that the command
-    /// does not share with it.
+    /// One that waits, the longest first, or why there is none. None is given back: by then it could be one too many.
+    /// @param differing: the variables, in capitals, that the command does not share with it.
     fn take(&self, differing: &[String]) -> Result<Waiter, &'static str> {
         loop {
             let mut idle = self.lock();
@@ -901,6 +899,7 @@ fn encode(request: &LaunchRequest) -> Option<String> {
     let place = [request.program.to_str()?.to_owned(), request.working_dir.to_str()?.to_owned(), request.args.len().to_string()];
     let variables = env.into_iter().map(|(name, value)| format!("{name}={value}"));
     let fields: Vec<String> = place.into_iter().chain(request.args.iter().cloned()).chain(variables).collect();
+    // @param f: a field.
     let is_plain = |f: &String| !f.contains('\0') && f.len() <= LONGEST && rawbytes::lossy(f) == *f;
     fields.iter().all(is_plain).then(|| fields.join("\0"))
 }
