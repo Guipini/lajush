@@ -2,7 +2,7 @@
 //! `LAJUSH_PYTHON_READY` names the program; without it, nothing here is used. A command handed over is never run again.
 
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
@@ -32,6 +32,12 @@ const FAILURES: u32 = 3;
 
 /// How many starts more there are after each command because packages were changing, for all that are to wait together.
 const CHANGING: u32 = 3;
+
+/// The longest pause before such a start.
+const LONGEST_PAUSE: Duration = Duration::from_secs(2);
+
+/// How long a start may take, in seconds, if `LAJUSH_PYTHON_READY_LIMIT` does not say.
+const LIMIT: u64 = 60;
 
 /// The clock of files may be behind by less than this.
 const CLOCK: Duration = Duration::from_millis(100);
@@ -94,8 +100,23 @@ const OWN_CODE: u32 = 0b11;
 /// The log line when all processes are in use.
 const NONE_READY: &str = "none ready";
 
-/// Why none waits while code of the user's own runs at the start; said once, not for every command.
+/// Why none waits while code of the user's own runs at the start.
 const SITE_CODE: &str = "site-code";
+
+/// Why none waits while packages change.
+const CHANGES: &str = "changing";
+
+/// Why none waits after a start that took too long.
+const SLOW: &str = "slow";
+
+/// Why none waits while something else is in the bootstrap's folder.
+const BESIDE: &str = "bootstrap";
+
+const MEMORY: &str = "memory";
+const FAILED: &str = "failed";
+
+/// Why none waits at all: said once, not for every command.
+const OFF: [&str; 6] = [SITE_CODE, CHANGES, SLOW, BESIDE, MEMORY, FAILED];
 
 /// Modules that start Python as usual for now.
 const NOT_YET: [&str; 3] = ["pytest", "py.test", "pip"];
@@ -104,6 +125,8 @@ const NOT_YET: [&str; 3] = ["pytest", "py.test", "pip"];
 struct Ready {
     program: PathBuf,
     count: usize,
+    /// How long a start may take.
+    limit: Duration,
     /// Whether lajush's own variables rule out that a process waits.
     unfit: bool,
     idle: Mutex<Idle>,
@@ -128,6 +151,24 @@ struct Idle {
     said: Option<String>,
     /// Whether a command has started as usual since then, so that the log need not say it again.
     told: bool,
+}
+
+impl Idle {
+    /// Notes why none waits; another reason than before is to be logged. @param why: the reason, if there is one.
+    fn explain(&mut self, why: Option<&'static str>) {
+        if self.why != why {
+            (self.why, self.told) = (why, false);
+        }
+    }
+
+    /// The log line of a refusal that lasts, unless it was the last such line. @param line: the line.
+    fn once(&mut self, line: String) -> Option<String> {
+        if self.said.as_ref() == Some(&line) {
+            return None;
+        }
+        (self.said, self.told) = (Some(line.clone()), false);
+        Some(line)
+    }
 }
 
 /// A process that waits.
@@ -192,8 +233,9 @@ fn pool() -> Option<&'static Ready> {
     let from_environment = || {
         let program = PathBuf::from(std::env::var_os("LAJUSH_PYTHON_READY")?);
         let count = std::env::var("LAJUSH_PYTHON_READY_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
+        let limit = std::env::var("LAJUSH_PYTHON_READY_LIMIT").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(LIMIT);
         let unfit = !can_wait(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()));
-        program.is_file().then(|| Ready { program, count, unfit, idle: Mutex::default() })
+        program.is_file().then(|| Ready { program, count, limit: Duration::from_secs(limit), unfit, idle: Mutex::default() })
     };
     POOL.get_or_init(from_environment).as_ref()
 }
@@ -211,7 +253,6 @@ fn place(path: &Path) -> Place {
 
 /// What a `.pth` file holds; none if Python does not read it. @param path: the file.
 fn pth(path: &Path) -> Option<Vec<u8>> {
-    use std::io::Read;
     use std::os::windows::fs::MetadataExt;
     let mut file = std::fs::File::open(path).ok()?;
     let mut text = Vec::new();
@@ -363,12 +404,18 @@ impl Site {
     }
 }
 
-/// Whether a process wrote something to a pipe. @param pipe: the pipe.
-fn holds_text(pipe: &impl AsRawHandle) -> bool {
+/// What a process has written to a pipe so far; does not wait for more. @param pipe: the pipe.
+fn written(pipe: &mut (impl Read + AsRawHandle)) -> std::io::Result<Vec<u8>> {
     let mut length = 0;
     let none = std::ptr::null_mut();
     // SAFETY: the handle is open and the length writable; the other results are not asked for.
-    unsafe { PeekNamedPipe(pipe.as_raw_handle(), none, 0, std::ptr::null_mut(), &raw mut length, std::ptr::null_mut()) != 0 && length > 0 }
+    let ok = unsafe { PeekNamedPipe(pipe.as_raw_handle(), none, 0, std::ptr::null_mut(), &raw mut length, std::ptr::null_mut()) };
+    let mut text = vec![0; if ok == 0 { 0 } else { length as usize }];
+    if !text.is_empty() {
+        let read = pipe.read(&mut text)?;
+        text.truncate(read);
+    }
+    Ok(text)
 }
 
 /// Why a process does not wait.
@@ -377,6 +424,10 @@ enum Refusal {
     Changing(Arc<Site>, PathBuf),
     /// This code of the user's own runs while Python starts.
     OwnCode(Arc<Site>, String),
+    /// This is in the bootstrap's folder and not ours: Python would look for its modules there first.
+    Beside(PathBuf),
+    /// It was not ready within this time.
+    Slow(Duration),
     Failed(std::io::Error),
 }
 
@@ -387,32 +438,92 @@ impl From<std::io::Error> for Refusal {
     }
 }
 
-/// The folder that holds the bootstrap under the name Python looks for.
+/// The name under which Python looks for the bootstrap.
+const FILE: &str = "sitecustomize.py";
+
+/// Where Python would keep the bootstrap compiled. A file of this name keeps it from that: a compiled copy is used unread.
+const COMPILED: &str = "__pycache__";
+
+/// The folder that holds the bootstrap, and nothing else.
 fn bootstrap() -> std::io::Result<PathBuf> {
     use std::hash::{Hash, Hasher};
     static WRITING: Mutex<()> = Mutex::new(());
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let mut hasher = std::hash::DefaultHasher::new();
-    BOOTSTRAP.hash(&mut hasher);
+    (BOOTSTRAP, COMPILED).hash(&mut hasher);
     let folder = std::env::temp_dir().join(format!("lajush-python-ready-{:016x}", hasher.finish()));
-    let file = folder.join("sitecustomize.py");
+    let file = folder.join(FILE);
     if !std::fs::read(&file).is_ok_and(|held| held == BOOTSTRAP.as_bytes()) {
         std::fs::create_dir_all(&folder)?;
-        let new = folder.join(format!("{}.new", std::process::id()));
+        let new = folder.with_extension(format!("{}.new", std::process::id()));
         std::fs::write(&new, BOOTSTRAP)?;
         std::fs::rename(&new, &file)?;
+    }
+    if !folder.join(COMPILED).exists() {
+        std::fs::write(folder.join(COMPILED), "")?;
     }
     Ok(folder)
 }
 
+/// What is in the bootstrap's folder and not ours. @param folder: the folder.
+fn beside(folder: &Path) -> std::io::Result<Option<PathBuf>> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        let is_ours = entry.file_type()?.is_file()
+            && (entry.file_name() == COMPILED || entry.file_name() == FILE && std::fs::read(entry.path())? == BOOTSTRAP.as_bytes());
+        if !is_ours {
+            return Ok(Some(entry.path()));
+        }
+    }
+    Ok(None)
+}
+
+/// Waits for what a process that starts says of itself: the fields of its line, and whether anything else was written.
+/// @param child: the process. @param limit: how long it may take.
+fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
+    let begun = Instant::now();
+    let own_id = child.id().to_string();
+    let not_waiting = || std::io::Error::other("python.exe does not wait");
+    let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return Err(not_waiting().into()) };
+    let (mut held, mut printed) = (Vec::new(), false);
+    loop {
+        let is_over = !matches!(child.try_wait(), Ok(None));
+        printed |= !written(&mut err)?.is_empty();
+        let new = written(&mut out)?;
+        held.extend_from_slice(&new);
+        while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
+            let line = String::from_utf8_lossy(&held[..end]).into_owned();
+            held.drain(..=end);
+            let Some((first, _)) = line.split_once('\0') else {
+                printed = true;
+                continue;
+            };
+            let own = first.find(SITE_CODE).or_else(|| first.strip_suffix(own_id.as_str()).map(str::len)).ok_or_else(not_waiting)?;
+            return Ok((line[own..].to_owned(), printed || own > 0 || !written(&mut err)?.is_empty()));
+        }
+        if is_over && new.is_empty() {
+            return Err(not_waiting().into());
+        }
+        if begun.elapsed() > limit {
+            return Err(Refusal::Slow(limit));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 impl Waiter {
     /// Starts one, in the temporary folder so that it keeps none of the user's, and returns it once it waits; one that gives another
-    /// ID, as in a virtual environment, is refused. @param program: the python.exe. @param seen: what was read last, and since when.
-    fn start(program: &Path, seen: Option<(Arc<Site>, Instant)>) -> Result<Self, Refusal> {
+    /// ID, as in a virtual environment, is refused. @param program: the python.exe. @param limit: how long it may take.
+    /// @param seen: what was read last, and since when.
+    fn start(program: &Path, limit: Duration, seen: Option<(Arc<Site>, Instant)>) -> Result<Self, Refusal> {
         crate::job::share_hidden_console();
         let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
         let begun = SystemTime::now();
-        let mut path = bootstrap()?.into_os_string();
+        let folder = bootstrap()?;
+        if let Some(other) = beside(&folder)? {
+            return Err(Refusal::Beside(other));
+        }
+        let mut path = folder.clone().into_os_string();
         if let Some(own) = std::env::var_os("PYTHONPATH").filter(|own| !own.is_empty()) {
             path.push(";");
             path.push(own);
@@ -420,30 +531,28 @@ impl Waiter {
         let mut command = Command::new(program);
         command.args(["-m", "lajush_ready"]).env("PYTHONPATH", path).current_dir(std::env::temp_dir());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
-        let own_id = child.id().to_string();
-        let (mut text, mut printed) = (String::new(), false);
-        for line in stdout.into_iter().flat_map(|out| BufReader::new(out).split(b'\n')).map_while(Result::ok) {
-            text = String::from_utf8_lossy(&line).into_owned();
-            if text.starts_with(SITE_CODE) || text.split('\0').next() == Some(own_id.as_str()) {
-                break;
+        let stdin = child.stdin.take();
+        let (text, printed) = match hear(&mut child, limit) {
+            Ok(heard) => heard,
+            Err(refusal) => {
+                end_with_children(child);
+                return Err(refusal);
             }
-            printed = true;
-        }
+        };
         let mut fields = text.split('\0');
-        let first = fields.next().unwrap_or_default();
-        let own_code = first.strip_prefix("site-code ");
-        let (Some(stdin), true) = (stdin, own_code.is_some() || first == own_id) else {
+        let own_code = fields.next().and_then(|first| first.strip_prefix("site-code "));
+        let Some(stdin) = stdin else {
             end(child);
-            return Err(std::io::Error::other("python.exe does not wait").into());
+            return Err(std::io::Error::other("no stdin").into());
         };
         let mut counts = [0; 2].map(|_: usize| fields.next().and_then(|count| count.parse().ok()).unwrap_or(0)).into_iter();
         let mut paths = fields.map(PathBuf::from);
         let mut next = || paths.by_ref().take(counts.next().unwrap_or(usize::MAX)).filter(|path| !path.as_os_str().is_empty()).collect();
         let site = Arc::new(Site::read(next(), next(), next()));
-        printed |= child.stderr.take().is_none_or(|err| holds_text(&err));
         let gone = own_code.map(PathBuf::from).filter(|file| file.parent().is_some_and(Path::is_dir) && !file.exists());
-        let refusal = if let Some(changed) = gone.or_else(|| site.changed_during(begun, seen.as_deref())) {
+        let refusal = if let Some(other) = beside(&folder).unwrap_or(Some(folder)) {
+            Refusal::Beside(other)
+        } else if let Some(changed) = gone.or_else(|| site.changed_during(begun, seen.as_deref())) {
             Refusal::Changing(site, changed)
         } else if let Some(code) = own_code.map(str::to_owned).or_else(|| site.unknown.as_ref().map(|file| file.display().to_string())) {
             Refusal::OwnCode(site, code)
@@ -466,6 +575,29 @@ impl Waiter {
 fn end(mut child: Child) {
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Ends a process and all that it started, those that start meanwhile too. @param child: the process.
+fn end_with_children(mut child: Child) {
+    use crate::job::{kill_processes, process_start_time, processes};
+    let Some(begun) = process_start_time(child.id()) else { return end(child) };
+    for _ in 0..10 {
+        let all = processes().unwrap_or_default();
+        let mut tree = vec![(child.id(), begun)];
+        let mut next = 0;
+        while let Some(&(parent, since)) = tree.get(next) {
+            let children = all.iter().filter(|p| p.parent == parent && p.pid != parent);
+            tree.extend(children.filter_map(|p| Some((p.pid, process_start_time(p.pid).filter(|at| *at >= since)?))));
+            next += 1;
+        }
+        let below: Vec<_> = tree[1..].iter().rev().map(|(pid, _)| *pid).collect();
+        if below.is_empty() && !matches!(child.try_wait(), Ok(None)) {
+            return;
+        }
+        kill_processes(&below);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// How much memory is free, in bytes.
@@ -505,77 +637,92 @@ impl Ready {
         }
         let count = allowed(self.count, free_memory());
         let mut idle = self.lock();
-        if idle.failed < FAILURES {
-            idle.why = (count == 0 && self.count > 0).then_some("memory");
+        if idle.failed < FAILURES && count == 0 && self.count > 0 {
+            idle.explain(Some(MEMORY));
+        } else if idle.why == Some(MEMORY) {
+            idle.explain(None);
         }
         if count == 0 {
             idle.waiting.drain(..).for_each(|waiter| end(waiter.child));
         }
         idle.again = CHANGING;
-        while idle.off.is_none() && idle.failed < FAILURES && idle.waiting.len() + idle.starting < count {
-            idle.starting += 1;
+        while Self::claim(&mut idle, count) {
             std::thread::spawn(|| self.start_one());
         }
     }
 
-    /// Starts one, again a little later if packages were changing, and says what became of it.
+    /// Takes the place of one more to start, if one is free. @param idle: those that wait. @param count: how many may.
+    fn claim(idle: &mut Idle, count: usize) -> bool {
+        let is_free = idle.off.is_none() && idle.failed < FAILURES && idle.waiting.len() + idle.starting < count;
+        idle.starting += usize::from(is_free);
+        is_free
+    }
+
+    /// Starts one, for which a place is taken, and says what became of it. If packages were changing, gives the place up, so that a
+    /// command can have one started meanwhile, and tries again a little later if there is a place then.
     fn start_one(&self) {
         let mut pause = CLOCK * 2;
         loop {
             let seen = self.lock().seen.clone();
-            let started = Waiter::start(&self.program, seen);
+            let started = Waiter::start(&self.program, self.limit, seen);
             let mut idle = self.lock();
-            let (Ok(Waiter { site, .. }) | Err(Refusal::Changing(site, _) | Refusal::OwnCode(site, _))) = &started else {
-                idle.failed += 1;
-                if idle.failed >= FAILURES {
-                    idle.why = idle.why.or(Some("failed"));
-                }
-                idle.starting -= 1;
-                drop(idle);
-                if let Err(Refusal::Failed(e)) = started {
-                    note(&format!("not started: {e}"));
-                }
-                return;
-            };
-            if !idle.seen.as_ref().is_some_and(|(before, _)| before.marks == site.marks) {
+            idle.starting -= 1;
+            if let Ok(Waiter { site, .. }) | Err(Refusal::Changing(site, _) | Refusal::OwnCode(site, _)) = &started
+                && !idle.seen.as_ref().is_some_and(|(before, _)| before.marks == site.marks)
+            {
                 idle.seen = Some((Arc::clone(site), Instant::now()));
             }
+            let mut is_again = false;
             let line = match started {
+                Ok(waiter) if idle.waiting.len() >= allowed(self.count, free_memory()) => {
+                    idle.explain(Some(MEMORY));
+                    drop(idle);
+                    return end(waiter.child);
+                }
                 Ok(waiter) => {
                     (idle.failed, idle.why, idle.off, idle.said, idle.told) = (0, None, None, None, false);
                     idle.waiting.push(waiter);
                     Some("waiting".to_owned())
                 }
                 Err(Refusal::Changing(_, path)) => {
-                    let line = format!("not started: changing: {}", path.display());
-                    if idle.again > 0 {
-                        idle.again -= 1;
-                        drop(idle);
-                        note(&line);
-                        std::thread::sleep(pause);
-                        pause *= 2;
-                        continue;
+                    if idle.off.is_none() {
+                        idle.explain(Some(CHANGES));
                     }
-                    idle.why = Some("changing");
-                    Some(line)
+                    is_again = idle.again > 0;
+                    idle.again = idle.again.saturating_sub(1);
+                    Some(format!("not started: changing: {}", path.display()))
                 }
                 Err(Refusal::OwnCode(site, code)) => {
                     idle.off = Some(site);
-                    let line = Some(format!("not started: {SITE_CODE}: {code}"));
-                    if idle.said == line {
-                        None
-                    } else {
-                        idle.told = false;
-                        idle.said.clone_from(&line);
-                        line
-                    }
+                    idle.explain(None);
+                    idle.once(format!("not started: {SITE_CODE}: {code}"))
                 }
-                Err(Refusal::Failed(_)) => None,
+                Err(Refusal::Beside(path)) => {
+                    idle.explain(Some(BESIDE));
+                    idle.once(format!("not started: beside the bootstrap: {}", path.display()))
+                }
+                Err(Refusal::Slow(limit)) => {
+                    idle.explain(Some(SLOW));
+                    Some(format!("not started: not ready within {} s", limit.as_secs()))
+                }
+                Err(Refusal::Failed(e)) => {
+                    idle.failed += 1;
+                    if idle.failed >= FAILURES {
+                        idle.explain(Some(FAILED));
+                    }
+                    Some(format!("not started: {e}"))
+                }
             };
-            idle.starting -= 1;
             drop(idle);
             line.iter().for_each(|line| note(line));
-            return;
+            if !is_again {
+                return;
+            }
+            std::thread::sleep(pause);
+            pause = (pause * 2).min(LONGEST_PAUSE);
+            if !Self::claim(&mut self.lock(), allowed(self.count, free_memory())) {
+                return;
+            }
         }
     }
 
@@ -594,25 +741,22 @@ impl Ready {
         }
     }
 
-    /// One that waits, the longest first, or why there is none. @param differing: the variables, in capitals, that the command
+    /// One that waits, the longest first, or why there is none. It is not given back, as others may have been started by then. @param differing: the variables, in capitals, that the command
     /// does not share with it.
     fn take(&self, differing: &[String]) -> Result<Waiter, &'static str> {
         loop {
             let mut idle = self.lock();
-            if idle.waiting.is_empty() {
-                return Err(self.why(idle));
+            let Some(first) = idle.waiting.first() else { return Err(self.why(idle)) };
+            if first.site.words.iter().any(|word| differing.contains(word)) {
+                return Err("site-variable");
             }
             let mut waiter = idle.waiting.remove(0);
             drop(idle);
-            if !waiter.is_current() {
-                end(waiter.child);
-                note("stale");
-            } else if waiter.site.words.iter().any(|word| differing.contains(word)) {
-                self.lock().waiting.insert(0, waiter);
-                return Err("site-variable");
-            } else {
+            if waiter.is_current() {
                 return Ok(waiter);
             }
+            end(waiter.child);
+            note("stale");
         }
     }
 }
@@ -745,25 +889,28 @@ impl Drop for Stop {
     }
 }
 
-/// The bytes that ask for a command; none if some text cannot be passed on as it is. @param request: the command.
-/// @param kind: its kind. @param handles: its streams in the waiting process.
-fn encode(request: &LaunchRequest, kind: Kind, handles: [usize; 3]) -> Option<Vec<u8>> {
+/// What a waiting process needs to know of a command besides its streams; none if some text cannot be passed on as it is.
+/// @param request: the command.
+fn encode(request: &LaunchRequest) -> Option<String> {
+    let mut env: Vec<_> = request.env.iter().collect();
+    env.sort_by_key(|(name, _)| name.to_uppercase());
+    let place = [request.program.to_str()?.to_owned(), request.working_dir.to_str()?.to_owned(), request.args.len().to_string()];
+    let variables = env.into_iter().map(|(name, value)| format!("{name}={value}"));
+    let fields: Vec<String> = place.into_iter().chain(request.args.iter().cloned()).chain(variables).collect();
+    let is_plain = |f: &String| !f.contains('\0') && f.len() <= LONGEST && rawbytes::lossy(f) == *f;
+    fields.iter().all(is_plain).then(|| fields.join("\0"))
+}
+
+/// The bytes that ask for a command; none if they are too many. @param kind: its kind. @param handles: its streams in the waiting
+/// process. @param rest: the rest, from [`encode`].
+fn ask(kind: Kind, handles: [usize; 3], rest: &str) -> Option<Vec<u8>> {
     let letter = match kind {
         Kind::Code => "c",
         Kind::Module => "m",
         Kind::File => "f",
         Kind::Stdin => "s",
     };
-    let mut env: Vec<_> = request.env.iter().collect();
-    env.sort_by_key(|(name, _)| name.to_uppercase());
-    let head = [letter.to_owned(), handles[0].to_string(), handles[1].to_string(), handles[2].to_string()];
-    let place = [request.program.to_str()?.to_owned(), request.working_dir.to_str()?.to_owned(), request.args.len().to_string()];
-    let variables = env.into_iter().map(|(name, value)| format!("{name}={value}"));
-    let fields: Vec<String> = head.into_iter().chain(place).chain(request.args.iter().cloned()).chain(variables).collect();
-    if fields.iter().any(|f| f.contains('\0') || f.len() > LONGEST || rawbytes::lossy(f) != *f) {
-        return None;
-    }
-    let body = fields.join("\0");
+    let body = format!("{letter}\0{}\0{}\0{}\0{rest}", handles[0], handles[1], handles[2]);
     Some([&u32::try_from(body.len()).ok()?.to_le_bytes(), body.as_bytes()].concat())
 }
 
@@ -777,7 +924,7 @@ pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(&Child)) -> Opti
     match hand_over(ready, request, contain) {
         Ok(handed_over) => Some(handed_over),
         Err(why) => {
-            if why != SITE_CODE || !std::mem::replace(&mut ready.lock().told, true) {
+            if !OFF.contains(&why) || !std::mem::replace(&mut ready.lock().told, true) {
                 note(&if why == NONE_READY { why.to_owned() } else { format!("usual {why}") });
             }
             None
@@ -822,14 +969,15 @@ fn hand_over(
     if kind == Kind::Stdin && unsafe { GetFileType(streams[0]) } == FILE_TYPE_CHAR {
         return Err("stdin");
     }
+    let text = encode(request).ok_or("text")?;
     let waiter = ready.take(&differing).inspect_err(|_| ready.fill())?;
     let given = streams.map(|stream| give(&waiter.child, stream));
-    let body = if let [Some(stdin), Some(stdout), Some(stderr)] = given { encode(request, kind, [stdin, stdout, stderr]) } else { None };
+    let body = if let [Some(stdin), Some(stdout), Some(stderr)] = given { ask(kind, [stdin, stdout, stderr], &text) } else { None };
     let stop = if request.kill_on_drop { waiter.child.as_handle().try_clone_to_owned().ok().map(Stop) } else { None };
     let (Some(body), true) = (body, stop.is_some() || !request.kill_on_drop) else {
         end(waiter.child);
         ready.fill();
-        return Err("text");
+        return Err("handles");
     };
     let Waiter { mut child, mut stdin, .. } = waiter;
     let pid = child.id();
