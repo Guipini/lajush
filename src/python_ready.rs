@@ -21,6 +21,8 @@ use windows_sys::Win32::System::Console::GetConsoleMode;
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
+use crate::job::Job;
+
 /// What the waiting process runs before anything else, as its `sitecustomize`.
 const BOOTSTRAP: &str = include_str!("python_ready.py");
 
@@ -46,8 +48,11 @@ const CLOCK: Duration = Duration::from_millis(100);
 const LARGEST_SCRIPT: u64 = 8 << 20;
 const LONGEST: usize = 30_000;
 
-/// A process that starts and writes a longer line is given up.
+/// The start of a longer line that a process writes while it starts is forgotten; its own line may not be longer.
 const LONGEST_LINE: usize = 1 << 20;
+
+/// How the line begins that a process writes about itself, as `say` in the bootstrap has it.
+const OWN_LINE: &[u8] = b"lajush-python-ready\0";
 
 /// Variables besides `PYTHON*` that Python, the C runtime or a `.pth` file reads while Python starts.
 const AT_START: [&str; 9] = [
@@ -179,6 +184,8 @@ struct Waiter {
     child: Child,
     stdin: ChildStdin,
     site: Arc<Site>,
+    /// Holds the process and what it starts from its start on, and ends them when it is dropped or lajush ends.
+    job: Job,
 }
 
 /// What stands at a path: whether it is a folder, and when it last changed.
@@ -486,26 +493,33 @@ fn beside(folder: &Path) -> std::io::Result<Option<PathBuf>> {
 fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
     let begun = Instant::now();
     let own_id = child.id().to_string();
+    // @param line: a process's own line, without its beginning. The ID is another's in a virtual environment.
+    let is_known = |line: &str| line.split('\0').next().is_some_and(|first| first == own_id || first.starts_with(SITE_CODE));
     let not_waiting = || std::io::Error::other("python.exe does not wait");
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else { return Err(not_waiting().into()) };
-    let (mut held, mut printed) = (Vec::new(), false);
+    // Site code may print any bytes. The process's own line begins with a line end, so nothing was printed if that is all there is before it.
+    let (mut held, mut before, mut printed) = (Vec::new(), 0, false);
     loop {
         let is_over = !matches!(child.try_wait(), Ok(None));
         printed |= !written(&mut err)?.is_empty();
         let new = written(&mut out)?;
         held.extend_from_slice(&new);
         while let Some(end) = held.iter().position(|byte| *byte == b'\n') {
-            let line = String::from_utf8_lossy(&held[..end]).into_owned();
+            if let Some(own) = held[..end].strip_prefix(OWN_LINE) {
+                let line = String::from_utf8_lossy(own).into_owned();
+                let line = Some(line).filter(|line| is_known(line)).ok_or_else(not_waiting)?;
+                return Ok((line, printed || before > 1 || !written(&mut err)?.is_empty()));
+            }
+            before += end + 1;
             held.drain(..=end);
-            let Some((first, _)) = line.split_once('\0') else {
-                printed = true;
-                continue;
-            };
-            let own = first.find(SITE_CODE).or_else(|| first.strip_suffix(own_id.as_str()).map(str::len)).ok_or_else(not_waiting)?;
-            return Ok((line[own..].to_owned(), printed || own > 0 || !written(&mut err)?.is_empty()));
         }
-        if is_over && new.is_empty() || held.len() > LONGEST_LINE {
+        let is_too_long = held.len() > LONGEST_LINE;
+        if is_over && new.is_empty() || is_too_long && held.starts_with(OWN_LINE) {
             return Err(not_waiting().into());
+        }
+        if is_too_long {
+            before += held.len();
+            held.clear();
         }
         if begun.elapsed() > limit {
             return Err(Refusal::Slow(limit));
@@ -533,6 +547,8 @@ impl Waiter {
         let mut command = Command::new(program);
         command.args(["-m", "lajush_ready"]).env("PYTHONPATH", path).current_dir(std::env::temp_dir());
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        // At once, before Python runs any site code. It may have ended by itself, so that this fails; its line then says why.
+        let job = Job::new().and_then(|job| job.assign(&child).map(|()| job));
         let stdin = child.stdin.take();
         let (text, printed) = match hear(&mut child, limit) {
             Ok(heard) => heard,
@@ -561,7 +577,10 @@ impl Waiter {
         } else if printed {
             Refusal::OwnCode(site, "it prints".to_owned())
         } else {
-            return Ok(Self { child, stdin, site });
+            match job {
+                Ok(job) => return Ok(Self { child, stdin, site, job }),
+                Err(e) => Refusal::Failed(e),
+            }
         };
         end(child);
         Err(refusal)
@@ -632,25 +651,33 @@ impl Ready {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Starts as many as are missing, side by side; ends those that wait if memory is short.
+    /// Starts as many as are missing, side by side; ends those that wait if memory is short. Others wait for the lock, so it is held
+    /// only to count.
     fn fill(&'static self) {
         if self.unfit {
             return;
         }
-        let count = allowed(self.count, free_memory());
+        let (places, too_many) = self.reserve(allowed(self.count, free_memory()));
+        too_many.into_iter().for_each(|waiter| end(waiter.child));
+        for _ in 0..places {
+            if std::thread::Builder::new().spawn(|| self.start_one()).is_err() {
+                self.lock().starting -= 1;
+            }
+        }
+    }
+
+    /// Takes the places of all that are missing, and those that wait out if none may. @param count: how many may.
+    fn reserve(&self, count: usize) -> (usize, Vec<Waiter>) {
         let mut idle = self.lock();
         if idle.failed < FAILURES && count == 0 && self.count > 0 {
             idle.explain(Some(MEMORY));
         } else if idle.why == Some(MEMORY) {
             idle.explain(None);
         }
-        if count == 0 {
-            idle.waiting.drain(..).for_each(|waiter| end(waiter.child));
-        }
+        let too_many = if count == 0 { std::mem::take(&mut idle.waiting) } else { Vec::new() };
         idle.again = CHANGING;
-        while Self::claim(&mut idle, count) {
-            std::thread::spawn(|| self.start_one());
-        }
+        let places = std::iter::from_fn(|| Self::claim(&mut idle, count).then_some(())).count();
+        (places, too_many)
     }
 
     /// Takes the place of one more to start, if one is free. @param idle: those that wait. @param count: how many may.
@@ -667,6 +694,7 @@ impl Ready {
         loop {
             let seen = self.lock().seen.clone();
             let started = Waiter::start(&self.program, self.limit, seen);
+            let count = allowed(self.count, free_memory());
             let mut idle = self.lock();
             idle.starting -= 1;
             if let Ok(Waiter { site, .. }) | Err(Refusal::Changing(site, _) | Refusal::OwnCode(site, _)) = &started
@@ -676,7 +704,7 @@ impl Ready {
             }
             let mut is_again = false;
             let line = match started {
-                Ok(waiter) if idle.waiting.len() >= allowed(self.count, free_memory()) => {
+                Ok(waiter) if idle.waiting.len() >= count => {
                     idle.explain(Some(MEMORY));
                     drop(idle);
                     return end(waiter.child);
@@ -722,7 +750,8 @@ impl Ready {
             }
             std::thread::sleep(pause);
             pause = (pause * 2).min(LONGEST_PAUSE);
-            if !Self::claim(&mut self.lock(), allowed(self.count, free_memory())) {
+            let count = allowed(self.count, free_memory());
+            if !Self::claim(&mut self.lock(), count) {
                 return;
             }
         }
@@ -918,8 +947,8 @@ fn ask(kind: Kind, handles: [usize; 3], rest: &str) -> Option<Vec<u8>> {
 }
 
 /// Hands a command to a waiting process: it and its ID, or why it failed once handed over; none if Python must be started.
-/// @param request: the command. @param contain: takes the process to where the shell's programs are ended together.
-pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(&Child)) -> Option<std::io::Result<(ChildProcess, u32)>> {
+/// @param request: the command. @param contain: takes the process and its job to where the shell's programs are ended together.
+pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(&Child, Job)) -> Option<std::io::Result<(ChildProcess, u32)>> {
     let ready = pool()?;
     if request.program.to_str()?.replace('/', "\\") != ready.program.to_str()?.replace('/', "\\") {
         return None;
@@ -940,7 +969,7 @@ pub(crate) fn run(request: &LaunchRequest, contain: impl FnOnce(&Child)) -> Opti
 fn hand_over(
     ready: &'static Ready,
     request: &LaunchRequest,
-    contain: impl FnOnce(&Child),
+    contain: impl FnOnce(&Child, Job),
 ) -> Result<std::io::Result<(ChildProcess, u32)>, &'static str> {
     let kind = kind(&request.args).ok_or(if request.args.first().is_some_and(|a| a == "-m") { "module" } else { "options" })?;
     if ready.unfit {
@@ -982,9 +1011,9 @@ fn hand_over(
         ready.fill();
         return Err("handles");
     };
-    let Waiter { mut child, mut stdin, .. } = waiter;
+    let Waiter { mut child, mut stdin, job, .. } = waiter;
     let pid = child.id();
-    contain(&child);
+    contain(&child, job);
     note("handed over");
     let sent = stdin.write_all(&body);
     drop(stdin);
@@ -1011,7 +1040,7 @@ fn hand_over(
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, LEAST_FREE, allowed, can_be_set, can_wait, differing, is_plain, is_read_at_start, kind, read_pth};
+    use super::{Kind, LEAST_FREE, Ready, allowed, can_be_set, can_wait, differing, is_plain, is_read_at_start, kind, read_pth};
 
     /// What a command's variables have to pass. @param own: those of a waiting process. @param env: the command's.
     fn fits(own: &[(String, String)], env: &[(String, String)]) -> bool {
@@ -1121,6 +1150,16 @@ mod tests {
         for text in [&b"import os"[..], b"a\x0cimport os", b"import\tos", b"\xe9"] {
             assert!(read_pth(text).is_none(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn sixteen_side_by_side_take_no_more_places_than_there_are() {
+        let ready = Ready { program: "".into(), count: 3, limit: std::time::Duration::ZERO, unfit: false, idle: Default::default() };
+        let taken: usize = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..16).map(|_| scope.spawn(|| ready.reserve(3).0)).collect();
+            all.into_iter().map(|one| one.join().unwrap()).sum()
+        });
+        assert_eq!((taken, ready.lock().starting, ready.reserve(3).0), (3, 3, 0));
     }
 
     #[test]

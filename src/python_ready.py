@@ -200,13 +200,13 @@ def imported():
 
 
 def say(first, files):
-    """Tells lajush what this process is and what it has read. @param first: its ID, or what keeps it from waiting. @param files: those of modules."""
+    """Tells lajush what this process is and what it has read, on a line of its own whatever site code has printed. @param first: its ID, or what keeps it from waiting. @param files: those of modules."""
     import nt
     import site
 
     folders = site.getsitepackages() + [site.USER_SITE or ""]
-    fields = [first, str(len(folders)), str(len(files)), *folders, *files, *sys.path]
-    nt.write(1, "\0".join(fields).encode("utf-8", "replace") + b"\n")
+    fields = ["lajush-python-ready", first, str(len(folders)), str(len(files)), *folders, *files, *sys.path]
+    nt.write(1, b"\n" + "\0".join(fields).encode("utf-8", "replace") + b"\n")
 
 
 def wait(main, clean):

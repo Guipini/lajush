@@ -48,6 +48,9 @@ pub(crate) struct Containment {
     /// in after it starts, so the recorded pids are the containment.
     #[cfg(windows)]
     job: Option<crate::job::Job>,
+    /// The jobs of waiting processes that were given a command. Each was in its own from its start, and Windows puts no process of another job in one that already holds programs.
+    #[cfg(windows)]
+    waited: Mutex<Vec<crate::job::Job>>,
     /// Programs started, by pid and start time, pruned as they end.
     pids: Mutex<Vec<(u32, Option<u64>)>>,
     /// The process group they share.
@@ -75,6 +78,8 @@ impl Containment {
         let made = Arc::new(Self {
             #[cfg(windows)]
             job: Some(crate::job::Job::new()?),
+            #[cfg(windows)]
+            waited: Mutex::default(),
             pids: Mutex::new(Vec::new()),
             #[cfg(target_os = "linux")]
             group: crate::orphans::Group::default(),
@@ -96,6 +101,8 @@ impl Containment {
         Self {
             #[cfg(windows)]
             job: None,
+            #[cfg(windows)]
+            waited: Mutex::default(),
             pids: Mutex::new(Vec::new()),
             #[cfg(target_os = "linux")]
             group: crate::orphans::Group::default(),
@@ -123,12 +130,14 @@ impl Containment {
         }
     }
 
-    /// Does what `register` does for a waiting process that is given a command. Its own handle is used, as opening it anew took 1 to 3 ms.
-    /// @param child: the process.
+    /// Does what `register` does for a waiting process that is given a command, which brings its own job; jobs that are over are let go.
+    /// @param child: the process. @param job: what holds it and all it starts.
     #[cfg(windows)]
-    fn register_waiting(&self, child: &std::process::Child) {
-        if let Some(job) = &self.job {
-            let _ = job.assign(child);
+    fn register_waiting(&self, child: &std::process::Child, job: crate::job::Job) {
+        {
+            let mut waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
+            waited.retain(holds_any);
+            waited.push(job);
         }
         let start = crate::orphans::start_of(child.id());
         self.pids.lock().unwrap_or_else(PoisonError::into_inner).push((child.id(), start));
@@ -141,7 +150,7 @@ impl Containment {
     /// left behind, as a worker's job holding a new process was.
     pub(crate) fn has_live(&self) -> bool {
         #[cfg(windows)]
-        if self.job.as_ref().is_some_and(|job| job.active_processes().is_ok_and(|n| n > 0)) {
+        if self.job.as_ref().is_some_and(holds_any) || self.waited.lock().unwrap_or_else(PoisonError::into_inner).iter().any(holds_any) {
             return true;
         }
         let mut pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner);
@@ -162,6 +171,10 @@ impl Containment {
         self.stopped.store(true, Ordering::Release);
         #[cfg(windows)]
         if let Some(job) = &self.job {
+            let _ = job.terminate(1);
+        }
+        #[cfg(windows)]
+        for job in self.waited.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             let _ = job.terminate(1);
         }
         let pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -191,6 +204,12 @@ impl Drop for Containment {
         // ends what its shell started, as dropping a worker's job did.
         self.terminate();
     }
+}
+
+/// Whether a process runs in a job. @param job: the job.
+#[cfg(windows)]
+fn holds_any(job: &crate::job::Job) -> bool {
+    job.active_processes().is_ok_and(|n| n > 0)
 }
 
 /// Whether a process still runs. @param pid: its ID, which another may have by now.
@@ -281,7 +300,7 @@ impl Launcher {
         let leads = matches!(request.process_group, ProcessGroup::New { .. });
         let joins = if let ProcessGroup::Join(group) = request.process_group { u32::try_from(group).ok() } else { None };
         #[cfg(windows)]
-        let ready = self.containment.as_ref().and_then(|c| crate::python_ready::run(&request, |child| c.register_waiting(child)));
+        let ready = self.containment.as_ref().and_then(|c| crate::python_ready::run(&request, |child, job| c.register_waiting(child, job)));
         #[cfg(not(windows))]
         let ready: Option<std::io::Result<(ChildProcess, u32)>> = None;
         let (child, pid) = if let Some(handed_over) = ready {
