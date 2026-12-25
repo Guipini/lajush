@@ -2,8 +2,11 @@
 #![cfg(windows)]
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::ptr::null_mut;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -12,15 +15,19 @@ use serde_json::{Value, json};
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// The python.exe on the PATH; none, with a message, where there is no Python 3.12.
+/// The python.exe that `LAJUSH_TEST_PYTHON` names, which must be a Python 3.12, or else the one on the PATH; none, with a message,
+/// where there is no Python 3.12.
 fn python() -> Option<PathBuf> {
+    let named = std::env::var_os("LAJUSH_TEST_PYTHON").map(PathBuf::from);
+    let program = named.clone().unwrap_or_else(|| "python".into());
     let asked =
-        Command::new("python").args(["-c", "import sys; print(sys.version_info[:2] == (3, 12), sys._base_executable, sep='\\n')"]).output();
+        Command::new(program).args(["-c", "import sys; print(sys.version_info[:2] == (3, 12), sys._base_executable, sep='\\n')"]).output();
     let text = asked.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let mut lines = text.lines();
     if lines.next() == Some("True") {
-        return lines.next().map(PathBuf::from);
+        return named.or_else(|| lines.next().map(PathBuf::from));
     }
+    assert!(named.is_none(), "LAJUSH_TEST_PYTHON is no Python 3.12: {named:?}");
     eprintln!("skipped: no Python 3.12 on the PATH");
     None
 }
@@ -470,6 +477,21 @@ fn cases() -> Vec<Case> {
             &[("x.py", "import sys\nprint(1)\nsys.exit(5)\n")],
         ),
     ];
+    all.push(case(
+        "files among the user's own, as Python and as others see them",
+        "python x.py; python x.py; ls \"$LOCALAPPDATA/lajush_python_test\"; python y.py",
+        &[
+            (
+                "x.py",
+                "import os\nd = os.path.join(os.environ['LOCALAPPDATA'], 'lajush_python_test')\nos.makedirs(d, exist_ok=True)\nwith open(os.path.join(d, 'f'), 'a') as f: f.write('x')\nprint(os.path.realpath(f.name), os.path.getsize(f.name), os.listdir(d))\n",
+            ),
+            (
+                "y.py",
+                "import os\nd = os.path.join(os.environ['LOCALAPPDATA'], 'lajush_python_test')\nos.remove(os.path.join(d, 'f'))\nos.rmdir(d)\nprint(os.path.exists(d))\n",
+            ),
+        ],
+    ));
+    all.push(case("where packages are looked for", "python -m site; python -m sysconfig | grep -v Platform", &[]));
     let mut archive = case("dump of a zip", "python x.zip a", &[]);
     archive.files.push(("x.zip", zip("__main__.py", DUMP.as_bytes())));
     all.push(archive);
@@ -1019,7 +1041,6 @@ fn lines_with(server: &Server, start: &str) -> usize {
 /// A clock that was once wrong leaves such dates.
 #[test]
 fn a_date_in_the_future_does_not_keep_python_starting() {
-    use std::os::windows::fs::OpenOptionsExt;
     const BACKUP_SEMANTICS: u32 = 0x0200_0000;
     let _turn = turn();
     let Some(python) = python() else { return };
@@ -1403,6 +1424,83 @@ fn commands_handed_over_and_started_as_usual_end_together() {
         }
         ids.split_whitespace().for_each(wait_until_gone);
     }
+}
+
+/// What a shortcut of the Microsoft Store holds; none for any other file. @param path: the file.
+fn shortcut(path: &Path) -> Option<Vec<u8>> {
+    let file = open_shortcut(path, 0);
+    let (mut held, mut length) = (vec![0u8; 16_384], 0);
+    // SAFETY: the handle is open, and the call is told the size of what it fills.
+    let ok = unsafe {
+        DeviceIoControl(file.as_raw_handle(), 0x0009_00A8, null_mut(), 0, held.as_mut_ptr(), 16_384, &raw mut length, null_mut())
+    };
+    held.truncate(length as usize);
+    (ok != 0 && held.starts_with(&0x8000_001B_u32.to_le_bytes())).then_some(held)
+}
+
+/// Makes a file such a shortcut, or has it name another program. @param path: the file. @param held: what it is to hold.
+fn make_shortcut(path: &Path, held: &[u8]) {
+    std::fs::OpenOptions::new().append(true).create(true).custom_flags(OPEN_REPARSE_POINT).open(path).unwrap();
+    let file = open_shortcut(path, 0x4000_0000);
+    let (mut held, mut length) = (held.to_vec(), 0);
+    let size = held.len() as u32;
+    // SAFETY: the handle is open, and the call is told the size of what it reads.
+    let ok =
+        unsafe { DeviceIoControl(file.as_raw_handle(), 0x0009_00A4, held.as_mut_ptr(), size, null_mut(), 0, &raw mut length, null_mut()) };
+    assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+}
+
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// Opens a shortcut itself and not what it names. @param path: the shortcut. @param access: the rights.
+fn open_shortcut(path: &Path, access: u32) -> std::fs::File {
+    std::fs::OpenOptions::new().access_mode(access).custom_flags(OPEN_REPARSE_POINT).open(path).unwrap()
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// @param device: an open file. @param code: what to do. @param input: what it reads. @param input_size: its size.
+    /// @param output: what it fills. @param output_size: its size. @param length: how much it filled. @param overlapped: none.
+    fn DeviceIoControl(
+        device: std::os::windows::io::RawHandle,
+        code: u32,
+        input: *mut u8,
+        input_size: u32,
+        output: *mut u8,
+        output_size: u32,
+        length: *mut u32,
+        overlapped: *mut u8,
+    ) -> i32;
+}
+
+/// Only the very same shortcut is answered by a copy, and only while it names the program that the copy was started from. Runs with
+/// the Python of the Microsoft Store alone, whose shortcuts it copies to a folder of its own.
+#[test]
+fn a_shortcut_that_names_another_program_ends_those_that_wait() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let Some(held) = shortcut(&python) else { return eprintln!("skipped: {} is no shortcut", python.display()) };
+    let other = shortcut(&python.with_file_name("pip.exe")).expect("the shortcut to pip");
+    let scratch = Scratch::new("shortcut");
+    let (one, two) = (scratch.folder("one", &[]).join("python.exe"), scratch.folder("two", &[]).join("python.exe"));
+    make_shortcut(&one, &held);
+    make_shortcut(&two, &held);
+    let mut server = Server::start(&one, 2, scratch.0.join("log"), &[]);
+    server.wait_until_ready(2);
+    let folder = scratch.folder("place", &[]);
+    for (program, handed_over) in [("../two/python.exe", 0), (python.to_str().unwrap(), 0), ("../one/python.exe", 0), ("python", 1)] {
+        let seen = server.run(&format!("'{program}' -c 'print(1)'"), &folder, 60_000);
+        assert!(seen.starts_with('1'), "{program}: {seen}");
+        assert_eq!(server.counted("handed over"), handed_over, "{program}");
+    }
+    server.wait_until_ready(2);
+    make_shortcut(&one, &other);
+    assert_ne!(shortcut(&one), Some(held.clone()));
+    let seen = server.run("python -c 'print(1)'", &folder, 60_000);
+    assert_eq!((server.counted("stale"), server.counted("handed over")), (2, 1), "{seen}");
+    make_shortcut(&one, &held);
+    let seen = server.run("python -c 'print(1)'", &folder, 60_000);
+    assert!(seen.starts_with('1'), "{seen}");
 }
 
 /// Copies the bootstrap's compiled file with a line more, as Python would accept it for the source beside it.
