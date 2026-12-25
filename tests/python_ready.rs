@@ -1001,3 +1001,200 @@ fn the_log_says_why_a_command_started_as_usual() {
         assert_eq!(std::fs::read_to_string(&server.log).unwrap()[before..], format!("usual {word}\n"), "{command}");
     }
 }
+
+/// Waits until the log has this many lines that begin with a text. @param server: whose log. @param start: the text. @param count: how many.
+fn wait_for_lines(server: &Server, start: &str, count: usize) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while lines_with(server, start) < count {
+        assert!(Instant::now() < end, "{count} of {start:?}: {:?}", std::fs::read_to_string(&server.log));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// How many lines of the log begin with a text. @param server: whose log. @param start: the text.
+fn lines_with(server: &Server, start: &str) -> usize {
+    std::fs::read_to_string(&server.log).unwrap_or_default().lines().filter(|line| line.starts_with(start)).count()
+}
+
+/// A clock that was once wrong leaves such dates.
+#[test]
+fn a_date_in_the_future_does_not_keep_python_starting() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("future");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    std::fs::write(packages.join("a.pth"), "# a remark\n").unwrap();
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(packages.join("pywin32_bootstrap.py"), "").unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(7200);
+    for path in [packages.join("a.pth"), packages.join("pywin32_bootstrap.py"), packages.clone()] {
+        let opened = std::fs::File::options().write(true).custom_flags(BACKUP_SEMANTICS).open(path).unwrap();
+        opened.set_modified(later).unwrap();
+    }
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1")];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    for _ in 0..3 {
+        server.wait_until_ready(1);
+        let seen = server.run("python -c 'print(1)'", &folder, 60_000);
+        assert!(seen.starts_with('1'), "{seen}");
+    }
+    server.wait_until_ready(1);
+    assert_eq!(server.counted("handed over"), 3);
+    assert!(lines_with(&server, "not started: changing") <= 1, "{:?}", std::fs::read_to_string(&server.log));
+}
+
+/// Each start changes a file that Python has read by then, so none can wait.
+#[test]
+fn few_are_started_while_packages_keep_changing_and_the_log_says_why() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("changing");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    let starts = folder.join("starts");
+    let changes = "import os, time\nwith open(os.environ['STARTS'], 'a') as f: f.write('x')\nwith open(__file__[:-20] + 'a.pth', 'w') as f: f.write('# %d\\n' % time.time_ns())\n";
+    std::fs::write(packages.join("a.pth"), "# a remark\n").unwrap();
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(packages.join("pywin32_bootstrap.py"), changes).unwrap();
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1"), ("STARTS", starts.to_str().unwrap())];
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &vars);
+    let started = || std::fs::metadata(&starts).map_or(0, |about| about.len());
+    // @param more: how many starts there may be now.
+    let settle = |more: u64| {
+        let (mut before, mut since) = (0, Instant::now());
+        while since.elapsed() < Duration::from_secs(4) {
+            if started() != before {
+                (before, since) = (started(), Instant::now());
+            }
+            assert!(before <= more, "{before} starts");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        before
+    };
+    let first = settle(6);
+    assert!(first > 0, "none was started");
+    assert_eq!(lines_with(&server, "not started: changing: ") as u64, first);
+    let log = std::fs::read_to_string(&server.log).unwrap();
+    assert!(log.contains("a.pth") && !log.contains("waiting"), "{log}");
+    let seen = server.run("python -c 'print(1)'", &folder, 60_000);
+    assert!(seen.starts_with('1') && server.counted("usual changing") == 1, "{seen}");
+    settle(first + 7);
+}
+
+/// The first start changes a `.pth` file that it has already read; later, the file is hidden, and Python reads no hidden one.
+#[test]
+fn a_pth_file_changed_during_a_start_or_hidden_later_is_noticed() {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        /// @param path: the file. @param attributes: what it is to have.
+        fn SetFileAttributesW(path: *const u16, attributes: u32) -> i32;
+    }
+    use std::os::windows::ffi::OsStrExt;
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("during");
+    let named = scratch.folder("named", &[("one/which.py", b"print('OLD')"), ("two/which.py", b"print('NEW')")]);
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    let changes = "import os\nif not os.path.exists(os.environ['ONCE']):\n    open(os.environ['ONCE'], 'w').close()\n    with open(__file__[:-20] + 'a.pth', 'w') as f: f.write(os.environ['TWO'] + '\\n')\n";
+    let pth = packages.join("a.pth");
+    std::fs::write(&pth, format!("{}\n", named.join("one").display())).unwrap();
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(packages.join("pywin32_bootstrap.py"), changes).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let (once, two) = (folder.join("once"), named.join("two"));
+    let vars = [
+        ("PYTHONUSERBASE", base.to_str().unwrap()),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("ONCE", once.to_str().unwrap()),
+        ("TWO", two.to_str().unwrap()),
+    ];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    server.wait_until_ready(1);
+    let seen = server.run("python -c 'import which' 2>&1", &folder, 60_000);
+    assert!(seen.starts_with("NEW"), "{seen}");
+    assert_eq!(server.counted("handed over"), 1);
+    server.wait_until_ready(1);
+    let path: Vec<u16> = pth.as_os_str().encode_wide().chain([0]).collect();
+    // SAFETY: the path ends with a zero.
+    assert_ne!(unsafe { SetFileAttributesW(path.as_ptr(), 2) }, 0);
+    let seen = server.run("python -c 'import which' 2>&1", &folder, 60_000);
+    assert!(seen.contains("No module named 'which'"), "{seen}");
+    assert_eq!((server.counted("stale"), server.counted("handed over")), (1, 1));
+}
+
+/// What a known line of a `.pth` file imports, and what that imports in turn, each edited in place.
+#[test]
+fn an_edited_module_of_a_known_pth_line_ends_those_that_wait() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("known");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    let (module, helper) = (packages.join("pywin32_bootstrap.py"), packages.join("its_helper.py"));
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(&module, "import sys, its_helper\nsys.mark = 'first ' + its_helper.mark\n").unwrap();
+    std::fs::write(&helper, "mark = 'one'\n").unwrap();
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1")];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    let show = "python -c 'import sys; print(sys.mark)' 2>&1";
+    let steps = [
+        (&module, "import sys, its_helper\nsys.mark = 'second ' + its_helper.mark\n", "second one"),
+        (&helper, "mark = 'two'  # longer\n", "second two"),
+    ];
+    for (stale, (path, text, expected)) in steps.into_iter().enumerate() {
+        server.wait_until_ready(stale + 1);
+        std::fs::write(path, text).unwrap();
+        let seen = server.run(show, &folder, 60_000);
+        assert!(seen.starts_with(expected), "{expected}: {seen}");
+        assert_eq!((server.counted("stale"), server.counted("handed over")), (stale + 1, 0), "{expected}");
+    }
+    server.wait_until_ready(3);
+    std::fs::write(&helper, "mark = 'two'  # longer\n").unwrap();
+    let seen = server.run(show, &folder, 60_000);
+    assert!(seen.starts_with("second two"), "{seen}");
+    assert_eq!((server.counted("stale"), server.counted("handed over")), (2, 1), "written again with the same content");
+}
+
+/// Code of the user's own at the start comes and goes while lajush runs.
+#[test]
+fn site_code_turns_waiting_off_and_on_again_and_is_named_once() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("onoff");
+    let folder = scratch.folder("place", &[]);
+    let base = scratch.folder("base", &[]);
+    let path = scratch.folder("path", &[]);
+    let packages = user_site(&python, &base);
+    let vars =
+        [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONPATH", path.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1")];
+    let mut server = Server::start(&python, 2, scratch.0.join("log"), &vars);
+    let show = "python -c 'import sys; print(getattr(sys, \"mark\", None))' 2>&1";
+    wait_for_lines(&server, "waiting", 2);
+    for (round, own) in [packages.join("own.pth"), path.join("sitecustomize.py"), packages.join("usercustomize.py")].into_iter().enumerate() {
+        std::fs::write(&own, "import sys; sys.mark = 'own code'\n").unwrap();
+        assert!(server.run(show, &folder, 60_000).starts_with("own code"), "{own:?}");
+        wait_for_lines(&server, "not started: site-code: ", round + 1);
+        std::thread::sleep(Duration::from_millis(300));
+        for _ in 0..3 {
+            assert!(server.run(show, &folder, 60_000).starts_with("own code"), "{own:?}");
+        }
+        let log = std::fs::read_to_string(&server.log).unwrap();
+        assert_eq!((lines_with(&server, "not started: "), server.counted("usual site-code")), (round + 1, round + 1), "{log}");
+        assert!(log.contains(own.file_name().unwrap().to_str().unwrap()), "{log}");
+        let (waiting, handed_over) = (server.counted("waiting"), server.counted("handed over"));
+        std::fs::remove_file(&own).unwrap();
+        assert!(server.run(show, &folder, 60_000).starts_with("None"), "{own:?}");
+        wait_for_lines(&server, "waiting", waiting + 2);
+        assert!(server.run(show, &folder, 60_000).starts_with("None"), "{own:?}");
+        assert_eq!(server.counted("handed over"), handed_over + 1, "{own:?}");
+        wait_for_lines(&server, "waiting", waiting + 3);
+    }
+}
