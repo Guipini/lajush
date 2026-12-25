@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle, RawHandle};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::sync::mpsc::{Receiver, SendError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -140,7 +141,12 @@ struct Ready {
     /// Whether lajush's own variables rule out that a process waits.
     unfit: bool,
     idle: Mutex<Idle>,
+    /// Asks the thread that starts more; see [`Ready::ask_to_fill`].
+    filler: OnceLock<Sender<()>>,
 }
+
+/// A process that has its command, and whom to tell how it ended.
+type HandedOver = (Child, tokio::sync::oneshot::Sender<std::io::Result<ExitStatus>>);
 
 #[derive(Default)]
 struct Idle {
@@ -190,6 +196,8 @@ struct Waiter {
     shortcut: Option<Vec<u8>>,
     /// Holds the process and what it starts from its start on, and ends them when it is dropped or lajush ends.
     job: Job,
+    /// To the thread that started the process and will wait for its end: see [`tell_end`].
+    ended: Sender<HandedOver>,
 }
 
 /// What stands at a path: whether it is a folder, and when it last changed.
@@ -249,7 +257,14 @@ fn pool() -> Option<&'static Ready> {
         let count = std::env::var("LAJUSH_PYTHON_READY_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(2);
         let limit = std::env::var("LAJUSH_PYTHON_READY_LIMIT").ok().and_then(|n| n.parse().ok()).filter(|n| *n > 0).unwrap_or(LIMIT);
         let unfit = !can_wait(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()));
-        program.is_file().then(|| Ready { program, count, limit: Duration::from_secs(limit), unfit, idle: Mutex::default() })
+        program.is_file().then(|| Ready {
+            program,
+            count,
+            limit: Duration::from_secs(limit),
+            unfit,
+            idle: Mutex::default(),
+            filler: OnceLock::new(),
+        })
     };
     POOL.get_or_init(from_environment).as_ref()
 }
@@ -550,7 +565,8 @@ fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
 impl Waiter {
     /// Starts one, in the temporary folder so that it keeps none of the user's; one that gives another ID, as in a virtual environment,
     /// is refused. @param program: the python.exe. @param limit: how long it may take. @param seen: what was read last, and since when.
-    fn start(program: &Path, limit: Duration, seen: Option<(Arc<Site>, Instant)>) -> Result<Self, Refusal> {
+    /// @param ended: to the thread that will wait for its end.
+    fn start(program: &Path, limit: Duration, seen: Option<(Arc<Site>, Instant)>, ended: Sender<HandedOver>) -> Result<Self, Refusal> {
         crate::job::share_hidden_console();
         let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
         let begun = SystemTime::now();
@@ -597,7 +613,7 @@ impl Waiter {
             Refusal::OwnCode(site, "it prints".to_owned())
         } else {
             match job {
-                Ok(job) => return Ok(Self { child, stdin, site, shortcut, job }),
+                Ok(job) => return Ok(Self { child, stdin, site, shortcut, job, ended }),
                 Err(e) => Refusal::Failed(e),
             }
         };
@@ -685,6 +701,19 @@ impl Ready {
         }
     }
 
+    /// Has as many started as are missing, by a thread that is there already: Windows was seen to take seconds to let a new one begin,
+    /// and the caller too waits while it makes one.
+    fn ask_to_fill(&'static self) {
+        let filler = self.filler.get_or_init(|| {
+            let (ask, asked) = channel();
+            let _ = std::thread::Builder::new().spawn(move || asked.iter().for_each(|()| self.fill()));
+            ask
+        });
+        if filler.send(()).is_err() {
+            self.fill();
+        }
+    }
+
     /// Takes the places of all that are missing, and those that wait out if none may. @param count: how many may.
     fn reserve(&self, count: usize) -> (usize, Vec<Waiter>) {
         let mut idle = self.lock();
@@ -707,12 +736,14 @@ impl Ready {
     }
 
     /// Starts one, for which a place is taken, and says what became of it. If packages were changing, gives the place up, so that a
-    /// command can have one started meanwhile, and tries again a little later if there is a place then.
+    /// command can have one started meanwhile, and tries again a little later if there is a place then. Then waits for the end of the
+    /// one it started.
     fn start_one(&self) {
         let mut pause = CLOCK * 2;
         loop {
             let seen = self.lock().seen.clone();
-            let started = Waiter::start(&self.program, self.limit, seen);
+            let (ended, handed_over) = channel();
+            let started = Waiter::start(&self.program, self.limit, seen, ended);
             let count = allowed(self.count, free_memory());
             let mut idle = self.lock();
             idle.starting -= 1;
@@ -765,7 +796,7 @@ impl Ready {
             drop(idle);
             line.iter().for_each(|line| note(line));
             if !is_again {
-                return;
+                return tell_end(&handed_over);
             }
             std::thread::sleep(pause);
             pause = (pause * 2).min(LONGEST_PAUSE);
@@ -823,7 +854,7 @@ fn note(what: &str) {
 /// Starts the waiting processes, so that the first command finds one.
 pub(crate) fn warm() {
     if let Some(ready) = pool() {
-        ready.fill();
+        ready.ask_to_fill();
     }
 }
 
@@ -1021,45 +1052,81 @@ fn hand_over(
         return Err("stdin");
     }
     let text = encode(request).ok_or("text")?;
-    let waiter = ready.take(&differing).inspect_err(|_| ready.fill())?;
+    let waiter = ready.take(&differing).inspect_err(|_| ready.ask_to_fill())?;
     let given = streams.map(|stream| give(&waiter.child, stream));
     let body = if let [Some(stdin), Some(stdout), Some(stderr)] = given { ask(kind, [stdin, stdout, stderr], &text) } else { None };
     let stop = if request.kill_on_drop { waiter.child.as_handle().try_clone_to_owned().ok().map(Stop) } else { None };
     let (Some(body), true) = (body, stop.is_some() || !request.kill_on_drop) else {
         end(waiter.child);
-        ready.fill();
+        ready.ask_to_fill();
         return Err("handles");
     };
-    let Waiter { mut child, mut stdin, job, .. } = waiter;
+    Ok(give_over(ready, waiter, &body, stop, contain))
+}
+
+/// Waits for the end of a process that got its command, and tells it. @param handed_over: the process, and whom to tell.
+fn wait_for((mut child, tell): HandedOver) {
+    let status = child.wait();
+    if let Ok(status) = &status {
+        note(&format!("ended {}", status.code().unwrap_or_default().cast_unsigned()));
+    }
+    let _ = tell.send(status);
+}
+
+/// Waits until a process that this thread has started gets a command, and then for its end; returns at once if it never will.
+/// The thread is there before the command, so that no answer waits for a new one to begin. @param handed_over: brings the process.
+fn tell_end(handed_over: &Receiver<HandedOver>) {
+    if let Ok(process) = handed_over.recv() {
+        wait_for(process);
+    }
+}
+
+/// Gives a waiting process its command and has its end told; starts no thread on the way. @param ready: those that wait.
+/// @param waiter: the process. @param body: the command, from [`ask`]. @param stop: ends the process when the command is dropped. @param contain: as for `run`.
+fn give_over(
+    ready: &'static Ready,
+    waiter: Waiter,
+    body: &[u8],
+    stop: Option<Stop>,
+    contain: impl FnOnce(&Child, Job),
+) -> std::io::Result<(ChildProcess, u32)> {
+    let Waiter { child, mut stdin, job, ended, .. } = waiter;
     let pid = child.id();
     contain(&child, job);
     note("handed over");
-    let sent = stdin.write_all(&body);
+    let sent = stdin.write_all(body);
     drop(stdin);
-    std::thread::spawn(|| ready.fill());
+    ready.ask_to_fill();
     if let Err(e) = sent {
         end(child);
-        return Ok(Err(std::io::Error::new(e.kind(), format!("the waiting python.exe ended before its command: {e}"))));
+        return Err(std::io::Error::new(e.kind(), format!("the waiting python.exe ended before its command: {e}")));
     }
     let (tell, told) = tokio::sync::oneshot::channel();
-    std::thread::spawn(move || {
-        let status = child.wait();
-        if let Ok(status) = &status {
-            note(&format!("ended {}", status.code().unwrap_or_default().cast_unsigned()));
-        }
-        let _ = tell.send(status);
-    });
+    if let Err(SendError(handed_over)) = ended.send((child, tell)) {
+        std::thread::spawn(|| wait_for(handed_over));
+    }
     let ended = async move {
         let _stop = stop;
         let status = told.await.map_err(std::io::Error::other)??;
         Ok(ExecutionResult::from(Output { status, stdout: Vec::new(), stderr: Vec::new() }))
     };
-    Ok(Ok((ChildProcess::from_future(ended), pid)))
+    Ok((ChildProcess::from_future(ended), pid))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, LEAST_FREE, Ready, allowed, can_be_set, can_wait, differing, is_plain, is_read_at_start, kind, read_pth};
+    use std::process::{Command, Stdio};
+    use std::sync::Arc;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use brush_core::processes::ProcessWaitResult;
+
+    use super::{
+        Kind, LEAST_FREE, Ready, Site, Waiter, allowed, can_be_set, can_wait, differing, give_over, is_plain, is_read_at_start, kind,
+        read_pth, tell_end,
+    };
+    use crate::job::Job;
 
     /// What a command's variables have to pass. @param own: those of a waiting process. @param env: the command's.
     fn fits(own: &[(String, String)], env: &[(String, String)]) -> bool {
@@ -1171,9 +1238,68 @@ mod tests {
         }
     }
 
+    /// @param count: how many are to wait.
+    fn nothing_to_start(count: usize) -> Ready {
+        Ready { program: "".into(), count, limit: Duration::ZERO, unfit: false, idle: Default::default(), filler: Default::default() }
+    }
+
+    /// Keeps every thread of this process that has not begun yet from beginning, until dropped; Windows was seen to do so for seconds.
+    struct NoNewThreads(usize);
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        /// @param flags: 0. @param state: may be null. @param cookie: gets what unlocks it.
+        fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> i32;
+        /// @param flags: 0. @param cookie: from the lock.
+        fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32;
+    }
+
+    impl NoNewThreads {
+        fn hold() -> Self {
+            let mut cookie = 0;
+            // SAFETY: the cookie is writable, and the same thread unlocks it.
+            assert_eq!(unsafe { LdrLockLoaderLock(0, std::ptr::null_mut(), &raw mut cookie) }, 0);
+            Self(cookie)
+        }
+    }
+
+    impl Drop for NoNewThreads {
+        fn drop(&mut self) {
+            // SAFETY: the cookie is of the lock that this thread holds.
+            unsafe { LdrUnlockLoaderLock(0, self.0) };
+        }
+    }
+
+    #[test]
+    fn a_command_handed_over_is_answered_though_no_new_thread_begins() {
+        let ready = nothing_to_start(0);
+        let ready: &'static Ready = Box::leak(Box::new(ready));
+        let mut command = Command::new("cmd");
+        command.args(["/d", "/c", "set /p command= & exit 7"]).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+        let (stdin, job) = (child.stdin.take().unwrap(), Job::new().unwrap());
+        job.assign(&child).unwrap();
+        let (ended, handed_over) = channel();
+        let (sender, receiver) = channel();
+        let is_there = sender.clone();
+        std::thread::spawn(move || is_there.send(()).map(|()| tell_end(&handed_over)));
+        receiver.recv().unwrap();
+        let waiter = Waiter { child, stdin, site: Arc::new(Site::read(vec![], vec![], vec![])), shortcut: None, job, ended };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let (held, mut kept) = (NoNewThreads::hold(), None);
+        std::thread::spawn(move || sender.send(()));
+        let answer = give_over(ready, waiter, b"x\n", None, |_, job| kept = Some(job));
+        let answer = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), answer.unwrap().0.wait()).await });
+        let begun = receiver.try_recv().is_ok();
+        drop(held);
+        assert!(!begun, "a new thread began, so this shows nothing");
+        let Ok(Ok(ProcessWaitResult::Completed(result))) = answer else { panic!("no answer while no new thread begins") };
+        assert_eq!(u8::from(result.exit_code), 7);
+    }
+
     #[test]
     fn sixteen_side_by_side_take_no_more_places_than_there_are() {
-        let ready = Ready { program: "".into(), count: 3, limit: std::time::Duration::ZERO, unfit: false, idle: Default::default() };
+        let ready = nothing_to_start(3);
         let taken: usize = std::thread::scope(|scope| {
             let all: Vec<_> = (0..16).map(|_| scope.spawn(|| ready.reserve(3).0)).collect();
             all.into_iter().map(|one| one.join().unwrap()).sum()
