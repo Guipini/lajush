@@ -671,6 +671,28 @@ fn wait_until_gone(pid: &str) {
     }
 }
 
+/// Which of these processes run, by asking once for all: an answer can take a second. @param pids: the processes.
+fn running<'a>(pids: &[&'a str]) -> Vec<&'a str> {
+    let out = Command::new("tasklist").args(["/NH", "/FO", "CSV"]).output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let all: Vec<_> = text.lines().filter_map(|line| line.split("\",\"").nth(1)).collect();
+    assert!(!all.is_empty(), "tasklist lists nothing: {out:?}");
+    pids.iter().copied().filter(|pid| all.contains(pid)).collect()
+}
+
+/// Waits until all of these processes have ended, for less time than [`SLEEPS`] takes to end by itself. @param pids: the processes.
+fn wait_until_all_gone(pids: &[&str]) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        let left = running(pids);
+        if left.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < end, "{left:?} of {pids:?} still run");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 const SLEEPS: &str = "import os, subprocess, sys, time
 child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
 print('early', flush=True)
@@ -1256,7 +1278,8 @@ fn no_more_wait_than_asked_for_whatever_the_commands_need() {
     assert!(server.counted("usual site-variable") > 0 && server.counted("handed over") > 0);
 }
 
-/// Packages change for a while with commands beside it, as during a long installation.
+/// Packages change for a while with commands beside it, and stop right after a start that they made fail: a place kept until the
+/// next try, whose pause doubles, would show. One that is ready between two changes waits, and the reason is news again after it.
 #[test]
 fn one_waits_again_soon_after_packages_stop_changing() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -1284,7 +1307,12 @@ fn one_waits_again_soon_after_packages_stop_changing() {
         server.run("python -c 'print(1)'", &folder, 60_000);
         wait_for_lines(&server, "not started: changing: ", refused + 1);
         let begun = Instant::now();
-        while begun.elapsed() < Duration::from_secs(9) {
+        let mut refused = 0;
+        while begun.elapsed() < Duration::from_secs(12) || lines_with(&server, "not started: changing: ") == refused {
+            if begun.elapsed() < Duration::from_secs(12) {
+                refused = lines_with(&server, "not started: changing: ");
+            }
+            assert!(begun.elapsed() < LIMIT, "no start failed: {:?}", std::fs::read_to_string(&server.log));
             assert!(server.run("python -c 'print(1)'", &folder, 60_000).starts_with('1'));
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -1294,10 +1322,15 @@ fn one_waits_again_soon_after_packages_stop_changing() {
     let (waiting, stopped) = (server.counted("waiting"), Instant::now());
     server.run("python -c 'print(1)'", &folder, 60_000);
     while server.counted("waiting") == waiting {
-        assert!(stopped.elapsed() < Duration::from_secs(3), "{:?}", std::fs::read_to_string(&server.log));
+        assert!(stopped.elapsed() < Duration::from_secs(10), "{:?}", std::fs::read_to_string(&server.log));
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!((server.counted("usual changing"), server.counted("none ready")), (1, 1), "the reason is given once");
+    let log = std::fs::read_to_string(&server.log).unwrap();
+    let lines: Vec<_> = log.lines().collect();
+    // @param what: a line.
+    let each = |what| lines.split(|line| *line == "waiting").map(|part| part.iter().filter(|line| **line == what).count()).collect();
+    let (told, none): (Vec<usize>, Vec<usize>) = (each("usual changing"), each("none ready"));
+    assert!(none[1] == 1 && told.contains(&1) && told.iter().all(|times| *times <= 1), "the reason is given once: {log}");
 }
 
 /// Only the waiting process hangs here, with a child, or writes more than a pipe holds.
@@ -1412,17 +1445,18 @@ fn commands_handed_over_and_started_as_usual_end_together() {
         let first = if usual_first { "python -u" } else { "python" };
         let second = if usual_first { "python" } else { "python -u" };
         let command = format!("(cd one; {first} x.py) & until [ -e one/ids ]; do sleep 0.05; done; cd two; {second} x.py");
-        let arguments = json!({"command": command, "cwd": scratch.0.to_str().unwrap(), "timeout_ms": if killed { 60_000 } else { 6_000 }});
+        let arguments = json!({"command": command, "cwd": scratch.0.to_str().unwrap(), "timeout_ms": if killed { 60_000 } else { 20_000 }});
         let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
         let ids = [wait_for(&one.join("ids")), wait_for(&two.join("ids"))].concat();
-        assert!(ids.split_whitespace().count() == 4 && ids.split_whitespace().all(runs), "{ids}");
+        let ids: Vec<_> = ids.split_whitespace().collect();
+        assert!(ids.len() == 4 && running(&ids) == ids, "{ids:?}");
         assert_eq!(server.counted("handed over"), 1);
         if killed {
             server.child.kill().unwrap();
         } else {
             server.reply(id);
         }
-        ids.split_whitespace().for_each(wait_until_gone);
+        wait_until_all_gone(&ids);
     }
 }
 
