@@ -1319,6 +1319,92 @@ fn a_start_that_hangs_is_ended_and_one_that_writes_a_lot_does_not_hang() {
     wait_for_lines(&server, "waiting", 1);
 }
 
+/// Whatever bytes site code prints, it is site code that prints: none waits, and one does again once that is over.
+#[test]
+fn site_code_that_prints_any_bytes_is_no_failed_start() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    for (name, bytes) in [
+        ("a line with a NUL", r"b'a\0b\n'"),
+        ("UTF-16", r"'hello\r\n'.encode('utf-16-le')"),
+        ("a long line without an end", "b'x' * 3_000_000"),
+        ("a NUL without an end of line", r"b'a\0b'"),
+        ("the word of our own refusal", r"b'site-code x\0\n'"),
+    ] {
+        let scratch = Scratch::new("bytes");
+        let folder = scratch.folder("place", &[]);
+        let base = scratch.folder("base", &[]);
+        let packages = user_site(&python, &base);
+        let module = packages.join("pywin32_bootstrap.py");
+        std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+        std::fs::write(&module, format!("import os, sys\nif sys.orig_argv[1:] == ['-m', 'lajush_ready']: os.write(1, {bytes})\n")).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PYTHONDONTWRITEBYTECODE", "1"), ("LAJUSH_PYTHON_READY_LIMIT", "10")];
+        let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+        for _ in 0..4 {
+            wait_for_lines(&server, "not started: ", 1);
+            assert!(server.run("python -c 'print(1)'", &folder, 60_000).starts_with('1'), "{name}");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let log = std::fs::read_to_string(&server.log).unwrap();
+        let printed = lines_with(&server, "not started: site-code: it prints");
+        assert_eq!((printed, lines_with(&server, "not started: ")), (1, 1), "{name}: {log}");
+        std::fs::write(&module, "").unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        server.run("python -c 'print(1)'", &folder, 60_000);
+        wait_for_lines(&server, "waiting", 1);
+    }
+}
+
+/// Nobody is left to keep the time limit of a start once the server is killed.
+#[test]
+fn a_start_that_hangs_ends_with_the_server_and_so_does_its_child() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    let scratch = Scratch::new("orphan");
+    let base = scratch.folder("base", &[]);
+    let packages = user_site(&python, &base);
+    std::fs::write(packages.join("p.pth"), "import pywin32_bootstrap\n").unwrap();
+    std::fs::write(packages.join("its_sleep.py"), SLEEPS.replace("[sys.executable, ", "[sys.executable, '-S', ")).unwrap();
+    let folder = scratch.folder("place", &[]);
+    let guarded =
+        "import os, sys\nif sys.orig_argv[1:] == ['-m', 'lajush_ready']:\n    os.chdir(os.environ['PLACE'])\n    import its_sleep\n";
+    std::fs::write(packages.join("pywin32_bootstrap.py"), guarded).unwrap();
+    let vars = [("PYTHONUSERBASE", base.to_str().unwrap()), ("PLACE", folder.to_str().unwrap())];
+    let mut server = Server::start(&python, 1, scratch.0.join("log"), &vars);
+    let ids = wait_for(&folder.join("ids"));
+    assert!(ids.split_whitespace().count() == 2 && ids.split_whitespace().all(runs), "{ids}");
+    server.child.kill().unwrap();
+    ids.split_whitespace().for_each(wait_until_gone);
+}
+
+/// A command handed over runs in one shell with one started as usual, whichever is first; both end with all they started.
+#[test]
+fn commands_handed_over_and_started_as_usual_end_together() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    for (usual_first, killed) in [(true, true), (false, true), (true, false), (false, false)] {
+        let scratch = Scratch::new("together");
+        let (one, two) = (scratch.folder("one", &[("x.py", SLEEPS.as_bytes())]), scratch.folder("two", &[("x.py", SLEEPS.as_bytes())]));
+        let mut server = Server::start(&python, 1, scratch.0.join("log"), &[]);
+        server.wait_until_ready(1);
+        let first = if usual_first { "python -u" } else { "python" };
+        let second = if usual_first { "python" } else { "python -u" };
+        let command = format!("(cd one; {first} x.py) & until [ -e one/ids ]; do sleep 0.05; done; cd two; {second} x.py");
+        let arguments = json!({"command": command, "cwd": scratch.0.to_str().unwrap(), "timeout_ms": if killed { 60_000 } else { 6_000 }});
+        let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+        let ids = [wait_for(&one.join("ids")), wait_for(&two.join("ids"))].concat();
+        assert!(ids.split_whitespace().count() == 4 && ids.split_whitespace().all(runs), "{ids}");
+        assert_eq!(server.counted("handed over"), 1);
+        if killed {
+            server.child.kill().unwrap();
+        } else {
+            server.reply(id);
+        }
+        ids.split_whitespace().for_each(wait_until_gone);
+    }
+}
+
 /// Copies the bootstrap's compiled file with a line more, as Python would accept it for the source beside it.
 const PLANT_COMPILED: &str = r#"
 import importlib.util as u, marshal, os, sys
