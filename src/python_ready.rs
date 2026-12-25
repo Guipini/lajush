@@ -563,9 +563,8 @@ fn hear(child: &mut Child, limit: Duration) -> Result<(String, bool), Refusal> {
 }
 
 impl Waiter {
-    /// Starts one, in the temporary folder so that it keeps none of the user's; one that gives another ID, as in a virtual environment,
-    /// is refused. @param program: the python.exe. @param limit: how long it may take. @param seen: what was read last, and since when.
-    /// @param ended: to the thread that will wait for its end.
+    /// Starts one, in the temporary folder so that it keeps none of the user's; one that gives another ID, as in a virtual environment, is refused.
+    /// @param program: the python.exe. @param limit: how long it may take. @param seen: what was read last, and since when. @param ended: to who waits for its end.
     fn start(program: &Path, limit: Duration, seen: Option<(Arc<Site>, Instant)>, ended: Sender<HandedOver>) -> Result<Self, Refusal> {
         crate::job::share_hidden_console();
         let seen = seen.filter(|(_, since)| since.elapsed() > CLOCK).map(|(site, _)| site);
@@ -735,9 +734,8 @@ impl Ready {
         is_free
     }
 
-    /// Starts one, for which a place is taken, and says what became of it. If packages were changing, gives the place up, so that a
-    /// command can have one started meanwhile, and tries again a little later if there is a place then. Then waits for the end of the
-    /// one it started.
+    /// Starts one, for which a place is taken, says what became of it and waits for its end. If packages were changing, gives the place up,
+    /// so that a command can have one started meanwhile, and tries again a little later if there is a place then.
     fn start_one(&self) {
         let mut pause = CLOCK * 2;
         loop {
@@ -1065,7 +1063,8 @@ fn hand_over(
 }
 
 /// Waits for the end of a process that got its command, and tells it. @param handed_over: the process, and whom to tell.
-fn wait_for((mut child, tell): HandedOver) {
+fn wait_for(handed_over: HandedOver) {
+    let (mut child, tell) = handed_over;
     let status = child.wait();
     if let Ok(status) = &status {
         note(&format!("ended {}", status.code().unwrap_or_default().cast_unsigned()));
