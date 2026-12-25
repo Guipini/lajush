@@ -48,9 +48,9 @@ pub(crate) struct Containment {
     /// in after it starts, so the recorded pids are the containment.
     #[cfg(windows)]
     job: Option<crate::job::Job>,
-    /// The jobs of waiting processes that were given a command. Each was in its own from its start, and Windows puts no process of another job in one that already holds programs.
+    /// The jobs of programs that the engine's does not take: Windows puts no process of another job in one that already holds programs. A waiting process that is given a command was in its own from its start; Windows itself puts a packaged program in one, as those of the Microsoft Store are.
     #[cfg(windows)]
-    waited: Mutex<Vec<crate::job::Job>>,
+    apart: Mutex<Vec<crate::job::Job>>,
     /// Programs started, by pid and start time, pruned as they end.
     pids: Mutex<Vec<(u32, Option<u64>)>>,
     /// The process group they share.
@@ -79,7 +79,7 @@ impl Containment {
             #[cfg(windows)]
             job: Some(crate::job::Job::new()?),
             #[cfg(windows)]
-            waited: Mutex::default(),
+            apart: Mutex::default(),
             pids: Mutex::new(Vec::new()),
             #[cfg(target_os = "linux")]
             group: crate::orphans::Group::default(),
@@ -102,7 +102,7 @@ impl Containment {
             #[cfg(windows)]
             job: None,
             #[cfg(windows)]
-            waited: Mutex::default(),
+            apart: Mutex::default(),
             pids: Mutex::new(Vec::new()),
             #[cfg(target_os = "linux")]
             group: crate::orphans::Group::default(),
@@ -119,8 +119,12 @@ impl Containment {
     /// @param pid: its process ID.
     fn register(&self, pid: u32) {
         #[cfg(windows)]
-        if let Some(job) = &self.job {
-            let _ = job.assign_pid(pid);
+        if let Some(job) = &self.job
+            && job.assign_pid(pid).is_err()
+            && let Ok(own) = crate::job::Job::new()
+            && own.assign_pid(pid).is_ok()
+        {
+            self.keep(own);
         }
         let start = crate::orphans::start_of(pid);
         self.pids.lock().unwrap_or_else(PoisonError::into_inner).push((pid, start));
@@ -130,15 +134,19 @@ impl Containment {
         }
     }
 
-    /// Does what `register` does for a waiting process that is given a command, which brings its own job; jobs that are over are let go.
+    /// Keeps a job beside the engine's, and lets those go in which nothing runs. @param job: the job.
+    #[cfg(windows)]
+    fn keep(&self, job: crate::job::Job) {
+        let mut apart = self.apart.lock().unwrap_or_else(PoisonError::into_inner);
+        apart.retain(holds_any);
+        apart.push(job);
+    }
+
+    /// Does what `register` does for a waiting process that is given a command, which brings its own job.
     /// @param child: the process. @param job: what holds it and all it starts.
     #[cfg(windows)]
     fn register_waiting(&self, child: &std::process::Child, job: crate::job::Job) {
-        {
-            let mut waited = self.waited.lock().unwrap_or_else(PoisonError::into_inner);
-            waited.retain(holds_any);
-            waited.push(job);
-        }
+        self.keep(job);
         let start = crate::orphans::start_of(child.id());
         self.pids.lock().unwrap_or_else(PoisonError::into_inner).push((child.id(), start));
         if self.stopped() {
@@ -147,11 +155,15 @@ impl Containment {
     }
 
     /// Whether any program the shell started is still running: work
-    /// left behind, as a worker's job holding a new process was.
+    /// left behind, as a worker's job holding a new process was. Asked after each call, it also lets go the jobs in which nothing runs.
     pub(crate) fn has_live(&self) -> bool {
         #[cfg(windows)]
-        if self.job.as_ref().is_some_and(holds_any) || self.waited.lock().unwrap_or_else(PoisonError::into_inner).iter().any(holds_any) {
-            return true;
+        {
+            let mut apart = self.apart.lock().unwrap_or_else(PoisonError::into_inner);
+            apart.retain(holds_any);
+            if !apart.is_empty() || self.job.as_ref().is_some_and(holds_any) {
+                return true;
+            }
         }
         let mut pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner);
         #[cfg(unix)]
@@ -174,7 +186,7 @@ impl Containment {
             let _ = job.terminate(1);
         }
         #[cfg(windows)]
-        for job in self.waited.lock().unwrap_or_else(PoisonError::into_inner).iter() {
+        for job in self.apart.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             let _ = job.terminate(1);
         }
         let pids = self.pids.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -447,5 +459,76 @@ impl Drop for TempFiles {
         for path in &self.0 {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use super::Containment;
+    use crate::job::Job;
+
+    /// A program that runs for a minute.
+    fn program() -> Child {
+        Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdin(Stdio::null()).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    /// Waits until a program has ended, well before it would by itself. @param child: the program.
+    fn wait_until_ended(child: &mut Child) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < end, "it still runs");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The programs in the jobs beside the engine's. @param containment: the engine's.
+    fn apart(containment: &Containment) -> Vec<Vec<u32>> {
+        containment.apart.lock().unwrap().iter().map(|job| job.process_ids().unwrap()).collect()
+    }
+
+    /// The second program is in a job already when it is registered, as Windows starts a packaged one.
+    #[test]
+    fn a_program_that_the_job_refuses_gets_one_of_its_own_until_it_is_over() {
+        let containment = Containment::new().unwrap();
+        let (mut first, mut second, mut third) = (program(), program(), program());
+        let outer = Job::new().unwrap();
+        outer.assign(&second).unwrap();
+        containment.register(first.id());
+        assert!(apart(&containment).is_empty(), "the engine's own job takes the first");
+        containment.register(second.id());
+        assert_eq!(apart(&containment), [[second.id()]]);
+        assert!(containment.has_live());
+        second.kill().unwrap();
+        wait_until_ended(&mut second);
+        assert!(containment.has_live(), "the first runs");
+        assert!(apart(&containment).is_empty(), "let go though no other program came");
+        let another = Job::new().unwrap();
+        another.assign(&third).unwrap();
+        containment.register(third.id());
+        assert_eq!(apart(&containment), [[third.id()]]);
+        containment.terminate();
+        wait_until_ended(&mut first);
+        wait_until_ended(&mut third);
+        assert!(!containment.has_live());
+    }
+
+    /// No job takes a program that is over: nothing is kept for it, and those that run are ended as before.
+    #[test]
+    fn a_program_that_no_job_takes_leaves_none_behind() {
+        let containment = Containment::new().unwrap();
+        let (mut first, mut over) = (program(), program());
+        over.kill().unwrap();
+        over.wait().unwrap();
+        containment.register(over.id());
+        assert!(apart(&containment).is_empty() && !containment.has_live());
+        containment.register(first.id());
+        containment.register(over.id());
+        assert!(apart(&containment).is_empty() && containment.has_live());
+        containment.terminate();
+        wait_until_ended(&mut first);
+        assert!(!containment.has_live());
     }
 }

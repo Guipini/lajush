@@ -1655,6 +1655,36 @@ fn a_shortcut_that_names_another_program_ends_those_that_wait() {
     assert!(seen.starts_with('1'), "{seen}");
 }
 
+/// A program of the Microsoft Store is refused by the shell's job once that has held another program, here cmd. Started as usual it
+/// is ended with its child all the same, and what it leaves running is replaced as usual. Runs with the Store's Python alone.
+#[test]
+fn a_packaged_program_started_as_usual_after_another_ends_with_its_children() {
+    let _turn = turn();
+    let Some(python) = python() else { return };
+    if shortcut(&python).is_none() {
+        return eprintln!("skipped: {} is no shortcut", python.display());
+    }
+    let scratch = Scratch::new("packaged");
+    let mut server = Server::start(&python, 0, scratch.0.join("log"), &[]);
+    check_that_the_next_replaces_it(&mut server, &scratch, "cmd /c exit; python x.py", 0);
+    for killed in [false, true] {
+        let folder = scratch.folder("place", &[("x.py", SLEEPS.as_bytes())]);
+        let arguments = json!({"command": "cmd /c exit; python x.py", "cwd": folder.to_str().unwrap()});
+        let id = server.send("tools/call", json!({"name": "run", "arguments": arguments}));
+        let ids = wait_for(&folder.join("ids"));
+        let ids: Vec<_> = ids.split_whitespace().collect();
+        assert!(ids.len() == 2 && running(&ids) == ids, "{ids:?}");
+        if killed {
+            server.child.kill().unwrap();
+        } else {
+            let notice = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": id}});
+            writeln!(server.stdin, "{notice}").unwrap();
+        }
+        wait_until_all_gone(&ids);
+    }
+    assert_eq!(server.counted("handed over"), 0);
+}
+
 /// Copies the bootstrap's compiled file with a line more, as Python would accept it for the source beside it.
 const PLANT_COMPILED: &str = r#"
 import importlib.util as u, marshal, os, sys
